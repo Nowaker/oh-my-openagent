@@ -8,4 +8,4 @@ export const BACKGROUND_OUTPUT_DESCRIPTION = `Get output from background task. U
 
 IMPORTANT: ONLY call this tool AFTER receiving a <system-reminder> notification for the task. Do NOT call immediately after launching a background task - wait for the notification first.`
 
-export const BACKGROUND_CANCEL_DESCRIPTION = `Stop a background job: a task (\`bg_...\`, \`sync_...\`), a monitor (\`mon_...\`) or a background bash command (\`bash_...\`). Use all=true to stop ALL of this session's background tasks, monitors and background commands before your final answer.`
+export const BACKGROUND_CANCEL_DESCRIPTION = `Stop a background job: a task (\`bg_...\`, \`sync_...\`), a monitor (\`mon_...\`) or a background bash command (\`bash_...\`). With interrupt=true and one owned running task ID, stop only the current child turn and keep the task for task(task_id=...). Use all=true for terminal cancellation of all of this session's jobs.`

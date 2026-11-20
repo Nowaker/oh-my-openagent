@@ -4,7 +4,7 @@ describe("executeBackgroundContinuation - subagent metadata", () => {
   test("reports an error instead of false success when the task is already running", async () => {
     //#given - manager rejects a continuation that cannot be delivered
     const mockManager = {
-      resume: async () => {
+      deliverToRunningChild: async () => {
         throw new Error(
           "Task bg_running is currently running and cannot accept a continuation prompt. " +
             "Wait for it to complete before resuming it with task_id.",
@@ -46,6 +46,7 @@ describe("executeBackgroundContinuation - subagent metadata", () => {
   test("includes subagent in task_metadata when task has agent", async () => {
     //#given - mock manager.resume returning task with agent info
     const mockManager = {
+      deliverToRunningChild: async () => undefined,
       resume: async () => ({
         id: "bg_task_001",
         description: "oracle consultation",
@@ -95,6 +96,7 @@ describe("executeBackgroundContinuation - subagent metadata", () => {
   test("omits subagent from task_metadata when task agent is undefined", async () => {
     //#given - mock manager.resume returning task without agent
     const mockManager = {
+      deliverToRunningChild: async () => undefined,
       resume: async () => ({
         id: "bg_task_002",
         description: "unknown task",

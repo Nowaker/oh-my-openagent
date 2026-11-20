@@ -20,6 +20,7 @@ export interface BackgroundOutputArgs {
 export interface BackgroundCancelArgs {
   taskId?: string
   all?: boolean
+  interrupt?: boolean
 }
 
 export type BackgroundOutputMessage = {

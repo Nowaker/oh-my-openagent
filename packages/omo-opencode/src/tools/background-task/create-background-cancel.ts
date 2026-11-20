@@ -49,6 +49,10 @@ export function createBackgroundCancel(
         .string()
         .optional()
         .describe("Task, monitor or background bash command ID to stop (required if all=false)"),
+      interrupt: tool.schema
+        .boolean()
+        .optional()
+        .describe("Stop only the current turn of one owned running child. Not valid with all, a monitor, or a bash job."),
       all: tool.schema
         .boolean()
         .optional()
@@ -60,10 +64,16 @@ export function createBackgroundCancel(
       try {
         const cancelAll = args.all === true
 
+        if (args.interrupt === true) {
+          if (cancelAll || !args.taskId) return "[ERROR] interrupt=true requires one owned running background task ID."
+          const task = await manager.interruptChildRun(args.taskId, toolContext.sessionID)
+          return `Child turn interrupted. Task ${task.id} is ${task.status}; no completion notice was sent.\nRedirect it with task(task_id="${task.sessionId}", prompt="...").`
+        }
+
         if (cancelAll) {
           const tasks = manager.getAllDescendantTasks(toolContext.sessionID)
           const cancellableTasks = tasks.filter(
-            (t: { status: string }) => t.status === "running" || t.status === "pending",
+            (t) => t.status === "running" || t.status === "pending" || t.status === "awaiting-followup",
           )
           const runningMonitors = (monitorManager?.list(toolContext.sessionID) ?? []).filter(
             (record) => record.status === "running" || record.status === "starting",
@@ -101,7 +111,7 @@ export function createBackgroundCancel(
             cancelledInfo.push({
               id: task.id,
               description: task.description,
-              status: originalStatus === "pending" ? "pending" : "running",
+              status: originalStatus,
               sessionID: task.sessionId,
             })
           }
@@ -148,9 +158,9 @@ ${resumeSection}`
           return bashResult ?? `[ERROR] Task not found: ${taskId}`
         }
 
-        if (task.status !== "running" && task.status !== "pending") {
+        if (task.status !== "running" && task.status !== "pending" && task.status !== "awaiting-followup") {
           return `[ERROR] Cannot cancel task: current status is "${task.status}".
-Only running or pending tasks can be cancelled.`
+Only running, pending, or awaiting-followup tasks can be cancelled.`
         }
 
         const cancelled = await manager.cancelTask(task.id, {

@@ -49,6 +49,8 @@ ${truncated}
     statusNote = `
 
 > **Interrupted**: The task was interrupted by a prompt error. The session may contain partial results.`
+  } else if (task.status === "awaiting-followup") {
+    statusNote = `\n\n> **Awaiting follow-up**: No turn is running. Redirect this task with \`task(task_id="${task.sessionId}", prompt="...")\`.`
   }
 
   const durationLabel = task.status === "pending" ? "Queued for" : "Duration"

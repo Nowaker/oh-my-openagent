@@ -116,7 +116,7 @@ const delegateTaskArgsSchema = {
   task_id: tool.schema
     .string()
     .optional()
-    .describe("Continuation session id (`ses_...`) from task metadata; not a background task id (`bg_...`)."),
+    .describe("Child session ID (`ses_...`), not the background job ID (`bg_...`). With background execution, message an owned running turn or continue the same stopped task."),
 }
 
 const providerArgSchema = {

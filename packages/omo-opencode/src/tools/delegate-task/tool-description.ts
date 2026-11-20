@@ -89,6 +89,8 @@ export function createDelegateTaskPresentation(options: DelegateTaskPresentation
   - task_id: Continuation session id (\`ses_...\`) from task metadata. Continues the same subagent session with FULL CONTEXT PRESERVED; not the background task id (\`bg_...\`).${providerLine}
 
   **WHEN TO USE task_id:**
+  - Give an owned running background child new directions → \`task(task_id="ses_...", prompt="...")\`; this does not start a turn.
+  - Redirect a child stopped with \`background_cancel(interrupt=true)\` → use its same \`task_id\`.
   - Task failed/incomplete → \`task(task_id="ses_...", prompt="fix: [specific issue]")\`
   - Need follow-up on previous result → \`task(task_id="ses_...", prompt="Also: [question]")\`
   - Multi-turn conversation with same agent → always \`task(task_id="ses_...")\` instead of new task

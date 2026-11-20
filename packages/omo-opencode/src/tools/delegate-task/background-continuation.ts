@@ -7,6 +7,7 @@ import { buildTaskMetadataBlock } from "../../features/tool-metadata-store/task-
 import { resolveMetadataModel } from "./resolve-metadata-model"
 import { getTaskID } from "./task-id"
 import { backgroundLaunchFollowUp } from "./background-launch-follow-up"
+import { resolveToolCallID } from "../../features/tool-metadata-store/resolve-tool-call-id"
 
 export async function executeBackgroundContinuation(
   args: DelegateTaskArgs,
@@ -25,7 +26,7 @@ export async function executeBackgroundContinuation(
 
     const effectivePrompt = systemContent ? `${systemContent}\n\n${args.prompt}` : args.prompt
 
-    const task = await manager.resume({
+    const input = {
       sessionId: taskID,
       prompt: effectivePrompt,
       parentSessionId: parentContext.sessionID,
@@ -34,7 +35,16 @@ export async function executeBackgroundContinuation(
       parentAgent: parentContext.agent,
       parentTools: getSessionTools(parentContext.sessionID),
       wake: args.wake,
+    }
+    const callID = resolveToolCallID(ctx)
+    const delivered = await manager.deliverToRunningChild({
+      ...input,
+      control: {
+        ...(callID === undefined ? {} : { deliveryID: JSON.stringify([ctx.sessionID, ctx.messageID, callID]) }),
+        signal: ctx.abort,
+      },
     })
+    const task = delivered ?? await manager.resume(input)
     const sessionId = task.sessionId
     const backgroundTaskId = task.id
     const resolvedModel = resolveMetadataModel(task.model, parentContext.model)
@@ -60,7 +70,7 @@ export async function executeBackgroundContinuation(
     }
     await publishToolMetadata(ctx, bgContMeta)
 
-    return `Background task continued.
+    return `${delivered ? "Direction delivered to the original child turn." : "Background task continued."}
 
 Background Task ID: ${backgroundTaskId}
 Description: ${task.description}
@@ -68,7 +78,7 @@ Agent: ${task.agent}
 Status: ${task.status}
 
 Agent continues with full previous context preserved.
-${backgroundLaunchFollowUp(args.wake)}
+${delivered ? "Existing completion notification settings are unchanged." : backgroundLaunchFollowUp(task.wake)}
 
 ${buildTaskMetadataBlock({
   sessionId,
