@@ -1,8 +1,9 @@
 import { join } from "node:path"
+import { randomUUID } from "node:crypto"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundTaskConfig, TmuxConfig } from "../../config/schema"
 import type { ModelFallbackControllerAccessor } from "../../hooks/model-fallback"
-import { dispatchInternalPrompt, type PromptAsyncGateResult } from "../../hooks/shared/prompt-async-gate"
+import { dispatchInternalPrompt, releasePromptAsyncReservation, type PromptAsyncGateResult } from "../../hooks/shared/prompt-async-gate"
 import { isSessionActive as isOpenCodeSessionActive } from "../../hooks/shared/session-idle-settle"
 import { resolveDispatchClient } from "../../shared/live-server-route"
 import {
@@ -34,6 +35,7 @@ import { clearSessionAgent, setSessionAgent, subagentSessions, updateSessionAgen
 import { MESSAGE_STORAGE } from "../hook-message-injector"
 import { getTaskToastManager } from "../task-toast-manager"
 import { abortWithTimeout } from "./abort-with-timeout"
+import { ChildRunControlError, readChildRunControl } from "./active-child-run"
 import {
   bindAttemptSession,
   ensureCurrentAttempt,
@@ -137,6 +139,10 @@ type ResumeTaskSnapshot = {
   parentTools?: Record<string, boolean>
   concurrencyKey?: string
   concurrencyGroup?: string
+  originMessageID?: string
+  runOutputSince?: number
+  wake?: BackgroundTaskWake
+  attemptStatus?: BackgroundTaskAttempt["status"]
 }
 
 const TERMINAL_BACKGROUND_TASK_STATUSES = new Set<BackgroundTask["status"]>([
@@ -290,6 +296,9 @@ export class BackgroundManager {
   private readonly scheduledFlushSettledWaiters = new Map<string, Array<() => void>>()
   private readonly taskRecovery: TaskRecovery
   private readonly resumingSessions = new Set<string>()
+  private readonly childRunControl: ReturnType<typeof readChildRunControl>
+  private readonly stoppingChildRuns = new Map<string, Promise<"interrupted" | "stale">>()
+  private readonly terminallyAbortingTasks = new Set<string>()
 
   setSessionRuntimeRetirementHandler(handler: (sessionID: string) => Promise<void>): void {
     this.sessionRuntimeRetirementHandler = handler
@@ -308,6 +317,9 @@ export class BackgroundManager {
 
   async prepareSyncContinuation(sessionID: string) {
     const tracked = this.findBySession(sessionID)
+    if (tracked?.status === "awaiting-followup") {
+      throw new ChildRunControlError("Redirect an interrupted background task with task_id and run_in_background=true.")
+    }
     if (tracked?.status === "running" || tracked?.status === "pending") {
       throw new TaskRecoveryError(sessionID, "child is still active")
     }
@@ -322,6 +334,7 @@ export class BackgroundManager {
     this.pendingNotifications = new Map()
     this.pendingByParent = new Map()
     this.client = pluginContext.client
+    this.childRunControl = readChildRunControl(pluginContext)
     this.taskRecovery = new TaskRecovery(this.client, () => !this.shutdownTriggered, options.config)
     this.directory = pluginContext.directory
     this.concurrencyManager = new ConcurrencyManager(options.config)
@@ -557,6 +570,10 @@ export class BackgroundManager {
       parentTools: task.parentTools,
       concurrencyKey: task.concurrencyKey,
       concurrencyGroup: task.concurrencyGroup,
+      originMessageID: task.originMessageID,
+      runOutputSince: task.runOutputSince,
+      wake: task.wake,
+      attemptStatus: getCurrentAttempt(task)?.status,
     }
   }
 
@@ -594,10 +611,20 @@ export class BackgroundManager {
     task.parentTools = snapshot.parentTools
     task.concurrencyKey = snapshot.concurrencyKey
     task.concurrencyGroup = snapshot.concurrencyGroup
+    task.originMessageID = snapshot.originMessageID
+    task.runOutputSince = snapshot.runOutputSince
+    task.wake = snapshot.wake
+    const attempt = getCurrentAttempt(task)
+    if (attempt && snapshot.attemptStatus) attempt.status = snapshot.attemptStatus
     this.updateTaskParent(task, snapshot.parentSessionId)
+    if (snapshot.status === "awaiting-followup" && task.groupId) {
+      const pending = this.pendingByParent.get(task.parentSessionId) ?? new Set<string>()
+      pending.add(task.id)
+      this.pendingByParent.set(task.parentSessionId, pending)
+    }
 
     removeTaskToastTracking(task.id)
-    if (task.status !== "running" && task.status !== "pending") {
+    if (TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) {
       this.scheduleTaskRemoval(task.id)
     }
     this.updateBackgroundTaskMarker(task.parentSessionId)
@@ -1038,7 +1065,9 @@ The fallback retry session is now created and can be inspected directly.
       promptLength: input.prompt.length,
     })
 
+    task.originMessageID = this.childRunControl?.newOriginMessageID()
     const promptBody = {
+      ...(task.originMessageID ? { messageID: task.originMessageID } : {}),
       agent: input.agent,
       ...(launchModel ? { model: launchModel } : {}),
       ...(launchVariant ? { variant: launchVariant } : {}),
@@ -1066,7 +1095,8 @@ The fallback retry session is now created and can be inspected directly.
             taskId: task.id,
           })
           try {
-            const fallbackBody = buildFallbackBody(promptBody, FALLBACK_AGENT, {
+            task.originMessageID = this.childRunControl?.newOriginMessageID()
+            const fallbackBody = buildFallbackBody({ ...promptBody, messageID: task.originMessageID }, FALLBACK_AGENT, {
               includeTeamToolDenylist: input.teamRunId === undefined,
             })
             const fallbackTools = fallbackBody.tools as Record<string, boolean>
@@ -1497,6 +1527,10 @@ The fallback retry session is now created and can be inspected directly.
 
   async resume(input: ResumeInput): Promise<BackgroundTask> {
     if (this.shutdownTriggered) throw new TaskRecoveryError(input.sessionId, "owner shutting down")
+    const stopping = this.findBySession(input.sessionId)
+    if (stopping && this.stoppingChildRuns.has(stopping.id)) {
+      throw new ChildRunControlError("The child interrupt is still settling. No continuation was started.")
+    }
     if (this.resumingSessions.has(input.sessionId)) {
       throw new Error(
         `Task for session ${input.sessionId} is already being resumed and cannot accept another continuation. ` +
@@ -1531,6 +1565,107 @@ The fallback retry session is now created and can be inspected directly.
     }
   }
 
+  async deliverToRunningChild(input: ResumeInput): Promise<BackgroundTask | undefined> {
+    const task = this.findBySession(input.sessionId)
+    if (!task || task.status !== "running") return undefined
+    const child = this.controlTarget(task, input.parentSessionId, input.sessionId)
+    const active = await child.control.current(child.target)
+    if (!active || !child.isCurrent() || this.stoppingChildRuns.has(task.id)) {
+      throw new ChildRunControlError("The original child turn is no longer accepting directions. No new turn was started.")
+    }
+    const result = await child.control.message({
+      ...child.target,
+      ...active,
+      deliveryID: input.control?.deliveryID ?? randomUUID(),
+      text: input.prompt,
+      signal: input.control?.signal,
+    })
+    if (result.status === "consumed") return task
+    if (result.status === "refused") {
+      throw new ChildRunControlError(`The child refused the direction (${result.reason}). No new turn was started.`)
+    }
+    throw new ChildRunControlError("The original child turn ended before consuming the direction. No new turn was started.")
+  }
+
+  private controlTarget(task: BackgroundTask, parentSessionID: string, sessionID: string) {
+    const control = this.childRunControl
+    const originMessageID = task.originMessageID
+    const generation = this.taskRecovery.generation(sessionID)
+    const isCurrent = () =>
+      !this.shutdownTriggered && this.tasks.get(task.id) === task && task.status === "running" &&
+      !this.terminallyAbortingTasks.has(task.id) &&
+      task.parentSessionId === parentSessionID && task.sessionId === sessionID && task.originMessageID === originMessageID &&
+      generation !== undefined && this.taskRecovery.owns(sessionID, generation)
+    if (!isCurrent()) throw new ChildRunControlError("Only the original parent and current worker can control this running child.")
+    if (!control || !originMessageID) {
+      throw new ChildRunControlError("This OpenCode worker does not expose active child run control for this turn.")
+    }
+    return { control, target: { sessionID, originMessageID }, isCurrent }
+  }
+
+  async interruptChildRun(taskId: string, parentSessionID: string): Promise<BackgroundTask> {
+    const task = this.tasks.get(taskId)
+    if (!task?.sessionId || task.parentSessionId !== parentSessionID) {
+      throw new ChildRunControlError("Only the original parent and current worker can interrupt a running child.")
+    }
+    const pending = this.stoppingChildRuns.get(taskId)
+    const sessionID = task.sessionId
+    if (pending) {
+      if ((await pending) === "interrupted") return task
+      throw new ChildRunControlError("The original child turn already ended. No other turn was interrupted.")
+    }
+    const child = this.controlTarget(task, parentSessionID, sessionID)
+    const stop = (async () => {
+      const active = await child.control.current(child.target)
+      if (!active || !child.isCurrent()) return "stale"
+      const result = await child.control.interrupt({ ...child.target, ...active })
+      if (result.status !== "interrupted" || !child.isCurrent()) return "stale"
+      this.recordInterruptedChild(task, sessionID)
+      return "interrupted"
+    })()
+    this.stoppingChildRuns.set(taskId, stop)
+    let interrupted = false
+    try {
+      interrupted = (await stop) === "interrupted"
+      if (interrupted) return task
+      throw new ChildRunControlError("The original child turn already ended. No other turn was interrupted.")
+    } finally {
+      this.stoppingChildRuns.delete(taskId)
+      if (!interrupted && child.isCurrent()) this.startPolling()
+    }
+  }
+
+  private recordInterruptedChild(task: BackgroundTask, sessionID: string): void {
+    task.status = "awaiting-followup"
+    task.originMessageID = undefined
+    const attempt = getCurrentAttempt(task)
+    if (attempt) attempt.status = task.status
+    if (task.concurrencyKey) {
+      this.concurrencyManager.release(task.concurrencyKey)
+      task.concurrencyKey = undefined
+    }
+    const idleTimer = this.idleDeferralTimers.get(task.id)
+    if (idleTimer) clearTimeout(idleTimer)
+    this.idleDeferralTimers.delete(task.id)
+    if (!task.groupId) this.cleanupPendingByParent(task)
+    removeTaskToastTracking(task.id)
+    this.clearSessionOutputObserved(sessionID)
+    this.clearSessionTodoObservation(sessionID)
+    releasePromptAsyncReservation(sessionID, "background-agent-child-interrupt", {
+      reservedBy: ["background-agent-launch", "background-agent-resume"],
+    })
+    this.taskHistory.record(task.parentSessionId, {
+      id: task.id,
+      sessionID,
+      agent: task.agent,
+      description: task.description,
+      status: task.status,
+      category: task.category,
+      startedAt: task.startedAt,
+    })
+    this.updateBackgroundTaskMarker(task.parentSessionId)
+  }
+
   private async resumeOwnedTask(
     existingTask: BackgroundTask,
     input: ResumeInput,
@@ -1545,6 +1680,10 @@ The fallback retry session is now created and can be inspected directly.
         `Task ${existingTask.id} is currently running and cannot accept a continuation prompt. ` +
           "Wait for it to complete before resuming it with task_id.",
       )
+    }
+
+    if (existingTask.status === "awaiting-followup" && existingTask.parentSessionId !== input.parentSessionId) {
+      throw new ChildRunControlError("Only the original parent can redirect this interrupted child.")
     }
 
     if (existingTask.status === "pending" && existingTask.pendingResume) {
@@ -1611,7 +1750,7 @@ The fallback retry session is now created and can be inspected directly.
     existingTask.parentModel = input.parentModel
     existingTask.parentAgent = input.parentAgent
     if (input.parentTools) existingTask.parentTools = input.parentTools
-    existingTask.wake = input.wake ?? existingTask.wake
+    existingTask.wake = resumeSnapshot.status === "awaiting-followup" ? resumeSnapshot.wake : input.wake ?? existingTask.wake
     if (input.parentSessionId) {
       const pending = this.pendingByParent.get(input.parentSessionId) ?? new Set<string>()
       pending.add(existingTask.id)
@@ -1681,12 +1820,16 @@ The fallback retry session is now created and can be inspected directly.
     existingTask.concurrencyGroup = concurrencyKey
 
     existingTask.status = "running"
+    existingTask.originMessageID = this.childRunControl?.newOriginMessageID()
+    const attempt = getCurrentAttempt(existingTask)
+    if (attempt?.status === "awaiting-followup") attempt.status = "running"
     existingTask.completedAt = undefined
     existingTask.error = undefined
     this.updateTaskParent(existingTask, input.parentSessionId)
     existingTask.parentMessageId = input.parentMessageId
     existingTask.parentModel = input.parentModel
     existingTask.parentAgent = input.parentAgent
+    if (resumeSnapshot.status === "awaiting-followup") existingTask.wake = resumeSnapshot.wake
     if (input.parentTools) {
       existingTask.parentTools = input.parentTools
     }
@@ -1768,6 +1911,7 @@ The fallback retry session is now created and can be inspected directly.
       input: {
         path: { id: existingTask.sessionId },
         body: {
+          ...(existingTask.originMessageID ? { messageID: existingTask.originMessageID } : {}),
           agent: existingTask.agent,
           ...(resumeModel ? { model: resumeModel } : {}),
           ...(resumeVariant ? { variant: resumeVariant } : {}),
@@ -2024,7 +2168,7 @@ The fallback retry session is now created and can be inspected directly.
       if (!resolved?.isCurrent) return
 
       const { task } = resolved
-      if (task.status !== "running") return
+      if (task.status !== "running" || this.stoppingChildRuns.has(task.id)) return
 
       const assistantError = info.error
       if (!assistantError) return
@@ -2189,7 +2333,7 @@ The fallback retry session is now created and can be inspected directly.
         properties: props as Record<string, unknown>,
         findBySession: (id) => {
           const resolved = this.resolveTaskAttemptBySession(id)
-          return resolved?.isCurrent ? resolved.task : undefined
+          return resolved?.isCurrent && !this.stoppingChildRuns.has(resolved.task.id) ? resolved.task : undefined
         },
         idleDeferralTimers: this.idleDeferralTimers,
         validateSessionHasOutput: (id, outputSince) => this.validateSessionHasOutput(id, outputSince),
@@ -2216,7 +2360,7 @@ The fallback retry session is now created and can be inspected directly.
       }
 
       const { task } = resolved
-      if (task.status !== "running") return
+      if (task.status !== "running" || this.stoppingChildRuns.has(task.id)) return
 
       const errorObj = props?.error as { name?: string; message?: string } | undefined
       const errorName = errorObj?.name
@@ -2274,7 +2418,7 @@ The fallback retry session is now created and can be inspected directly.
       for (const task of tasksToCancel.values()) {
         parentSessionsToClear.add(task.parentSessionId)
 
-        if (task.status === "running" || task.status === "pending") {
+        if (task.status === "running" || task.status === "pending" || task.status === "awaiting-followup") {
           void this.cancelTask(task.id, {
             source: "session.deleted",
             reason: "Session deleted",
@@ -2481,6 +2625,8 @@ The fallback retry session is now created and can be inspected directly.
     errorName: string | undefined,
     errorMessage: string | undefined,
   ): Promise<void> {
+    const sessionID = task.sessionId
+    const originMessageID = task.originMessageID
     if (await this.tryFallbackRetry(task, errorInfo, "session.error")) {
       return
     }
@@ -2522,6 +2668,8 @@ The fallback retry session is now created and can be inspected directly.
       }
     }
 
+    if (this.stoppingChildRuns.has(task.id) || task.status !== "running" ||
+        task.sessionId !== sessionID || task.originMessageID !== originMessageID) return
     if (task.currentAttemptID) {
       finalizeAttempt(task, task.currentAttemptID, "error", errorMsg)
     } else {
@@ -2588,7 +2736,7 @@ The fallback retry session is now created and can be inspected directly.
     errorInfo: { name?: string; message?: string; statusCode?: number },
     source: string,
   ): Promise<boolean> {
-    if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) return false
+    if (this.shutdownTriggered || this.stoppingChildRuns.has(task.id) || !this.taskRecovery.owns(task.sessionId)) return false
     const previousSessionID = task.sessionId
     let retryingNotification: string | undefined
     const result = tryFallbackRetry({
@@ -2879,9 +3027,11 @@ The task was re-queued on a fallback model after a retryable failure.
     taskId: string,
     options?: { source?: string; reason?: string; abortSession?: boolean; skipNotification?: boolean },
   ): Promise<boolean> {
+    const stopping = this.stoppingChildRuns.get(taskId)
+    if (stopping) await stopping.catch(() => "stale")
     const task = this.tasks.get(taskId)
     if (task && !this.taskRecovery.owns(task.sessionId)) return false
-    if (!task || (task.status !== "running" && task.status !== "pending")) {
+    if (!task || (task.status !== "running" && task.status !== "pending" && task.status !== "awaiting-followup")) {
       return false
     }
 
@@ -2908,8 +3058,13 @@ The task was re-queued on a fallback model after a retryable failure.
     }
 
     const wasRunning = task.status === "running"
+    const wasAwaitingFollowup = task.status === "awaiting-followup" ||
+      (task.pendingResume !== undefined && getCurrentAttempt(task)?.status === "awaiting-followup")
     if (wasRunning && abortSession && task.sessionId) {
-      const aborted = await this.abortSessionWithLogging(task.sessionId, `task cancellation (${source})`)
+      this.terminallyAbortingTasks.add(task.id)
+      const aborted = await this.abortSessionWithLogging(task.sessionId, `task cancellation (${source})`).finally(() => {
+        this.terminallyAbortingTasks.delete(task.id)
+      })
       if (!aborted) return false
 
       clearDelegatedChildSessionBootstrap(task.sessionId)
@@ -2924,7 +3079,7 @@ The task was re-queued on a fallback model after a retryable failure.
         task.error = reason
       }
     }
-    if (wasRunning && task.rootSessionId) {
+    if ((wasRunning || wasAwaitingFollowup) && task.rootSessionId) {
       this.unregisterRootDescendant(task.rootSessionId)
     }
     this.taskHistory.record(task.parentSessionId, {
@@ -2962,7 +3117,7 @@ The task was re-queued on a fallback model after a retryable failure.
       this.updateBackgroundTaskMarker(task.parentSessionId)
     }
 
-    if (options?.skipNotification) {
+    if (options?.skipNotification && !(wasAwaitingFollowup && this.taskGroups.isGrouped(task))) {
       this.cleanupPendingByParent(task)
       this.scheduleTaskRemoval(task.id)
       log(`[background-agent] Task cancelled via ${source} (notification skipped):`, task.id)
@@ -3028,7 +3183,9 @@ The task was re-queued on a fallback model after a retryable failure.
 
   /** Tasks still running or waiting for a slot: what a restart of this process would cut off. */
   listUnfinishedTasks(): BackgroundTask[] {
-    return Array.from(this.tasks.values()).filter((t) => t.status === "running" || t.status === "pending")
+    return Array.from(this.tasks.values()).filter((t) =>
+      t.status === "running" || t.status === "pending" || t.status === "awaiting-followup",
+    )
   }
 
   /** Wakes this process still owes a parent session, which a restart of this process would lose with it. */
@@ -3048,7 +3205,7 @@ The task was re-queued on a fallback model after a retryable failure.
    * Returns true if task was successfully completed, false if already completed by another path.
    */
   private async tryCompleteTask(task: BackgroundTask, source: string): Promise<boolean> {
-    if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) return false
+    if (this.shutdownTriggered || this.stoppingChildRuns.has(task.id) || !this.taskRecovery.owns(task.sessionId)) return false
     // Guard: Check if task is still running (could have been completed by another path)
     if (task.status !== "running") {
       log("[background-agent] Task already completed, skipping:", { taskId: task.id, status: task.status, source })
@@ -3198,7 +3355,7 @@ The task was re-queued on a fallback model after a retryable failure.
 
     const result =
       task.sessionId && this.enableParentSessionNotifications
-        ? await readTaskNotificationResult(this.client, task.sessionId, this.directory, task.ownMessagesSince)
+        ? await readTaskNotificationResult(this.client, task.sessionId, task.cwd ?? this.directory, taskOutputSince(task))
         : undefined
     const fork = task.ownMessagesSince !== undefined
     if (fork && task.status === "completed" && this.enableParentSessionNotifications && result === undefined) {
@@ -3466,6 +3623,7 @@ The task was re-queued on a fallback model after a retryable failure.
       taskCleanupDelayMs: this.config?.taskCleanupDelayMs,
       sessionStatuses: allStatuses,
       hasPendingRemovalTimer: (taskId) => this.completionTimers.has(taskId),
+      isStoppingChildRun: (taskId) => this.stoppingChildRuns.has(taskId),
       hasAttachedSyncSession: (sessionID) => this.syncAttachedSessions.has(sessionID),
       onTaskPruned: (taskId, task, errorMessage) => {
         const wasPending = task.status === "pending"
@@ -3538,7 +3696,9 @@ The task was re-queued on a fallback model after a retryable failure.
 
   private async checkAndInterruptStaleTasks(allStatuses: SessionStatusMap | undefined): Promise<void> {
     await checkAndInterruptStaleTasks({
-      tasks: Array.from(this.tasks.values()).filter((task) => this.taskRecovery.owns(task.sessionId)),
+      tasks: Array.from(this.tasks.values()).filter((task) =>
+        !this.stoppingChildRuns.has(task.id) && this.taskRecovery.owns(task.sessionId),
+      ),
       client: this.client,
       directory: this.directory,
       config: this.config,
@@ -3641,7 +3801,7 @@ The task was re-queued on a fallback model after a retryable failure.
 
       for (const task of this.tasks.values()) {
         if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) continue
-        if (task.status !== "running") continue
+        if (task.status !== "running" || this.stoppingChildRuns.has(task.id)) continue
 
         const sessionID = task.sessionId
         if (!sessionID) continue

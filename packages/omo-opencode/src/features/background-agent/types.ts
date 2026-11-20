@@ -5,7 +5,7 @@ import type { SessionPermissionRule } from "../../shared/question-denied-session
 
 export type BackgroundTaskWake = "each" | "none"
 
-export type BackgroundTaskStatus = "pending" | "running" | "completed" | "error" | "cancelled" | "interrupt"
+export type BackgroundTaskStatus = "pending" | "running" | "awaiting-followup" | "completed" | "error" | "cancelled" | "interrupt"
 
 export interface ToolCallWindow {
   lastSignature: string
@@ -44,6 +44,7 @@ export interface BackgroundTask {
   rootSessionId?: string
   parentSessionId: string
   parentMessageId: string
+  originMessageID?: string
   teamRunId?: string
   description: string
   prompt: string
@@ -161,4 +162,5 @@ export interface ResumeInput {
   parentAgent?: string
   parentTools?: Record<string, boolean>
   wake?: BackgroundTaskWake
+  control?: { readonly deliveryID?: string; readonly signal?: AbortSignal }
 }

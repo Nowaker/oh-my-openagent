@@ -9,6 +9,7 @@ const AGENT_STATUS_VALUES = ["busy", "idle", "error", "running", "retry"] as con
 const BACKGROUND_TASK_STATUS_VALUES = [
   "pending",
   "running",
+  "awaiting-followup",
   "completed",
   "error",
   "cancelled",

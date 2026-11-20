@@ -21,6 +21,7 @@ type TaskPromptBodyOptions =
     }
 
 export type TaskPromptBody = {
+  readonly messageID?: string
   readonly agent: string
   readonly model?: {
     readonly providerID: string

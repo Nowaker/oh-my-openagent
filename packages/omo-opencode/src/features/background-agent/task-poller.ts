@@ -31,6 +31,7 @@ export function pruneStaleTasksAndNotifications(args: {
   sessionStatuses?: SessionStatusMap
   hasPendingRemovalTimer?: (taskId: string) => boolean
   hasAttachedSyncSession?: (sessionID: string) => boolean
+  isStoppingChildRun?: (taskID: string) => boolean
 }): void {
   const { tasks, notifications, onTaskPruned } = args
   const effectiveTtl = args.taskTtlMs ?? TASK_TTL_MS
@@ -48,6 +49,7 @@ export function pruneStaleTasksAndNotifications(args: {
   }
 
   for (const [taskId, task] of tasks.entries()) {
+    if (task.status === "awaiting-followup" || args.isStoppingChildRun?.(taskId)) continue
     if (TERMINAL_TASK_STATUSES.has(task.status)) {
       if (tasksWithPendingNotifications.has(taskId)) continue
       // scheduleTaskRemoval owns records it still tracks; pruning them here

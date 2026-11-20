@@ -6,6 +6,7 @@ import type { BackgroundTaskStatus } from "../background-agent/types"
 const JOB_STATUS_PRIORITY: Record<BackgroundTaskStatus, number> = {
   running: 0,
   pending: 1,
+  "awaiting-followup": 2,
   interrupt: 2,
   error: 3,
   cancelled: 4,
