@@ -3924,7 +3924,7 @@ The task was re-queued on a fallback model after a retryable failure.
    * Cancels all pending concurrency waiters and clears timers.
    * Should be called when the plugin is unloaded.
    */
-  async shutdown(): Promise<void> {
+  async shutdown({ abortRunningSessions = true }: { readonly abortRunningSessions?: boolean } = {}): Promise<void> {
     if (this.shutdownTriggered) return
     this.shutdownTriggered = true
     this.sessionRuntimeRetirementHandler = undefined
@@ -3950,7 +3950,7 @@ The task was re-queued on a fallback model after a retryable failure.
         trackedSessionIDs.add(task.sessionId)
       }
 
-      if (task.status === "running" && task.sessionId && this.taskRecovery.owns(task.sessionId)) {
+      if (abortRunningSessions && task.status === "running" && task.sessionId && this.taskRecovery.owns(task.sessionId)) {
         abortRequests.push({
           sessionID: task.sessionId,
           promise: abortWithTimeout(this.client, task.sessionId),

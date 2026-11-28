@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
 
+import { createPluginDispose } from "../../plugin-dispose"
 import { _resetForTesting, subagentSessions } from "../claude-code-session-state"
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 import { BackgroundManager } from "./manager"
@@ -153,5 +154,37 @@ describe("BackgroundManager shutdown global cleanup", () => {
     await shutdownPromise
 
     expect(settled).toBe(true)
+  })
+
+  test("plugin disposal does not ask the disposing owner to abort its running child", async () => {
+    const manager = createBackgroundManager()
+    const childID = "ses-owner-disposing-child"
+    const abortRequests: string[] = []
+    const ownerDisposed = createDeferredPromise()
+    Object.assign(manager, {
+      client: {
+        session: {
+          abort: ({ path }: { path: { id: string } }) => {
+            abortRequests.push(path.id)
+            return ownerDisposed.promise
+          },
+        },
+      },
+    })
+    await manager.trackTask({ taskId: "bg-owner-disposing-child", sessionId: childID, parentSessionId: "parent", description: "child" })
+    const dispose = createPluginDispose({
+      backgroundManager: manager,
+      skillMcpManager: { disconnectAll: async () => {} },
+      disposeHooks: () => {},
+    })
+
+    const disposing = dispose()
+    try {
+      expect(abortRequests).toEqual([])
+    } finally {
+      ownerDisposed.resolve()
+      await disposing
+    }
+    expect(subagentSessions.has(childID)).toBe(false)
   })
 })
