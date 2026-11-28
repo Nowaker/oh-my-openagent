@@ -4,7 +4,7 @@ export type PluginDispose = () => Promise<void>
 
 export function createPluginDispose(args: {
   backgroundManager: {
-    shutdown: () => void | Promise<void>
+    shutdown: (options: { readonly abortRunningSessions: false }) => void | Promise<void>
   }
   skillMcpManager: {
     disconnectAll: () => Promise<void>
@@ -39,7 +39,9 @@ export function createPluginDispose(args: {
         log("[plugin-dispose] tuiStateMirror.stop() error:", error)
       }
       try {
-        await backgroundManager.shutdown()
+        // OpenCode cancels the runner scope during instance disposal. An SDK abort here would
+        // wait for that same instance to finish disposing before its request can run.
+        await backgroundManager.shutdown({ abortRunningSessions: false })
       } catch (error) {
         log("[plugin-dispose] backgroundManager.shutdown() error:", error)
       }
