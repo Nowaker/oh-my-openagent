@@ -9,6 +9,7 @@ import {
   createSessionCompactingHandler,
   type CompactionAutocontinueHook,
 } from "../plugin/session-compacting"
+import { registerPromptOriginClient } from "../shared/prompt-origin"
 import { registerContinuationConsumer } from "../features/run-continuation-state/loaded-consumer"
 import { defaultPluginModuleDeps, type PluginModuleDeps } from "./plugin-module-dependencies"
 
@@ -156,6 +157,7 @@ export function createPluginModule(
         error: error instanceof Error ? error.message : String(error),
       })
     }
+    if ("promptOrigin" in input && input.promptOrigin === 1) registerPromptOriginClient(input.client)
     deps.initLiveServerRoute({ serverUrl: input.serverUrl, directory: input.directory, inProcessClient: input.client })
     deps.setLiveParentWakeRoutingDisabled(pluginConfig.experimental?.disable_live_parent_wake_routing === true)
     deps.warmLiveServerProbe()

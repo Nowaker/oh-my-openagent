@@ -29,8 +29,10 @@ export type Managers = {
   monitorManager?: MonitorManager
   bashBackgroundManager?: BashBackgroundManager
   runningJobsLedger?: RunningJobsLedger
-  shutdown?: () => Promise<void>
+  shutdown?: (options?: ManagerShutdownOptions) => Promise<void>
 }
+
+export type ManagerShutdownOptions = { readonly abortRunningSessions?: boolean }
 
 export class UnsupportedHostDelegationError extends Error {
   readonly feature = "team_mode" as const
@@ -197,7 +199,7 @@ export function createManagers(args: {
   const parentWakeManager = backgroundManager
   const bashBackgroundManager = parentWakeManager
     ? new BashBackgroundManager({
-        cancelJob: (id) => cancelBackgroundJob(ctx.client, ctx.directory, id),
+        cancelJob: (request) => cancelBackgroundJob(ctx.client, ctx.directory, request),
       })
     : undefined
   const runningJobsLedger =
@@ -235,13 +237,13 @@ export function createManagers(args: {
     runtimeSkillSourceUrl,
   })
   let shutdownPromise: Promise<void> | undefined
-  const shutdown = (): Promise<void> => {
+  const shutdown = (options: ManagerShutdownOptions = {}): Promise<void> => {
     shutdownPromise ??= (async () => {
       try {
         try {
           runningJobsLedger?.shutdown()
         } finally {
-          await backgroundManager?.shutdown()
+          await backgroundManager?.shutdown(options)
         }
       } finally {
         try {

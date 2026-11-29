@@ -5,6 +5,7 @@ import { handedBackSyncSessions, updateSessionAgent } from "../../features/claud
 import { publishToolMetadata } from "../../features/tool-metadata-store"
 import { getTaskToastManager } from "../../features/task-toast-manager"
 import { promptWithModelSuggestionRetry } from "../../shared/model-suggestion-retry"
+import { createPromptOrigin } from "../../shared/prompt-origin"
 import { formatDuration } from "./time-formatter"
 import { syncContinuationDeps, type SyncContinuationDeps } from "./sync-continuation-deps"
 import { setSessionTools } from "../../shared/session-tools-store"
@@ -177,6 +178,7 @@ export async function executeSyncContinuation(
         },
       },
       {
+        promptOrigin: createPromptOrigin("subagent"),
         queueBehavior: "defer",
         checkToolState: false,
       },
