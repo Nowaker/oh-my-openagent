@@ -56,6 +56,8 @@ type InternalPromptDispatchCommonArgs<TInput> = {
   readonly checkToolState?: boolean
   readonly durableRetry?: boolean
   readonly shouldDispatch?: () => boolean | Promise<boolean>
+  /** Called after invoking the prompt client, without awaiting its response. */
+  readonly onDispatchStarted?: () => void
   readonly retryDispatchFailure?: (error: unknown) => boolean
 }
 

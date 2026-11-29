@@ -3914,11 +3914,23 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
       expect(task.sessionId).toBeUndefined()
     })
 
-    test("should return immediately even with concurrency limit", async () => {
+    test("returns a pending handle while the only concurrency slot is occupied", async () => {
       // given
       const config = { defaultConcurrency: 1 }
-      manager.shutdown()
-      manager = new BackgroundManager({ pluginContext: createPluginInput(mockClient), config: config })
+      await manager.shutdown()
+      const firstPrompt = Promise.withResolvers<void>()
+      const create = mock(mockClient.session.create)
+      const client = {
+        session: {
+          ...mockClient.session,
+          create,
+          promptAsync: async () => {
+            firstPrompt.resolve()
+            return {}
+          },
+        },
+      }
+      manager = new BackgroundManager({ pluginContext: createPluginInput(client), config })
 
       const input = {
         description: "Test task",
@@ -3929,15 +3941,15 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
       }
 
       // when
-      const startTime = Date.now()
       const task1 = await manager.launch(input)
-      const task2 = await manager.launch(input)
-      const endTime = Date.now()
+      await awaitWithinTestBudget(firstPrompt.promise, "first child to occupy the slot")
+      const task2 = await awaitWithinTestBudget(manager.launch(input), "second launch while the slot is occupied")
 
       // then
-      expect(endTime - startTime).toBeLessThan(100)
       expect(task1.status).toBe("pending")
+      expect(manager.getTask(task1.id)?.status).toBe("running")
       expect(task2.status).toBe("pending")
+      expect(create).toHaveBeenCalledTimes(1)
     })
 
     test("should keep agent when launch has model and keep agent without model", async () => {
@@ -4661,16 +4673,14 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
       resetClaudeCodeSessionState()
       const originalTmuxEnvironment = process.env.TMUX
       process.env.TMUX = "test-session"
+      const childPromptResponse = Promise.withResolvers<void>()
 
       try {
         const createdSessionID = "ses-cancelled-during-tmux-callback"
         const abortCalls: string[] = []
         const promptAsyncSessionIDs: string[] = []
         let taskID: string | undefined
-        let resolveCancelCalled: (() => void) | undefined
-        const cancelCalled = new Promise<void>((resolve) => {
-          resolveCancelCalled = resolve
-        })
+        const cancelCalled = Promise.withResolvers<void>()
 
         manager.shutdown()
         manager = new BackgroundManager({
@@ -4682,6 +4692,7 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
                 prompt: async () => ({}),
                 promptAsync: async ({ path }: { path: { id: string } }) => {
                   promptAsyncSessionIDs.push(path.id)
+                  if (path.id === createdSessionID) await childPromptResponse.promise
                   return {}
                 },
                 messages: async () => ({ data: [] }),
@@ -4717,7 +4728,7 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
               source: "test",
               abortSession: false,
             })
-            resolveCancelCalled?.()
+            cancelCalled.resolve()
           },
         })
 
@@ -4733,10 +4744,8 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
         taskID = task.id
 
         // when
-        await Promise.race([
-          cancelCalled,
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 500)),
-        ])
+        await awaitWithinTestBudget(cancelCalled.promise, "tmux callback cancellation before the child prompt response")
+        childPromptResponse.resolve()
         await flushBackgroundNotifications()
 
         // then
@@ -4749,6 +4758,7 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
         expect(getRootDescendantCounts(manager).has("parent-session")).toBe(false)
         expect(subagentSessions.has(createdSessionID)).toBe(true)
       } finally {
+        childPromptResponse.resolve()
         resetClaudeCodeSessionState()
         if (originalTmuxEnvironment === undefined) {
           delete process.env.TMUX
@@ -8642,154 +8652,118 @@ describe("BackgroundManager regression fixes - resume and aborted notification",
 })
 
 describe("BackgroundManager - tool permission spread order", () => {
-  test("startTask respects explore agent restrictions", async () => {
+  type Prompt = Parameters<PluginInput["client"]["session"]["promptAsync"]>[0]
+
+  test("launch respects explore agent restrictions", async () => {
     //#given
-    let capturedTools: Record<string, unknown> | undefined
+    const dispatched = Promise.withResolvers<Prompt>()
     const client = {
       session: {
         get: async () => ({ data: { directory: "/test/dir" } }),
         create: async () => ({ data: { id: "session-1" } }),
-        promptAsync: async (args: { path: { id: string }; body: Record<string, unknown> }) => {
-          capturedTools = args.body.tools as Record<string, unknown>
+        promptAsync: async (args: Prompt) => {
+          dispatched.resolve(args)
           return {}
         },
       },
     }
     const manager = new BackgroundManager({ pluginContext: createPluginInput(client) })
-    const task: BackgroundTask = {
-      id: "task-1",
-      status: "pending",
-      queuedAt: new Date(),
-      description: "test task",
-      prompt: "test prompt",
-      agent: "explore",
-      parentSessionId: "parent-session",
-      parentMessageId: "parent-message",
+    try {
+      //#when
+      await manager.launch({
+        description: "test task",
+        prompt: "test prompt",
+        agent: "explore",
+        parentSessionId: "parent-session",
+        parentMessageId: "parent-message",
+      })
+      const { body } = await awaitWithinTestBudget(dispatched.promise, "explore launch prompt")
+      //#then
+      expect(body?.tools?.call_omo_agent).toBe(false)
+      expect(body?.tools?.task).toBe(false)
+      expect(body?.tools?.write).toBe(false)
+      expect(body?.tools?.edit).toBe(false)
+    } finally {
+      await manager.shutdown()
     }
-    const input: import("./types").LaunchInput = {
-      description: task.description,
-      prompt: task.prompt,
-      agent: task.agent,
-      parentSessionId: task.parentSessionId,
-      parentMessageId: task.parentMessageId,
-    }
-
-    //#when
-    await cast<{ startTask: (item: { task: BackgroundTask; input: import("./types").LaunchInput }) => Promise<void> }>(
-      manager,
-    ).startTask({ task, input })
-
-    //#then
-    expect(capturedTools).toBeDefined()
-    expect(capturedTools?.call_omo_agent).toBe(false)
-    expect(capturedTools?.task).toBe(false)
-    expect(capturedTools?.write).toBe(false)
-    expect(capturedTools?.edit).toBe(false)
-
-    manager.shutdown()
   })
 
-  test("startTask keeps agent when explicit model is configured", async () => {
+  test("launch keeps agent when explicit model is configured", async () => {
     //#given
-    const promptCalls: Array<{ path: { id: string }; body: Record<string, unknown> }> = []
+    const dispatched = Promise.withResolvers<void>()
+    const promptAsync = mock(async (_args: Prompt) => {
+      dispatched.resolve()
+      return {}
+    })
     const client = {
       session: {
         get: async () => ({ data: { directory: "/test/dir" } }),
         create: async () => ({ data: { id: "session-1" } }),
-        promptAsync: async (args: { path: { id: string }; body: Record<string, unknown> }) => {
-          promptCalls.push(args)
-          return {}
-        },
+        promptAsync,
       },
     }
     const manager = new BackgroundManager({ pluginContext: createPluginInput(client) })
-    const task: BackgroundTask = {
-      id: "task-explicit-model",
-      status: "pending",
-      queuedAt: new Date(),
-      description: "test task",
-      prompt: "test prompt",
-      agent: "sisyphus-junior",
-      parentSessionId: "parent-session",
-      parentMessageId: "parent-message",
-      model: { providerID: "openai", modelID: "gpt-5.4", variant: "medium" },
+    try {
+      //#when
+      await manager.launch({
+        description: "test task",
+        prompt: "test prompt",
+        agent: "sisyphus-junior",
+        parentSessionId: "parent-session",
+        parentMessageId: "parent-message",
+        model: { providerID: "openai", modelID: "gpt-5.4", variant: "medium" },
+      })
+      await awaitWithinTestBudget(dispatched.promise, "explicit-model launch prompt")
+      //#then
+      expect(promptAsync).toHaveBeenCalledTimes(1)
+      const body = promptAsync.mock.calls[0]?.[0].body
+      expect(body?.agent).toBe("sisyphus-junior")
+      expect(body?.model).toEqual({ providerID: "openai", modelID: "gpt-5.4" })
+      expect(body?.variant).toBe("medium")
+    } finally {
+      await manager.shutdown()
     }
-    const input: import("./types").LaunchInput = {
-      description: task.description,
-      prompt: task.prompt,
-      agent: task.agent,
-      parentSessionId: task.parentSessionId,
-      parentMessageId: task.parentMessageId,
-      model: task.model,
-    }
-
-    //#when
-    await cast<{ startTask: (item: { task: BackgroundTask; input: import("./types").LaunchInput }) => Promise<void> }>(
-      manager,
-    ).startTask({ task, input })
-
-    //#then
-    expect(promptCalls).toHaveLength(1)
-    expect(promptCalls[0].body.agent).toBe("sisyphus-junior")
-    expect(promptCalls[0].body.model).toEqual({ providerID: "openai", modelID: "gpt-5.4" })
-    expect(promptCalls[0].body.variant).toBe("medium")
-
-    manager.shutdown()
   })
 
-  test("startTask updates tracked session agent when launch falls back to general", async () => {
+  test("launch updates the tracked session agent when it falls back to general", async () => {
     //#given
-    const promptCalls: Array<{ path: { id: string }; body: Record<string, unknown> }> = []
-    let promptCallCount = 0
+    const promptCalls: Prompt[] = []
+    const retried = Promise.withResolvers<void>()
     const client = {
       session: {
         get: async () => ({ data: { directory: "/test/dir" } }),
         create: async () => ({ data: { id: "session-manager-fallback" } }),
-        promptAsync: async (args: { path: { id: string }; body: Record<string, unknown> }) => {
-          promptCallCount++
+        promptAsync: async (args: Prompt) => {
           promptCalls.push(args)
-          if (promptCallCount === 1) {
+          if (promptCalls.length === 1) {
             throw new Error("Agent not found: missing-agent")
           }
+          retried.resolve()
           return {}
         },
       },
     }
     const manager = new BackgroundManager({ pluginContext: createPluginInput(client) })
-    const task: BackgroundTask = {
-      id: "task-manager-fallback",
-      status: "pending",
-      queuedAt: new Date(),
-      description: "test task",
-      prompt: "test prompt",
-      agent: "missing-agent",
-      parentSessionId: "parent-session",
-      parentMessageId: "parent-message",
-    }
-    const input: import("./types").LaunchInput = {
-      description: task.description,
-      prompt: task.prompt,
-      agent: task.agent,
-      parentSessionId: task.parentSessionId,
-      parentMessageId: task.parentMessageId,
-    }
-
     try {
       //#when
-      await cast<{
-        startTask: (item: { task: BackgroundTask; input: import("./types").LaunchInput }) => Promise<void>
-      }>(manager).startTask({ task, input })
-      await waitUntil(() => promptCalls.length >= 2, 600)
+      const task = await manager.launch({
+        description: "test task",
+        prompt: "test prompt",
+        agent: "missing-agent",
+        parentSessionId: "parent-session",
+        parentMessageId: "parent-message",
+      })
+      await awaitWithinTestBudget(retried.promise, "fallback launch prompt")
 
       //#then
       expect(promptCalls).toHaveLength(2)
-      expect(promptCalls[0].body.agent).toBe("missing-agent")
-      expect(promptCalls[1].body.agent).toBe("general")
-      expect(task.agent).toBe("general")
+      expect(promptCalls[0]?.body?.agent).toBe("missing-agent")
+      expect(promptCalls[1]?.body?.agent).toBe("general")
+      expect(manager.getTask(task.id)?.agent).toBe("general")
       expect(getSessionAgent("session-manager-fallback")).toBe("general")
       expect(getDelegatedChildSessionBootstrap("session-manager-fallback")?.tools?.call_omo_agent).toBe(true)
     } finally {
-      manager.shutdown()
+      await manager.shutdown()
       clearAllDelegatedChildSessionBootstrap()
     }
   })
