@@ -1130,8 +1130,20 @@ The fallback retry session is now created and can be inspected directly.
           query: { directory: childDirectory },
         },
         launchGeneration,
-        promptOrigin,
-        ready,
+        {
+          promptOrigin,
+          isCurrent: ready,
+          onDispatchStarted: () =>
+            invokeTmuxSessionCreatedCallback({
+              callback: this.onSubagentSessionCreated,
+              tmuxEnabled: this.tmuxEnabled,
+              suppress: input.suppressTmuxSpawn === true,
+              sessionID,
+              parentID: input.parentSessionId,
+              title: input.description,
+              log,
+            }),
+        },
       )
       .catch(async (error) => {
         while (this.resumeHandoffs.has(sessionID)) await this.resumeHandoffs.get(sessionID)
@@ -1172,8 +1184,7 @@ The fallback retry session is now created and can be inspected directly.
                 query: { directory: childDirectory },
               },
               fallbackGeneration,
-              promptOrigin,
-              ready,
+              { promptOrigin, isCurrent: ready },
             )
             return
           } catch (retryError) {
@@ -1240,16 +1251,6 @@ The fallback retry session is now created and can be inspected directly.
           })
         }
       })
-
-    invokeTmuxSessionCreatedCallback({
-      callback: this.onSubagentSessionCreated,
-      tmuxEnabled: this.tmuxEnabled,
-      suppress: input.suppressTmuxSpawn === true,
-      sessionID,
-      parentID: input.parentSessionId,
-      title: input.description,
-      log,
-    })
   }
 
   getTask(id: string): BackgroundTask | undefined {

@@ -252,8 +252,11 @@ export class TaskRecovery {
   async dispatch(
     input: Parameters<OpencodeClient["session"]["promptAsync"]>[0],
     generation: string | undefined,
-    promptOrigin: PromptOrigin,
-    current: () => boolean | Promise<boolean>,
+    options: {
+      readonly promptOrigin: PromptOrigin
+      readonly isCurrent: () => boolean | Promise<boolean>
+      readonly onDispatchStarted?: () => void
+    },
   ): Promise<void> {
     const timeout = createPromptTimeoutContext({}, PROMPT_TIMEOUT_MS)
     try {
@@ -264,9 +267,10 @@ export class TaskRecovery {
         input: { ...input, signal: timeout.signal },
         source: "background-agent-launch",
         settleMs: 0,
-        ...promptOriginDispatchOptions(promptOrigin),
+        ...promptOriginDispatchOptions(options.promptOrigin),
         queueBehavior: "defer",
-        shouldDispatch: () => this.canDispatch() && this.owns(input.path.id, generation) && current(),
+        shouldDispatch: () => this.canDispatch() && this.owns(input.path.id, generation) && options.isCurrent(),
+        onDispatchStarted: options.onDispatchStarted,
       })
       if (timeout.wasTimedOut())
         throw new TaskRecoveryError(input.path.id, `prompt timed out after ${PROMPT_TIMEOUT_MS}ms`)
