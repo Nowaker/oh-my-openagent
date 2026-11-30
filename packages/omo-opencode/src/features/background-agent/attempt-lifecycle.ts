@@ -72,7 +72,7 @@ export function ensureCurrentAttempt(
   return attempt
 }
 
-export function projectTaskFromCurrentAttempt(task: BackgroundTask): BackgroundTask {
+function projectTaskFromCurrentAttempt(task: BackgroundTask): BackgroundTask {
   const currentAttempt = getCurrentAttempt(task)
   if (!currentAttempt) {
     return task

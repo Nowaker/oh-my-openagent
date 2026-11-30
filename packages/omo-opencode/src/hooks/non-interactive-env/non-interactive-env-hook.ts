@@ -3,7 +3,6 @@ import { getBashEnvDefaults, getBashEnvGuidance, SHELL_COMMAND_PATTERNS } from "
 import type { EditorPolicy } from "./constants"
 
 export * from "./constants"
-export * from "./detector"
 export * from "./types"
 
 const BANNED_COMMAND_PATTERNS = SHELL_COMMAND_PATTERNS.banned
