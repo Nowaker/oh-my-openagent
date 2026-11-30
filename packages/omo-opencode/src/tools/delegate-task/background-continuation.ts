@@ -1,6 +1,7 @@
 import type { DelegateTaskArgs, ToolContextWithMetadata } from "./types"
 import type { ExecutorContext, ParentContext } from "./executor-types"
-import { publishToolMetadata, resolveToolCallID } from "../../features/tool-metadata-store"
+import { publishToolMetadata } from "../../features/tool-metadata-store"
+import { resolveToolCallID } from "../../features/tool-metadata-store/resolve-tool-call-id"
 import { offerTaskResumeHandoff, type ResumeHandoff } from "../../features/background-agent/resume-handoff"
 import { formatDetailedError } from "./error-formatting"
 import { getSessionTools } from "../../shared/session-tools-store"

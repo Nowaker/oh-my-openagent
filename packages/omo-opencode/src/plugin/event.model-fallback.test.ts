@@ -1104,7 +1104,6 @@ describe("createEventHandler - model fallback", () => {
     //#given
     const abortCalls: string[] = []
     const promptCalls: string[] = []
-    const toastCalls: string[] = []
     const sessionID = "ses_main_fallback_chain"
     setMainSession(sessionID)
     const modelFallback = createModelFallbackHook()
@@ -1151,10 +1150,7 @@ describe("createEventHandler - model fallback", () => {
       ctx: unsafeTestValue({
         client: {
           tui: {
-            showToast: async ({ body }: { body: { title?: string } }) => {
-              if (body?.title) toastCalls.push(body.title)
-              return {}
-            },
+            showToast: async () => ({}),
           },
         },
       }),
@@ -1236,7 +1232,6 @@ describe("createEventHandler - model fallback", () => {
     expect(fourth.message["variant"]).toBeUndefined()
     expect(abortCalls).toEqual([sessionID, sessionID, sessionID, sessionID])
     expect(promptCalls).toEqual([sessionID, sessionID, sessionID, sessionID])
-    expect(toastCalls.length).toBeGreaterThanOrEqual(0)
   })
 
   test("#given session.error omits model metadata after Opus 5 fails #when fallback applies #then it skips Opus 5 and advances to Kimi", async () => {

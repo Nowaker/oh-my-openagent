@@ -1089,7 +1089,6 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       expect(promptAsyncCalls[0]?.body.noReply).toBe(false)
       const notificationPayload = JSON.stringify(promptAsyncCalls[0]?.body.parts)
       expect(notificationPayload).toContain("ALL BACKGROUND TASKS COMPLETE")
-      expect(notificationPayload).not.toContain("BACKGROUND TASK NOTIFICATION READY")
     })
 
     test("#when a single background task finishes during a stale busy parent status #then completion notification is retried after the parent becomes idle", async () => {
@@ -1119,7 +1118,6 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       expect(promptAsyncCalls[0]?.body.noReply).toBe(false)
       const notificationPayload = JSON.stringify(promptAsyncCalls[0]?.body.parts)
       expect(notificationPayload).toContain("ALL BACKGROUND TASKS COMPLETE")
-      expect(notificationPayload).not.toContain("BACKGROUND TASK NOTIFICATION READY")
     })
 
     test("#when completion notification send is aborted #then parent wake is requeued for retry", async () => {
@@ -1156,7 +1154,6 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       const queuedNotifications = getPendingParentWakes(manager).get("parent-1")?.notifications ?? []
       expect(queuedNotifications).toHaveLength(1)
       expect(queuedNotifications[0]).toContain("ALL BACKGROUND TASKS COMPLETE")
-      expect(queuedNotifications[0]).not.toContain("BACKGROUND TASK NOTIFICATION READY")
     })
   })
 

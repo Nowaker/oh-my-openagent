@@ -70,7 +70,7 @@ function normalizeHooksConfig(raw: RawClaudeHooksConfig): ClaudeHooksConfig {
   return result
 }
 
-export function getClaudeSettingsPaths(customPath?: string, directory: string = process.cwd()): string[] {
+function getClaudeSettingsPaths(customPath?: string, directory: string = process.cwd()): string[] {
   const claudeConfigDir = getClaudeConfigDir()
   const paths = [
     join(claudeConfigDir, "settings.json"),
