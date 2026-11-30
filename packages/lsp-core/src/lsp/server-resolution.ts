@@ -45,6 +45,10 @@ function isApplicable(server: ServerWithSource, workingDirectory: string): boole
   return markers === undefined || hasProjectMarker(workingDirectory, markers)
 }
 
+function applicableServers(workingDirectory: string): ServerWithSource[] {
+  return getMergedServers().filter((server) => isApplicable(server, workingDirectory))
+}
+
 function usesBuiltinCommand(id: string, command: string[]): boolean {
   const builtin = BUILTIN_SERVERS[id]?.command
   return (
@@ -61,7 +65,7 @@ function usesBuiltinCommand(id: string, command: string[]): boolean {
  */
 export function findServerForExtension(ext: string, targetPath?: string): ServerLookupResult {
   const workingDirectory = contextCwd()
-  const servers = getMergedServers().filter((server) => isApplicable(server, workingDirectory))
+  const servers = applicableServers(workingDirectory)
   const searchDirectory = nativeTypescriptSearchDirectory(targetPath, workingDirectory)
 
   for (const server of servers) {
@@ -137,7 +141,7 @@ type NotConfiguredLookup = Extract<ServerLookupResult, { status: "not_configured
  * decided from config alone (no binary probing); undefined when some server claims it.
  */
 export function unclaimedExtensionLookup(ext: string): NotConfiguredLookup | undefined {
-  const servers = getMergedServers()
+  const servers = applicableServers(contextCwd())
   return servers.some((server) => server.extensions.includes(ext)) ? undefined : notConfiguredLookup(ext, servers)
 }
 
