@@ -19,6 +19,16 @@ function createCtx(): PluginInput {
       app: {
         agents: mock(() => Promise.resolve({ data: [{ name: "explore", mode: "subagent" }] })),
       },
+      config: {
+        providers: async () => ({
+          data: {
+            providers: [
+              { id: "openai", models: { "gpt-6-luna-fast": {} } },
+              { id: "zhipuai-coding-plan", models: { "glm-5.3-flash": {}, "glm-5.3": {} } },
+            ],
+          },
+        }),
+      },
     },
     directory: "/test",
   } as unknown as PluginInput

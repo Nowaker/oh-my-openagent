@@ -11,11 +11,24 @@ type BackgroundManager = {
   getTask: Function
 }
 
-function createMockCtx(agents: Array<{ name: string; mode?: string }> = []): PluginInput {
+function createMockCtx(
+  agents: Array<{
+    name: string
+    mode?: string
+    model?: { providerID: string; modelID: string }
+    variant?: string
+  }> = [],
+  available: ReadonlyArray<readonly [providerID: string, modelID: string]> = [["openai", "gpt-6-luna-fast"]],
+): PluginInput {
   return {
     client: {
       app: {
         agents: mock(() => Promise.resolve({ data: agents })),
+      },
+      config: {
+        providers: async () => ({
+          data: { providers: available.map(([id, model]) => ({ id, models: { [model]: { id: model } } })) },
+        }),
       },
     } as unknown as OpencodeClient,
     directory: "/test",
@@ -25,6 +38,7 @@ function createMockCtx(agents: Array<{ name: string; mode?: string }> = []): Plu
 function createFailingMockCtx(error: Error = new Error("API unavailable")): PluginInput {
   return {
     client: {
+      ...createMockCtx().client,
       app: {
         agents: mock(() => Promise.reject(error)),
       },
@@ -305,11 +319,16 @@ describe("createCallOmoAgent", () => {
       launch,
       getTask: mock(() => undefined),
     }
-    const toolDef = createCallOmoAgent(createMockCtx(DEFAULT_AGENTS), managerWithLaunch, [], {
-      explore: {
-        model: "aws/anthropic/claude-sonnet-4",
+    const toolDef = createCallOmoAgent(
+      createMockCtx(DEFAULT_AGENTS, [["aws", "anthropic/claude-sonnet-4"]]),
+      managerWithLaunch,
+      [],
+      {
+        explore: {
+          model: "aws/anthropic/claude-sonnet-4",
+        },
       },
-    })
+    )
     const executeFunc = toolDef.execute as Function
 
     //#when
@@ -351,7 +370,7 @@ describe("createCallOmoAgent", () => {
       launch,
       getTask: mock(() => undefined),
     }
-    const toolDef = createCallOmoAgent(createMockCtx(DEFAULT_AGENTS), managerWithLaunch, [], {
+    const toolDef = createCallOmoAgent(createMockCtx(DEFAULT_AGENTS, [["openai", "gpt-5.4"]]), managerWithLaunch, [], {
       explore: {
         model: "openai/gpt-5.4",
         variant: "high",
@@ -399,7 +418,7 @@ describe("createCallOmoAgent", () => {
       launch,
       getTask: mock(() => undefined),
     }
-    const toolDef = createCallOmoAgent(createMockCtx(DEFAULT_AGENTS), managerWithLaunch, [], {
+    const toolDef = createCallOmoAgent(createMockCtx(DEFAULT_AGENTS, [["openai", "gpt-5.4"]]), managerWithLaunch, [], {
       explore: {
         model: "openai/gpt-5.4 high",
       },
@@ -447,7 +466,7 @@ describe("createCallOmoAgent", () => {
       getTask: mock(() => undefined),
     }
     const toolDef = createCallOmoAgent(
-      createMockCtx(DEFAULT_AGENTS),
+      createMockCtx(DEFAULT_AGENTS, [["openai", "gpt-5.4"]]),
       managerWithLaunch,
       [],
       {
@@ -487,49 +506,71 @@ describe("createCallOmoAgent", () => {
     })
   })
 
-  test("falls back to first entry in agent's fallbackChain when no override is configured (#5301)", async () => {
-    //#given
-    const launch = mock((_input: { model?: { providerID: string; modelID: string }; fallbackChain?: unknown[] }) =>
-      Promise.resolve({
-        id: "task-default-model",
-        sessionId: "sub-session",
-        description: "Test task",
-        agent: "explore",
-        status: "pending",
-      }),
-    )
-    const managerWithLaunch = {
-      launch,
-      getTask: mock(() => undefined),
-    }
-    // no agentOverrides, no userCategories — the default fallback path
-    const toolDef = createCallOmoAgent(createMockCtx(DEFAULT_AGENTS), managerWithLaunch, [])
-    const executeFunc = toolDef.execute as Function
+  for (const [name, available, registered, expected] of [
+    [
+      "keeps a configured chain head",
+      [
+        ["kimi-for-coding", "kimi-for-coding-highspeed"],
+        ["openai", "gpt-6-luna-fast"],
+      ],
+      undefined,
+      { providerID: "kimi-for-coding", modelID: "kimi-for-coding-highspeed", variant: "off" },
+    ],
+    [
+      "skips an unavailable chain head",
+      [["openai", "gpt-6-luna-fast"]],
+      { providerID: "kimi-for-coding", modelID: "kimi-for-coding-highspeed", variant: "off" },
+      { providerID: "openai", modelID: "gpt-6-luna-fast", variant: "low" },
+    ],
+    [
+      "uses the registered model and variant before the built-in chain",
+      [
+        ["openai", "gpt-6-luna-fast"],
+        ["custom", "configured-model"],
+      ],
+      { providerID: "custom", modelID: "configured-model", variant: "high" },
+      { providerID: "custom", modelID: "configured-model", variant: "high" },
+    ],
+    ["does not launch when no model is configured", [], undefined, undefined],
+  ] as const) {
+    test(`${name} when no override is configured (#5301)`, async () => {
+      //#given
+      const launch = mock((_input: { model?: { providerID: string; modelID: string }; fallbackChain?: unknown[] }) =>
+        Promise.resolve({
+          id: "task-default-model",
+          sessionId: "sub-session",
+          description: "Test task",
+          agent: "explore",
+          status: "pending",
+        }),
+      )
+      const managerWithLaunch = {
+        launch,
+        getTask: mock(() => undefined),
+      }
+      const agents = registered
+        ? [{ name: "explore", mode: "subagent", model: registered, variant: registered.variant }]
+        : DEFAULT_AGENTS
+      const toolDef = createCallOmoAgent(createMockCtx(agents, available), managerWithLaunch, [])
+      const executeFunc = toolDef.execute as Function
 
-    //#when
-    await executeFunc(
-      {
-        description: "Test default model resolution",
-        prompt: "Test prompt",
-        subagent_type: "explore",
-        run_in_background: true,
-      },
-      { sessionID: "test", messageID: "msg", agent: "test", abort: new AbortController().signal },
-    )
+      //#when
+      await executeFunc(
+        {
+          description: "Test default model resolution",
+          prompt: "Test prompt",
+          subagent_type: "explore",
+          run_in_background: true,
+        },
+        { sessionID: "test", messageID: "msg", agent: "test", abort: new AbortController().signal },
+      )
 
-    //#then
-    const firstLaunchCall = launch.mock.calls[0]
-    if (firstLaunchCall === undefined) {
-      throw new Error("Expected launch to be called")
-    }
-    const [launchArgs] = firstLaunchCall
-    // explore's first fallbackChain entry is kimi-for-coding/kimi-for-coding-highspeed with thinking off
-    expect(launchArgs.model).toEqual({
-      providerID: "kimi-for-coding",
-      modelID: "kimi-for-coding-highspeed",
-      variant: "off",
+      //#then
+      expect(launch.mock.calls.map(([launchArgs]: [{ model?: unknown }]) => launchArgs.model)).toEqual(
+        expected ? [expected] : [],
+      )
     })
-  })
+  }
 
   test("should return a tool error when sync spawn depth validation fails", async () => {
     //#given

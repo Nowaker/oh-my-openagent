@@ -3,7 +3,6 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundManager } from "../../features/background-agent"
-import * as connectedProvidersCache from "../../shared/connected-providers-cache"
 import * as parentContextResolver from "../delegate-task/parent-context-resolver"
 import { clearCallableAgentsCache } from "./agent-resolver"
 import { createCallOmoAgent } from "./tools"
@@ -14,7 +13,19 @@ type LaunchInput = {
 }
 
 const ctx = {
-  client: { app: { agents: mock(() => Promise.resolve({ data: [{ name: "explore", mode: "subagent" }] })) } },
+  client: {
+    app: { agents: mock(() => Promise.resolve({ data: [{ name: "explore", mode: "subagent" }] })) },
+    config: {
+      providers: async () => ({
+        data: {
+          providers: [
+            { id: "anthropic", models: { "claude-sonnet-5-5": {}, "claude-haiku-5-5": {} } },
+            { id: "anthropic-cybersec", models: { "claude-sonnet-5-5": {} } },
+          ],
+        },
+      }),
+    },
+  },
   directory: "/test",
 } as unknown as PluginInput
 
@@ -37,17 +48,10 @@ async function launchExplore(parentModel: { providerID: string; modelID: string 
 }
 
 describe("call_omo_agent under an anthropic-cybersec parent", () => {
-  const spies: Array<ReturnType<typeof spyOn>> = []
   beforeEach(() => {
     clearCallableAgentsCache()
-    spies.push(spyOn(connectedProvidersCache, "readProviderModelsCache").mockReturnValue({
-      connected: ["anthropic", "anthropic-cybersec"],
-      models: { anthropic: ["claude-sonnet-5-5", "claude-haiku-5-5"], "anthropic-cybersec": ["claude-sonnet-5-5"] },
-      updatedAt: "2026-11-18T00:00:00.000Z",
-    }))
   })
   afterEach(() => {
-    for (const spy of spies.splice(0)) spy.mockRestore()
     ;(parentContextResolver.resolveParentContext as unknown as { mockRestore?: () => void }).mockRestore?.()
   })
 

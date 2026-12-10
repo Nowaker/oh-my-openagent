@@ -20,6 +20,9 @@ function createMockCtx(agents: Array<{ name: string; mode?: string }> = []): Plu
       app: {
         agents: mock(() => Promise.resolve({ data: agents })),
       },
+      config: {
+        providers: async () => ({ data: { providers: [{ id: "openai", models: { "gpt-6-luna-fast": {} } }] } }),
+      },
     } as unknown as OpencodeClient,
     directory: "/test",
   }

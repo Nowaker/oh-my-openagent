@@ -10,15 +10,14 @@ import { AGENT_MODEL_REQUIREMENTS } from "../../shared/model-requirements"
 import { getAgentConfigKey, stripInvisibleAgentCharacters } from "../../shared/agent-display-names"
 import { normalizeFallbackModels } from "../../shared/model-resolver"
 import { buildFallbackChainFromModels } from "../../shared/fallback-chain-from-models"
-import { log } from "../../shared"
-import { parseModelString } from "../../shared"
+import { log, parseModelString } from "../../shared"
 import { executeBackground } from "./background-executor"
 import { executeSync } from "./sync-executor"
 import { resolveCallableAgents } from "./agent-resolver"
 import { createOrGetSession } from "./session-creator"
 import { processMessages } from "./message-processor"
 import { waitForCompletion } from "./completion-poller"
-import { getFirstFallbackModel } from "../../agents/builtin-agents/model-resolution"
+import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
 import { inheritCybersecFallbackChain, inheritCybersecModel, isCybersecModel } from "../../shared/cybersec-inheritance"
 import { resolveParentContext } from "../delegate-task/parent-context-resolver"
 
@@ -42,12 +41,14 @@ function createSyncExecutorDeps(
   }
 }
 
-function resolveModelAndFallbackChain(args: {
+async function resolveModelAndFallbackChain(args: {
+  client: PluginInput["client"]
   subagentType: string
+  availableModels: Set<string>
   agentOverrides?: AgentOverrides
   userCategories?: CategoriesConfig
-}): { model: DelegatedModelConfig | undefined; fallbackChain: FallbackEntry[] | undefined } {
-  const { subagentType, agentOverrides, userCategories } = args
+}): Promise<{ model: DelegatedModelConfig | undefined; fallbackChain: FallbackEntry[] | undefined }> {
+  const { client, subagentType, availableModels, agentOverrides, userCategories } = args
   const agentConfigKey = getAgentConfigKey(subagentType)
   const agentRequirement = AGENT_MODEL_REQUIREMENTS[agentConfigKey]
 
@@ -56,59 +57,40 @@ function resolveModelAndFallbackChain(args: {
     (agentOverrides
       ? Object.entries(agentOverrides).find(([key]) => key.toLowerCase() === agentConfigKey)?.[1]
       : undefined)
-  const agentCategoryModel = agentOverride?.category ? userCategories?.[agentOverride.category]?.model : undefined
-  const agentCategoryVariant = agentOverride?.category ? userCategories?.[agentOverride.category]?.variant : undefined
-  const hasExplicitUserModel = Boolean(agentOverride?.model ?? agentCategoryModel)
-
-  let model: DelegatedModelConfig | undefined
-  if (agentOverride?.model) {
-    const normalized = parseModelString(agentOverride.model)
-    if (normalized) {
-      model = agentOverride.variant ? { ...normalized, variant: agentOverride.variant } : normalized
-      log("[call_omo_agent] Resolved model override from agent config", {
-        agent: subagentType,
-        model: agentOverride.model,
-        variant: agentOverride.variant,
+  const agentCategory = agentOverride?.category ? userCategories?.[agentOverride.category] : undefined
+  const explicitModel = agentOverride?.model ?? agentCategory?.model
+  const explicitVariant = agentOverride?.variant ?? (agentOverride?.model ? undefined : agentCategory?.variant)
+  const registeredAgents = explicitModel
+    ? undefined
+    : await client.app?.agents?.().catch((error: unknown) => {
+        log("[call_omo_agent] Could not read the registered agent model", { agent: subagentType, error: String(error) })
+        return undefined
       })
-    }
-  } else if (agentCategoryModel) {
-    const normalized = parseModelString(agentCategoryModel)
-    if (normalized) {
-      const variantToUse = agentOverride?.variant ?? agentCategoryVariant
-      model = variantToUse ? { ...normalized, variant: variantToUse } : normalized
-      log("[call_omo_agent] Resolved model override from agent category", {
-        agent: subagentType,
-        category: agentOverride?.category,
-        model: agentCategoryModel,
-        variant: variantToUse,
-      })
-    }
-  } else {
-    const firstFallback = getFirstFallbackModel(agentRequirement)
-    if (firstFallback) {
-      const normalized = parseModelString(firstFallback.model)
-      if (normalized) {
-        model = firstFallback.variant ? { ...normalized, variant: firstFallback.variant } : normalized
-        log("[call_omo_agent] Resolved model from first fallbackChain entry", {
-          agent: subagentType,
-          model: firstFallback.model,
-          variant: firstFallback.variant,
-        })
-      }
-    }
-  }
+  const registered = registeredAgents?.data?.find((agent) => getAgentConfigKey(agent.name) === agentConfigKey)
+  const registeredVariant =
+    registered && "variant" in registered && typeof registered.variant === "string" ? registered.variant : undefined
+  const preferred = explicitModel ? parseModelString(explicitModel) : registered?.model
+  const preferredVariant = explicitModel ? explicitVariant : (agentOverride?.variant ?? registeredVariant)
 
   const normalizedFallbackModels = normalizeFallbackModels(
-    agentOverride?.fallback_models ??
-      (agentOverride?.category ? userCategories?.[agentOverride.category]?.fallback_models : undefined),
+    agentOverride?.fallback_models ?? agentCategory?.fallback_models,
   )
-  const defaultProviderID = model?.providerID ?? agentRequirement?.fallbackChain?.[0]?.providers?.[0] ?? "opencode"
+  const defaultProviderID = preferred?.providerID ?? agentRequirement?.fallbackChain?.[0]?.providers?.[0] ?? "opencode"
+  const builtinFallbackChain = explicitModel ? undefined : agentRequirement?.fallbackChain
   const configuredFallbackChain = buildFallbackChainFromModels(normalizedFallbackModels, defaultProviderID)
-
-  return {
-    model,
-    fallbackChain: configuredFallbackChain ?? (hasExplicitUserModel ? undefined : agentRequirement?.fallbackChain),
+  const fallbackChain = configuredFallbackChain ?? builtinFallbackChain
+  if (preferred && availableModels.has(`${preferred.providerID}/${preferred.modelID}`)) {
+    return { model: preferredVariant ? { ...preferred, variant: preferredVariant } : preferred, fallbackChain }
   }
+
+  if (availableModels.size === 0) return { model: undefined, fallbackChain }
+
+  const resolution =
+    applyModelResolution({ availableModels, requirement: { fallbackChain: builtinFallbackChain } }) ??
+    applyModelResolution({ availableModels, requirement: { fallbackChain: configuredFallbackChain } })
+  const model = resolution ? parseModelString(resolution.model) : undefined
+  const variant = agentOverride?.variant ?? resolution?.variant
+  return { model: model && variant ? { ...model, variant } : model, fallbackChain }
 }
 
 /**
@@ -121,14 +103,21 @@ async function inheritParentCybersec(
   client: PluginInput["client"],
   toolCtx: ToolContextWithMetadata,
   agent: string,
+  availableModels: ReadonlySet<string>,
   resolved: { model: DelegatedModelConfig | undefined; fallbackChain: FallbackEntry[] | undefined },
 ): Promise<{ model: DelegatedModelConfig | undefined; fallbackChain: FallbackEntry[] | undefined }> {
-  const touchesAnthropic = resolved.model?.providerID === "anthropic" ||
+  const touchesAnthropic =
+    resolved.model?.providerID === "anthropic" ||
     resolved.fallbackChain?.some((entry) => entry.providers.includes("anthropic"))
   if (!touchesAnthropic) return resolved
   const parent = await resolveParentContext(toolCtx, client)
   if (!isCybersecModel(parent.model)) return resolved
-  const context = { sessionID: toolCtx.sessionID, agent }
+  const providerID = parent.model?.providerID
+  const context = {
+    sessionID: toolCtx.sessionID,
+    agent,
+    listed: (modelID: string) => availableModels.has(`${providerID}/${modelID}`),
+  }
   return {
     model: inheritCybersecModel(parent.model, resolved.model, context),
     fallbackChain: inheritCybersecFallbackChain(parent.model, resolved.fallbackChain, context),
@@ -187,17 +176,37 @@ export function createCallOmoAgent(
         return `Error: Agent "${normalizedAgent}" is disabled via disabled_agents configuration. Remove it from disabled_agents in your .omo/omo.jsonc to use it.`
       }
 
-      const resolved = resolveModelAndFallbackChain({
-        subagentType: args.subagent_type,
+      if (args.run_in_background && args.session_id) {
+        return `Error: session_id is not supported in background mode. Use run_in_background=false to continue an existing session.`
+      }
+
+      const catalog = await ctx.client.config?.providers?.().catch((error: unknown) => {
+        log("[call_omo_agent] Could not read configured models", { agent: normalizedAgent, error: String(error) })
+        return undefined
+      })
+      if (!catalog?.data) return `Error: Could not read configured models for agent "${normalizedAgent}".`
+      const availableModels = new Set(
+        catalog.data.providers.flatMap(({ id, models }) => Object.keys(models).map((modelID) => `${id}/${modelID}`)),
+      )
+      const resolved = await resolveModelAndFallbackChain({
+        client: ctx.client,
+        subagentType: normalizedAgent,
+        availableModels,
         agentOverrides,
         userCategories,
       })
-      const { model: resolvedModel, fallbackChain } = await inheritParentCybersec(ctx.client, toolCtx, args.subagent_type, resolved)
+      const { model: resolvedModel, fallbackChain } = await inheritParentCybersec(
+        ctx.client,
+        toolCtx,
+        normalizedAgent,
+        availableModels,
+        resolved,
+      )
+      if (!resolvedModel) {
+        return `Error: No configured model is available for agent "${normalizedAgent}".`
+      }
 
       if (args.run_in_background) {
-        if (args.session_id) {
-          return `Error: session_id is not supported in background mode. Use run_in_background=false to continue an existing session.`
-        }
         return await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel)
       }
 
