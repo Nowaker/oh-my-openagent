@@ -1,5 +1,6 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { log } from "../../shared"
+import { z } from "zod"
+import { log, normalizeSDKResponse } from "../../shared"
 import { consumeNewMessages } from "../../shared/session-cursor"
 
 interface SDKMessage {
@@ -7,22 +8,35 @@ interface SDKMessage {
   parts?: Array<{ type: string; text?: string; content?: string | Array<{ type: string; text?: string }> }>
 }
 
-export async function processMessages(sessionID: string, ctx: PluginInput): Promise<string> {
-  const messagesResult = await ctx.client.session.messages({
-    path: { id: sessionID },
-  })
+const textPartSchema = z.object({ type: z.string(), text: z.string().optional() })
+const syncReplySchema = z.object({
+  info: z.object({
+    id: z.string().min(1),
+    role: z.literal("assistant"),
+    sessionID: z.string(),
+    time: z.object({ created: z.number() }).optional(),
+  }),
+  parts: z.array(textPartSchema.extend({ content: z.union([z.string(), z.array(textPartSchema)]).optional() })),
+})
 
-  if (messagesResult.error) {
-    log(`[call_omo_agent] Messages error:`, messagesResult.error)
-    throw new Error(`Failed to get messages: ${messagesResult.error}`)
-  }
+export type SyncReply = z.infer<typeof syncReplySchema>
 
-  const messages = messagesResult.data
+export function readSyncReply(response: unknown, sessionID: string): SyncReply | undefined {
+  const result = syncReplySchema.safeParse(
+    normalizeSDKResponse<unknown>(response, undefined, {
+      preferResponseOnMissingData: true,
+    }),
+  )
+  if (result.success && result.data.info.sessionID === sessionID) return result.data
+}
+
+export async function processMessages(sessionID: string, ctx: PluginInput, syncReply?: SyncReply): Promise<string> {
+  const messages: SDKMessage[] = syncReply ? [syncReply] : await readMessages(sessionID, ctx)
   log(`[call_omo_agent] Got ${messages.length} messages`)
 
   // Include both assistant messages AND tool messages
   // Tool results (grep, glob, bash output) come from role "tool"
-  const relevantMessages = messages.filter((m: SDKMessage) => m.info?.role === "assistant" || m.info?.role === "tool")
+  const relevantMessages = messages.filter((m) => m.info?.role === "assistant" || m.info?.role === "tool")
 
   if (relevantMessages.length === 0) {
     log(`[call_omo_agent] No assistant or tool messages found`)
@@ -32,7 +46,7 @@ export async function processMessages(sessionID: string, ctx: PluginInput): Prom
 
   log(`[call_omo_agent] Found ${relevantMessages.length} relevant messages`)
 
-  const sortedMessages = [...relevantMessages].sort((a: SDKMessage, b: SDKMessage) => {
+  const sortedMessages = [...relevantMessages].sort((a, b) => {
     const timeA = a.info?.time?.created ?? 0
     const timeB = b.info?.time?.created ?? 0
     return timeA - timeB
@@ -75,4 +89,13 @@ export async function processMessages(sessionID: string, ctx: PluginInput): Prom
   log(`[call_omo_agent] Got response, length: ${responseText.length}`)
 
   return responseText
+}
+
+async function readMessages(sessionID: string, ctx: PluginInput) {
+  const result = await ctx.client.session.messages({ path: { id: sessionID } })
+  if (result.error) {
+    log(`[call_omo_agent] Messages error:`, result.error)
+    throw new Error(`Failed to get messages: ${result.error}`)
+  }
+  return result.data
 }

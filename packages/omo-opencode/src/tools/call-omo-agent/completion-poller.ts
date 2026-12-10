@@ -1,6 +1,7 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { log } from "../../shared"
 import { normalizeSDKResponse } from "../../shared"
+import type { SyncReply } from "./message-processor"
 
 /** How long a foreground call_omo_agent waits in total when `background_task.syncPollTimeoutMs` is unset. */
 export const DEFAULT_CALL_OMO_AGENT_WAIT_MS = 5 * 60 * 1000
@@ -18,7 +19,8 @@ export async function waitForCompletion(
   timeoutMs: number = DEFAULT_CALL_OMO_AGENT_WAIT_MS,
   /** Aborts when the child is to be handed to the background: the wait returns "handed-off" and leaves it running. */
   handoffSignal?: AbortSignal,
-): Promise<"completed" | "handed-off"> {
+  syncReply?: SyncReply,
+): Promise<"completed" | "handed-off" | { readonly reply: SyncReply }> {
   log(`[call_omo_agent] Polling for completion...`)
 
   const POLL_INTERVAL_MS = 500
@@ -54,6 +56,13 @@ export async function waitForCompletion(
     }
 
     const messagesCheck = await ctx.client.session.messages({ path: { id: sessionID } })
+    if (messagesCheck.error) {
+      if (syncReply) {
+        log(`[call_omo_agent] History read failed; using the completed sync prompt reply`, { sessionID })
+        return { reply: syncReply }
+      }
+      throw new Error(`Failed to read OpenCode history for session ${sessionID}.`, { cause: messagesCheck.error })
+    }
     const msgs = normalizeSDKResponse(messagesCheck, [] as Array<unknown>, {
       preferResponseOnMissingData: true,
     })

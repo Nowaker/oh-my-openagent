@@ -21,7 +21,7 @@ import { deleteSessionTools, setSessionTools } from "../../shared/session-tools-
 import type { BackgroundManager } from "../../features/background-agent"
 import { handOffSyncTask, startForegroundHandoffTimer } from "../delegate-task/sync-foreground-handoff"
 import { waitForCompletion } from "./completion-poller"
-import { processMessages } from "./message-processor"
+import { processMessages, readSyncReply, type SyncReply } from "./message-processor"
 import { createOrGetSession } from "./session-creator"
 import type { CallOmoAgentArgs } from "./types"
 
@@ -184,6 +184,7 @@ export async function executeSync(
       })
     }
 
+    let syncReply: SyncReply | undefined
     try {
       if (!hasPrompt(ctx.client.session)) {
         return `Error: Failed to send prompt: prompt is not available on this OpenCode client.\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
@@ -232,6 +233,7 @@ export async function executeSync(
       if (!promptMayHaveBeenAccepted && !isInternalPromptDispatchAccepted(promptResult)) {
         throw new Error(`prompt skipped by gate: ${promptResult.status}`)
       }
+      if (promptResult.status === "dispatched") syncReply = readSyncReply(promptResult.response, sessionID)
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error)
       log(`[call_omo_agent] Prompt error:`, errorMessage)
@@ -241,10 +243,14 @@ export async function executeSync(
       return `Error: Failed to send prompt: ${errorMessage}\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
     }
 
-    const waited = await deps.waitForCompletion(sessionID, toolContext, ctx, undefined, handoffTimer.signal)
+    const waited = await deps.waitForCompletion(sessionID, toolContext, ctx, undefined, handoffTimer.signal, syncReply)
     if (waited === "handed-off" && deps.handoff) return await handOff(deps.handoff.manager, sessionID)
 
-    const responseText = await deps.processMessages(sessionID, ctx)
+    const responseText = await deps.processMessages(
+      sessionID,
+      ctx,
+      typeof waited === "object" ? waited.reply : undefined,
+    )
 
     return responseText + "\n\n" + ["<task_metadata>", `session_id: ${sessionID}`, "</task_metadata>"].join("\n")
   } catch (error) {

@@ -320,7 +320,50 @@ describe("executeSync", () => {
       expect.objectContaining({ client: expect.anything() }),
       undefined,
       undefined,
+      undefined,
     )
+  })
+
+  test("returns the completed child reply when OpenCode rejects the history read", async () => {
+    // given
+    const executeSync = await importExecuteSync()
+    const sessionID = "ses-sync-history-rejected"
+    const answer = "The child found the matching files."
+    const recorder = createPromptAsyncRecorder(async () => ({
+      data: {
+        info: { role: "assistant", sessionID, id: "msg-child-reply", time: { created: 1, completed: 2 } },
+        parts: [{ type: "text", text: answer }],
+      },
+    }))
+    const baseContext = createContext(recorder.promptAsync, async () => ({ data: {} }))
+    const ctx = {
+      client: { session: { ...baseContext.client.session, messages: async () => ({ error: { name: "BadRequest" } }) } },
+    }
+    const realNow = Date.now
+    const now = realNow()
+    try {
+      // when
+      const result = await executeSync(
+        { subagent_type: "explore", description: "lookup", prompt: "Find matching files", run_in_background: false },
+        createToolContext(),
+        unsafeTestValue(ctx),
+        {
+          ...createDependencies({ createOrGetSession: mock(async () => ({ sessionID, isNew: true })) }),
+          waitForCompletion: async (...args) => {
+            const { waitForCompletion } = await import("./completion-poller")
+            let pollClockReads = 0
+            Date.now = () => now + (pollClockReads++ < 2 ? 0 : 30_000)
+            return waitForCompletion(...args)
+          },
+          processMessages: (await import("./message-processor")).processMessages,
+        },
+      )
+
+      // then
+      expect(result).toBe(`${answer}\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`)
+    } finally {
+      Date.now = realNow
+    }
   })
 
   test("forwards delegated model tuning params in the sync prompt body", async () => {
@@ -583,6 +626,7 @@ describe("executeSync", () => {
       "ses-ambiguous-prompt",
       toolContext,
       expect.objectContaining({ client: expect.anything() }),
+      undefined,
       undefined,
       undefined,
     )

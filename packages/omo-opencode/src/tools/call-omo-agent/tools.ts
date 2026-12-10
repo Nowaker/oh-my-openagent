@@ -29,7 +29,7 @@ function createSyncExecutorDeps(
   return {
     createOrGetSession,
     waitForCompletion: (...args: Parameters<typeof waitForCompletion>) =>
-      waitForCompletion(args[0], args[1], args[2], args[3] ?? waitTimeoutMs, args[4]),
+      waitForCompletion(args[0], args[1], args[2], args[3] ?? waitTimeoutMs, args[4], args[5]),
     ...(handoff ? { handoff } : {}),
     processMessages,
     setSessionFallbackChain: (sessionID: string, fallbackChain: FallbackEntry[] | undefined) => {
