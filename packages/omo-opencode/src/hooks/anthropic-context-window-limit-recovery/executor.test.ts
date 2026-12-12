@@ -110,6 +110,7 @@ describe("executeCompact lock management", () => {
       pendingCompact: new Set<string>([sessionID]),
       errorDataBySession: new Map(),
       retryStateBySession: new Map(),
+      compactionTimerBySession: new Map(),
       retryTimerBySession: new Map(),
       truncateStateBySession: new Map(),
       emptyContentAttemptBySession: new Map(),

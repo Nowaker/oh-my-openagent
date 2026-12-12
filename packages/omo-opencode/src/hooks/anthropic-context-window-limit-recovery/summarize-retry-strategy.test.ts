@@ -4,16 +4,12 @@ import type { AutoCompactState, ParsedTokenLimitError, RetryState } from "./type
 import type { OhMyOpenCodeConfig } from "../../config"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 
-type TimeoutCall = {
-  handle: ReturnType<typeof setTimeout>
-  delay: number
-}
-
 function createAutoCompactState(): AutoCompactState {
   return {
     pendingCompact: new Set<string>(),
     errorDataBySession: new Map<string, ParsedTokenLimitError>(),
     retryStateBySession: new Map<string, RetryState>(),
+    compactionTimerBySession: new Map(),
     retryTimerBySession: new Map(),
     truncateStateBySession: new Map(),
     emptyContentAttemptBySession: new Map(),
@@ -94,11 +90,10 @@ describe("runSummarizeRetryStrategy", () => {
 
   test("caps retry delay by remaining total timeout window", async () => {
     //#given
-    const timeoutCalls: TimeoutCall[] = []
+    const delays: number[] = []
     globalThis.setTimeout = ((_: (...args: unknown[]) => void, delay?: number) => {
-      const handle = unsafeTestValue<ReturnType<typeof setTimeout>>(timeoutCalls.length + 1)
-      timeoutCalls.push({ handle, delay: delay ?? 0 })
-      return handle
+      delays.push(delay ?? 0)
+      return unsafeTestValue<ReturnType<typeof setTimeout>>(delays.length)
     }) as typeof setTimeout
 
     autoCompactState.pendingCompact.add(sessionID)
@@ -120,12 +115,9 @@ describe("runSummarizeRetryStrategy", () => {
     })
 
     //#then
-    const retryTimer = autoCompactState.retryTimerBySession.get(sessionID)
-    const retryTimeoutCall = timeoutCalls.find(({ handle }) => handle === retryTimer)
-
-    expect(retryTimeoutCall).toBeDefined()
-    expect(retryTimeoutCall?.delay).toBeGreaterThan(0)
-    expect(retryTimeoutCall?.delay).toBeLessThanOrEqual(2000)
+    expect(delays).toHaveLength(1)
+    expect(delays[0]).toBeGreaterThan(0)
+    expect(delays[0]).toBeLessThanOrEqual(2000)
   })
 
   test("#given pending retry timer after session cleanup #when scheduled callback fires #then it does not recreate retry state", async () => {
@@ -175,18 +167,23 @@ describe("runSummarizeRetryStrategy", () => {
       truncateAttempt: 2,
     })
     autoCompactState.emptyContentAttemptBySession.set(sessionID, 3)
-    autoCompactState.retryTimerBySession.set(sessionID, unsafeTestValue<ReturnType<typeof setTimeout>>(1))
+    const retryTimer = originalSetTimeout(() => {}, 60_000)
+    autoCompactState.retryTimerBySession.set(sessionID, { cancel: () => clearTimeout(retryTimer) })
 
     //#when
-    await runSummarizeRetryStrategy({
-      sessionID,
-      msg: { providerID: "anthropic", modelID: "claude-sonnet-4-6" },
-      autoCompactState,
-      client: client as never,
-      directory,
-      pluginConfig: {} as OhMyOpenCodeConfig,
-      errorType: "non-empty content",
-    })
+    try {
+      await runSummarizeRetryStrategy({
+        sessionID,
+        msg: { providerID: "anthropic", modelID: "claude-sonnet-4-6" },
+        autoCompactState,
+        client: client as never,
+        directory,
+        pluginConfig: {} as OhMyOpenCodeConfig,
+        errorType: "non-empty content",
+      })
+    } finally {
+      clearTimeout(retryTimer)
+    }
 
     //#then
     expect(autoCompactState.pendingCompact.has(sessionID)).toBe(false)

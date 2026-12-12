@@ -1,3 +1,6 @@
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
+import type { SessionTimeoutMap } from "./session-timeout-map"
+
 export interface ParsedTokenLimitError {
   currentTokens: number
   maxTokens: number
@@ -23,10 +26,16 @@ export interface AutoCompactState {
   pendingCompact: Set<string>
   errorDataBySession: Map<string, ParsedTokenLimitError>
   retryStateBySession: Map<string, RetryState>
-  retryTimerBySession: Map<string, ReturnType<typeof setTimeout>>
+  compactionTimerBySession: SessionTimeoutMap
+  retryTimerBySession: SessionTimeoutMap
   truncateStateBySession: Map<string, TruncateState>
   emptyContentAttemptBySession: Map<string, number>
   compactionInProgress: Set<string>
+  readonly ownerWork?: {
+    readonly reserve: ReserveOwnerWork
+    readonly pending: Map<string, Disposable>
+    readonly followUpTimers: SessionTimeoutMap
+  }
 }
 
 export const RETRY_CONFIG = {

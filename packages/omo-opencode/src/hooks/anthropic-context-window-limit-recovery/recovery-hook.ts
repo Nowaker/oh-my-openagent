@@ -1,18 +1,26 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { Client } from "./client"
-import type { AutoCompactState, ParsedTokenLimitError } from "./types"
+import type { AutoCompactState } from "./types"
 import type { ExperimentalConfig, OhMyOpenCodeConfig } from "../../config"
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 import { parseAnthropicTokenLimitError } from "./parser"
 import { executeCompact, getLastAssistant } from "./executor"
 import { attemptDeduplicationRecovery } from "./deduplication-recovery"
-import { clearAllSessionState, clearSessionState } from "./state"
-import { clearAllSessionTimeouts, clearSessionTimeout } from "./session-timeout-map"
+import {
+  clearAllSessionState,
+  clearSessionState,
+  currentRecoveryGuard,
+  recordPendingRecovery,
+  tryReserveRecoveryWork,
+} from "./state"
+import { clearSessionTimeout, scheduleSessionTimeout } from "./session-timeout-map"
 import { resolveMessageEventSessionID, resolveSessionEventID } from "../../shared/event-session-id"
 import { log } from "../../shared/logger"
 
 export interface AnthropicContextWindowLimitRecoveryOptions {
   experimental?: ExperimentalConfig
   pluginConfig: OhMyOpenCodeConfig
+  readonly reserveOwnerWork?: ReserveOwnerWork
   dependencies?: {
     executeCompact?: typeof executeCompact
     getLastAssistant?: typeof getLastAssistant
@@ -21,15 +29,17 @@ export interface AnthropicContextWindowLimitRecoveryOptions {
   }
 }
 
-function createRecoveryState(): AutoCompactState {
+function createRecoveryState(reserve?: ReserveOwnerWork): AutoCompactState {
   return {
-    pendingCompact: new Set<string>(),
-    errorDataBySession: new Map<string, ParsedTokenLimitError>(),
+    pendingCompact: new Set(),
+    errorDataBySession: new Map(),
     retryStateBySession: new Map(),
+    compactionTimerBySession: new Map(),
     retryTimerBySession: new Map(),
     truncateStateBySession: new Map(),
     emptyContentAttemptBySession: new Map(),
     compactionInProgress: new Set<string>(),
+    ...(reserve ? { ownerWork: { reserve, pending: new Map(), followUpTimers: new Map() } } : {}),
   }
 }
 
@@ -37,7 +47,8 @@ export function createAnthropicContextWindowLimitRecoveryHook(
   ctx: PluginInput,
   options?: AnthropicContextWindowLimitRecoveryOptions,
 ) {
-  const autoCompactState = createRecoveryState()
+  const reserve = options?.reserveOwnerWork
+  const autoCompactState = createRecoveryState(reserve)
   const experimental = options?.experimental
   const pluginConfig = options?.pluginConfig ?? ({} as OhMyOpenCodeConfig)
   const dependencies = {
@@ -47,22 +58,12 @@ export function createAnthropicContextWindowLimitRecoveryHook(
     parseAnthropicTokenLimitError,
     ...options?.dependencies,
   }
-  const pendingCompactionTimeoutBySession = new Map<string, ReturnType<typeof setTimeout>>()
+  const pendingCompactionTimeoutBySession = autoCompactState.compactionTimerBySession
 
   const eventHandler = async ({ event }: { event: { type: string; properties?: unknown } }) => {
     const props = event.properties as Record<string, unknown> | undefined
 
-    if (event.type === "session.deleted") {
-      const sessionID = resolveSessionEventID(props)
-      if (sessionID) {
-        clearSessionTimeout(pendingCompactionTimeoutBySession, sessionID)
-
-        clearSessionState(autoCompactState, sessionID)
-      }
-      return
-    }
-
-    if (event.type === "session.compacted") {
+    if (event.type === "session.deleted" || event.type === "session.compacted") {
       const sessionID = resolveSessionEventID(props)
       if (sessionID) {
         clearSessionTimeout(pendingCompactionTimeoutBySession, sessionID)
@@ -78,16 +79,15 @@ export function createAnthropicContextWindowLimitRecoveryHook(
 
       const parsed = dependencies.parseAnthropicTokenLimitError(props?.error)
       dependencies.log("[auto-compact] parsed result", { parsed, hasError: !!props?.error })
-      if (parsed) {
-        autoCompactState.pendingCompact.add(sessionID)
-        autoCompactState.errorDataBySession.set(sessionID, parsed)
-
+      if (parsed && recordPendingRecovery(autoCompactState, sessionID, parsed)) {
         if (autoCompactState.compactionInProgress.has(sessionID)) {
           await attemptDeduplicationRecovery(sessionID, parsed, experimental, ctx.client)
           return
         }
 
+        const isCurrent = currentRecoveryGuard(autoCompactState, sessionID)
         const lastAssistant = await dependencies.getLastAssistant(sessionID, ctx.client, ctx.directory)
+        if (!isCurrent()) return
         const lastAssistantInfo = lastAssistant?.info
         const providerID = parsed.providerID ?? (lastAssistantInfo?.providerID as string | undefined)
         const modelID = parsed.modelID ?? (lastAssistantInfo?.modelID as string | undefined)
@@ -103,22 +103,20 @@ export function createAnthropicContextWindowLimitRecoveryHook(
           })
           .catch(() => {})
 
-        clearSessionTimeout(pendingCompactionTimeoutBySession, sessionID)
-
-        const timeoutID = setTimeout(() => {
-          pendingCompactionTimeoutBySession.delete(sessionID)
-          dependencies.executeCompact(
-            sessionID,
-            { providerID, modelID },
-            autoCompactState,
-            ctx.client as Client,
-            ctx.directory,
-            pluginConfig,
-            experimental,
-          )
-        }, 300)
-
-        pendingCompactionTimeoutBySession.set(sessionID, timeoutID)
+        if (!isCurrent()) return
+        const hold = reserve && tryReserveRecoveryWork(reserve)
+        if (reserve && !hold) {
+          clearSessionState(autoCompactState, sessionID)
+          return
+        }
+        scheduleSessionTimeout(pendingCompactionTimeoutBySession, sessionID, {
+          delay: 300,
+          hold,
+          run: () => dependencies.executeCompact(
+            sessionID, { providerID, modelID }, autoCompactState, ctx.client as Client,
+            ctx.directory, pluginConfig, experimental,
+          ),
+        })
       }
       return
     }
@@ -134,8 +132,7 @@ export function createAnthropicContextWindowLimitRecoveryHook(
         if (parsed) {
           parsed.providerID = info.providerID as string | undefined
           parsed.modelID = info.modelID as string | undefined
-          autoCompactState.pendingCompact.add(sessionID)
-          autoCompactState.errorDataBySession.set(sessionID, parsed)
+          recordPendingRecovery(autoCompactState, sessionID, parsed)
         }
       }
       return
@@ -147,10 +144,12 @@ export function createAnthropicContextWindowLimitRecoveryHook(
 
       if (!autoCompactState.pendingCompact.has(sessionID)) return
 
+      const isCurrent = currentRecoveryGuard(autoCompactState, sessionID)
       clearSessionTimeout(pendingCompactionTimeoutBySession, sessionID)
 
       const errorData = autoCompactState.errorDataBySession.get(sessionID)
       const lastAssistant = await dependencies.getLastAssistant(sessionID, ctx.client, ctx.directory)
+      if (!isCurrent()) return
       const lastAssistantInfo = lastAssistant?.info
 
       if (lastAssistantInfo?.summary === true && lastAssistant?.hasContent) {
@@ -172,6 +171,7 @@ export function createAnthropicContextWindowLimitRecoveryHook(
         })
         .catch(() => {})
 
+      if (!isCurrent()) return
       await dependencies.executeCompact(
         sessionID,
         { providerID, modelID },
@@ -186,9 +186,6 @@ export function createAnthropicContextWindowLimitRecoveryHook(
 
   return {
     event: eventHandler,
-    dispose: (): void => {
-      clearAllSessionTimeouts(pendingCompactionTimeoutBySession)
-      clearAllSessionState(autoCompactState)
-    },
+    dispose: (): void => clearAllSessionState(autoCompactState),
   }
 }

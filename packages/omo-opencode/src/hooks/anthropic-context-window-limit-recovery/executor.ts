@@ -4,7 +4,7 @@ import type { ExperimentalConfig } from "../../config"
 import { TRUNCATE_CONFIG } from "./types"
 
 import type { Client } from "./client"
-import { getOrCreateTruncateState } from "./state"
+import { currentRecoveryGuard, getOrCreateTruncateState } from "./state"
 import { runAggressiveTruncationStrategy, runSummarizeRetryStrategy } from "./recovery-strategy"
 import { isSessionActive } from "../shared/session-idle-settle"
 import { log } from "../../shared/logger"
@@ -20,6 +20,8 @@ export async function executeCompact(
   pluginConfig: OhMyOpenCodeConfig,
   experimental?: ExperimentalConfig,
 ): Promise<void> {
+  const isCurrent = currentRecoveryGuard(autoCompactState, sessionID)
+  if (!isCurrent()) return
   if (autoCompactState.compactionInProgress.has(sessionID)) {
     await client.tui
       .showToast({
@@ -42,6 +44,7 @@ export async function executeCompact(
       })
       return
     }
+    if (!isCurrent()) return
 
     const errorData = autoCompactState.errorDataBySession.get(sessionID)
     const truncateState = getOrCreateTruncateState(autoCompactState, sessionID)
@@ -82,6 +85,6 @@ export async function executeCompact(
       messageIndex: errorData?.messageIndex,
     })
   } finally {
-    autoCompactState.compactionInProgress.delete(sessionID)
+    if (isCurrent()) autoCompactState.compactionInProgress.delete(sessionID)
   }
 }

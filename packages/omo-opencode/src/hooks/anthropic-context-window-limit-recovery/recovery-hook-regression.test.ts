@@ -17,6 +17,7 @@ function isAutoCompactState(value: unknown): value is AutoCompactState {
     "pendingCompact" in value &&
     "errorDataBySession" in value &&
     "retryStateBySession" in value &&
+    "compactionTimerBySession" in value &&
     "retryTimerBySession" in value &&
     "truncateStateBySession" in value &&
     "emptyContentAttemptBySession" in value &&
@@ -110,7 +111,9 @@ describe("createAnthropicContextWindowLimitRecoveryHook regressions", () => {
         truncateAttempt: 2,
       })
       capturedAutoCompactState?.emptyContentAttemptBySession.set(sessionID, 3)
-      capturedAutoCompactState?.retryTimerBySession.set(sessionID, (retryTimerHandle = createUntrackedTimeout()))
+      const retryTimer = createUntrackedTimeout()
+      retryTimerHandle = retryTimer
+      capturedAutoCompactState?.retryTimerBySession.set(sessionID, { cancel: () => clearTimeout(retryTimer) })
 
       getLastAssistantMock.mockResolvedValueOnce({
         info: {

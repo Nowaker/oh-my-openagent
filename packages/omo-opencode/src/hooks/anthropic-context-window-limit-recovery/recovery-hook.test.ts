@@ -135,11 +135,12 @@ describe("createAnthropicContextWindowLimitRecoveryHook", () => {
     //#given
     const { createUntrackedTimeout, getClearTimeoutCalls, getScheduledTimeouts, restore, runScheduledTimeout } =
       setupDelayedTimeoutMocks()
+    const retryTimer = createUntrackedTimeout()
     executeCompactMock.mockImplementationOnce(async (...args: Parameters<typeof executeCompactMock>) => {
       const sessionID = args[0]
       const autoCompactState = args[2]
 
-      autoCompactState.retryTimerBySession.set(sessionID, createUntrackedTimeout())
+      autoCompactState.retryTimerBySession.set(sessionID, { cancel: () => clearTimeout(retryTimer) })
     })
     const hook = createRecoveryHook()
 
@@ -160,7 +161,7 @@ describe("createAnthropicContextWindowLimitRecoveryHook", () => {
 
       runScheduledTimeout(0)
 
-      const [retryTimer, pendingTimer] = getScheduledTimeouts()
+      const [, pendingTimer] = getScheduledTimeouts()
 
       //#when
       hook.dispose()

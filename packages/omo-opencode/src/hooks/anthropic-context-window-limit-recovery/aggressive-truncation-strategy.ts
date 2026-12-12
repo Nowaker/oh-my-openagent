@@ -2,7 +2,8 @@ import type { AutoCompactState } from "./types"
 import { TRUNCATE_CONFIG } from "./types"
 import { truncateUntilTargetTokens } from "./storage"
 import type { Client } from "./client"
-import { clearSessionState } from "./state"
+import { clearSessionState, currentRecoveryGuard, tryReserveRecoveryWork } from "./state"
+import { scheduleSessionTimeout } from "./session-timeout-map"
 import { formatBytes } from "./message-builder"
 import { log } from "../../shared/logger"
 import { getMessageDir, resolveInheritedPromptTools } from "../../shared"
@@ -26,6 +27,7 @@ export async function runAggressiveTruncationStrategy(params: {
   if (params.truncateAttempt >= TRUNCATE_CONFIG.maxTruncateAttempts) {
     return { handled: false, nextTruncateAttempt: params.truncateAttempt }
   }
+  const isCurrent = currentRecoveryGuard(params.autoCompactState, params.sessionID)
 
   log("[auto-compact] PHASE 2: aggressive truncation triggered", {
     currentTokens: params.currentTokens,
@@ -41,6 +43,7 @@ export async function runAggressiveTruncationStrategy(params: {
     TRUNCATE_CONFIG.charsPerToken,
     params.client,
   )
+  if (!isCurrent()) return { handled: true, nextTruncateAttempt: params.truncateAttempt }
 
   if (aggressiveResult.truncatedCount <= 0) {
     return { handled: false, nextTruncateAttempt: params.truncateAttempt }
@@ -64,10 +67,15 @@ export async function runAggressiveTruncationStrategy(params: {
     .catch(() => {})
 
   log("[auto-compact] aggressive truncation completed", aggressiveResult)
+  if (!isCurrent()) return { handled: true, nextTruncateAttempt }
 
   if (aggressiveResult.sufficient) {
+    const owner = params.autoCompactState.ownerWork
+    const hold = owner && tryReserveRecoveryWork(owner.reserve)
     clearSessionState(params.autoCompactState, params.sessionID)
-    setTimeout(async () => {
+    if (owner && !hold) return { handled: true, nextTruncateAttempt }
+
+    const followUp = async () => {
       try {
         const sdkMessage = await findNearestMessageWithFieldsFromSDK(params.client, params.sessionID)
         const previousMessage =
@@ -93,6 +101,7 @@ export async function runAggressiveTruncationStrategy(params: {
           source: "auto-compact",
           settleMs: 0,
           queueBehavior: "defer",
+          ...(owner ? { reserveDispatch: owner.reserve } : {}),
           input: {
             path: { id: params.sessionID },
             body: {
@@ -124,7 +133,14 @@ export async function runAggressiveTruncationStrategy(params: {
           error: String(error),
         })
       }
-    }, params.deferPromptMs ?? DEFAULT_DEFER_PROMPT_MS)
+    }
+
+    const delay = params.deferPromptMs ?? DEFAULT_DEFER_PROMPT_MS
+    if (owner) {
+      scheduleSessionTimeout(owner.followUpTimers, params.sessionID, { delay, hold, run: followUp })
+    } else {
+      setTimeout(followUp, delay)
+    }
 
     return { handled: true, nextTruncateAttempt }
   }

@@ -5,10 +5,12 @@ import type { Client } from "./client"
 import {
   clearRetryTimer,
   clearSessionState,
+  currentRecoveryGuard,
   getEmptyContentAttempt,
   getOrCreateRetryState,
-  setRetryTimer,
+  tryReserveRecoveryWork,
 } from "./state"
+import { scheduleSessionTimeout } from "./session-timeout-map"
 import { sanitizeEmptyMessagesBeforeSummarize } from "./message-builder"
 import { fixEmptyMessages } from "./empty-content-recovery"
 
@@ -51,6 +53,20 @@ export async function runSummarizeRetryStrategy(params: {
     clearRetryTimer(params.autoCompactState, params.sessionID)
     return
   }
+  const isCurrent = currentRecoveryGuard(params.autoCompactState, params.sessionID)
+  const scheduleRetry = (delay: number): void => {
+    const owner = params.autoCompactState.ownerWork
+    const hold = owner && tryReserveRecoveryWork(owner.reserve)
+    if (owner && !hold) {
+      clearSessionState(params.autoCompactState, params.sessionID)
+      return
+    }
+    scheduleSessionTimeout(params.autoCompactState.retryTimerBySession, params.sessionID, {
+      delay,
+      hold,
+      run: () => runSummarizeRetryStrategy(params),
+    })
+  }
 
   const retryState = getOrCreateRetryState(params.autoCompactState, params.sessionID)
   const now = Date.now()
@@ -86,12 +102,9 @@ export async function runSummarizeRetryStrategy(params: {
         client: params.client,
         messageIndex: params.messageIndex,
       })
+      if (!isCurrent()) return
       if (fixed) {
-        const timeout = setTimeout(() => {
-          params.autoCompactState.retryTimerBySession.delete(params.sessionID)
-          void runSummarizeRetryStrategy(params)
-        }, 500)
-        setRetryTimer(params.autoCompactState, params.sessionID, timeout)
+        scheduleRetry(500)
         return
       }
     } else {
@@ -126,6 +139,7 @@ export async function runSummarizeRetryStrategy(params: {
     if (providerID && modelID) {
       try {
         await sanitizeEmptyMessagesBeforeSummarize(params.sessionID, params.client)
+        if (!isCurrent()) return
 
         await showToastSafely(
           params.client,
@@ -137,6 +151,7 @@ export async function runSummarizeRetryStrategy(params: {
           },
           "summarize retry attempt",
         )
+        if (!isCurrent()) return
 
         const { providerID: targetProviderID, modelID: targetModelID } = resolveCompactionModel(
           params.pluginConfig,
@@ -151,7 +166,7 @@ export async function runSummarizeRetryStrategy(params: {
           body: summarizeBody as never,
           query: { directory: params.directory },
         })
-        clearSessionState(params.autoCompactState, params.sessionID)
+        if (isCurrent()) clearSessionState(params.autoCompactState, params.sessionID)
         return
       } catch (error) {
         log("[auto-compact] summarize retry attempt failed", {
@@ -159,6 +174,7 @@ export async function runSummarizeRetryStrategy(params: {
           attempt: retryState.attempt,
           error: error instanceof Error ? error.message : String(error),
         })
+        if (!isCurrent()) return
 
         const remainingTimeMs = SUMMARIZE_RETRY_TOTAL_TIMEOUT_MS - (Date.now() - retryState.firstAttemptTime)
         if (remainingTimeMs <= 0) {
@@ -179,11 +195,7 @@ export async function runSummarizeRetryStrategy(params: {
         const delay = RETRY_CONFIG.initialDelayMs * Math.pow(RETRY_CONFIG.backoffFactor, retryState.attempt - 1)
         const cappedDelay = Math.min(delay, RETRY_CONFIG.maxDelayMs, remainingTimeMs)
 
-        const timeout = setTimeout(() => {
-          params.autoCompactState.retryTimerBySession.delete(params.sessionID)
-          void runSummarizeRetryStrategy(params)
-        }, cappedDelay)
-        setRetryTimer(params.autoCompactState, params.sessionID, timeout)
+        scheduleRetry(cappedDelay)
         return
       }
     } else {
@@ -200,6 +212,7 @@ export async function runSummarizeRetryStrategy(params: {
     }
   }
 
+  if (!isCurrent()) return
   clearSessionState(params.autoCompactState, params.sessionID)
   await showToastSafely(
     params.client,
