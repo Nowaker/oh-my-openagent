@@ -1,5 +1,6 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { subagentSessions, getMainSessionID } from "../features/claude-code-session-state"
+import type { ReserveOwnerWork } from "../features/running-jobs/owner-idle"
 import { buildReadyNotificationContent } from "./session-notification-content"
 import { type Platform } from "./session-notification-sender"
 import * as sessionNotificationSender from "./session-notification-sender"
@@ -25,6 +26,7 @@ interface SessionNotificationConfig {
   enforceMainSessionFilter?: boolean
   /** Grace period in ms to ignore late-arriving activity events after scheduling (default: 100) */
   activityGracePeriodMs?: number
+  readonly reserveOwnerWork?: ReserveOwnerWork
 }
 
 export function createSessionNotification(ctx: PluginInput, config: SessionNotificationConfig = {}) {
@@ -105,7 +107,9 @@ export function createSessionNotification(ctx: PluginInput, config: SessionNotif
     return true
   }
 
-  return async ({ event }: { event: { type: string; properties?: unknown } }) => {
+  const canNotifyOnPlatform = (): boolean => ensureNotificationPlatform() !== "unsupported"
+
+  const handleEvent = async ({ event }: { event: { type: string; properties?: unknown } }) => {
     const props = event.properties as Record<string, unknown> | undefined
 
     if (event.type === "session.created") {
@@ -118,11 +122,10 @@ export function createSessionNotification(ctx: PluginInput, config: SessionNotif
       const sessionID = getSessionID(props)
       if (!sessionID) return
 
-      const platform = ensureNotificationPlatform()
-      if (platform === "unsupported") return
+      if (!mergedConfig.reserveOwnerWork && !canNotifyOnPlatform()) return
       if (!shouldNotifyForSession(sessionID)) return
 
-      scheduler.scheduleIdleNotification(sessionID)
+      scheduler.scheduleIdleNotification(sessionID, canNotifyOnPlatform)
       return
     }
 
@@ -190,4 +193,5 @@ export function createSessionNotification(ctx: PluginInput, config: SessionNotif
       if (sessionID) scheduler.deleteSession(sessionID)
     }
   }
+  return Object.assign(handleEvent, { dispose: scheduler.dispose })
 }

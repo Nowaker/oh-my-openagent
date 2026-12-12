@@ -1,4 +1,5 @@
 import type { PluginInput } from "@opencode-ai/plugin"
+import { OwnerWorkAdmissionError, type ReserveOwnerWork } from "../features/running-jobs/owner-idle"
 
 type SessionNotificationConfig = {
   playSound: boolean
@@ -8,6 +9,12 @@ type SessionNotificationConfig = {
   maxTrackedSessions: number
   /** Grace period in ms to ignore late-arriving activity events after scheduling (default: 100) */
   activityGracePeriodMs?: number
+  readonly reserveOwnerWork?: ReserveOwnerWork
+}
+
+type PendingNotification = {
+  readonly timer: ReturnType<typeof setTimeout>
+  readonly reservation: Disposable | undefined
 }
 
 export function createIdleNotificationScheduler(options: {
@@ -18,11 +25,12 @@ export function createIdleNotificationScheduler(options: {
   playSound: (ctx: PluginInput, soundPath: string) => Promise<void>
 }) {
   const notifiedSessions = new Set<string>()
-  const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const pendingTimers = new Map<string, PendingNotification>()
   const sessionActivitySinceIdle = new Set<string>()
   const notificationVersions = new Map<string, number>()
-  const executingNotifications = new Set<string>()
+  const executingNotifications = new Map<string, PendingNotification>()
   const scheduledAt = new Map<string, number>()
+  let disposed = false
 
   const activityGracePeriodMs = options.config.activityGracePeriodMs ?? 100
 
@@ -49,12 +57,6 @@ export function createIdleNotificationScheduler(options: {
         notificationVersions.delete(id)
       })
     }
-    if (executingNotifications.size > maxSessions) {
-      const sessionsToRemove = Array.from(executingNotifications).slice(0, executingNotifications.size - maxSessions)
-      sessionsToRemove.forEach((id) => {
-        executingNotifications.delete(id)
-      })
-    }
     if (scheduledAt.size > maxSessions) {
       const sessionsToRemove = Array.from(scheduledAt.keys()).slice(0, scheduledAt.size - maxSessions)
       sessionsToRemove.forEach((id) => {
@@ -63,12 +65,16 @@ export function createIdleNotificationScheduler(options: {
     }
   }
 
+  function cancelTimer(sessionID: string): void {
+    const notification = pendingTimers.get(sessionID)
+    if (!notification) return
+    clearTimeout(notification.timer)
+    pendingTimers.delete(sessionID)
+    notification.reservation?.[Symbol.dispose]()
+  }
+
   function cancelPendingNotification(sessionID: string): void {
-    const timer = pendingTimers.get(sessionID)
-    if (timer) {
-      clearTimeout(timer)
-      pendingTimers.delete(sessionID)
-    }
+    cancelTimer(sessionID)
     scheduledAt.delete(sessionID)
     sessionActivitySinceIdle.add(sessionID)
     notificationVersions.set(sessionID, (notificationVersions.get(sessionID) ?? 0) + 1)
@@ -90,43 +96,35 @@ export function createIdleNotificationScheduler(options: {
     }
   }
 
-  async function executeNotification(sessionID: string, version: number): Promise<void> {
-    if (executingNotifications.has(sessionID)) {
-      pendingTimers.delete(sessionID)
-      scheduledAt.delete(sessionID)
-      return
-    }
+  async function executeNotification(sessionID: string, version: number, notification: PendingNotification): Promise<void> {
+    if (pendingTimers.get(sessionID) !== notification) return
+    pendingTimers.delete(sessionID)
+    using reservation = notification.reservation
 
-    if (notificationVersions.get(sessionID) !== version) {
-      pendingTimers.delete(sessionID)
+    if (executingNotifications.has(sessionID) || notificationVersions.get(sessionID) !== version) {
       scheduledAt.delete(sessionID)
       return
     }
 
     if (sessionActivitySinceIdle.has(sessionID)) {
       sessionActivitySinceIdle.delete(sessionID)
-      pendingTimers.delete(sessionID)
       scheduledAt.delete(sessionID)
       return
     }
 
     if (notifiedSessions.has(sessionID)) {
-      pendingTimers.delete(sessionID)
       scheduledAt.delete(sessionID)
       return
     }
 
-    executingNotifications.add(sessionID)
+    executingNotifications.set(sessionID, notification)
     try {
       if (options.config.skipIfIncompleteTodos) {
         const hasPendingWork = await options.hasIncompleteTodos(options.ctx, sessionID)
-        if (notificationVersions.get(sessionID) !== version) {
-          return
-        }
         if (hasPendingWork) return
       }
 
-      if (notificationVersions.get(sessionID) !== version) {
+      if (executingNotifications.get(sessionID) !== notification || notificationVersions.get(sessionID) !== version) {
         return
       }
 
@@ -143,33 +141,50 @@ export function createIdleNotificationScheduler(options: {
         await options.playSound(options.ctx, options.config.soundPath)
       }
     } finally {
-      executingNotifications.delete(sessionID)
-      pendingTimers.delete(sessionID)
-      scheduledAt.delete(sessionID)
-      if (sessionActivitySinceIdle.has(sessionID)) {
-        notifiedSessions.delete(sessionID)
-        sessionActivitySinceIdle.delete(sessionID)
+      if (executingNotifications.get(sessionID) === notification) {
+        executingNotifications.delete(sessionID)
+        scheduledAt.delete(sessionID)
+        if (sessionActivitySinceIdle.has(sessionID)) {
+          notifiedSessions.delete(sessionID)
+          sessionActivitySinceIdle.delete(sessionID)
+        }
       }
     }
   }
 
-  function scheduleIdleNotification(sessionID: string): void {
+  function scheduleIdleNotification(sessionID: string, prepare?: () => boolean): void {
+    if (disposed) return
     if (notifiedSessions.has(sessionID)) return
     if (pendingTimers.has(sessionID)) return
     if (executingNotifications.has(sessionID)) return
 
-    sessionActivitySinceIdle.delete(sessionID)
-    scheduledAt.set(sessionID, Date.now())
+    let reservation: Disposable | undefined
+    try {
+      reservation = options.config.reserveOwnerWork?.()
+    } catch (error) {
+      if (error instanceof OwnerWorkAdmissionError) return
+      throw error
+    }
 
-    const currentVersion = (notificationVersions.get(sessionID) ?? 0) + 1
-    notificationVersions.set(sessionID, currentVersion)
-
-    const timer = setTimeout(() => {
-      executeNotification(sessionID, currentVersion)
-    }, options.config.idleConfirmationDelay)
-
-    pendingTimers.set(sessionID, timer)
-    cleanupOldSessions()
+    try {
+      if (prepare?.() === false) return
+      const scheduledTime = Date.now()
+      const currentVersion = (notificationVersions.get(sessionID) ?? 0) + 1
+      const notification: PendingNotification = {
+        timer: setTimeout(() => {
+          void executeNotification(sessionID, currentVersion, notification)
+        }, options.config.idleConfirmationDelay),
+        reservation,
+      }
+      pendingTimers.set(sessionID, notification)
+      reservation = undefined
+      sessionActivitySinceIdle.delete(sessionID)
+      scheduledAt.set(sessionID, scheduledTime)
+      notificationVersions.set(sessionID, currentVersion)
+      cleanupOldSessions()
+    } finally {
+      reservation?.[Symbol.dispose]()
+    }
   }
 
   function deleteSession(sessionID: string): void {
@@ -181,9 +196,19 @@ export function createIdleNotificationScheduler(options: {
     scheduledAt.delete(sessionID)
   }
 
+  function dispose(): void {
+    if (disposed) return
+    disposed = true
+    for (const sessionID of pendingTimers.keys()) {
+      cancelTimer(sessionID)
+      scheduledAt.delete(sessionID)
+    }
+  }
+
   return {
     markSessionActivity,
     scheduleIdleNotification,
     deleteSession,
+    dispose,
   }
 }
