@@ -217,7 +217,7 @@ describe("createMessageUpdateHandler runtime fallback dispatch", () => {
     state.pendingFallbackModel = "openai/current"
     deps.sessionStates.set(sessionID, state)
     deps.sessionAwaitingFallbackResult.add(sessionID)
-    deps.sessionFallbackTimeouts.set(sessionID, 1)
+    deps.sessionFallbackTimeouts.set(sessionID, { timer: 1 })
     const helpers = createRuntimeFallbackHelpers(deps, operations)
     helpers.clearSessionFallbackTimeout = () => {
       operations.push("clear-timeout")

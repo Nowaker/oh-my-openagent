@@ -1,10 +1,10 @@
 import type { RuntimeFallbackConfig, OhMyOpenCodeConfig } from "../../config"
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
+import type { PendingWatchdog } from "./watchdog-timer"
 
 export interface RuntimeFallbackInterval {
   unref: () => void
 }
-
-export type RuntimeFallbackTimeout = object | number
 
 export interface RuntimeFallbackPluginInput {
   client: {
@@ -70,6 +70,7 @@ export interface RuntimeFallbackOptions {
   config?: RuntimeFallbackConfig
   pluginConfig?: OhMyOpenCodeConfig
   session_timeout_ms?: number
+  reserveOwnerWork?: ReserveOwnerWork
 }
 
 export interface RuntimeFallbackHook {
@@ -93,7 +94,7 @@ export interface HookDeps {
   sessionLastAccess: Map<string, number>
   sessionRetryInFlight: Set<string>
   sessionAwaitingFallbackResult: Set<string>
-  sessionFallbackTimeouts: Map<string, RuntimeFallbackTimeout>
+  sessionFallbackTimeouts: Map<string, PendingWatchdog>
   sessionStatusRetryKeys: Map<string, Set<string>>
   /**
    * Sessions whose in-flight request was aborted by us (to swap in a fallback

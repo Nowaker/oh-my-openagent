@@ -79,7 +79,7 @@ describe("createChatMessageHandler runtime fallback model override", () => {
     deps.sessionAwaitingFallbackResult.add(sessionID)
     const fallbackTimeout = setTimeout(() => {}, 60_000)
     fallbackTimeout.unref()
-    deps.sessionFallbackTimeouts.set(sessionID, fallbackTimeout)
+    deps.sessionFallbackTimeouts.set(sessionID, { timer: fallbackTimeout })
     const handler = createChatMessageHandler(deps)
 
     // when

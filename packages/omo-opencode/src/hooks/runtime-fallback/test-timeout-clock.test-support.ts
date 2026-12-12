@@ -5,7 +5,9 @@ type CapturedTimer = {
   readonly id: TestTimerID
   readonly callback: TestTimerCallback
   readonly args: readonly unknown[]
+  readonly delayMs: number
   active: boolean
+  cancelled: boolean
   dueAt: number
 }
 
@@ -17,6 +19,7 @@ type OriginalClock = {
 
 export type RuntimeFallbackTestClock = {
   readonly advanceBy: (ms: number) => Promise<void>
+  readonly invokeCancelledWithDelay: (ms: number) => Promise<void>
   readonly restore: () => void
 }
 
@@ -46,7 +49,9 @@ export function installRuntimeFallbackTestClock(startAt = Date.now()): RuntimeFa
       id,
       callback: callback as TestTimerCallback,
       args,
+      delayMs: Math.max(0, delay ?? 0),
       active: true,
+      cancelled: false,
       dueAt: now + Math.max(0, delay ?? 0),
     })
     return id
@@ -55,6 +60,7 @@ export function installRuntimeFallbackTestClock(startAt = Date.now()): RuntimeFa
   const fakeClearTimeout = ((id?: Parameters<typeof clearTimeout>[0]) => {
     const timer = timers.find((candidate) => candidate.id === id)
     if (timer) {
+      if (timer.active) timer.cancelled = true
       timer.active = false
       return
     }
@@ -66,6 +72,12 @@ export function installRuntimeFallbackTestClock(startAt = Date.now()): RuntimeFa
   Date.now = () => now
 
   const clock: RuntimeFallbackTestClock = {
+    invokeCancelledWithDelay: async (ms) => {
+      const matches = timers.filter((timer) => timer.cancelled && timer.delayMs === ms)
+      const timer = matches[0]
+      if (!timer || matches.length !== 1) throw new Error(`Expected one cancelled timer with ${ms}ms delay`)
+      await timer.callback(...timer.args)
+    },
     advanceBy: async (ms: number) => {
       const target = now + ms
       let fired = 0

@@ -1,5 +1,4 @@
 import type { HookDeps } from "./types"
-import type { RuntimeFallbackTimeout } from "./types"
 import { parseModelString } from "@oh-my-opencode/model-core"
 import { HOOK_NAME } from "./constants"
 import { log } from "../../shared/logger"
@@ -13,8 +12,7 @@ import {
   isRuntimeFallbackRetryTextParts,
 } from "../../shared/runtime-fallback-retry-marker"
 import { hasCompactionPart } from "../../shared/compaction-marker"
-
-declare function clearTimeout(timeout: RuntimeFallbackTimeout): void
+import { cancelPendingWatchdog } from "./watchdog-timer"
 
 function isAutomatedPromptPart(part: object): boolean {
   const { synthetic, metadata } = part as { synthetic?: unknown; metadata?: unknown }
@@ -57,11 +55,7 @@ export function createChatMessageHandler(deps: HookDeps) {
 
   function clearFallbackWatchdog(sessionID: string): void {
     sessionAwaitingFallbackResult.delete(sessionID)
-    const timer = sessionFallbackTimeouts.get(sessionID)
-    if (timer) {
-      clearTimeout(timer)
-      sessionFallbackTimeouts.delete(sessionID)
-    }
+    cancelPendingWatchdog(sessionFallbackTimeouts, sessionID)
   }
 
   function clearModelLessRetryKeys(sessionID: string): void {

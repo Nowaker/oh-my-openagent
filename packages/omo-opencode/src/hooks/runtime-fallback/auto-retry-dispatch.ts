@@ -21,6 +21,7 @@ import { promptOriginDispatchOptions } from "../../shared/prompt-origin"
 import { resolveOriginalUserRetryMetadata } from "./auto-retry-metadata"
 import { stringifyRuntimeModelWithVariant } from "./fallback-state"
 import { resolveRuntimeModelSettings } from "./runtime-model-settings"
+import { OwnerWorkAdmissionError } from "../../features/running-jobs/owner-idle"
 
 export function createAutoRetryDispatcher(
   deps: HookDeps,
@@ -65,7 +66,9 @@ export function createAutoRetryDispatcher(
 
     const hadAwaitingFallbackResult = sessionAwaitingFallbackResult.has(sessionID)
     const fallbackState = sessionStates.get(sessionID)
-    const isCurrentFallbackGeneration = () => sessionStates.get(sessionID) === fallbackState
+    const fallbackAttempt = fallbackState?.attemptCount
+    const isCurrentFallbackGeneration = () =>
+      sessionStates.get(sessionID) === fallbackState && fallbackState?.attemptCount === fallbackAttempt
     const staleGenerationOutcome = (): AutoRetryDispatchOutcome => {
       log(`[${HOOK_NAME}] Auto-retry skipped for stale fallback generation (${source})`, {
         sessionID,
@@ -83,6 +86,7 @@ export function createAutoRetryDispatcher(
     sessionRetryInFlight.add(sessionID)
     let retryDispatched = false
     let retryMayHaveBeenAccepted = false
+    let armedWatchdog = false
     let acceptedStatus: AutoRetryDispatchOutcome["status"] = "dispatched"
     try {
       const messagesResp = await ctx.client.session.messages({
@@ -124,8 +128,9 @@ export function createAutoRetryDispatcher(
       const retryAgent = resolvedAgent ?? getSessionAgent(sessionID)
       const launchAgent = resolveRegisteredAgentName(retryAgent)
       if (!hadAwaitingFallbackResult) {
-        sessionAwaitingFallbackResult.add(sessionID)
         scheduleSessionFallbackTimeout(sessionID, retryAgent)
+        armedWatchdog = true
+        sessionAwaitingFallbackResult.add(sessionID)
       }
 
       const retryPromptInput = {
@@ -144,6 +149,7 @@ export function createAutoRetryDispatcher(
       // the gate's assistant-active check would treat as blocking forever. Skip it.
       const wasInternallyAborted = internallyAbortedSessions.has(sessionID)
       const originDispatch = promptOriginDispatchOptions(usingFetchedUserParts ? originalRetryMetadata.promptOrigin : undefined)
+      const reserveDispatch = deps.options?.reserveOwnerWork
       const dispatchRetryPrompt = (retrySource: string, queueBehavior?: "defer") =>
         dispatchInternalPrompt({
           mode: "async",
@@ -152,6 +158,7 @@ export function createAutoRetryDispatcher(
           source: retrySource,
           settleMs: 0,
           ...originDispatch,
+          ...(reserveDispatch ? { reserveDispatch } : {}),
           ...(queueBehavior ? { queueBehavior } : {}),
           ...(wasInternallyAborted ? { checkToolState: false } : {}),
           shouldDispatch: isCurrentFallbackGeneration,
@@ -235,10 +242,10 @@ export function createAutoRetryDispatcher(
         return { accepted: false, status: "blocked", reason: `prompt gate returned ${promptResult.status}` }
       }
       if (!isCurrentFallbackGeneration()) return staleGenerationOutcome()
-      sessionAwaitingFallbackResult.add(sessionID)
       if (hadAwaitingFallbackResult) {
         scheduleSessionFallbackTimeout(sessionID, retryAgent)
       }
+      sessionAwaitingFallbackResult.add(sessionID)
       const state = sessionStates.get(sessionID)
       if (state) {
         state.pendingFallbackPromptMayHaveBeenAccepted = false
@@ -246,6 +253,7 @@ export function createAutoRetryDispatcher(
       retryDispatched = true
       return { accepted: true, status: acceptedStatus }
     } catch (retryError) {
+      if (retryError instanceof OwnerWorkAdmissionError) throw retryError
       if (!(retryError instanceof Error)) {
         log(`[${HOOK_NAME}] Auto-retry failed (${source})`, { sessionID, error: String(retryError) })
         return { accepted: false, status: "failed", reason: String(retryError) }
@@ -265,7 +273,7 @@ export function createAutoRetryDispatcher(
           sessionAwaitingFallbackResult.add(sessionID)
         } else {
           sessionAwaitingFallbackResult.delete(sessionID)
-          clearSessionFallbackTimeout(sessionID)
+          if (armedWatchdog) clearSessionFallbackTimeout(sessionID)
         }
         if (fallbackState) {
           fallbackState.currentModel = previousCurrentModel ?? fallbackState.currentModel

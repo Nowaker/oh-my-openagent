@@ -1,4 +1,4 @@
-import type { HookDeps, RuntimeFallbackTimeout } from "./types"
+import type { HookDeps } from "./types"
 import type { AutoRetryHelpers } from "./auto-retry"
 import { HOOK_NAME, DEFAULT_FIRST_PROMPT_WATCHDOG_MS } from "./constants"
 import { log } from "../../shared/logger"
@@ -10,12 +10,10 @@ import { createFallbackState } from "./fallback-state"
 import { getFallbackModelsForSession } from "./fallback-models"
 import { resolveFallbackBootstrapModel } from "./fallback-bootstrap-model"
 import { dispatchFallbackRetry } from "./fallback-retry-dispatcher"
+import { armWatchdog, cancelPendingWatchdog, type PendingWatchdog } from "./watchdog-timer"
 
 const SOURCE = "first-prompt-watchdog"
 const SESSION_NEXT_EVENT_PREFIX = "session.next."
-
-declare function setTimeout(callback: () => void | Promise<void>, delay?: number): RuntimeFallbackTimeout
-declare function clearTimeout(timeout: RuntimeFallbackTimeout): void
 
 export interface FirstPromptWatchdog {
   onUserMessage(sessionID: string, model?: string, agent?: string): void
@@ -118,28 +116,17 @@ export function createFirstPromptWatchdog(
   helpers: AutoRetryHelpers,
   watchdogMs: number = DEFAULT_FIRST_PROMPT_WATCHDOG_MS,
 ): FirstPromptWatchdog {
-  const timers = new Map<string, RuntimeFallbackTimeout>()
-  const armed = new Set<string>()
-
-  const cancel = (sessionID: string): void => {
-    const timer = timers.get(sessionID)
-    if (timer) {
-      clearTimeout(timer)
-      timers.delete(sessionID)
-    }
-    armed.delete(sessionID)
-  }
+  const timers = new Map<string, PendingWatchdog>()
+  let disposed = false
 
   const fire = async (sessionID: string, model: string | undefined, agent: string | undefined): Promise<void> => {
-    timers.delete(sessionID)
-    armed.delete(sessionID)
-
     if (!subagentSessions.has(sessionID)) {
       log(`[${HOOK_NAME}] ${SOURCE}: session no longer a subagent at fire time, skipping`, { sessionID })
       return
     }
 
     const resolvedAgent = await helpers.resolveAgentForSessionFromContext(sessionID, agent)
+    if (disposed) return
     const fallbackModels = getFallbackModelsForSession(sessionID, resolvedAgent, deps.pluginConfig)
 
     if (fallbackModels.length === 0) {
@@ -180,6 +167,7 @@ export function createFirstPromptWatchdog(
     // fallback prompt can take over cleanly. Network errors from abort are
     // logged inside abortSessionRequest and do not block fallback dispatch.
     await helpers.abortSessionRequest(sessionID, SOURCE)
+    if (disposed || deps.sessionStates.get(sessionID) !== state) return
 
     await dispatchFallbackRetry(deps, helpers, {
       sessionID,
@@ -192,35 +180,34 @@ export function createFirstPromptWatchdog(
 
   return {
     onUserMessage(sessionID, model, agent) {
-      if (!sessionID) return
+      if (disposed || !deps.config.enabled || !sessionID) return
       if (watchdogMs <= 0) return
       if (!subagentSessions.has(sessionID)) return
-      if (armed.has(sessionID)) return
+      if (timers.has(sessionID)) return
 
-      armed.add(sessionID)
-      const timer = setTimeout(async () => {
-        await fire(sessionID, model, agent)
-      }, watchdogMs)
-      timers.set(sessionID, timer)
+      armWatchdog(timers, sessionID, {
+        delayMs: watchdogMs,
+        reserveOwnerWork: deps.options?.reserveOwnerWork,
+        onExpire: () => fire(sessionID, model, agent),
+      })
 
       log(`[${HOOK_NAME}] ${SOURCE}: armed for subagent`, { sessionID, model, agent, watchdogMs })
     },
     onAssistantProgress(sessionID) {
-      if (!sessionID || !armed.has(sessionID)) return
-      cancel(sessionID)
+      if (!sessionID || !timers.has(sessionID)) return
+      cancelPendingWatchdog(timers, sessionID)
       log(`[${HOOK_NAME}] ${SOURCE}: cancelled (assistant progress observed)`, { sessionID })
     },
     onSessionTerminal(sessionID) {
-      if (!sessionID || !armed.has(sessionID)) return
-      cancel(sessionID)
+      if (!sessionID || !timers.has(sessionID)) return
+      cancelPendingWatchdog(timers, sessionID)
       log(`[${HOOK_NAME}] ${SOURCE}: cancelled (session terminal)`, { sessionID })
     },
     dispose() {
-      for (const timer of timers.values()) {
-        clearTimeout(timer)
+      disposed = deps.options?.reserveOwnerWork !== undefined
+      for (const sessionID of timers.keys()) {
+        cancelPendingWatchdog(timers, sessionID)
       }
-      timers.clear()
-      armed.clear()
     },
   }
 }

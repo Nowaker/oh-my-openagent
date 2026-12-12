@@ -36,6 +36,7 @@ export async function dispatchFallbackRetry(
   const result = prepareFallback(options.sessionID, options.state, options.fallbackModels, deps.config)
 
   if (result.success && result.newModel) {
+    const attempt = options.state.attemptCount
     const rawDispatchOutcome = await helpers.autoRetryWithFallback(
       options.sessionID,
       result.newModel,
@@ -53,6 +54,7 @@ export async function dispatchFallbackRetry(
       })
     }
     if (!dispatchOutcome.accepted) {
+      if (deps.sessionStates.get(options.sessionID) !== options.state || options.state.attemptCount !== attempt) return
       restoreFallbackState(options.state, snapshot)
       // A superseded refusal acquired nothing: the flags, timeout and pending model belong to the live dispatch.
       if (dispatchOutcome.status !== "superseded") releaseRecovery()

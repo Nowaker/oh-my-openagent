@@ -129,7 +129,7 @@ describe("createRuntimeFallbackHook dispose", () => {
     capturedDeps?.sessionLastAccess.set("session-1", Date.now())
     capturedDeps?.sessionRetryInFlight.add("session-1")
     capturedDeps?.sessionAwaitingFallbackResult.add("session-1")
-    capturedDeps?.sessionFallbackTimeouts.set("session-1", fallbackTimeout)
+    capturedDeps?.sessionFallbackTimeouts.set("session-1", { timer: fallbackTimeout })
 
     // when
     hook.dispose?.()
@@ -146,7 +146,7 @@ describe("createRuntimeFallbackHook dispose", () => {
     // given
     const hook = createHookWithMocks()
     const fallbackTimeout = setTimeout(() => {}, 60_000)
-    capturedDeps?.sessionFallbackTimeouts.set("session-1", fallbackTimeout)
+    capturedDeps?.sessionFallbackTimeouts.set("session-1", { timer: fallbackTimeout })
 
     // when
     hook.dispose?.()

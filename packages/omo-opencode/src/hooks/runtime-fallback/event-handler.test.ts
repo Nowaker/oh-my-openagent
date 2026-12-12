@@ -125,6 +125,7 @@ describe("createEventHandler", () => {
     state.pendingFallbackModel = "openai/gpt-5.4"
     deps.sessionStates.set(sessionID, state)
     deps.sessionRetryInFlight.add(sessionID)
+    deps.sessionFallbackTimeouts.set(sessionID, { timer: 1 })
     deps.sessionStatusRetryKeys.set(sessionID, new Set(["retry:1"]))
     const handler = createEventHandler(deps, createHelpers(deps, abortCalls, clearCalls))
 
@@ -147,7 +148,6 @@ describe("createEventHandler", () => {
     state.pendingFallbackModel = "openai/gpt-5.4"
     deps.sessionStates.set(sessionID, state)
     deps.sessionRetryInFlight.add(sessionID)
-    deps.sessionFallbackTimeouts.set(sessionID, 1)
     deps.sessionStatusRetryKeys.set(sessionID, new Set(["retry:1"]))
     const handler = createEventHandler(deps, createHelpers(deps, abortCalls, clearCalls))
 

@@ -7,6 +7,7 @@ import { createMessageUpdateHandler } from "./message-update-handler"
 import { resolveSessionEventID } from "../../shared/event-session-id"
 import { clearAllCompactions, getCompaction, observeCompactionEvent } from "../../shared/compaction-in-flight"
 import { log } from "../../shared/logger"
+import { cancelPendingWatchdog } from "./watchdog-timer"
 import {
   registerRuntimeFallbackRecoveryOwner,
   settleRuntimeFallbackRecoveryClaim,
@@ -17,12 +18,10 @@ import type {
   RuntimeFallbackInterval,
   RuntimeFallbackOptions,
   RuntimeFallbackPluginInput,
-  RuntimeFallbackTimeout,
 } from "./types"
 
 declare function setInterval(callback: () => void, delay?: number): RuntimeFallbackInterval
 declare function clearInterval(interval: RuntimeFallbackInterval): void
-declare function clearTimeout(timeout: RuntimeFallbackTimeout): void
 
 type RuntimeFallbackHookFactories = {
   createAutoRetryHelpers: typeof createAutoRetryHelpers
@@ -89,6 +88,7 @@ export function createRuntimeFallbackHook(
   )
 
   let cleanupInterval: RuntimeFallbackInterval | null = null
+  let disposed = false
   let intervalStarted = false
   const lastFallbackProgressRearm = new Map<string, number>()
   const lastEndedRearm = new Map<string, number>()
@@ -130,6 +130,7 @@ export function createRuntimeFallbackHook(
   }
 
   const handleEvent = async ({ event }: { event: { type: string; properties?: unknown } }) => {
+    if (disposed) return
     ensureInterval()
     observeCompactionEvent(event)
 
@@ -163,8 +164,8 @@ export function createRuntimeFallbackHook(
         endedAt !== undefined &&
         lastEndedRearm.get(sessionID) !== endedAt
       ) {
-        lastEndedRearm.set(sessionID, endedAt)
         helpers.scheduleSessionFallbackTimeout(sessionID)
+        lastEndedRearm.set(sessionID, endedAt)
       }
     }
 
@@ -182,7 +183,6 @@ export function createRuntimeFallbackHook(
       if (sessionID && deps.sessionAwaitingFallbackResult.has(sessionID)) {
         const lastRearm = lastFallbackProgressRearm.get(sessionID) ?? -Infinity
         if (Date.now() - lastRearm >= 5_000) {
-          lastFallbackProgressRearm.set(sessionID, Date.now())
           const compaction = getCompaction(sessionID)
           const timeoutMs = options?.session_timeout_ms ?? config.timeout_seconds * 1000
           const delayOverride =
@@ -190,6 +190,7 @@ export function createRuntimeFallbackHook(
               ? Math.max(0, Math.min(timeoutMs, COMPACTION_WATCHDOG_BUDGET_MS - (Date.now() - compaction.startedAt)))
               : undefined
           helpers.scheduleSessionFallbackTimeout(sessionID, undefined, delayOverride)
+          lastFallbackProgressRearm.set(sessionID, Date.now())
           log(`[runtime-fallback] watchdog-part-progress-rearm`, { sessionID })
         }
       }
@@ -227,6 +228,8 @@ export function createRuntimeFallbackHook(
   }
 
   const dispose = () => {
+    if (disposed) return
+    disposed = options?.reserveOwnerWork !== undefined
     for (const events of deferredSessionErrors.values()) {
       for (const event of events) settleRuntimeFallbackRecoveryClaim(event, "declined")
     }
@@ -236,8 +239,8 @@ export function createRuntimeFallbackHook(
       clearInterval(cleanupInterval)
     }
 
-    for (const fallbackTimeout of deps.sessionFallbackTimeouts.values()) {
-      clearTimeout(fallbackTimeout)
+    for (const sessionID of deps.sessionFallbackTimeouts.keys()) {
+      cancelPendingWatchdog(deps.sessionFallbackTimeouts, sessionID)
     }
 
     firstPromptWatchdog.dispose()
@@ -246,7 +249,6 @@ export function createRuntimeFallbackHook(
     deps.sessionLastAccess.clear()
     deps.sessionRetryInFlight.clear()
     deps.sessionAwaitingFallbackResult.clear()
-    deps.sessionFallbackTimeouts.clear()
     deps.sessionStatusRetryKeys.clear()
     deps.internallyAbortedSessions.clear()
     deps.fallbackExhaustionToastStates?.clear()

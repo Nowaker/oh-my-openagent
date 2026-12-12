@@ -109,7 +109,10 @@ export function createMessageUpdateHandler(deps: HookDeps, helpers: AutoRetryHel
         return
       }
 
+      const state = sessionStates.get(sessionID)
+      const attempt = state?.attemptCount
       const hasVisible = await checkVisibleResponse(ctx, sessionID, info)
+      if (sessionStates.get(sessionID) !== state || state?.attemptCount !== attempt) return
       if (!hasVisible) {
         log(`[${HOOK_NAME}] Assistant update observed without visible final response; keeping fallback timeout`, {
           sessionID,
@@ -121,7 +124,6 @@ export function createMessageUpdateHandler(deps: HookDeps, helpers: AutoRetryHel
       sessionAwaitingFallbackResult.delete(sessionID)
       sessionStatusRetryKeys.delete(sessionID)
       helpers.clearSessionFallbackTimeout(sessionID)
-      let state = sessionStates.get(sessionID)
       if (state?.pendingFallbackModel) {
         state.pendingFallbackModel = undefined
         state.pendingFallbackPromptMayHaveBeenAccepted = false
