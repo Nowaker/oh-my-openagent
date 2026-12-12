@@ -66,9 +66,11 @@ type BackgroundUpdateCheckDeps = {
   scheduleSandboxRefresh: (sandboxDir: string) => string | null
 }
 
+type BackgroundUpdate = boolean | { readonly autoUpdate: boolean; readonly markOwnerCoverageUnknown: () => void }
+
 type BackgroundUpdateCheckRunner = (
   ctx: PluginInput,
-  autoUpdate: boolean,
+  update: BackgroundUpdate,
   getToastMessage: (isUpdate: boolean, latestVersion?: string) => string,
 ) => Promise<void>
 
@@ -151,9 +153,22 @@ function resolveActiveInstallWorkspace(deps: BackgroundUpdateCheckDeps): string 
   return configPaths.configDir
 }
 
-async function runBunInstallSafe(workspaceDir: string, deps: BackgroundUpdateCheckDeps): Promise<boolean> {
+async function runBunInstallSafe(
+  workspaceDir: string,
+  deps: BackgroundUpdateCheckDeps,
+  markOwnerCoverageUnknown?: () => void,
+): Promise<boolean> {
+  let processSettled = false
+  const onProcessSettled = () => {
+    processSettled = true
+  }
   try {
-    const result = await deps.runBunInstallWithDetails({ outputMode: "pipe", workspaceDir })
+    const result = await deps.runBunInstallWithDetails({
+      outputMode: "pipe",
+      workspaceDir,
+      ...(markOwnerCoverageUnknown ? { onProcessSettled } : {}),
+    })
+    if (result.timedOut) processSettled = false
     if (!result.success && result.error) {
       deps.log("[auto-update-checker] bun install error:", result.error)
     }
@@ -162,17 +177,23 @@ async function runBunInstallSafe(workspaceDir: string, deps: BackgroundUpdateChe
     const errorMessage = err instanceof Error ? err.message : String(err)
     deps.log("[auto-update-checker] bun install error:", errorMessage)
     return false
+  } finally {
+    if (!processSettled) markOwnerCoverageUnknown?.()
   }
 }
 
-async function primeCacheWorkspace(activeWorkspace: string, deps: BackgroundUpdateCheckDeps): Promise<boolean> {
+async function primeCacheWorkspace(
+  activeWorkspace: string,
+  deps: BackgroundUpdateCheckDeps,
+  markOwnerCoverageUnknown?: () => void,
+): Promise<boolean> {
   const cacheWorkspace = getCacheWorkspaceDir(deps)
   if (activeWorkspace === cacheWorkspace) {
     return true
   }
 
   deps.log(`[auto-update-checker] Priming cache workspace after install: ${cacheWorkspace}`)
-  return runBunInstallSafe(cacheWorkspace, deps)
+  return runBunInstallSafe(cacheWorkspace, deps, markOwnerCoverageUnknown)
 }
 
 export function createBackgroundUpdateCheckRunner(
@@ -182,7 +203,7 @@ export function createBackgroundUpdateCheckRunner(
 
   return async function runBackgroundUpdateCheck(
     ctx: PluginInput,
-    autoUpdate: boolean,
+    update: BackgroundUpdate,
     getToastMessage: (isUpdate: boolean, latestVersion?: string) => string,
   ): Promise<void> {
     const pluginInfo = deps.findPluginEntry(ctx.directory)
@@ -216,7 +237,7 @@ export function createBackgroundUpdateCheckRunner(
 
     deps.log(`[auto-update-checker] Update available (${channel}): ${currentVersion} → ${latestVersion}`)
 
-    if (!autoUpdate) {
+    if (!(typeof update === "boolean" ? update : update.autoUpdate)) {
       await deps.showUpdateAvailableToast(ctx, latestVersion, getToastMessage)
       deps.log("[auto-update-checker] Auto-update disabled, notification only")
       return
@@ -274,10 +295,11 @@ export function createBackgroundUpdateCheckRunner(
 
     deps.invalidatePackage(PACKAGE_NAME)
     const activeWorkspace = resolveActiveInstallWorkspace(deps)
-    const installSuccess = await runBunInstallSafe(activeWorkspace, deps)
+    const markOwnerCoverageUnknown = typeof update === "boolean" ? undefined : update.markOwnerCoverageUnknown
+    const installSuccess = await runBunInstallSafe(activeWorkspace, deps, markOwnerCoverageUnknown)
 
     if (installSuccess) {
-      const cachePrimed = await primeCacheWorkspace(activeWorkspace, deps)
+      const cachePrimed = await primeCacheWorkspace(activeWorkspace, deps, markOwnerCoverageUnknown)
       if (!cachePrimed) {
         await deps.showUpdateAvailableToast(ctx, latestVersion, getToastMessage)
         deps.log("[auto-update-checker] cache workspace priming failed after install")

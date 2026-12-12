@@ -1,4 +1,7 @@
 import type { ModelCapabilitiesConfig } from "../../config/schema/model-capabilities"
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
+
+export type TrackStartupWork = (work: Promise<unknown>) => void
 
 export interface NpmDistTags {
   latest: string
@@ -29,4 +32,5 @@ export interface AutoUpdateCheckerOptions {
   isSisyphusEnabled?: boolean
   autoUpdate?: boolean
   modelCapabilities?: ModelCapabilitiesConfig
+  readonly reserveOwnerWork?: ReserveOwnerWork
 }

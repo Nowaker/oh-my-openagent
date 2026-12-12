@@ -2,8 +2,9 @@
 
 import * as fs from "node:fs"
 import { join } from "node:path"
+import { setImmediate as nextTurn } from "node:timers/promises"
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
 
 import * as dataPath from "../../shared/data-path"
 import * as logger from "../../shared/logger"
@@ -77,6 +78,61 @@ describe("runBunInstallWithDetails", () => {
           stdout: "pipe",
           stderr: "pipe",
         })
+      })
+
+      it("reports an observed exit only after both pipes drain", async () => {
+        const stderr = Promise.withResolvers<void>()
+        const reaped = Promise.withResolvers<number>()
+        const onProcessSettled = mock(() => undefined)
+        const proc = createProc({ exited: reaped.promise, output: { stdout: "fixture output" } })
+        spawnWithWindowsHideSpy.mockReturnValue({
+          ...proc,
+          stderr: new ReadableStream<Uint8Array>({
+            async start(controller) {
+              await stderr.promise
+              controller.close()
+            },
+          }),
+        })
+
+        const outcome = runBunInstallWithDetails({ onProcessSettled })
+        reaped.resolve(0)
+        await reaped.promise
+        expect(onProcessSettled).not.toHaveBeenCalled()
+        stderr.resolve()
+
+        expect(await outcome).toEqual({ success: true })
+        expect(onProcessSettled).toHaveBeenCalledTimes(1)
+      })
+
+      it("reports a missing workspace as settled without starting a child", async () => {
+        existsSyncSpy.mockReturnValue(false)
+        const onProcessSettled = mock(() => undefined)
+
+        const outcome = await runBunInstallWithDetails({ onProcessSettled })
+
+        expect(outcome.success).toBe(false)
+        expect(spawnWithWindowsHideSpy).not.toHaveBeenCalled()
+        expect(onProcessSettled).toHaveBeenCalledTimes(1)
+      })
+
+      it("reports an observation error without publishing settlement if output fails before exit", async () => {
+        const reaped = Promise.withResolvers<number>()
+        const onProcessSettled = mock(() => undefined)
+        const proc = createProc({ exited: reaped.promise })
+        spawnWithWindowsHideSpy.mockReturnValue({
+          ...proc,
+          stdout: new ReadableStream<Uint8Array>({
+            start: (controller) => controller.error(new Error("fixture pipe failure")),
+          }),
+        })
+
+        const outcome = runBunInstallWithDetails({ onProcessSettled })
+        await nextTurn()
+        reaped.resolve(0)
+
+        expect(await outcome).toMatchObject({ success: false, error: expect.stringContaining("fixture pipe failure") })
+        expect(onProcessSettled).not.toHaveBeenCalled()
       })
     })
 
@@ -171,8 +227,8 @@ describe("runBunInstallWithDetails", () => {
       })
     })
 
-    describe("#when the install times out and proc.exited never resolves", () => {
-      it("#then returns timedOut true without hanging", async () => {
+    describe("#when the install times out before proc.exited resolves", () => {
+      it("#then returns timedOut true without promising settlement even after a late direct exit", async () => {
         // given
         let killCallCount = 0
         const originalSetTimeout = globalThis.setTimeout
@@ -198,10 +254,12 @@ describe("runBunInstallWithDetails", () => {
           value: () => undefined,
         })
 
+        const reaped = Promise.withResolvers<number>()
+        const onProcessSettled = mock(() => undefined)
         spawnWithWindowsHideSpy.mockReturnValue(
           createProc({
             exitCode: null,
-            exited: new Promise<number>(() => {}),
+            exited: reaped.promise,
             kill: () => {
               killCallCount += 1
             },
@@ -211,7 +269,7 @@ describe("runBunInstallWithDetails", () => {
 
         try {
           // when
-          const outcome = await timeoutAwareModule.runBunInstallWithDetails({ outputMode: "pipe" })
+          const outcome = await timeoutAwareModule.runBunInstallWithDetails({ outputMode: "pipe", onProcessSettled })
 
           // then
           expect(outcome).toEqual({
@@ -220,6 +278,9 @@ describe("runBunInstallWithDetails", () => {
             error: `bun install timed out after 60 seconds. Try running manually: cd "${EXPECTED_WORKSPACE_DIR}" && bun i`,
           } satisfies BunInstallResult)
           expect(killCallCount).toBe(1)
+          reaped.resolve(1)
+          await reaped.promise
+          expect(onProcessSettled).not.toHaveBeenCalled()
         } finally {
           Object.defineProperty(globalThis, "setTimeout", {
             configurable: true,

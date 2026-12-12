@@ -1,7 +1,8 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { isRecord } from "@oh-my-opencode/utils"
+import { OwnerWorkAdmissionError } from "../../features/running-jobs/owner-idle"
 import { log } from "../../shared/logger"
-import type { AutoUpdateCheckerOptions } from "./types"
+import type { AutoUpdateCheckerOptions, TrackStartupWork } from "./types"
 import { getBundledVersion, getCachedVersion, getLocalDevVersion } from "./checker"
 import { runBackgroundUpdateCheck } from "./hook/background-update-check"
 import { trackLoadedPluginSandbox } from "./checker/sandbox-refresh"
@@ -59,7 +60,13 @@ export function createAutoUpdateCheckerHook(
   options: AutoUpdateCheckerOptions = {},
   deps: AutoUpdateCheckerDeps = defaultDeps,
 ) {
-  const { showStartupToast = true, isSisyphusEnabled = false, autoUpdate = true, modelCapabilities } = options
+  const {
+    showStartupToast = true,
+    isSisyphusEnabled = false,
+    autoUpdate = true,
+    modelCapabilities,
+    reserveOwnerWork,
+  } = options
   const isCliRunMode = process.env.OPENCODE_CLI_RUN_MODE === "true"
   deps.trackLoadedPluginSandbox?.()
 
@@ -74,53 +81,100 @@ export function createAutoUpdateCheckerHook(
       : "OpenCode is now on Steroids. oMoMoMoMo..."
   }
 
-  let hasChecked = false
-  let hasScheduled = false
+  let started = false
+  let disposed = false
+  let cancelStartup: (() => void) | undefined
+
+  async function runStartupCheck(owner?: {
+    readonly trackWork: TrackStartupWork
+    readonly markOwnerCoverageUnknown: () => void
+  }): Promise<void> {
+    const bundledVersion = deps.getBundledVersion?.()
+    const localDevVersion = deps.getLocalDevVersion(ctx.directory)
+    // The banner reflects the loaded build, while the updater compares the cached install to npm.
+    const displayVersion = localDevVersion ?? bundledVersion ?? deps.getCachedVersion()
+
+    await deps.showConfigErrorsIfAny(ctx)
+    await deps.updateAndShowConnectedProvidersCacheStatus(ctx, owner?.trackWork)
+    await deps.refreshModelCapabilitiesOnStartup(modelCapabilities, owner?.trackWork)
+    await deps.showModelCacheWarningIfNeeded(ctx)
+
+    if (localDevVersion) {
+      if (showStartupToast) {
+        deps.showLocalDevToast(ctx, displayVersion, isSisyphusEnabled).catch(ignoreToastError)
+      }
+      deps.log("[auto-update-checker] Local development mode")
+      return
+    }
+
+    if (showStartupToast) {
+      deps.showVersionToast(ctx, displayVersion, getToastMessage(false)).catch(ignoreToastError)
+    }
+
+    const update = owner ? { autoUpdate, markOwnerCoverageUnknown: owner.markOwnerCoverageUnknown } : autoUpdate
+    await deps.runBackgroundUpdateCheck(ctx, update, getToastMessage).catch((err) => {
+      deps.log("[auto-update-checker] Background update check failed:", err)
+    })
+  }
 
   return {
     event: ({ event }: { event: { type: string; properties?: unknown } }) => {
       if (event.type !== "session.created") return
       if (isCliRunMode) return
-      if (hasChecked || hasScheduled) return
+      if (disposed || started || cancelStartup) return
       if (getParentID(event.properties)) return
 
-      hasScheduled = true
+      let reservation: Disposable | undefined
+      try {
+        reservation = reserveOwnerWork?.()
+      } catch (error) {
+        if (error instanceof OwnerWorkAdmissionError) return
+        throw error
+      }
 
-      scheduleDeferredStartupCheck(() => {
-        hasChecked = true
-        void (async () => {
-          const bundledVersion = deps.getBundledVersion?.()
-          const localDevVersion = deps.getLocalDevVersion(ctx.directory)
-          // Banner reflects the bundled (build-time) version so it never drifts
-          // from `--version`, even if a stale cache copy lingers in OpenCode's
-          // plugin sandbox. Background update-check still uses `getCachedVersion()`
-          // because that's the artifact we're comparing against npm's `latest`.
-          // getBundledVersion is optional so injected-deps callers built before
-          // it existed keep the legacy cached-version banner instead of crashing.
-          const displayVersion = localDevVersion ?? bundledVersion ?? deps.getCachedVersion()
-
-          await deps.showConfigErrorsIfAny(ctx)
-          await deps.updateAndShowConnectedProvidersCacheStatus(ctx)
-          await deps.refreshModelCapabilitiesOnStartup(modelCapabilities)
-          await deps.showModelCacheWarningIfNeeded(ctx)
-
-          if (localDevVersion) {
-            if (showStartupToast) {
-              deps.showLocalDevToast(ctx, displayVersion, isSisyphusEnabled).catch(ignoreToastError)
-            }
-            deps.log("[auto-update-checker] Local development mode")
-            return
-          }
-
-          if (showStartupToast) {
-            deps.showVersionToast(ctx, displayVersion, getToastMessage(false)).catch(ignoreToastError)
-          }
-
-          deps.runBackgroundUpdateCheck(ctx, autoUpdate, getToastMessage).catch((err) => {
-            deps.log("[auto-update-checker] Background update check failed:", err)
-          })
-        })()
-      })
+      try {
+        const timeout = scheduleDeferredStartupCheck(() => {
+          cancelStartup = undefined
+          started = true
+          const work: Promise<unknown>[] = []
+          let ownerCoverageKnown = true
+          const owner = reservation
+            ? {
+                trackWork(promise: Promise<unknown>) {
+                  work.push(promise)
+                },
+                markOwnerCoverageUnknown() {
+                  ownerCoverageKnown = false
+                },
+              }
+            : undefined
+          void runStartupCheck(owner)
+            .finally(async () => {
+              if (!reservation) return
+              // A status deadline does not settle the cache work that can still write after it.
+              await Promise.allSettled(work)
+              if (!ownerCoverageKnown) {
+                deps.log("[auto-update-checker] Retaining owner reservation: installer shutdown was not confirmed")
+                return
+              }
+              reservation[Symbol.dispose]()
+            })
+            .catch((error) => deps.log("[auto-update-checker] Deferred startup check failed:", error))
+        })
+        cancelStartup = () => {
+          clearTimeout(timeout)
+          reservation?.[Symbol.dispose]()
+        }
+      } catch (error) {
+        reservation?.[Symbol.dispose]()
+        throw error
+      }
+    },
+    dispose() {
+      disposed = true
+      const cancel = cancelStartup
+      cancelStartup = undefined
+      cancel?.()
     },
   }
 }

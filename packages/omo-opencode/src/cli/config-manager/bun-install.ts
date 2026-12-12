@@ -14,6 +14,8 @@ interface RunBunInstallOptions {
   outputMode?: BunInstallOutputMode
   /** Workspace directory to install to. Defaults to cache dir if not provided. */
   workspaceDir?: string
+  /** Confirms no child was started, or uninterrupted completion with exit and drained pipes. */
+  readonly onProcessSettled?: () => void
 }
 
 interface BunInstallOutput {
@@ -36,9 +38,9 @@ function getDefaultWorkspaceDir(): string {
   return join(getOpenCodeCacheDir(), "packages")
 }
 
-function readProcessOutput(stream: ProcessOutputStream): Promise<string> {
+async function readProcessOutput(stream: ProcessOutputStream): Promise<string> {
   if (!stream) {
-    return Promise.resolve("")
+    return ""
   }
 
   return new Response(stream).text()
@@ -67,6 +69,7 @@ export async function runBunInstallWithDetails(options?: RunBunInstallOptions): 
   const packageJsonPath = `${cacheDir}/package.json`
 
   if (!existsSync(packageJsonPath)) {
+    options?.onProcessSettled?.()
     return {
       success: false,
       error: `Workspace not initialized: ${packageJsonPath} not found. OpenCode should create this on first run.`,
@@ -82,7 +85,8 @@ export async function runBunInstallWithDetails(options?: RunBunInstallOptions): 
     })
 
     const outputPromise = Promise.all([readProcessOutput(proc.stdout), readProcessOutput(proc.stderr)]).then(
-      ([stdout, stderr]) => ({ stdout, stderr }),
+      ([stdout, stderr]) => ({ kind: "captured", stdout, stderr }) as const,
+      (error: unknown) => ({ kind: "failed", error }) as const,
     )
 
     let timeoutId: ReturnType<typeof setTimeout> | undefined
@@ -90,10 +94,9 @@ export async function runBunInstallWithDetails(options?: RunBunInstallOptions): 
       timeoutId = setTimeout(() => resolve("timeout"), BUN_INSTALL_TIMEOUT_MS)
     })
     const exitPromise = proc.exited.then(() => "completed" as const)
-    const result = await Promise.race([exitPromise, timeoutPromise])
-    if (timeoutId) {
-      clearTimeout(timeoutId)
-    }
+    const result = await Promise.race([exitPromise, timeoutPromise]).finally(() => {
+      if (timeoutId) clearTimeout(timeoutId)
+    })
 
     if (result === "timeout") {
       try {
@@ -105,6 +108,7 @@ export async function runBunInstallWithDetails(options?: RunBunInstallOptions): 
       if (outputMode === "pipe") {
         void outputPromise
           .then((output) => {
+            if (output.kind === "failed") throw output.error
             logCapturedOutputOnFailure(outputMode, output)
           })
           .catch((err) => {
@@ -112,6 +116,7 @@ export async function runBunInstallWithDetails(options?: RunBunInstallOptions): 
           })
       }
 
+      // Killing the direct child cannot prove package lifecycle descendants have stopped.
       return {
         success: false,
         timedOut: true,
@@ -120,6 +125,8 @@ export async function runBunInstallWithDetails(options?: RunBunInstallOptions): 
     }
 
     const output = await outputPromise
+    if (output.kind === "failed") throw output.error
+    if (outputMode === "pipe") options?.onProcessSettled?.()
 
     if (proc.exitCode !== 0) {
       logCapturedOutputOnFailure(outputMode, output)

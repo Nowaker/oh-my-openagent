@@ -2,18 +2,24 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import { updateConnectedProvidersCache } from "../../../shared/connected-providers-cache"
 import { isModelCacheAvailable } from "../../../shared/model-availability"
 import { log } from "../../../shared/logger"
+import type { TrackStartupWork } from "../types"
 import { ignoreToastError } from "./ignore-toast-error"
 
 const CACHE_UPDATE_TIMEOUT_MS = 10000
 
-export async function updateAndShowConnectedProvidersCacheStatus(ctx: PluginInput): Promise<void> {
+export async function updateAndShowConnectedProvidersCacheStatus(
+  ctx: PluginInput,
+  trackWork?: TrackStartupWork,
+): Promise<void> {
   const hadCache = isModelCacheAvailable()
+  const update = updateConnectedProvidersCache(ctx.client)
+  trackWork?.(update)
 
   if (!hadCache) {
     let timeoutId: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
-        updateConnectedProvidersCache(ctx.client),
+        update,
         new Promise<never>((_, reject) => {
           timeoutId = setTimeout(() => reject(new Error("Cache update timed out")), CACHE_UPDATE_TIMEOUT_MS)
         }),
@@ -42,7 +48,7 @@ export async function updateAndShowConnectedProvidersCacheStatus(ctx: PluginInpu
       log("[auto-update-checker] Connected providers cache created on first run")
     }
   } else {
-    updateConnectedProvidersCache(ctx.client).catch((err) => {
+    update.catch((err) => {
       const message = err instanceof Error ? String(err) : String(err)
       log("[auto-update-checker] Background cache update failed", { error: message })
     })
