@@ -196,11 +196,7 @@ export async function dispatchInternalPrompt<TInput = PromptAsyncInput>(
     log(`[prompt-async-gate] ${sessionName} unavailable`, { sessionID, source })
     return { status: "unavailable" }
   }
-  const send = (dispatchInput: TInput) => {
-    const pending = dispatchWithPathCompatibility(dispatch, dispatchInput)
-    args.onDispatchStarted?.()
-    return pending
-  }
+  const send = (dispatchInput: TInput) => dispatchWithPathCompatibility(dispatch, dispatchInput)
 
   const resolvedClient = resolved.client as typeof client
   const dispatchTimeoutPrefix = `[prompt-async-gate] ${sessionName} dispatch`
@@ -237,6 +233,8 @@ export async function dispatchInternalPrompt<TInput = PromptAsyncInput>(
       checkStatus: args.checkStatus !== false,
       checkToolState: args.checkToolState !== false,
       shouldDispatch: args.shouldDispatch,
+      reserveDispatch: args.reserveDispatch,
+      onDispatchStarted: args.onDispatchStarted,
       retryDispatchFailure: args.retryDispatchFailure,
       dispatch: send,
     })
@@ -274,6 +272,8 @@ export async function dispatchInternalPrompt<TInput = PromptAsyncInput>(
       checkToolState: args.checkToolState !== false,
       durableRetry: args.durableRetry === true,
       shouldDispatch: args.shouldDispatch,
+      reserveDispatch: args.reserveDispatch,
+      onDispatchStarted: args.onDispatchStarted,
       retryDispatchFailure: args.retryDispatchFailure,
       dispatch: () => send(input),
     })
@@ -298,6 +298,8 @@ export async function dispatchInternalPrompt<TInput = PromptAsyncInput>(
     checkStatus: args.checkStatus !== false,
     checkToolState: args.checkToolState !== false,
     shouldDispatch: args.shouldDispatch,
+    reserveDispatch: args.reserveDispatch,
+    onDispatchStarted: args.onDispatchStarted,
     retryDispatchFailure: args.retryDispatchFailure,
     dispatch: send,
   })

@@ -30,6 +30,8 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
   readonly checkStatus: boolean
   readonly checkToolState: boolean
   readonly shouldDispatch?: () => boolean | Promise<boolean>
+  readonly reserveDispatch?: () => Disposable
+  readonly onDispatchStarted?: () => void
   readonly retryDispatchFailure?: (error: unknown) => boolean
   readonly dispatch: (input: TInput) => Promise<unknown>
 }): Promise<InternalPromptDispatchResult> {
@@ -47,6 +49,8 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
     checkStatus,
     checkToolState,
     shouldDispatch,
+    reserveDispatch,
+    onDispatchStarted,
     retryDispatchFailure,
     dispatch,
   } = args
@@ -70,6 +74,7 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
   }
   setPromptReservation(sessionID, reservation)
   let dispatchAttempted = false
+  let reservingDispatch = false
 
   try {
     const canReadStatus = checkStatus && typeof client.session?.status === "function"
@@ -132,9 +137,29 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
     }
 
     log(`[prompt-async-gate] ${sessionName} dispatching`, { sessionID, source })
+    reservingDispatch = true
+    const hold = reserveDispatch?.()
+    reservingDispatch = false
     dispatchAttempted = true
+    let pending: Promise<unknown>
+    try {
+      pending = dispatch(input)
+    } catch (error) {
+      hold?.[Symbol.dispose]()
+      throw error
+    }
+    if (hold !== undefined) {
+      pending = pending.finally(() => hold[Symbol.dispose]())
+    }
+    try {
+      onDispatchStarted?.()
+    } catch (error) {
+      // The transport was invoked, but the timeout race will not observe it.
+      void pending.catch(() => undefined)
+      throw error
+    }
     const response = await withDispatchTimeout(
-      dispatch(input),
+      pending,
       dispatchTimeoutMs,
       `[prompt-async-gate] ${sessionName} dispatch`,
     )
@@ -147,7 +172,7 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
     log(`[prompt-async-gate] ${sessionName} dispatched`, { sessionID, source })
     return { status: "dispatched", response }
   } catch (error) {
-    const queueRetryable = dispatchAttempted && retryDispatchFailure?.(error) === true
+    const queueRetryable = reservingDispatch ? false : dispatchAttempted && retryDispatchFailure?.(error) === true
     if (dispatchAttempted) {
       rememberRecentPromptDispatch({
         sessionID,
@@ -162,7 +187,7 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
       status: "failed",
       error,
       dispatchAttempted,
-      ...(queueRetryable ? { queueRetryable: true } : {}),
+      ...(reservingDispatch || queueRetryable ? { queueRetryable } : {}),
     }
   } finally {
     finishPromptReservation(sessionID, reservation, dispatchAttempted, postDispatchHoldMs)

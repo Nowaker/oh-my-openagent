@@ -56,6 +56,8 @@ type InternalPromptDispatchCommonArgs<TInput> = {
   readonly checkToolState?: boolean
   readonly durableRetry?: boolean
   readonly shouldDispatch?: () => boolean | Promise<boolean>
+  /** Holds an inserted queue entry and, separately, the actual dispatch even beyond the gate timeout. */
+  readonly reserveDispatch?: () => Disposable
   /** Called after invoking the prompt client, without awaiting its response. */
   readonly onDispatchStarted?: () => void
   readonly retryDispatchFailure?: (error: unknown) => boolean
@@ -126,6 +128,8 @@ export type QueuedInternalPrompt = {
   readonly checkToolState: boolean
   readonly durableRetry: boolean
   readonly shouldDispatch?: () => boolean | Promise<boolean>
+  readonly reserveDispatch?: () => Disposable
+  readonly onDispatchStarted?: () => void
   readonly retryDispatchFailure?: (error: unknown) => boolean
   readonly dispatch: (input: unknown) => Promise<unknown>
 }

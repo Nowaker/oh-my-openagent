@@ -1,4 +1,5 @@
 import { log } from "../logger"
+import { reserveQueuedPrompt } from "./queue-admission"
 import { dispatchAfterSessionIdle } from "./session-idle-dispatch"
 import { getActiveReservation, setExpiredReservationHandler } from "./reservations"
 import type { InternalPromptDispatchResult, QueuedInternalPrompt } from "./types"
@@ -7,7 +8,8 @@ declare function setTimeout(callback: () => void, delay?: number): unknown
 declare function clearTimeout(timeout: unknown): void
 
 const promptQueues = new Map<string, QueuedInternalPrompt[]>()
-const promptQueueDraining = new Set<string>()
+const promptQueueAdmissions = new WeakMap<QueuedInternalPrompt, ReturnType<typeof reserveQueuedPrompt>>()
+const promptQueueDraining = new Map<string, symbol>()
 const promptQueueInFlight = new Map<string, QueuedInternalPrompt>()
 const promptQueueTimers = new Map<string, unknown>()
 const promptQueueRetryStates = new Map<
@@ -24,17 +26,6 @@ let promptQueueSequence = 0
 setExpiredReservationHandler((sessionID) => {
   schedulePromptQueueDrain(sessionID, 0)
 })
-
-function getPromptQueue(sessionID: string): QueuedInternalPrompt[] {
-  const existing = promptQueues.get(sessionID)
-  if (existing) {
-    return existing
-  }
-
-  const queue: QueuedInternalPrompt[] = []
-  promptQueues.set(sessionID, queue)
-  return queue
-}
 
 function setPromptQueue(sessionID: string, queue: QueuedInternalPrompt[]): void {
   if (queue.length === 0) {
@@ -90,11 +81,10 @@ export function schedulePromptQueueDrain(sessionID: string, delayMs: number): vo
 function removePromptQueueEntry(sessionID: string, entry: QueuedInternalPrompt): void {
   promptQueueRetryStates.delete(entry.id)
   const queue = promptQueues.get(sessionID)
-  if (!queue) {
-    return
+  if (queue) {
+    setPromptQueue(sessionID, queue.filter((queued) => queued.id !== entry.id))
   }
-  const nextQueue = queue.filter((queued) => queued.id !== entry.id)
-  setPromptQueue(sessionID, nextQueue)
+  promptQueueAdmissions.get(entry)?.remove()
 }
 
 export function getQueuedPromptBlocker(sessionID: string): string | undefined {
@@ -126,6 +116,7 @@ export function releaseInFlightPromptMatchingDedupe(sessionID: string, dedupeKey
 }
 
 export function clearPromptQueueStateForTesting(): void {
+  const entries = [...promptQueues.values()].flat()
   promptQueues.clear()
   promptQueueDraining.clear()
   promptQueueInFlight.clear()
@@ -134,6 +125,7 @@ export function clearPromptQueueStateForTesting(): void {
     clearTimeout(timer)
   }
   promptQueueTimers.clear()
+  for (const entry of entries) promptQueueAdmissions.get(entry)?.remove()
 }
 
 async function drainPromptQueue(
@@ -144,7 +136,8 @@ async function drainPromptQueue(
     return awaitedEntry ? queuedResult(awaitedEntry, 1) : undefined
   }
 
-  promptQueueDraining.add(sessionID)
+  const drain = Symbol(sessionID)
+  promptQueueDraining.set(sessionID, drain)
   clearPromptQueueTimer(sessionID)
 
   let awaitedResult: InternalPromptDispatchResult | undefined
@@ -175,29 +168,29 @@ async function drainPromptQueue(
       }
 
       promptQueueInFlight.set(sessionID, entry)
-      const result = await dispatchAfterSessionIdle({
-        sessionName: entry.sessionName,
-        client: entry.client,
-        sessionID: entry.sessionID,
-        input: entry.input,
-        source: entry.source,
-        dedupeKey: entry.dedupeKey,
-        settleMs: entry.settleMs,
-        postDispatchHoldMs: entry.postDispatchHoldMs,
-        semanticDedupeHoldMs: entry.semanticDedupeHoldMs,
-        dispatchTimeoutMs: entry.dispatchTimeoutMs,
-        checkStatus: entry.checkStatus,
-        checkToolState: entry.checkToolState,
-        shouldDispatch: entry.shouldDispatch,
-        retryDispatchFailure: entry.retryDispatchFailure,
-        dispatch: entry.dispatch,
-      })
-      if (promptQueueInFlight.get(sessionID)?.id === entry.id) {
-        promptQueueInFlight.delete(sessionID)
+      const admission = promptQueueAdmissions.get(entry)
+      let result: InternalPromptDispatchResult
+      try {
+        result = await (admission?.drain(entry) ?? dispatchAfterSessionIdle(entry))
+      } catch (error) {
+        if (admission) removePromptQueueEntry(sessionID, entry)
+        throw error
+      } finally {
+        if (promptQueueInFlight.get(sessionID)?.id === entry.id) {
+          promptQueueInFlight.delete(sessionID)
+        }
+      }
+
+      if (admission?.removed) {
+        if (awaitedEntry?.id === entry.id) {
+          const sent = result.status === "dispatched" || (result.status === "failed" && result.dispatchAttempted)
+          awaitedResult = sent ? result : { status: "cancelled" }
+        }
+        break
       }
 
       const retryableQueuedFailure =
-        result.status === "failed" && (!result.dispatchAttempted || result.queueRetryable === true)
+        result.status === "failed" && (result.queueRetryable ?? !result.dispatchAttempted)
       if (retryableQueuedFailure) {
         const failureCount = (promptQueueRetryStates.get(entry.id)?.failureCount ?? 0) + 1
         if (entry.durableRetry) {
@@ -256,7 +249,7 @@ async function drainPromptQueue(
       break
     }
   } finally {
-    promptQueueDraining.delete(sessionID)
+    if (promptQueueDraining.get(sessionID) === drain) promptQueueDraining.delete(sessionID)
   }
 
   return awaitedResult
@@ -273,7 +266,7 @@ export async function enqueueInternalPrompt(entry: QueuedInternalPrompt): Promis
     return queuedResult(entry, 0, activeReservation.source)
   }
 
-  const queue = getPromptQueue(entry.sessionID)
+  const queue = promptQueues.get(entry.sessionID) ?? []
   const existingIndex = queue.findIndex((queued) => queued.dedupeKey === entry.dedupeKey)
   if (existingIndex >= 0) {
     const existing = queue[existingIndex]
@@ -288,7 +281,15 @@ export async function enqueueInternalPrompt(entry: QueuedInternalPrompt): Promis
     }
   }
 
+  if (entry.reserveDispatch) {
+    try {
+      promptQueueAdmissions.set(entry, reserveQueuedPrompt(entry.reserveDispatch))
+    } catch (error) {
+      return { status: "failed", error, dispatchAttempted: false, queueRetryable: false }
+    }
+  }
   queue.push(entry)
+  setPromptQueue(entry.sessionID, queue)
   log("[prompt-async-gate] queued prompt accepted", {
     sessionID: entry.sessionID,
     source: entry.source,
