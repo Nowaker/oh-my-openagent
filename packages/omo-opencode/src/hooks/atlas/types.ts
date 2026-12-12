@@ -1,5 +1,6 @@
 import type { AgentOverrides } from "../../config"
 import type { TopLevelTaskRef } from "../../features/boulder-state"
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 
 export type ModelInfo = { providerID: string; modelID: string; variant?: string }
 
@@ -18,6 +19,7 @@ export interface AtlasHookOptions {
   autoCommit?: boolean
   /** Schedules the delayed continuation retry (default: the global setTimeout) */
   retryScheduler?: AtlasRetryScheduler
+  reserveOwnerWork?: ReserveOwnerWork
 }
 
 /** A scheduled delayed continuation retry; cancel() drops it before it fires. */

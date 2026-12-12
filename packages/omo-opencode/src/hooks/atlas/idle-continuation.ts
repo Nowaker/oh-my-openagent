@@ -7,12 +7,13 @@ import {
   readCurrentTopLevelTask,
   resolveBoulderPlanPath,
 } from "../../features/boulder-state"
+import { OwnerWorkAdmissionError } from "../../features/running-jobs/owner-idle"
 import { log } from "../../shared/logger"
 import { injectBoulderContinuation } from "./boulder-continuation-injector"
 import { HOOK_NAME } from "./hook-name"
 import { CONTINUATION_COOLDOWN_MS, MAX_CONSECUTIVE_PROMPT_FAILURES, RETRY_DELAY_MS } from "./idle-constants"
 import { canContinueTrackedBoulderSession } from "./idle-session-eligibility"
-import type { AtlasHookOptions, AtlasRetryScheduler, SessionState } from "./types"
+import type { AtlasHookOptions, AtlasRetryScheduler, AtlasRetryTimer, SessionState } from "./types"
 
 const ACTIVE_BACKGROUND_TASK_STATUSES = new Set(["pending", "running"])
 
@@ -94,6 +95,7 @@ export async function injectContinuation(input: {
       backgroundManager: input.options?.backgroundManager,
       sessionState: input.sessionState,
       idleSettleMs: input.idleSettleMs,
+      reserveDispatch: input.options?.reserveOwnerWork,
     })
 
     if (result === "injected") {
@@ -134,6 +136,7 @@ export async function injectContinuation(input: {
       })
     }
   } catch (error) {
+    if (error instanceof OwnerWorkAdmissionError) throw error
     const loggedError = error instanceof Error ? error : String(error)
     log(`[${HOOK_NAME}] Failed to inject boulder continuation`, { sessionID: input.sessionID, error: loggedError })
     input.sessionState.promptFailureCount += 1
@@ -161,11 +164,42 @@ export function scheduleRetry(input: {
     return
   }
 
-  const schedule = options?.retryScheduler ?? scheduleRetryWithTimer
-  sessionState.pendingRetryTimer = schedule(async () => {
-    try {
-      sessionState.pendingRetryTimer = undefined
+  const reserveOwnerWork = options?.reserveOwnerWork
+  let hold: Disposable | undefined
+  try {
+    hold = reserveOwnerWork?.()
+  } catch (error) {
+    if (error instanceof OwnerWorkAdmissionError) return
+    throw error
+  }
 
+  const schedule = options?.retryScheduler ?? scheduleRetryWithTimer
+  let timer: AtlasRetryTimer
+  const pending: AtlasRetryTimer = {
+    cancel() {
+      if (sessionState.pendingRetryTimer !== pending) return
+      sessionState.pendingRetryTimer = undefined
+      try {
+        timer.cancel()
+      } finally {
+        hold?.[Symbol.dispose]()
+      }
+    },
+  }
+  try {
+    timer = schedule(runRetry, RETRY_DELAY_MS)
+    sessionState.pendingRetryTimer = pending
+  } catch (error) {
+    hold?.[Symbol.dispose]()
+    throw error
+  }
+
+  async function runRetry(): Promise<void> {
+    if (sessionState.pendingRetryTimer !== pending) return
+    sessionState.pendingRetryTimer = undefined
+    // A fired timer is no longer cancellable. A rearm reserves before this scope releases.
+    using retryHold = hold
+    try {
       if (sessionState.lifecycleActive === false) return
 
       if (sessionState.promptFailureCount >= MAX_CONSECUTIVE_PROMPT_FAILURES) return
@@ -212,11 +246,12 @@ export function scheduleRetry(input: {
         worktreePath: currentBoulder.worktree_path,
       })
     } catch (error) {
+      if (error instanceof OwnerWorkAdmissionError) return
       const loggedError = error instanceof Error ? error : String(error)
       log(`[${HOOK_NAME}] Failed during boulder continuation retry`, { sessionID, error: loggedError })
       sessionState.promptFailureCount += 1
       sessionState.lastFailureAt = Date.now()
       scheduleRetry({ ctx, sessionID, sessionState, options })
     }
-  }, RETRY_DELAY_MS)
+  }
 }

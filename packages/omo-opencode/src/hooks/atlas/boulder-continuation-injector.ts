@@ -1,5 +1,6 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { isAgentRegistered, resolveRegisteredAgentName } from "../../features/claude-code-session-state"
+import { OwnerWorkAdmissionError, type ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 import { stripAgentListSortPrefix } from "../../shared/agent-display-names"
 import { log } from "../../shared/logger"
 import { createInternalAgentContinuationTextPart, resolveInheritedPromptTools } from "../../shared"
@@ -35,6 +36,7 @@ export async function injectBoulderContinuation(input: {
   backgroundManager?: BackgroundTaskStatusProvider
   sessionState: SessionState
   idleSettleMs?: number
+  reserveDispatch?: ReserveOwnerWork
 }): Promise<BoulderContinuationResult> {
   const {
     ctx,
@@ -111,6 +113,7 @@ export async function injectBoulderContinuation(input: {
       source: HOOK_NAME,
       settleMs: idleSettleMs,
       queueBehavior: "defer",
+      ...(input.reserveDispatch ? { reserveDispatch: input.reserveDispatch } : {}),
       semanticDedupeHoldMs: CONTINUATION_COOLDOWN_MS,
       shouldDispatch: () => continuationPermitCurrent(ctx, sessionID, permit),
       input: {
@@ -126,6 +129,7 @@ export async function injectBoulderContinuation(input: {
       },
     })
     if (promptResult.status === "failed") {
+      if (promptResult.error instanceof OwnerWorkAdmissionError) throw promptResult.error
       if (isAmbiguousPostDispatchPromptFailure(promptResult)) {
         sessionState.promptFailureCount = 0
         markContinuationInjectedAwaitingToolProgress(sessionState)
@@ -150,6 +154,7 @@ export async function injectBoulderContinuation(input: {
     log(`[${HOOK_NAME}] Boulder continuation injected`, { sessionID })
     return "injected"
   } catch (err) {
+    if (err instanceof OwnerWorkAdmissionError) throw err
     const errorText = err instanceof Error ? String(err) : String(err)
     sessionState.promptFailureCount += 1
     sessionState.lastFailureAt = Date.now()

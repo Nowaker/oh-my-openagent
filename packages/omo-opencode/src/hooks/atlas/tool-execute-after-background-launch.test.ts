@@ -7,7 +7,6 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
-import type { Project } from "@opencode-ai/sdk"
 import { readBoulderState, writeBoulderState } from "../../features/boulder-state"
 import { createToolExecuteBeforeHandler } from "./tool-execute-before"
 import type { SessionState } from "./types"
@@ -56,13 +55,15 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
     }
   })
 
-  function createProject(): Project {
+  function createContext(client: PluginInput["client"]): PluginInput {
     return {
-      id: "project-1",
+      client,
+      project: { id: "project-1", worktree: testDirectory, time: { created: Date.now() } },
+      directory: testDirectory,
       worktree: testDirectory,
-      time: {
-        created: Date.now(),
-      },
+      experimental_workspace: { register() {} },
+      serverUrl: new URL("https://example.com"),
+      $: Bun.$,
     }
   }
 
@@ -78,7 +79,6 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
   }
 
   function createHandler(parentSessionIDs?: Record<string, string | undefined>, trackedState?: SessionState) {
-    const project = createProject()
     const client = unsafeTestValue<PluginInput["client"]>({
       session: {
         get: async (input: SessionGetInput) => createSessionGetResult(parentSessionIDs?.[input.path.id]),
@@ -91,17 +91,8 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
       )
     }
 
-    const ctx = {
-      client,
-      project,
-      directory: testDirectory,
-      worktree: testDirectory,
-      serverUrl: new URL("https://example.com"),
-      $: Bun.$,
-    } satisfies PluginInput
-
     return createToolExecuteAfterHandler({
-      ctx,
+      ctx: createContext(client),
       pendingFilePaths: new Map(),
       pendingTaskRefs: new Map(),
       autoCommit: true,
@@ -142,7 +133,6 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
         const sessionID = "ses_parent"
         const childSessionID = "ses_child123"
         const planPath = join(testDirectory, "background-launch-plan.md")
-        const project = createProject()
         const client = unsafeTestValue<PluginInput["client"]>({
           session: {
             get: async () => createSessionGetResult(undefined),
@@ -174,14 +164,7 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
 
         const pendingFilePaths = new Map<string, string>()
         const pendingTaskRefs = new Map()
-        const ctx = {
-          client,
-          project,
-          directory: testDirectory,
-          worktree: testDirectory,
-          serverUrl: new URL("https://example.com"),
-          $: Bun.$,
-        } satisfies PluginInput
+        const ctx = createContext(client)
         const beforeHandler = createToolExecuteBeforeHandler({
           ctx,
           pendingFilePaths,
@@ -281,7 +264,6 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
         const sessionID = "ses_parent"
         const childSessionID = "ses_child_lookup_failure"
         const planPath = join(testDirectory, "background-launch-plan.md")
-        const project = createProject()
         const client = unsafeTestValue<PluginInput["client"]>({
           session: {
             get: async () => createSessionGetResult(undefined),
@@ -313,14 +295,7 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
 
         const pendingFilePaths = new Map<string, string>()
         const pendingTaskRefs = new Map()
-        const ctx = {
-          client,
-          project,
-          directory: testDirectory,
-          worktree: testDirectory,
-          serverUrl: new URL("https://example.com"),
-          $: Bun.$,
-        } satisfies PluginInput
+        const ctx = createContext(client)
         const beforeHandler = createToolExecuteBeforeHandler({
           ctx,
           pendingFilePaths,
@@ -363,7 +338,6 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
         const sessionID = "ses_parent"
         const childSessionID = "ses_outside_lineage"
         const planPath = join(testDirectory, "background-launch-plan.md")
-        const project = createProject()
         const client = unsafeTestValue<PluginInput["client"]>({
           session: {
             get: async () => createSessionGetResult(undefined),
@@ -395,14 +369,7 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
 
         const pendingFilePaths = new Map<string, string>()
         const pendingTaskRefs = new Map()
-        const ctx = {
-          client,
-          project,
-          directory: testDirectory,
-          worktree: testDirectory,
-          serverUrl: new URL("https://example.com"),
-          $: Bun.$,
-        } satisfies PluginInput
+        const ctx = createContext(client)
         const beforeHandler = createToolExecuteBeforeHandler({
           ctx,
           pendingFilePaths,
@@ -445,7 +412,6 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
         const sessionID = "ses_unrelated_parent"
         const childSessionID = "ses_unrelated_child"
         const planPath = join(testDirectory, "background-launch-plan.md")
-        const project = createProject()
         const client = unsafeTestValue<PluginInput["client"]>({
           session: {
             get: async () => createSessionGetResult(undefined),
@@ -478,14 +444,7 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
 
         const pendingFilePaths = new Map<string, string>()
         const pendingTaskRefs = new Map()
-        const ctx = {
-          client,
-          project,
-          directory: testDirectory,
-          worktree: testDirectory,
-          serverUrl: new URL("https://example.com"),
-          $: Bun.$,
-        } satisfies PluginInput
+        const ctx = createContext(client)
         const beforeHandler = createToolExecuteBeforeHandler({
           ctx,
           pendingFilePaths,
@@ -530,7 +489,6 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
         const childSessionID = "ses_child_for_work"
         const planPathA = join(testDirectory, "background-launch-work-a.md")
         const planPathB = join(testDirectory, "background-launch-work-b.md")
-        const project = createProject()
         const client = unsafeTestValue<PluginInput["client"]>({
           session: {
             get: async () => createSessionGetResult(undefined),
@@ -576,14 +534,7 @@ describe("createToolExecuteAfterHandler background launch detection", () => {
 
         const pendingFilePaths = new Map<string, string>()
         const pendingTaskRefs = new Map()
-        const ctx = {
-          client,
-          project,
-          directory: testDirectory,
-          worktree: testDirectory,
-          serverUrl: new URL("https://example.com"),
-          $: Bun.$,
-        } satisfies PluginInput
+        const ctx = createContext(client)
         const beforeHandler = createToolExecuteBeforeHandler({
           ctx,
           pendingFilePaths,

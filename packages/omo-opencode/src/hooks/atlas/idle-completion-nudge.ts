@@ -24,6 +24,7 @@ export async function handleCompletedBoulderIdle(input: {
   boulderState: BoulderState
 }): Promise<void> {
   const { ctx, options, sessionID, sessionState, boulderState } = input
+  const reserveDispatch = options?.reserveOwnerWork
   if (sessionState.pendingRetryTimer) {
     sessionState.pendingRetryTimer.cancel()
     sessionState.pendingRetryTimer = undefined
@@ -104,6 +105,7 @@ export async function handleCompletedBoulderIdle(input: {
       source: HOOK_NAME,
       settleMs: options?.idleSettleMs,
       queueBehavior: "defer",
+      ...(reserveDispatch ? { reserveDispatch } : {}),
       input: {
         path: { id: sessionID },
         body: {
