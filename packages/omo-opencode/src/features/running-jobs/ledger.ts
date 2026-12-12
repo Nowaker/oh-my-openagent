@@ -57,9 +57,10 @@ export interface RunningJobsLedgerDeps {
   /** Each source lists the unfinished jobs of one kind, across every session this process serves. */
   readonly sources: ReadonlyArray<() => RunningJob[]>
   /** Jobs a previous process of the session left unfinished. */
-  readonly onLost: (sessionID: string, jobs: RunningJob[]) => void
+  readonly onLost: (sessionID: string, jobs: RunningJob[]) => void | Promise<void>
   /** Resolves after deciding and scheduling recovery, without waiting for a parent prompt. */
   readonly recoverInterruptedTaskRuns?: (parentSessionId: string) => Promise<void>
+  readonly reserveOwnerWork?: () => Disposable
   readonly root?: string
   readonly pid?: number
   readonly hostname?: string
@@ -80,8 +81,25 @@ export class RunningJobsLedger {
   private readonly recoveries = new Map<string, Promise<void>>()
   private frozen = false
   private timer: ReturnType<typeof setInterval> | undefined
+  private startupClaim: { readonly timer: ReturnType<typeof setTimeout>; readonly hold: Disposable } | undefined
 
   constructor(private readonly deps: RunningJobsLedgerDeps) {}
+
+  scheduleStartupClaim(sessionID: string, delayMs: number): void {
+    if (!this.deps.reserveOwnerWork) {
+      setTimeout(() => { void this.claimSession(sessionID) }, delayMs).unref?.()
+      return
+    }
+    if (this.frozen || this.startupClaim || !SAFE_SESSION_ID.test(sessionID)) return
+    const hold = this.reserveClaim()
+    if (!hold) return
+    const timer = setTimeout(() => {
+      this.startupClaim = undefined
+      void this.claim(sessionID, true, hold)
+    }, delayMs)
+    this.startupClaim = { timer, hold }
+    timer.unref?.()
+  }
 
   start(): void {
     if (this.timer) return
@@ -93,6 +111,12 @@ export class RunningJobsLedger {
     this.frozen = true
     if (this.timer) clearInterval(this.timer)
     this.timer = undefined
+    const startupClaim = this.startupClaim
+    this.startupClaim = undefined
+    if (startupClaim) {
+      clearTimeout(startupClaim.timer)
+      startupClaim.hold[Symbol.dispose]()
+    }
   }
 
   flush(): void {
@@ -112,8 +136,8 @@ export class RunningJobsLedger {
       }
     }
     for (const [sessionID, jobs] of bySession) {
-      // An earlier process's record must be read before this one replaces it.
-      this.claimLostJobs(sessionID)
+      // Refusal must also prevent replacing the earlier process's unclaimed record.
+      if (!this.claimed.has(sessionID) && this.claim(sessionID, false) === false) continue
       const body = JSON.stringify(jobs)
       if (this.written.get(sessionID) === body) continue
       this.write(sessionID, jobs)
@@ -128,9 +152,47 @@ export class RunningJobsLedger {
 
   claimSession(sessionID: string, options?: { readonly recoverDurableRuns: boolean }): void | Promise<void> {
     if (!SAFE_SESSION_ID.test(sessionID)) return
-    this.claimLostJobs(sessionID)
+    if (this.deps.reserveOwnerWork && this.frozen) return
+    const recover = options?.recoverDurableRuns !== false
+    if (this.claimed.has(sessionID)) {
+      if (!recover || this.frozen || !this.deps.recoverInterruptedTaskRuns) return
+      const recovery = this.recoveries.get(sessionID)
+      if (recovery) return recovery
+    }
+    const result = this.claim(sessionID, recover)
+    if (result !== false) return result
+  }
+
+  private reserveClaim(): Disposable | false | undefined {
+    try {
+      return this.deps.reserveOwnerWork?.()
+    } catch (error) {
+      if (!(error instanceof Error)) throw error
+      return false
+    }
+  }
+
+  private claim(sessionID: string, recover: boolean, hold = this.reserveClaim()): false | void | Promise<void> {
+    if (hold === false) return false
+    let notices: void | Promise<void> = undefined
+    let recovery: void | Promise<void> = undefined
+    try {
+      notices = this.claimLostJobs(sessionID)
+      if (recover && !this.frozen) recovery = this.recoverInterruptedRuns(sessionID)
+      return recovery
+    } finally {
+      // A notice can reenter the chat hook, which awaits recovery but must not wait on its own handoff.
+      if (hold && (notices || recovery)) {
+        void Promise.allSettled([notices, recovery]).then(() => hold[Symbol.dispose]()).catch((error: unknown) => {
+          log("[running-jobs] Could not release a claim reservation:", { sessionID, error: String(error) })
+        })
+      } else hold?.[Symbol.dispose]()
+    }
+  }
+
+  private recoverInterruptedRuns(sessionID: string): void | Promise<void> {
     const { recoverInterruptedTaskRuns } = this.deps
-    if (!recoverInterruptedTaskRuns || this.frozen || options?.recoverDurableRuns === false) return
+    if (!recoverInterruptedTaskRuns) return
 
     const inFlight = this.recoveries.get(sessionID)
     if (inFlight) return inFlight
@@ -149,7 +211,7 @@ export class RunningJobsLedger {
     return recovery
   }
 
-  private claimLostJobs(sessionID: string): void {
+  private claimLostJobs(sessionID: string): void | Promise<void> {
     if (this.claimed.has(sessionID)) return
     this.claimed.add(sessionID)
     let lost: RunningJob[]
@@ -159,7 +221,7 @@ export class RunningJobsLedger {
       log("[running-jobs] Could not read a session's unfinished jobs:", { sessionID, error: String(error) })
       return
     }
-    if (lost.length > 0) this.deps.onLost(sessionID, lost)
+    if (lost.length > 0) return this.deps.onLost(sessionID, lost)
   }
 
   path(sessionID: string): string {

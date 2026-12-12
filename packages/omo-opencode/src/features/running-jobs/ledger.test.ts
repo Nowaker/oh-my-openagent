@@ -38,7 +38,7 @@ function ledger(
     hostname: "host",
     isAlive: (pid) => alive.has(pid),
     sources: [() => jobs.current],
-    onLost: (sessionID, found) => lost.push([sessionID, found]),
+    onLost: (sessionID, found) => { lost.push([sessionID, found]) },
   })
 }
 
@@ -94,7 +94,7 @@ describe("RunningJobsLedger", () => {
       hostname: "host",
       isAlive: () => false,
       sources: [],
-      onLost: (s, j) => lost.push([s, j]),
+      onLost: (s, j) => { lost.push([s, j]) },
     })
 
     // when
@@ -116,7 +116,7 @@ describe("RunningJobsLedger", () => {
       hostname: "host",
       isAlive: (pid) => pid === 100,
       sources: [],
-      onLost: (s, j) => lost.push([s, j]),
+      onLost: (s, j) => { lost.push([s, j]) },
     })
 
     next.claimSession("ses_parent")
@@ -137,7 +137,7 @@ describe("RunningJobsLedger", () => {
       hostname: "host",
       isAlive: () => false,
       sources: [() => [fresh]],
-      onLost: (s, j) => lost.push([s, j]),
+      onLost: (s, j) => { lost.push([s, j]) },
     })
 
     // when
@@ -159,7 +159,7 @@ describe("RunningJobsLedger", () => {
       hostname: "host",
       isAlive: () => false,
       sources: [],
-      onLost: (s, j) => lost.push([s, j]),
+      onLost: (s, j) => { lost.push([s, j]) },
     })
 
     next.claimSession("ses_parent")

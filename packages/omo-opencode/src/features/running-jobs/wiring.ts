@@ -59,6 +59,7 @@ export function createRunningJobsLedger(input: {
   readonly root?: string
   readonly pid?: number
   readonly isAlive?: (pid: number) => boolean
+  readonly reserveOwnerWork?: () => Disposable
 }): RunningJobsLedger {
   const tasks = (): RunningJobsRecord["jobs"] =>
     input.backgroundManager.listUnfinishedTasks().map((task) => ({
@@ -109,30 +110,30 @@ export function createRunningJobsLedger(input: {
     ...(input.root ? { root: input.root } : {}),
     ...(input.pid !== undefined ? { pid: input.pid } : {}),
     ...(input.isAlive ? { isAlive: input.isAlive } : {}),
+    ...(input.reserveOwnerWork ? { reserveOwnerWork: input.reserveOwnerWork } : {}),
     ...(recoverInterruptedTaskRuns ? { recoverInterruptedTaskRuns } : {}),
     onLost: (sessionID, jobs) => {
       log("[running-jobs] Reporting jobs an earlier process left unfinished:", {
         sessionID,
         jobs: jobs.map((job) => job.id),
       })
+      const handoffs: Promise<void>[] = []
       for (const job of jobs) {
         const notifications = job.notifications?.filter(
           (notice) => terminalRunIDs(notice).length === 0 && recoveryPointerRunID(notice) === undefined,
         )
         if (job.kind === "wake" && job.notifications && notifications?.length === 0) continue
         const replay = notifications ? { ...job, notifications } : job
-        input.backgroundManager.queueSessionNotice(sessionID, formatLostJobNotice(replay)).catch((error) => {
+        const handoff = input.backgroundManager.queueSessionNotice(sessionID, formatLostJobNotice(replay)).catch((error: unknown) => {
           log("[running-jobs] Could not deliver a lost-job notice:", { sessionID, id: job.id, error: String(error) })
         })
+        if (input.reserveOwnerWork) handoffs.push(handoff)
       }
+      if (handoffs.length > 0) return Promise.all(handoffs).then(() => undefined)
     },
   })
 
   const opened = input.argv ? openedSession(input.argv, () => undefined) : openedSession()
-  if (opened) {
-    setTimeout(() => {
-      void ledger.claimSession(opened)
-    }, STARTUP_CLAIM_DELAY_MS).unref?.()
-  }
+  if (opened) ledger.scheduleStartupClaim(opened, STARTUP_CLAIM_DELAY_MS)
   return ledger
 }
