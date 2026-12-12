@@ -216,18 +216,21 @@ export function createSessionStateStore(): SessionStateStore {
     if (!tracked) return
 
     const state = tracked.state
-    if (state.countdownTimer) {
+    if (state.countdownTimer !== undefined) {
       clearTimeout(state.countdownTimer)
       state.countdownTimer = undefined
     }
 
-    if (state.countdownInterval) {
+    if (state.countdownInterval !== undefined) {
       clearInterval(state.countdownInterval)
       state.countdownInterval = undefined
     }
 
     state.inFlight = false
     state.countdownStartedAt = undefined
+    const hold = state.countdownOwnerWork
+    state.countdownOwnerWork = undefined
+    hold?.[Symbol.dispose]()
   }
 
   function cleanup(sessionID: string): void {

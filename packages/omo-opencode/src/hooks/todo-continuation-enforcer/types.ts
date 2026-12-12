@@ -1,11 +1,18 @@
 import type { BackgroundManager } from "../../features/background-agent"
 import type { ToolPermission } from "../../features/hook-message-injector"
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 
 export interface TodoContinuationEnforcerOptions {
   backgroundManager?: BackgroundManager
   skipAgents?: string[]
   isContinuationStopped?: (sessionID: string) => boolean
+  reserveOwnerWork?: ReserveOwnerWork
 }
+
+export type TransferCountdownOwnerWork = () => {
+  readonly hold: Disposable
+  readonly reserveDispatch: ReserveOwnerWork
+} | undefined
 
 export interface TodoContinuationEnforcer {
   handler: (input: { event: { type: string; properties?: unknown } }) => Promise<void>
@@ -26,6 +33,7 @@ export interface SessionState {
   continuationGeneration?: string
   countdownTimer?: ReturnType<typeof setTimeout>
   countdownInterval?: ReturnType<typeof setInterval>
+  countdownOwnerWork?: Disposable
   isRecovering?: boolean
   wasCancelled?: boolean
   tokenLimitDetected?: boolean

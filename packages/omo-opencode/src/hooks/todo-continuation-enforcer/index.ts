@@ -13,7 +13,7 @@ export function createTodoContinuationEnforcer(
   ctx: PluginInput,
   options: TodoContinuationEnforcerOptions = {},
 ): TodoContinuationEnforcer {
-  const { backgroundManager, skipAgents = DEFAULT_SKIP_AGENTS, isContinuationStopped } = options
+  const { backgroundManager, skipAgents = DEFAULT_SKIP_AGENTS, isContinuationStopped, reserveOwnerWork } = options
 
   const sessionStateStore = createSessionStateStore()
 
@@ -38,6 +38,7 @@ export function createTodoContinuationEnforcer(
     backgroundManager,
     skipAgents,
     isContinuationStopped,
+    reserveOwnerWork,
   })
 
   const cancelAllCountdowns = (): void => {

@@ -35,6 +35,7 @@ import {
   continuationPermitCurrent,
   type ContinuationPermit,
 } from "../../features/run-continuation-state/host-authority"
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 
 function hasWritePermission(tools: Record<string, ToolPermission> | undefined): boolean {
   const editPermission = tools?.edit
@@ -54,6 +55,7 @@ export async function injectContinuation(args: {
   sessionStateStore: SessionStateStore
   isContinuationStopped?: (sessionID: string) => boolean
   continuationPermit?: ContinuationPermit
+  reserveDispatch?: ReserveOwnerWork
 }): Promise<void> {
   const {
     ctx,
@@ -63,6 +65,7 @@ export async function injectContinuation(args: {
     resolvedInfo,
     sessionStateStore,
     isContinuationStopped,
+    reserveDispatch,
   } = args
 
   const state = sessionStateStore.getExistingState(sessionID)
@@ -239,6 +242,7 @@ ${todoList}`
       source: HOOK_NAME,
       settleMs: 0,
       queueBehavior: "defer",
+      ...(reserveDispatch ? { reserveDispatch } : {}),
       semanticDedupeHoldMs: CONTINUATION_COOLDOWN_MS,
       shouldDispatch: async () =>
         !isContinuationStopped?.(sessionID) && (await continuationPermitCurrent(ctx, sessionID, permit)),

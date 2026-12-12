@@ -3,6 +3,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundManager } from "../../features/background-agent"
 import { handedBackSyncSessions } from "../../features/claude-code-session-state"
 import { clearContinuationMarker } from "../../features/run-continuation-state"
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 import { log } from "../../shared/logger"
 import { resolveSessionEventID } from "../../shared/event-session-id"
 
@@ -12,6 +13,7 @@ import type { SessionStateStore } from "./session-state"
 import { handleSessionIdle } from "./idle-event"
 import { handleNonIdleEvent } from "./non-idle-events"
 import { isTokenLimitError } from "./token-limit-detection"
+import type { TransferCountdownOwnerWork } from "./types"
 import { isUnrecoverableRequestError } from "./unrecoverable-request-error"
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -60,8 +62,16 @@ export function createTodoContinuationHandler(args: {
   backgroundManager?: BackgroundManager
   skipAgents?: string[]
   isContinuationStopped?: (sessionID: string) => boolean
+  reserveOwnerWork?: ReserveOwnerWork
 }): (input: { event: { type: string; properties?: unknown } }) => Promise<void> {
-  const { ctx, sessionStateStore, backgroundManager, skipAgents = DEFAULT_SKIP_AGENTS, isContinuationStopped } = args
+  const {
+    ctx,
+    sessionStateStore,
+    backgroundManager,
+    skipAgents = DEFAULT_SKIP_AGENTS,
+    isContinuationStopped,
+    reserveOwnerWork,
+  } = args
 
   return async ({ event }: { event: { type: string; properties?: unknown } }): Promise<void> => {
     const props = event.properties as Record<string, unknown> | undefined
@@ -117,15 +127,29 @@ export function createTodoContinuationHandler(args: {
       const sessionID = resolveSessionEventID(props)
       if (!sessionID) return
 
-      sessionStateStore.startPruneInterval()
-      await handleSessionIdle({
-        ctx,
-        sessionID,
-        sessionStateStore,
-        backgroundManager,
-        skipAgents,
-        isContinuationStopped,
-      })
+      let ownerWork = reserveOwnerWork?.()
+      const transferOwnerWork: TransferCountdownOwnerWork | undefined = reserveOwnerWork
+        ? () => {
+            if (!ownerWork) return undefined
+            const hold = ownerWork
+            ownerWork = undefined
+            return { hold, reserveDispatch: reserveOwnerWork }
+          }
+        : undefined
+      try {
+        sessionStateStore.startPruneInterval()
+        await handleSessionIdle({
+          ctx,
+          sessionID,
+          sessionStateStore,
+          backgroundManager,
+          skipAgents,
+          isContinuationStopped,
+          transferOwnerWork,
+        })
+      } finally {
+        ownerWork?.[Symbol.dispose]()
+      }
       return
     }
 

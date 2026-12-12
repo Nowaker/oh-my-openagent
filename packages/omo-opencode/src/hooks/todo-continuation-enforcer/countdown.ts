@@ -4,7 +4,7 @@ import type { BackgroundManager } from "../../features/background-agent"
 import { log } from "../../shared/logger"
 
 import { COUNTDOWN_SECONDS, HOOK_NAME, TOAST_DURATION_MS } from "./constants"
-import type { ResolvedMessageInfo } from "./types"
+import type { ResolvedMessageInfo, TransferCountdownOwnerWork } from "./types"
 import type { SessionStateStore } from "./session-state"
 import { injectContinuation } from "./continuation-injection"
 import type { ContinuationPermit } from "../../features/run-continuation-state/host-authority"
@@ -33,6 +33,7 @@ export function startCountdown(args: {
   sessionStateStore: SessionStateStore
   isContinuationStopped?: (sessionID: string) => boolean
   continuationPermit?: ContinuationPermit
+  transferOwnerWork?: TransferCountdownOwnerWork
 }): void {
   const {
     ctx,
@@ -44,35 +45,59 @@ export function startCountdown(args: {
     sessionStateStore,
     isContinuationStopped,
     continuationPermit,
+    transferOwnerWork,
   } = args
 
   const state = sessionStateStore.getState(sessionID)
   sessionStateStore.cancelCountdown(sessionID)
 
-  let secondsRemaining = COUNTDOWN_SECONDS
-  showCountdownToast(ctx, secondsRemaining, incompleteCount)
-  state.countdownStartedAt = Date.now()
+  const admission = transferOwnerWork?.()
+  state.countdownOwnerWork = admission?.hold
+  try {
+    let secondsRemaining = COUNTDOWN_SECONDS
+    state.countdownStartedAt = Date.now()
 
-  state.countdownInterval = setInterval(() => {
-    secondsRemaining--
-    if (secondsRemaining > 0) {
-      showCountdownToast(ctx, secondsRemaining, incompleteCount)
-    }
-  }, 1000)
+    state.countdownInterval = setInterval(() => {
+      secondsRemaining--
+      if (secondsRemaining > 0) {
+        showCountdownToast(ctx, secondsRemaining, incompleteCount)
+      }
+    }, 1000)
 
-  state.countdownTimer = setTimeout(() => {
+    const timer = setTimeout(async () => {
+      if (state.countdownTimer !== timer) return
+
+      try {
+        // Move the hold out of timer state before clearing it, so cleanup cannot release an active callback.
+        using ownerWork = state.countdownOwnerWork
+        state.countdownOwnerWork = undefined
+        sessionStateStore.cancelCountdown(sessionID)
+        await injectContinuation({
+          ctx,
+          sessionID,
+          backgroundManager,
+          skipAgents,
+          resolvedInfo,
+          sessionStateStore,
+          isContinuationStopped: admission
+            ? (id) => sessionStateStore.getExistingState(id) !== state || isContinuationStopped?.(id) === true
+            : isContinuationStopped,
+          continuationPermit,
+          reserveDispatch: admission?.reserveDispatch,
+        })
+      } catch (error) {
+        log(`[${HOOK_NAME}] Countdown callback failed`, {
+          sessionID,
+          error: error instanceof Error ? error : String(error),
+        })
+      }
+    }, COUNTDOWN_SECONDS * 1000)
+    state.countdownTimer = timer
+    showCountdownToast(ctx, secondsRemaining, incompleteCount)
+  } catch (error) {
     sessionStateStore.cancelCountdown(sessionID)
-    injectContinuation({
-      ctx,
-      sessionID,
-      backgroundManager,
-      skipAgents,
-      resolvedInfo,
-      sessionStateStore,
-      isContinuationStopped,
-      continuationPermit,
-    })
-  }, COUNTDOWN_SECONDS * 1000)
+    throw error
+  }
 
   log(`[${HOOK_NAME}] Countdown started`, {
     sessionID,

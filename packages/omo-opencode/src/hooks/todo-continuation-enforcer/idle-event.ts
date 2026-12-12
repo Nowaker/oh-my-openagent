@@ -22,7 +22,7 @@ import { resolveLatestMessageInfo } from "./resolve-message-info"
 import type { SessionStateStore } from "./session-state"
 import { shouldStopForStagnation } from "./stagnation-detection"
 import { getIncompleteCount } from "./todo"
-import type { MessageWithInfo, ResolvedMessageInfo, Todo } from "./types"
+import type { MessageWithInfo, ResolvedMessageInfo, Todo, TransferCountdownOwnerWork } from "./types"
 import { captureContinuationPermit, continuationBridge } from "../../features/run-continuation-state/host-authority"
 
 export async function handleSessionIdle(args: {
@@ -32,6 +32,7 @@ export async function handleSessionIdle(args: {
   backgroundManager?: BackgroundManager
   skipAgents?: string[]
   isContinuationStopped?: (sessionID: string) => boolean
+  transferOwnerWork?: TransferCountdownOwnerWork
 }): Promise<void> {
   const {
     ctx,
@@ -40,6 +41,7 @@ export async function handleSessionIdle(args: {
     backgroundManager,
     skipAgents = DEFAULT_SKIP_AGENTS,
     isContinuationStopped,
+    transferOwnerWork,
   } = args
 
   log(`[${HOOK_NAME}] session.idle`, { sessionID })
@@ -143,6 +145,7 @@ export async function handleSessionIdle(args: {
     return
   }
 
+  if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) return
   if (!todos || todos.length === 0) {
     sessionStateStore.resetContinuationProgress(sessionID)
     log(`[${HOOK_NAME}] No todos`, { sessionID })
@@ -270,6 +273,7 @@ export async function handleSessionIdle(args: {
       : todos
   const eligibleCount = getIncompleteCount(eligibleTodos)
   if (!eligibleCount) return
+  if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) return
 
   const progressUpdate = sessionStateStore.trackContinuationProgress(sessionID, eligibleCount, eligibleTodos)
   if (state.continuationBlockReason) {
@@ -294,5 +298,6 @@ export async function handleSessionIdle(args: {
     sessionStateStore,
     isContinuationStopped,
     continuationPermit,
+    transferOwnerWork,
   })
 }

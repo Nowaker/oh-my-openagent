@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import type { BackgroundManager } from "../../features/background-agent"
 import { setMainSession, _resetForTesting } from "../../features/claude-code-session-state"
-import { releaseAllPromptAsyncReservationsForTesting } from "../shared/prompt-async-gate"
+import { OwnerWorkAdmissionError } from "../../features/running-jobs/owner-idle"
+import { DEFAULT_PROMPT_DISPATCH_TIMEOUT_MS, releaseAllPromptAsyncReservationsForTesting } from "../shared/prompt-async-gate"
 import { createTodoContinuationEnforcer } from "."
+import { COUNTDOWN_SECONDS } from "./constants"
 
 type TimerCallback = (...args: readonly unknown[]) => void
 type FakeTimerID = number & ReturnType<typeof setTimeout> & ReturnType<typeof setInterval>
@@ -90,24 +92,32 @@ describe("todo-continuation-enforcer parent wake race", () => {
   let fakeTimers: FakeTimers
   let promptCallCount = 0
 
-  function createMockPluginInput(onTodoRead?: () => void): MockPluginInput {
+  function createMockPluginInput(options: {
+    readonly onTodoRead?: () => void
+    readonly onPrompt?: () => Promise<void>
+    readonly onToast?: () => void
+  } = {}): MockPluginInput {
     return unsafeTestValue<MockPluginInput>({
       client: {
         session: {
           messages: async () => ({ data: [] }),
           todo: async () => {
-            onTodoRead?.()
+            options.onTodoRead?.()
             return {
               data: [{ id: "todo-1", content: "wait for child result", status: "pending", priority: "high" }],
             }
           },
           promptAsync: async () => {
             promptCallCount += 1
+            await options.onPrompt?.()
             return {}
           },
         },
         tui: {
-          showToast: async () => ({}),
+          showToast: async () => {
+            options.onToast?.()
+            return {}
+          },
         },
       },
       directory: "/tmp/test",
@@ -175,11 +185,13 @@ describe("todo-continuation-enforcer parent wake race", () => {
     let pendingParentWake = false
     let todoReads = 0
     const hook = createTodoContinuationEnforcer(
-      createMockPluginInput(() => {
-        todoReads += 1
-        if (todoReads === 2) {
-          pendingParentWake = true
-        }
+      createMockPluginInput({
+        onTodoRead: () => {
+          todoReads += 1
+          if (todoReads === 2) {
+            pendingParentWake = true
+          }
+        },
       }),
       {
         backgroundManager: createBackgroundManager(
@@ -195,5 +207,121 @@ describe("todo-continuation-enforcer parent wake race", () => {
 
     expect(todoReads).toBe(2)
     expect(promptCallCount).toBe(0)
+  })
+
+  test("sealed owner rejects a new countdown before showing a toast or dispatching", async () => {
+    const sessionID = "main-sealed-countdown"
+    setMainSession(sessionID)
+    let toasts = 0
+    const denial = new OwnerWorkAdmissionError("held")
+    const options = {
+      reserveOwnerWork: () => {
+        throw denial
+      },
+    }
+    const hook = createTodoContinuationEnforcer(createMockPluginInput({ onToast: () => toasts++ }), options)
+    try {
+      const refusal = await hook
+        .handler({ event: { type: "session.idle", properties: { sessionID } } })
+        .catch((error: unknown) => error)
+      await fakeTimers.advanceBy(COUNTDOWN_SECONDS * 1000)
+      expect({ refusal, toasts, prompts: promptCallCount }).toEqual({ refusal: denial, toasts: 0, prompts: 0 })
+    } finally {
+      hook.dispose()
+    }
+  })
+
+  test("owner work stays held through timer firing, disposal and a timed-out prompt until the prompt settles", async () => {
+    const sessionID = "main-in-flight-countdown"
+    setMainSession(sessionID)
+    const promptEntered = Promise.withResolvers<void>()
+    const finishPrompt = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    let holds = 0
+    let holdsWhenReadingTodos = 0
+    const options = {
+      reserveOwnerWork: () => {
+        holds++
+        return {
+          [Symbol.dispose]() {
+            holds--
+            if (holds === 0) released.resolve()
+          },
+        }
+      },
+    }
+    const hook = createTodoContinuationEnforcer(
+      createMockPluginInput({
+        onTodoRead: () => {
+          holdsWhenReadingTodos = holds
+        },
+        onPrompt: () => {
+          promptEntered.resolve()
+          return finishPrompt.promise
+        },
+      }),
+      options,
+    )
+    try {
+      await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+      const pending = holds
+      await fakeTimers.advanceBy(COUNTDOWN_SECONDS * 1000)
+      await promptEntered.promise
+      hook.dispose()
+      const duringDispatch = holds
+      await fakeTimers.advanceBy(DEFAULT_PROMPT_DISPATCH_TIMEOUT_MS)
+      const afterDispatchTimeout = holds
+      finishPrompt.resolve()
+      expect({ pending, holdsWhenReadingTodos, duringDispatch, afterDispatchTimeout }).toEqual({
+        pending: 1,
+        holdsWhenReadingTodos: 1,
+        duringDispatch: 2,
+        afterDispatchTimeout: 1,
+      })
+      await released.promise
+      expect(holds).toBe(0)
+    } finally {
+      finishPrompt.resolve()
+      hook.dispose()
+      await fakeTimers.advanceBy(0)
+    }
+  }, 5000)
+
+  test("rescheduling replaces just the old hold, and cancellation releases the replacement", async () => {
+    const sessionID = "main-replaced-countdown"
+    setMainSession(sessionID)
+    let mostRecentHold = 0
+    const live = new Set<number>()
+    const options = {
+      reserveOwnerWork: () => {
+        const id = ++mostRecentHold
+        live.add(id)
+        return {
+          [Symbol.dispose]() {
+            live.delete(id)
+          },
+        }
+      },
+    }
+    const hook = createTodoContinuationEnforcer(createMockPluginInput(), options)
+    const idle = { event: { type: "session.idle", properties: { sessionID } } }
+    try {
+      await hook.handler(idle)
+      await fakeTimers.advanceBy(500)
+      await hook.handler(idle)
+      const liveAfterReplacing = Array.from(live)
+      await fakeTimers.advanceBy(COUNTDOWN_SECONDS * 1000 - 500)
+      const liveWhenOldTimerWouldFire = Array.from(live)
+      hook.cancelAllCountdowns()
+      await fakeTimers.advanceBy(500)
+      expect({ liveAfterReplacing, liveWhenOldTimerWouldFire, live: Array.from(live), prompts: promptCallCount }).toEqual({
+        liveAfterReplacing: [2],
+        liveWhenOldTimerWouldFire: [2],
+        live: [],
+        prompts: 0,
+      })
+    } finally {
+      hook.dispose()
+    }
   })
 })
