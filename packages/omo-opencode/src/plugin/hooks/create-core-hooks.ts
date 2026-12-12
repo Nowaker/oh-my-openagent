@@ -1,6 +1,7 @@
 import type { HookName, OhMyOpenCodeConfig } from "../../config"
 import type { BackgroundManager } from "../../features/background-agent"
 import type { MonitorManager } from "../../features/monitor"
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 import type { ModelFallbackControllerAccessor } from "../../hooks/model-fallback"
 import type { PluginContext } from "../types"
 import type { ModelCacheState } from "../../plugin-state"
@@ -16,6 +17,7 @@ export function createCoreHooks(args: {
   backgroundManager: BackgroundManager
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor
   monitorManager?: MonitorManager
+  readonly reserveOwnerWork?: ReserveOwnerWork
   isHookEnabled: (hookName: HookName) => boolean
   safeHookEnabled: boolean
 }) {
@@ -26,6 +28,7 @@ export function createCoreHooks(args: {
     backgroundManager,
     modelFallbackControllerAccessor,
     monitorManager,
+    reserveOwnerWork,
     isHookEnabled,
     safeHookEnabled,
   } = args
@@ -38,6 +41,7 @@ export function createCoreHooks(args: {
     modelFallbackControllerAccessor,
     isHookEnabled,
     safeHookEnabled,
+    ...(reserveOwnerWork === undefined ? {} : { reserveOwnerWork }),
   })
 
   const tool = createToolGuardHooks({

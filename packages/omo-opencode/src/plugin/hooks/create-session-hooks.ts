@@ -1,5 +1,6 @@
 import type { OhMyOpenCodeConfig, HookName } from "../../config"
 import type { BackgroundManager } from "../../features/background-agent"
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 import type { ModelFallbackControllerAccessor } from "../../hooks/model-fallback"
 import type { ModelCacheState } from "../../plugin-state"
 import type { PluginContext } from "../types"
@@ -76,6 +77,7 @@ export function createSessionHooks(args: {
   modelCacheState: ModelCacheState
   backgroundManager: BackgroundManager
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor
+  readonly reserveOwnerWork?: ReserveOwnerWork
   isHookEnabled: (hookName: HookName) => boolean
   safeHookEnabled: boolean
 }): SessionHooks {
@@ -85,9 +87,11 @@ export function createSessionHooks(args: {
     modelCacheState,
     backgroundManager,
     modelFallbackControllerAccessor,
+    reserveOwnerWork,
     isHookEnabled,
     safeHookEnabled,
   } = args
+  const admission = reserveOwnerWork === undefined ? {} : { reserveOwnerWork }
   const safeHook = <T>(hookName: HookName, factory: () => T): T | null =>
     safeCreateHook(hookName, factory, { enabled: safeHookEnabled })
 
@@ -103,7 +107,11 @@ export function createSessionHooks(args: {
     if (externalNotifier.detected && externalNotifier.pluginName && !forceEnable) {
       log(getNotificationConflictWarning(externalNotifier.pluginName))
     } else {
-      sessionNotification = safeHook("session-notification", () => createSessionNotification(ctx))
+      sessionNotification = safeHook("session-notification", () =>
+        reserveOwnerWork === undefined
+          ? createSessionNotification(ctx)
+          : createSessionNotification(ctx, { reserveOwnerWork }),
+      )
     }
   }
 
@@ -137,7 +145,11 @@ export function createSessionHooks(args: {
 
   const anthropicContextWindowLimitRecovery = isHookEnabled("anthropic-context-window-limit-recovery")
     ? safeHook("anthropic-context-window-limit-recovery", () =>
-        createAnthropicContextWindowLimitRecoveryHook(ctx, { experimental: pluginConfig.experimental, pluginConfig }),
+        createAnthropicContextWindowLimitRecoveryHook(ctx, {
+          experimental: pluginConfig.experimental,
+          pluginConfig,
+          ...admission,
+        }),
       )
     : null
 
@@ -148,12 +160,15 @@ export function createSessionHooks(args: {
           isSisyphusEnabled: pluginConfig.sisyphus_agent?.disabled !== true,
           autoUpdate: pluginConfig.auto_update ?? true,
           modelCapabilities: pluginConfig.model_capabilities,
+          ...admission,
         }),
       )
     : null
 
   const astGrepSgProvision = isHookEnabled("ast-grep-sg-provision")
-    ? safeHook("ast-grep-sg-provision", () => createAstGrepSgProvisionHook())
+    ? safeHook("ast-grep-sg-provision", () =>
+        reserveOwnerWork === undefined ? createAstGrepSgProvisionHook() : createAstGrepSgProvisionHook(admission),
+      )
     : null
 
   const agentUsageReminder = isHookEnabled("agent-usage-reminder")
@@ -236,6 +251,7 @@ export function createSessionHooks(args: {
         createRuntimeFallbackHook(ctx, {
           config: runtimeFallbackConfig,
           pluginConfig,
+          ...admission,
         }),
       )
     : null

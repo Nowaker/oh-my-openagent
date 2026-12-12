@@ -3,6 +3,7 @@ import type { HookName, OhMyOpenCodeConfig } from "./config"
 import type { LoadedSkill } from "./features/opencode-skill-loader/types"
 import type { BackgroundManager } from "./features/background-agent"
 import type { MonitorManager } from "./features/monitor"
+import type { ReserveOwnerWork } from "./features/running-jobs/owner-idle"
 import type { ModelFallbackControllerAccessor } from "./hooks/model-fallback"
 import type { PluginContext } from "./plugin/types"
 import type { ModelCacheState } from "./plugin-state"
@@ -23,6 +24,9 @@ export type DisposableCreatedHooks = {
   todoContinuationEnforcer?: DisposableHook
   autoSlashCommand?: DisposableHook
   anthropicContextWindowLimitRecovery?: DisposableHook
+  sessionNotification?: DisposableHook
+  autoUpdateChecker?: DisposableHook
+  readonly astGrepSgProvision?: DisposableHook
 }
 
 export function disposeCreatedHooks(hooks: DisposableCreatedHooks): void {
@@ -33,6 +37,9 @@ export function disposeCreatedHooks(hooks: DisposableCreatedHooks): void {
   hooks.todoContinuationEnforcer?.dispose?.()
   hooks.autoSlashCommand?.dispose?.()
   hooks.anthropicContextWindowLimitRecovery?.dispose?.()
+  hooks.sessionNotification?.dispose?.()
+  hooks.autoUpdateChecker?.dispose?.()
+  hooks.astGrepSgProvision?.dispose?.()
 }
 
 export function createHooks(args: {
@@ -42,6 +49,7 @@ export function createHooks(args: {
   backgroundManager: BackgroundManager
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor
   monitorManager?: MonitorManager
+  readonly reserveOwnerWork?: ReserveOwnerWork
   isHookEnabled: (hookName: HookName) => boolean
   safeHookEnabled: boolean
   mergedSkills: LoadedSkill[]
@@ -54,11 +62,13 @@ export function createHooks(args: {
     backgroundManager,
     modelFallbackControllerAccessor,
     monitorManager,
+    reserveOwnerWork,
     isHookEnabled,
     safeHookEnabled,
     mergedSkills,
     availableSkills,
   } = args
+  const admission = reserveOwnerWork === undefined ? {} : { reserveOwnerWork }
 
   const core = createCoreHooks({
     ctx,
@@ -69,6 +79,7 @@ export function createHooks(args: {
     monitorManager,
     isHookEnabled,
     safeHookEnabled,
+    ...admission,
   })
 
   const continuation = createContinuationHooks({
@@ -77,6 +88,7 @@ export function createHooks(args: {
     isHookEnabled,
     safeHookEnabled,
     backgroundManager,
+    ...admission,
   })
 
   const skill = createSkillHooks({

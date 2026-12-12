@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
 
 import { OhMyOpenCodeConfigSchema } from "./config/schema/oh-my-opencode-config"
@@ -59,6 +59,9 @@ const monitorManager: MonitorManager = {
   list(_sessionId: string): MonitorRecord[] {
     return []
   },
+  listRunning(): MonitorRecord[] {
+    return []
+  },
   get(_id: string): MonitorRecord | undefined {
     return undefined
   },
@@ -96,6 +99,10 @@ function initTaskToastManager(): ReturnType<typeof import("./features/task-toast
 
 function registerManagerForCleanup(manager: CleanupRegistration): void {
   registeredCleanupManagers.push(manager)
+}
+
+async function runRegisteredCleanup(): Promise<void> {
+  await Promise.all(registeredCleanupManagers.splice(0).map((manager) => manager.shutdown()))
 }
 
 function createTmuxConfig() {
@@ -173,11 +180,7 @@ describe("createManagers monitor", () => {
     monitorShutdown.mockClear()
   })
 
-  afterEach(async () => {
-    for (const manager of registeredCleanupManagers.splice(0)) {
-      await manager.shutdown()
-    }
-  })
+  afterEach(runRegisteredCleanup)
 
   it("#given monitor is enabled #when managers are created #then it returns a monitor manager", () => {
     const ctx = createContext("/tmp/project")
@@ -200,8 +203,8 @@ describe("createManagers monitor", () => {
     })
   })
 
-  it("#given monitor is enabled #when managers are created #then cleanup registration is invoked exactly once", () => {
-    createManagers({
+  it("#given monitor is enabled #when process cleanup runs #then the monitor and job ledger each shut down once", async () => {
+    const { runningJobsLedger } = createManagers({
       ctx: createContext("/tmp/project"),
       pluginConfig: OhMyOpenCodeConfigSchema.parse({ monitor: { enabled: true } }),
       tmuxConfig: createTmuxConfig(),
@@ -210,23 +213,17 @@ describe("createManagers monitor", () => {
       deps: createDeps(),
     })
 
-    expect(registeredCleanupManagers).toHaveLength(1)
-  })
-
-  it("#given monitor is enabled #when process cleanup runs #then the monitor manager shuts down once", async () => {
-    createManagers({
-      ctx: createContext("/tmp/project"),
-      pluginConfig: OhMyOpenCodeConfigSchema.parse({ monitor: { enabled: true } }),
-      tmuxConfig: createTmuxConfig(),
-      modelCacheState: createModelCacheState(),
-      backgroundNotificationHookEnabled: false,
-      deps: createDeps(),
-    })
-
-    await registeredCleanupManagers[0]?.shutdown()
-
-    expect(monitorShutdown).toHaveBeenCalledTimes(1)
-    expect(cleanupCalls).toEqual(["tmux", "monitor"])
+    if (runningJobsLedger === undefined) throw new Error("Expected a running-jobs ledger")
+    const ledgerShutdown = spyOn(runningJobsLedger, "shutdown")
+    try {
+      await runRegisteredCleanup()
+      expect(ledgerShutdown).toHaveBeenCalledTimes(1)
+      expect(monitorShutdown).toHaveBeenCalledTimes(1)
+      expect(cleanupCalls).toEqual(["tmux", "monitor"])
+    } finally {
+      ledgerShutdown.mockRestore()
+      runningJobsLedger.shutdown()
+    }
   })
 
   it("#given monitor is enabled #when normal background shutdown runs #then the monitor manager shuts down once", async () => {

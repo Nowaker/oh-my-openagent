@@ -9,6 +9,11 @@ import { createManagers } from "../create-managers"
 import { createRuntimeTmuxConfig, isTmuxIntegrationEnabled } from "../create-runtime-tmux-config"
 import { createTools } from "../create-tools"
 import { createRuntimeSkillSourceServer, selectRuntimeSecuritySkills } from "../features/opencode-runtime-skills"
+import {
+  createOwnerIdleParticipant,
+  OwnerWorkAdmissionError,
+  type ReserveOwnerWork,
+} from "../features/running-jobs/owner-idle"
 import { initializeOpenClaw } from "../openclaw"
 import { createPluginDispose } from "../plugin-dispose"
 import { createPluginInterface } from "../plugin-interface"
@@ -169,10 +174,36 @@ function startupToastBody(input: {
   return undefined
 }
 
+async function runStartupSweep(
+  deps: Pick<PluginModuleDeps, "startOmoProcessSweep" | "log">,
+  reserveOwnerWork: ReserveOwnerWork | undefined,
+): Promise<void> {
+  try {
+    using hold = reserveOwnerWork?.()
+    let started = false
+    try {
+      const sweep = deps.startOmoProcessSweep()
+      started = true
+      await sweep
+    } catch (error) {
+      deps.log(
+        started ? "[oh-my-openagent] omo process sweep failed" : "[oh-my-openagent] omo process sweep failed to start",
+        { error: error instanceof Error ? error.message : String(error) },
+      )
+    }
+  } catch (error) {
+    if (error instanceof OwnerWorkAdmissionError) return
+    deps.log("[oh-my-openagent] omo process sweep reservation failed", {
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
+
 export function createPluginModule(overrides: Partial<PluginModuleDeps> = {}): PluginModule {
   const deps = { ...defaultPluginModuleDeps, ...overrides }
   let startupMigration: ReturnType<PluginModuleDeps["runOpenCodeStartupMigration"]> | undefined
   const serverPlugin: Plugin = async (input, _options): Promise<Hooks> => {
+    const ownerIdle = createOwnerIdleParticipant(input)
     deps.installAgentSortShim()
     deps.initConfigContext("opencode", null)
     deps.log("[oh-my-openagent] ENTRY - plugin loading", {
@@ -202,25 +233,37 @@ export function createPluginModule(overrides: Partial<PluginModuleDeps> = {}): P
     })
     if (toast !== undefined) showStartupToast(input.client, toast, deps.log)
 
-    // Unconditional omo process hygiene (T16): fire-and-forget family sweep,
-    // throttled per-family inside the sweep functions. Never awaited and
-    // never allowed to reject into startup.
+    const sweep = runStartupSweep(deps, ownerIdle?.reserveOwnerWork)
+    if (ownerIdle === undefined) return finishServerInitialization(input, startupValidation, undefined)
+
     try {
-      void deps.startOmoProcessSweep().catch((error: unknown) => {
-        deps.log("[oh-my-openagent] omo process sweep failed", {
-          error: error instanceof Error ? error.message : String(error),
-        })
+      return await finishServerInitialization(input, startupValidation, {
+        ...ownerIdle,
+        dispose: (shutdown) =>
+          ownerIdle.dispose(async () => {
+            try {
+              return await shutdown()
+            } finally {
+              await sweep
+            }
+          }),
       })
     } catch (error) {
-      deps.log("[oh-my-openagent] omo process sweep failed to start", {
-        error: error instanceof Error ? error.message : String(error),
-      })
+      await sweep
+      throw error
     }
+  }
 
+  async function finishServerInitialization(
+    input: Parameters<Plugin>[0],
+    startupValidation: ReturnType<typeof validatePluginConfig>,
+    ownerIdle: ReturnType<typeof createOwnerIdleParticipant>,
+  ): Promise<Hooks> {
+    const admission = ownerIdle === undefined ? {} : { reserveOwnerWork: ownerIdle.reserveOwnerWork }
     const duplicateOmoPluginCheck = deps.detectDuplicateOmoPlugin(input.directory)
     if (duplicateOmoPluginCheck.detected) {
       console.warn(deps.getDuplicateOmoPluginWarning(duplicateOmoPluginCheck.duplicatePlugins))
-      return {}
+      return ownerIdle === undefined ? {} : { dispose: () => ownerIdle.dispose(async () => true) }
     }
 
     const skillPluginCheck = deps.detectExternalSkillPlugin(input.directory)
@@ -309,60 +352,85 @@ export function createPluginModule(overrides: Partial<PluginModuleDeps> = {}): P
       modelCacheState,
       backgroundNotificationHookEnabled: isHookEnabled("background-notification"),
       runtimeSkillSourceUrl: runtimeSkillSource?.url,
+      ...admission,
     })
 
-    const toolsResult = await deps.createTools({
-      ctx: input,
-      pluginConfig,
-      managers,
-    })
-
-    const hooks = deps.createHooks({
-      ctx: input,
-      pluginConfig,
-      modelCacheState,
-      backgroundManager: managers.backgroundManager,
-      modelFallbackControllerAccessor: managers.modelFallbackControllerAccessor,
-      monitorManager: managers.monitorManager,
-      isHookEnabled,
-      safeHookEnabled,
-      mergedSkills: toolsResult.mergedSkills,
-      availableSkills: toolsResult.availableSkills,
-    })
-
-    const pluginInterface = deps.createPluginInterface({
-      ctx: input,
-      pluginConfig,
-      firstMessageVariantGate,
-      managers,
-      hooks,
-      tools: toolsResult.filteredTools,
-    })
-
+    let disposeHooks: (() => void) | undefined
+    let unregisterContinuationConsumer: (() => void) | undefined
+    const hasUnverifiedIntegration = pluginConfig.team_mode?.enabled === true || pluginConfig.openclaw !== undefined
     const dispose = createPluginDispose({
       backgroundManager: managers.backgroundManager,
       skillMcpManager: managers.skillMcpManager,
       tuiStateMirror: managers.tuiStateMirror,
       runningJobsLedger: managers.runningJobsLedger,
-      disposeHooks: hooks.disposeHooks,
+      finishManagerCleanup: managers.finishManagerCleanup,
+      disposeRuntime: () => {
+        unregisterContinuationConsumer?.()
+        return runtimeSkillSource?.stop()
+      },
+      disposeHooks: () => disposeHooks?.(),
     })
 
-    const pluginHooks: HooksWithRuntimeLifecycle = {
-      ...pluginInterface,
+    try {
+      const toolsResult = await deps.createTools({
+        ctx: input,
+        pluginConfig,
+        managers,
+      })
 
-      "experimental.session.compacting": createSessionCompactingHandler(hooks),
+      const hooks = deps.createHooks({
+        ctx: input,
+        pluginConfig,
+        modelCacheState,
+        backgroundManager: managers.backgroundManager,
+        modelFallbackControllerAccessor: managers.modelFallbackControllerAccessor,
+        monitorManager: managers.monitorManager,
+        isHookEnabled,
+        safeHookEnabled,
+        mergedSkills: toolsResult.mergedSkills,
+        availableSkills: toolsResult.availableSkills,
+        ...admission,
+      })
+      disposeHooks = hooks.disposeHooks
 
-      "experimental.compaction.autocontinue": createCompactionAutocontinueHandler(hooks),
+      const pluginInterface = deps.createPluginInterface({
+        ctx: input,
+        pluginConfig,
+        firstMessageVariantGate,
+        managers,
+        hooks,
+        tools: toolsResult.filteredTools,
+      })
 
-      dispose: async (): Promise<void> => {
-        unregisterContinuationConsumer()
-        runtimeSkillSource?.stop()
-        await dispose()
-      },
+      const pluginHooks: HooksWithRuntimeLifecycle = {
+        ...pluginInterface,
+        "experimental.session.compacting": createSessionCompactingHandler(hooks),
+        "experimental.compaction.autocontinue": createCompactionAutocontinueHandler(hooks),
+        dispose: async (): Promise<void> => {
+          if (ownerIdle === undefined) await dispose()
+          else await ownerIdle.dispose(async () => (await dispose()) && !hasUnverifiedIntegration)
+        },
+      }
+
+      unregisterContinuationConsumer = registerContinuationConsumer(input.client)
+      if (ownerIdle !== undefined && managers.readOwnerIdleCounts !== undefined) {
+        try {
+          ownerIdle.register(
+            managers.readOwnerIdleCounts,
+            () => startupValidation.valid && !hasUnverifiedIntegration,
+          )
+        } catch (error) {
+          deps.log("[oh-my-openagent] owner idle registration failed", { error })
+        }
+      }
+      return pluginHooks
+    } catch (error) {
+      const cleanup = ownerIdle === undefined ? dispose() : ownerIdle.dispose(dispose)
+      await cleanup.catch((cleanupError: unknown) => {
+        deps.log("[oh-my-openagent] cleanup after failed plugin initialization did not complete", { cleanupError })
+      })
+      throw error
     }
-
-    const unregisterContinuationConsumer = registerContinuationConsumer(input.client)
-    return pluginHooks
   }
 
   return {

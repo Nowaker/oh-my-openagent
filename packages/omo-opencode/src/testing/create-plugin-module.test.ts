@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getLocale, initI18n, t } from "../shared/i18n"
 import { PLUGIN_NAME } from "../shared"
+import type { ReadOwnerIdleCounts } from "../features/running-jobs/owner-idle"
 import { createPluginModule } from "./create-plugin-module"
 import { unsafeTestValue } from "../../../../test-support/unsafe-test-value"
 
@@ -97,6 +98,7 @@ function createTestPluginModule(
     detectDuplicateOmoPlugin: mockDetectDuplicateOmoPlugin,
     getDuplicateOmoPluginWarning: mockGetDuplicateOmoPluginWarning,
     injectServerAuthIntoClient: mockInjectServerAuthIntoClient,
+    startOmoProcessSweep: async () => {},
     logLegacyPluginStartupWarning: mockLogLegacyPluginStartupWarning,
     migrateLegacyWorkspaceDirectory: mockMigrateLegacyWorkspaceDirectory,
     runOpenCodeStartupMigration: mockRunOpenCodeStartupMigration,
@@ -118,6 +120,44 @@ function createTestPluginModule(
     createFirstMessageVariantGate: mockCreateFirstMessageVariantGate as never,
     ...overrides,
   })
+}
+
+const ownerIdleCounts = { queuedTasks: 2, runningTasks: 3, pendingParentWakes: 0, monitors: 1 }
+
+function createOwnerIdleHost(admit: "admitted" | "held" | "closed" = "admitted") {
+  const readers = new Set<ReadOwnerIdleCounts>()
+  const reservations = new Set<Disposable>()
+  const input = unsafeTestValue<Parameters<ReturnType<typeof createPluginModule>["server"]>[0]>({
+    directory: "/tmp/project",
+    client: {},
+    ownerQuiescence: {
+      omoIdleV1: {
+        register(readCounts: ReadOwnerIdleCounts): Disposable {
+          readers.add(readCounts)
+          return { [Symbol.dispose]: () => readers.delete(readCounts) }
+        },
+        reserve() {
+          if (admit !== "admitted") return { kind: admit }
+          const hold = { [Symbol.dispose]: () => reservations.delete(hold) }
+          reservations.add(hold)
+          return { kind: admit, hold }
+        },
+      },
+    },
+  })
+  return { input, read: () => Array.from(readers, (reader) => reader()), reservations: () => reservations.size }
+}
+
+function mockOwnerIdleManagers(disconnectAll: () => Promise<void>): void {
+  const managers = {
+    backgroundManager: { shutdown: async () => {} },
+    skillMcpManager: { disconnectAll },
+    tuiStateMirror: { stop: mockTuiStateMirrorStop },
+    configHandler: async () => {},
+    readOwnerIdleCounts: () => ownerIdleCounts,
+    finishManagerCleanup: () => true,
+  }
+  mockCreateManagers.mockReturnValueOnce(managers)
 }
 
 describe("createPluginModule()", () => {
@@ -185,6 +225,88 @@ describe("createPluginModule()", () => {
       allPlugins: [],
     })
     initI18n({ locale: "en", fallback: "en" })
+  })
+
+  describe("owner idle participation", () => {
+    it("registers only after async construction and unregisters only after shutdown", async () => {
+      const host = createOwnerIdleHost()
+      const buildingTools = Promise.withResolvers<void>()
+      const toolsReady = Promise.withResolvers<void>()
+      const disconnecting = Promise.withResolvers<void>()
+      const disconnected = Promise.withResolvers<void>()
+      mockLoadPluginConfig.mockReturnValue({})
+      mockOwnerIdleManagers(() => {
+        disconnecting.resolve()
+        return disconnected.promise
+      })
+      const pluginModule = createTestPluginModule({
+        startOmoProcessSweep: async () => {},
+        createTools: async () => {
+          buildingTools.resolve()
+          await toolsReady.promise
+          return mockCreateTools()
+        },
+      })
+
+      const starting = pluginModule.server(host.input)
+      try {
+        await buildingTools.promise
+        expect(host.read()).toEqual([])
+      } finally {
+        toolsReady.resolve()
+      }
+      const hooks = await starting
+      expect(host.read()).toEqual([ownerIdleCounts])
+      const disposing = hooks.dispose?.()
+      try {
+        await disconnecting.promise
+        expect(host.read()).toEqual([undefined])
+      } finally {
+        disconnected.resolve()
+      }
+      await disposing
+      expect(host.read()).toEqual([])
+    }, 5_000)
+
+    it("does not register when hook interface construction fails", async () => {
+      const host = createOwnerIdleHost()
+      mockLoadPluginConfig.mockReturnValue({})
+      mockOwnerIdleManagers(async () => {})
+      const pluginModule = createTestPluginModule({
+        startOmoProcessSweep: async () => {},
+        createPluginInterface: () => {
+          throw new Error("interface failed")
+        },
+      })
+
+      await expect(pluginModule.server(host.input)).rejects.toThrow("interface failed")
+      expect(host.read()).toEqual([])
+    })
+
+    it("keeps a failed disposal unknown to the native owner", async () => {
+      const host = createOwnerIdleHost()
+      mockLoadPluginConfig.mockReturnValue({})
+      mockOwnerIdleManagers(async () => {
+        throw new Error("disconnect failed")
+      })
+      const pluginModule = createTestPluginModule({ startOmoProcessSweep: async () => {} })
+      const hooks = await pluginModule.server(host.input)
+
+      await expect(hooks.dispose?.()).rejects.toThrow()
+      expect(host.read()).toEqual([undefined])
+    })
+
+    it("keeps configured OpenClaw unverified through disposal", async () => {
+      const host = createOwnerIdleHost()
+      mockLoadPluginConfig.mockReturnValue({ openclaw: { enabled: false, gateways: {}, hooks: {} } })
+      mockOwnerIdleManagers(async () => {})
+      const pluginModule = createTestPluginModule({ startOmoProcessSweep: async () => {} })
+
+      const hooks = await pluginModule.server(host.input)
+      expect(host.read()).toEqual([undefined])
+      await expect(hooks.dispose?.()).rejects.toThrow()
+      expect(host.read()).toEqual([undefined])
+    })
   })
 
   describe("#given plugin config sets i18n.locale to zh", () => {
@@ -587,6 +709,59 @@ describe("createPluginModule()", () => {
   })
 
   describe("#given the omo process sweep during plugin init", () => {
+    it.each(["fulfilled", "rejected"] as const)(
+      "holds the owner through a %s sweep across registration and disposal",
+      async (outcome) => {
+        const host = createOwnerIdleHost()
+        const sweep = Promise.withResolvers<void>()
+        const atDispatch: Array<{ reservations: number; readers: number }> = []
+        mockLoadPluginConfig.mockReturnValue({})
+        mockOwnerIdleManagers(async () => {})
+        const pluginModule = createTestPluginModule({
+          startOmoProcessSweep: () => {
+            atDispatch.push({ reservations: host.reservations(), readers: host.read().length })
+            return sweep.promise
+          },
+        })
+
+        const hooks = await pluginModule.server(host.input)
+        const dispose = hooks.dispose
+        if (dispose === undefined) throw new Error("Expected plugin disposal hook")
+        const registered = host.read()
+        const disposing = dispose()
+        const disposalOutcome = disposing.then(() => "disposed")
+        try {
+          const checkpoint = new Promise<string>((resolve) => setImmediate(() => resolve("pending")))
+          expect(await Promise.race([disposalOutcome, checkpoint])).toBe("pending")
+          expect(atDispatch).toEqual([{ reservations: 1, readers: 0 }])
+          expect(registered).toEqual([ownerIdleCounts])
+          expect(host.read()).toEqual([undefined])
+          expect(host.reservations()).toBe(1)
+        } finally {
+          if (outcome === "fulfilled") sweep.resolve()
+          else sweep.reject(new Error("sweep fixture rejected"))
+          await disposing
+        }
+        expect(host.reservations()).toBe(0)
+        expect(host.read()).toEqual([])
+      },
+      5_000,
+    )
+
+    it.each(["held", "closed"] as const)("does not invoke the sweep on %s admission", async (kind) => {
+      const host = createOwnerIdleHost(kind)
+      const startOmoProcessSweep = mock(async () => {})
+      mockLoadPluginConfig.mockReturnValue({})
+      mockOwnerIdleManagers(async () => {})
+      const pluginModule = createTestPluginModule({ startOmoProcessSweep })
+
+      const hooks = await pluginModule.server(host.input)
+      await hooks.dispose?.()
+
+      expect(startOmoProcessSweep).not.toHaveBeenCalled()
+      expect(host.reservations()).toBe(0)
+    })
+
     it("#when the sweep never resolves #then startup still completes fire-and-forget", async () => {
       // given a sweep promise that never settles
       const startOmoProcessSweep = mock(() => new Promise<void>(() => {}))
@@ -598,6 +773,7 @@ describe("createPluginModule()", () => {
         directory: "/tmp/project",
         client: {},
       } as Parameters<typeof pluginModule.server>[0])
+      await hooks.dispose?.()
 
       // then startup completed without awaiting the sweep
       expect(startOmoProcessSweep).toHaveBeenCalledTimes(1)
@@ -631,21 +807,26 @@ describe("createPluginModule()", () => {
 
     it("#when the sweep throws synchronously #then startup still completes", async () => {
       // given a sweep that throws before returning a promise
+      const host = createOwnerIdleHost()
+      let reservedAtDispatch = 0
       const startOmoProcessSweep = mock(() => {
+        reservedAtDispatch = host.reservations()
         throw new Error("sync sweep boom")
       })
       const pluginModule = createTestPluginModule({ startOmoProcessSweep })
       mockLoadPluginConfig.mockReturnValue({})
+      mockOwnerIdleManagers(async () => {})
 
       // when
-      const hooks = await pluginModule.server({
-        directory: "/tmp/project",
-        client: {},
-      } as Parameters<typeof pluginModule.server>[0])
+      const hooks = await pluginModule.server(host.input)
+      await hooks.dispose?.()
 
       // then
       expect(hooks).toBeDefined()
       expect(mockCreatePluginInterface).toHaveBeenCalled()
+      expect(startOmoProcessSweep).toHaveBeenCalledTimes(1)
+      expect(reservedAtDispatch).toBe(1)
+      expect(host.reservations()).toBe(0)
     })
   })
 })

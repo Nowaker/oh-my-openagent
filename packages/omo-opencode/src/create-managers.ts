@@ -8,6 +8,7 @@ import type { MonitorManager } from "./features/monitor"
 import { createMonitorManager } from "./features/monitor"
 import { BashBackgroundManager, cancelBackgroundJob } from "./features/bash-background"
 import { createRunningJobsLedger, type RunningJobsLedger } from "./features/running-jobs"
+import type { ReadOwnerIdleCounts, ReserveOwnerWork } from "./features/running-jobs/owner-idle"
 import { SkillMcpManager } from "./features/skill-mcp-manager"
 import { cleanupSessionTeamRuns } from "./features/team-mode/team-runtime/session-cleanup"
 import { lookupTeamSession } from "./features/team-mode/team-session-registry"
@@ -16,7 +17,7 @@ import { createModelFallbackControllerAccessor } from "./hooks/model-fallback"
 import { initTaskToastManager } from "./features/task-toast-manager"
 import { selectTmuxManagerEnvironmentPredicate, TmuxSessionManager } from "./features/tmux-subagent"
 import * as openclawRuntimeDispatch from "./openclaw/runtime-dispatch"
-import { registerManagerForCleanup } from "./features/background-agent/process-cleanup"
+import { registerManagerForCleanup, unregisterManagerForCleanup } from "./features/background-agent/process-cleanup"
 import { createConfigHandler } from "./plugin-handlers"
 import { log } from "./shared"
 import { markServerRunningInProcess } from "./shared/tmux/tmux-utils/server-health"
@@ -60,6 +61,8 @@ export type Managers = {
   monitorManager?: MonitorManager
   bashBackgroundManager?: BashBackgroundManager
   runningJobsLedger?: RunningJobsLedger
+  readonly readOwnerIdleCounts?: ReadOwnerIdleCounts
+  readonly finishManagerCleanup?: () => boolean
 }
 
 export function createManagers(args: {
@@ -69,14 +72,19 @@ export function createManagers(args: {
   modelCacheState: ModelCacheState
   backgroundNotificationHookEnabled: boolean
   runtimeSkillSourceUrl?: string
+  readonly reserveOwnerWork?: ReserveOwnerWork
   deps?: Partial<CreateManagersDeps>
 }): Managers {
-  const { ctx, pluginConfig, tmuxConfig, modelCacheState, backgroundNotificationHookEnabled, runtimeSkillSourceUrl } =
-    args
+  const {
+    ctx,
+    pluginConfig,
+    tmuxConfig,
+    modelCacheState,
+    backgroundNotificationHookEnabled,
+    runtimeSkillSourceUrl,
+    reserveOwnerWork,
+  } = args
   const deps = { ...defaultCreateManagersDeps, ...args.deps }
-  const unsubscribeSkillDiagnostics = subscribeSkillDiagnostics((diagnostic) =>
-    showSkillSecurityNotice(ctx, diagnostic.message, diagnostic.category),
-  )
 
   // Only mark the server as in-process when the SDK actually exposes a
   // serverUrl. `tmuxConfig.enabled` alone is not proof of a running server —
@@ -107,19 +115,24 @@ export function createManagers(args: {
   const modelFallbackControllerAccessor = createModelFallbackControllerAccessor()
   let backgroundManager: BackgroundManager | undefined
   let tuiStateMirror: TuiStateMirror | undefined
+  let unsubscribeSkillDiagnostics: (() => void) | undefined
+  let managerCleanup: Promise<void> | undefined
+  let managerCleanupComplete = false
+  const admission = reserveOwnerWork === undefined ? {} : { reserveOwnerWork }
 
   const monitorManager = pluginConfig.monitor?.enabled
     ? deps.createMonitorManagerFn({
         pluginContext: { client: ctx.client, directory: ctx.directory },
         config: pluginConfig.monitor,
+        ...admission,
         ...(pluginConfig.background_task?.busyParentWakeDelayMs !== undefined
           ? { busyParentWakeDelayMs: pluginConfig.background_task.busyParentWakeDelayMs }
           : {}),
       })
     : undefined
 
-  const cleanupTeamModeRuns = async (): Promise<void> => {
-    if (!pluginConfig.team_mode?.enabled) return
+  const cleanupTeamModeRuns = async (): Promise<boolean> => {
+    if (!pluginConfig.team_mode?.enabled) return true
     const report = await deps.cleanupSessionTeamRunsFn({
       config: pluginConfig.team_mode,
       tmuxMgr: tmuxSessionManager,
@@ -128,28 +141,40 @@ export function createManagers(args: {
     if (report.cleanedTeamRunIds.length > 0 || report.errors.length > 0) {
       log("[create-managers] team-mode session cleanup complete", report)
     }
+    return report.errors.length === 0
   }
 
-  deps.registerManagerForCleanupFn({
-    shutdown: async () => {
-      unsubscribeSkillDiagnostics()
-      tuiStateMirror?.stop()
-      await cleanupTeamModeRuns().catch((error) => {
-        log("[create-managers] team-mode cleanup error during process shutdown:", error)
+  const managerCleanupTarget = {
+    shutdown: (): Promise<void> => {
+      managerCleanup ??= Promise.resolve().then(async () => {
+        const stages = [
+          ["skill diagnostics", () => unsubscribeSkillDiagnostics?.()],
+          ["TUI mirror", () => tuiStateMirror?.stop()],
+          ["team-mode", cleanupTeamModeRuns],
+          ["tmux", () => tmuxSessionManager.cleanup()],
+          ["monitor", () => monitorManager?.shutdown()],
+        ] as const
+        let complete = true
+        for (const [stage, cleanup] of stages) {
+          try {
+            if ((await cleanup()) === false) complete = false
+          } catch (error) {
+            complete = false
+            log("[create-managers] cleanup error during shutdown", { stage, error })
+          }
+        }
+        managerCleanupComplete = complete
       })
-      await tmuxSessionManager.cleanup().catch((error) => {
-        log("[create-managers] tmux cleanup error during process shutdown:", error)
-      })
-      await monitorManager?.shutdown().catch((error) => {
-        log("[create-managers] monitor cleanup error during process shutdown:", error)
-      })
+      return managerCleanup
     },
-  })
+  }
+  deps.registerManagerForCleanupFn(managerCleanupTarget)
 
   backgroundManager = new deps.BackgroundManagerClass({
     pluginContext: ctx,
     config: pluginConfig.background_task,
     tmuxConfig,
+    ...admission,
     onSubagentSessionCreated: async (event: SubagentSessionCreatedEvent) => {
       log("[create-managers] onSubagentSessionCreated callback received", {
         sessionID: event.sessionID,
@@ -203,18 +228,7 @@ export function createManagers(args: {
 
       log("[create-managers] onSubagentSessionDeleted callback completed")
     },
-    onShutdown: async () => {
-      tuiStateMirror?.stop()
-      await cleanupTeamModeRuns().catch((error) => {
-        log("[create-managers] team-mode cleanup error during shutdown:", error)
-      })
-      await tmuxSessionManager.cleanup().catch((error) => {
-        log("[create-managers] tmux cleanup error during shutdown:", error)
-      })
-      await monitorManager?.shutdown().catch((error) => {
-        log("[create-managers] monitor cleanup error during shutdown:", error)
-      })
-    },
+    onShutdown: managerCleanupTarget.shutdown,
     enableParentSessionNotifications: backgroundNotificationHookEnabled,
     modelFallbackControllerAccessor,
   })
@@ -226,10 +240,12 @@ export function createManagers(args: {
     backgroundManager,
     ...(monitorManager ? { monitorManager } : {}),
     bashBackgroundManager,
+    ...admission,
   })
   runningJobsLedger.start()
   // Freezes the ledger before the shutdown's own cancellations empty it, so they stay recorded as lost.
-  deps.registerManagerForCleanupFn({ shutdown: async () => runningJobsLedger.shutdown() })
+  const ledgerCleanupTarget = { shutdown: async () => runningJobsLedger.shutdown() }
+  deps.registerManagerForCleanupFn(ledgerCleanupTarget)
 
   if (pluginConfig.tui?.sidebar?.enabled !== false) {
     tuiStateMirror = new deps.TuiStateMirrorClass({
@@ -252,6 +268,10 @@ export function createManagers(args: {
     modelCacheState,
     runtimeSkillSourceUrl,
   })
+  unsubscribeSkillDiagnostics = subscribeSkillDiagnostics((diagnostic) =>
+    showSkillSecurityNotice(ctx, diagnostic.message, diagnostic.category),
+  )
+  const countedBackgroundManager = backgroundManager
   return {
     tmuxSessionManager,
     backgroundManager,
@@ -262,5 +282,20 @@ export function createManagers(args: {
     monitorManager,
     bashBackgroundManager,
     runningJobsLedger,
+    readOwnerIdleCounts: () => {
+      if (managerCleanup !== undefined) return undefined
+      const monitors = pluginConfig.monitor?.enabled ? monitorManager?.countOwnerWork?.() : 0
+      if (monitors === undefined) return undefined
+      return {
+        ...countedBackgroundManager.countOwnerWork(),
+        monitors,
+      }
+    },
+    finishManagerCleanup: () => {
+      if (!managerCleanupComplete) return false
+      unregisterManagerForCleanup(managerCleanupTarget)
+      unregisterManagerForCleanup(ledgerCleanupTarget)
+      return true
+    },
   }
 }

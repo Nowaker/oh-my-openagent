@@ -1,5 +1,6 @@
 import type { HookName, OhMyOpenCodeConfig } from "../../config"
 import type { BackgroundManager } from "../../features/background-agent"
+import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 import type { PluginContext } from "../types"
 
 import {
@@ -29,8 +30,10 @@ export function createContinuationHooks(args: {
   isHookEnabled: (hookName: HookName) => boolean
   safeHookEnabled: boolean
   backgroundManager: BackgroundManager
+  readonly reserveOwnerWork?: ReserveOwnerWork
 }): ContinuationHooks {
-  const { ctx, pluginConfig, isHookEnabled, safeHookEnabled, backgroundManager } = args
+  const { ctx, pluginConfig, isHookEnabled, safeHookEnabled, backgroundManager, reserveOwnerWork } = args
+  const admission = reserveOwnerWork === undefined ? {} : { reserveOwnerWork }
 
   const safeHook = <T>(hookName: HookName, factory: () => T): T | null =>
     safeCreateHook(hookName, factory, { enabled: safeHookEnabled })
@@ -56,6 +59,7 @@ export function createContinuationHooks(args: {
         createTodoContinuationEnforcer(ctx, {
           backgroundManager,
           isContinuationStopped: stopContinuationGuard?.isStopped,
+          ...admission,
         }),
       )
     : null
@@ -78,6 +82,7 @@ export function createContinuationHooks(args: {
           isContinuationStopped: (sessionID: string) => stopContinuationGuard?.isStopped(sessionID) ?? false,
           agentOverrides: pluginConfig.agents,
           autoCommit: pluginConfig.ulw_execute?.auto_commit,
+          ...admission,
         }),
       )
     : null
