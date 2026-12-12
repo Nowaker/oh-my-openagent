@@ -1,6 +1,11 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, jest, test } from "bun:test"
+import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { ParentWakeNotifier } from "./parent-wake-notifier"
-import { releaseAllPromptAsyncReservationsForTesting } from "../../hooks/shared/prompt-async-gate"
+import {
+  DEFAULT_PROMPT_DISPATCH_TIMEOUT_MS,
+  releaseAllPromptAsyncReservationsForTesting,
+} from "../../hooks/shared/prompt-async-gate"
+import { DEFAULT_SESSION_IDLE_SETTLE_MS } from "../../shared/session-idle-settle"
 
 type PromptAsyncCall = {
   path: { id: string }
@@ -8,15 +13,22 @@ type PromptAsyncCall = {
   query?: { directory: string }
 }
 
-function createNotifier(promptAsyncImpl: (call: PromptAsyncCall) => Promise<unknown>): {
+const realSetImmediate = setImmediate
+const drainReadyWork = () => new Promise<void>((resolve) => realSetImmediate(resolve))
+
+function createNotifier(
+  promptAsyncImpl: (call: PromptAsyncCall) => Promise<unknown>,
+  reserveOwnerWork?: () => Disposable,
+): {
   notifier: ParentWakeNotifier
   promptAsyncCalls: PromptAsyncCall[]
 } {
   const promptAsyncCalls: PromptAsyncCall[] = []
+  const priorAssistantCreatedAt = Date.now() - 10_000
   const client: ConstructorParameters<typeof ParentWakeNotifier>[0]["client"] = {
     session: {
       messages: async () => ({
-        data: [{ info: { role: "assistant", finish: "stop", time: { created: Date.now() - 10_000 } } }],
+        data: [{ info: { role: "assistant", finish: "stop", time: { created: priorAssistantCreatedAt } } }],
       }),
       status: async () => ({ data: {} }),
       promptAsync: async (call: PromptAsyncCall) => {
@@ -31,6 +43,7 @@ function createNotifier(promptAsyncImpl: (call: PromptAsyncCall) => Promise<unkn
     {
       client,
       directory: "/tmp/test-omo",
+      reserveOwnerWork,
       enqueueNotificationForParent: async (_sessionID, operation) => {
         await operation()
       },
@@ -48,6 +61,44 @@ function createNotifier(promptAsyncImpl: (call: PromptAsyncCall) => Promise<unkn
 }
 
 describe("ParentWakeNotifier — in-flight dispatch tracking (P1 race)", () => {
+  test("keeps the timed-out parent SDK send owned while its wake is requeued", async () => {
+    const started = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<{ data: object }>()
+    let holds = 0
+    jest.useFakeTimers()
+    const { notifier } = createNotifier(() => {
+      started.resolve()
+      return response.promise
+    }, () => {
+      holds++
+      return { [Symbol.dispose]: () => { holds-- } }
+    })
+    const sessionID = "parent-owner-dispatch-timeout"
+    try {
+      notifier.queuePendingParentWake(sessionID, "wake", {}, true, 60_000)
+      const flushing = notifier.flushPendingParentWake(sessionID)
+      await drainReadyWork()
+      jest.advanceTimersByTime(DEFAULT_SESSION_IDLE_SETTLE_MS)
+      await awaitWithinTestBudget(started.promise, "parent SDK send")
+      jest.advanceTimersByTime(DEFAULT_PROMPT_DISPATCH_TIMEOUT_MS)
+      await awaitWithinTestBudget(flushing, "gate timeout and parent wake requeue")
+
+      expect(notifier.hasInFlightParentWakeDispatch(sessionID)).toBe(false)
+      expect(notifier.getPendingParentWakes().has(sessionID)).toBe(true)
+      expect(holds).toBe(1)
+      response.reject(new Error("late transport error"))
+      await drainReadyWork()
+      expect(holds).toBe(0)
+      expect(notifier.getPendingParentWakes().has(sessionID)).toBe(true)
+    } finally {
+      response.resolve({ data: {} })
+      notifier.shutdown()
+      await drainReadyWork()
+      jest.useRealTimers()
+      releaseAllPromptAsyncReservationsForTesting()
+    }
+  })
+
   test("#given a parent wake is mid-dispatch #when the pending entry is gone and dispatched is not yet tracked #then hasInFlightParentWakeDispatch still reports the owed wake", async () => {
     // given: a dispatch that blocks until we release it, simulating the multi-second
     // prompt-gate + dispatch window during which the wake is in neither map.

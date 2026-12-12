@@ -21,7 +21,9 @@ export async function handleDispatchedParentWakeWindowElapsed(input: ParentWakeW
     return
   }
 
-  if (await input.sessionInspector.hasAssistantOrToolOutputAfterDispatchedWake(input.sessionID, input.wake)) {
+  const hasOutput = await input.sessionInspector.hasAssistantOrToolOutputAfterDispatchedWake(input.sessionID, input.wake)
+  if (input.dispatchedTracker.getWake(input.sessionID) !== currentWake) return
+  if (hasOutput) {
     input.dispatchedTracker.clearWake(input.sessionID)
     log("[background-agent] Cleared dispatched parent wake after observing assistant output:", {
       sessionID: input.sessionID,
@@ -30,10 +32,10 @@ export async function handleDispatchedParentWakeWindowElapsed(input: ParentWakeW
   }
 
   // A noReply notice never produces output; once it is recorded in the parent it has been delivered.
-  if (
-    !input.wake.shouldReply &&
-    (await input.sessionInspector.hasRecordedPromptMessageAfterDispatchedWake(input.sessionID, input.wake))
-  ) {
+  const admitted = !input.wake.shouldReply &&
+    await input.sessionInspector.hasRecordedPromptMessageAfterDispatchedWake(input.sessionID, input.wake)
+  if (input.dispatchedTracker.getWake(input.sessionID) !== currentWake) return
+  if (admitted) {
     input.dispatchedTracker.clearWake(input.sessionID)
     log("[background-agent] Cleared dispatched noReply parent wake once its notice was recorded:", {
       sessionID: input.sessionID,
@@ -55,6 +57,7 @@ export async function handleDispatchedParentWakeWindowElapsed(input: ParentWakeW
     input.sessionID,
     input.wake,
   )
+  if (input.dispatchedTracker.getWake(input.sessionID) !== currentWake) return
   if (!promptRecorded) {
     demoteLiveRouteForSession(input.sessionID)
     input.wake.lostDispatchRetry = true

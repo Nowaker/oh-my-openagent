@@ -33,6 +33,7 @@ type RecoveryDeps = {
   readonly ownerIdentity: () => Promise<Pick<TaskRunRecord, "owner" | "ownerProcess">>
   readonly queue: (sessionId: string, notification: string, shouldReply: boolean) => Promise<void>
   readonly hasPendingWake: (sessionId: string) => boolean
+  readonly reserveOwnerWork?: () => Disposable
 }
 
 export class TaskRunRecovery {
@@ -83,28 +84,45 @@ export class TaskRunRecovery {
     if (this.closed) return Promise.resolve()
     const previous = this.checking.get(parentSessionId)
     if (previous) return previous
-    const checking = this.reconcile(parentSessionId)
-      .catch((error: unknown) => {
-        if (!(error instanceof Error)) throw error
-        log("[background-agent] Could not reconcile durable run notices:", { parentSessionId, error: error.message })
-        this.schedule(parentSessionId)
-      })
+    const checking = this.reconcileAdmitted(parentSessionId)
       .finally(() => this.checking.delete(parentSessionId))
     this.checking.set(parentSessionId, checking)
     return checking
+  }
+
+  private async reconcileAdmitted(parentSessionId: string): Promise<void> {
+    using ownerWork = this.deps.reserveOwnerWork?.()
+    try {
+      await this.reconcile(parentSessionId)
+    } catch (error) {
+      if (!(error instanceof Error)) throw error
+      log("[background-agent] Could not reconcile durable run notices:", { parentSessionId, error: error.message })
+      this.schedule(parentSessionId)
+    }
   }
 
   private schedule(parentSessionId: string): void {
     if (this.closed || this.timers.has(parentSessionId)) return
     const attempts = this.retries.get(parentSessionId) ?? 0
     if (attempts >= MAX_RECOVERY_RETRIES) return
-    this.retries.set(parentSessionId, attempts + 1)
-    const timer = setTimeout(() => {
-      this.timers.delete(parentSessionId)
-      void this.recover(parentSessionId)
-    }, RETRY_MS)
-    timer.unref?.()
-    this.timers.set(parentSessionId, timer)
+    try {
+      using ownerWork = this.deps.reserveOwnerWork?.()
+      this.retries.set(parentSessionId, attempts + 1)
+      const timer = setTimeout(() => {
+        this.timers.delete(parentSessionId)
+        void this.recover(parentSessionId).catch((error: unknown) => this.logDeferredRecovery(parentSessionId, error))
+      }, RETRY_MS)
+      timer.unref?.()
+      this.timers.set(parentSessionId, timer)
+    } catch (error) {
+      this.logDeferredRecovery(parentSessionId, error)
+    }
+  }
+
+  private logDeferredRecovery(parentSessionId: string, error: unknown): void {
+    if (!(error instanceof Error)) throw error
+    // The next claim can retry from the durable store without a process-local timer.
+    log("[background-agent] Kept durable task run notices after deferred reconciliation:", { parentSessionId, error: error.message })
   }
 
   private async reconcile(parentSessionId: string): Promise<void> {

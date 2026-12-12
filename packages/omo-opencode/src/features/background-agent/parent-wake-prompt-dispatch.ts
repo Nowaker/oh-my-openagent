@@ -6,6 +6,7 @@ import {
 } from "../../shared"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../../hooks/shared/prompt-async-gate"
 import type { PromptDispatchClient } from "@oh-my-opencode/utils/prompt-async-gate/types"
+import type { ReserveOwnerWork } from "../running-jobs/owner-idle"
 import { getErrorText } from "./error-classifier"
 import { createEmptyAssistantTurnRetryDedupeKey, createLostDispatchRetryDedupeKey } from "./parent-wake-history-state"
 import { cloneParentWake, isRedundantParentWake, type PendingParentWake } from "./parent-wake-dedupe"
@@ -29,6 +30,8 @@ type ParentWakePromptDispatchInput = {
   readonly skipPromptGateStatusCheck?: boolean
   readonly emptyAssistantTurnRetry: boolean
   readonly toolWaitDecision: ToolWaitDeferralDecision
+  readonly shouldDispatch?: () => boolean
+  readonly reserveDispatch?: ReserveOwnerWork
   readonly getDispatchedWake: () => PendingParentWake | undefined
   readonly hasRecordedPromptAfterDispatch: (wake: PendingParentWake) => Promise<boolean>
   readonly trackDispatchedWake: (wake: PendingParentWake, dispatchedAt: number) => void
@@ -97,6 +100,8 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
           : {}),
       settleMs: 0,
       queueBehavior: "defer",
+      shouldDispatch: input.shouldDispatch,
+      reserveDispatch: input.reserveDispatch,
       checkStatus: input.forceNoReply !== true && input.skipPromptGateStatusCheck !== true,
       checkToolState: input.forceNoReply !== true && !input.toolWaitDecision.skipPromptGateToolStateCheck,
       input: {

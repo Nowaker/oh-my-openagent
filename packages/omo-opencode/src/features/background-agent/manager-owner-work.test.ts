@@ -1,0 +1,299 @@
+import { expect, jest, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
+import type { PluginInput } from "@opencode-ai/plugin"
+import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
+import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import {
+  DEFAULT_PROMPT_DISPATCH_TIMEOUT_MS,
+  dispatchInternalPrompt,
+  releaseAllPromptAsyncReservationsForTesting,
+} from "../../shared/prompt-async-gate"
+import { BackgroundManager, type BackgroundManagerConfig } from "./manager"
+
+const idle = { queuedTasks: 0, runningTasks: 0, pendingParentWakes: 0 }
+const waking = { ...idle, pendingParentWakes: 1 }
+const realSetImmediate = setImmediate
+const drainReadyWork = () => new Promise<void>((resolve) => realSetImmediate(resolve))
+
+function fixture(client: object, options: Partial<BackgroundManagerConfig> = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "omo-owner-work-"))
+  const sessionID = `ses_${basename(directory)}`
+  const manager = new BackgroundManager({
+    pluginContext: unsafeTestValue<PluginInput>({ directory, client }),
+    config: { defaultConcurrency: 1 },
+    ...options,
+  })
+  return {
+    manager,
+    sessionID,
+    launch: { parentSessionId: sessionID, parentMessageId: "msg_parent", agent: "explore", description: "Read", prompt: "Read" },
+    async close() {
+      try {
+        await manager.shutdown()
+      } finally {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        releaseAllPromptAsyncReservationsForTesting()
+        rmSync(directory, { recursive: true, force: true })
+      }
+    },
+  }
+}
+
+test("counts a shifted launch as queued, a bound task as running, and no completed history as work", async () => {
+  // given
+  const lineage = Promise.withResolvers<void>()
+  const creating = Promise.withResolvers<void>()
+  const created = Promise.withResolvers<void>()
+  const dispatched = Promise.withResolvers<void>()
+  let holds = 0
+  const { manager, sessionID, launch, close } = fixture({ session: {
+    get: async ({ path }: { path: { id: string } }) => {
+      await lineage.promise
+      return { data: { id: path.id } }
+    },
+    create: async () => {
+      creating.resolve()
+      await created.promise
+      return { data: { id: `${sessionID}_child` } }
+    },
+    status: async () => ({ data: {} }),
+    messages: async () => ({ data: [] }),
+    promptAsync: async () => { dispatched.resolve(); return { data: {} } },
+    abort: async () => ({ data: true }),
+  } }, {
+    enableParentSessionNotifications: false,
+    reserveOwnerWork: () => {
+      holds++
+      return { [Symbol.dispose]: () => { holds-- } }
+    },
+  })
+  const firstStart = manager.launch(launch)
+  try {
+    // when
+    expect(holds).toBe(1)
+    lineage.resolve()
+    const first = await firstStart
+    await awaitWithinTestBudget(creating.promise, "child session creation")
+    expect(holds).toBe(0)
+    expect(manager.countOwnerWork()).toEqual({ ...idle, queuedTasks: 1 })
+
+    created.resolve()
+    await awaitWithinTestBudget(dispatched.promise, "child prompt")
+    const second = await manager.launch(launch)
+    expect(manager.countOwnerWork()).toEqual({ ...idle, queuedTasks: 1, runningTasks: 1 })
+    const detach = manager.attachSyncContinuation(`${sessionID}_child`)
+    expect(manager.countOwnerWork()).toEqual({ ...idle, queuedTasks: 1, runningTasks: 1 })
+
+    // then
+    expect(await manager.cancelTask(second.id, { skipNotification: true })).toBe(true)
+    expect(await manager.cancelTask(first.id, { skipNotification: true })).toBe(true)
+    expect(manager.getTask(first.id)?.status).toBe("cancelled")
+    expect(manager.countOwnerWork()).toEqual({ ...idle, runningTasks: 1 })
+    detach()
+    expect(manager.countOwnerWork()).toEqual(idle)
+  } finally {
+    lineage.resolve()
+    created.resolve()
+    await Promise.allSettled([firstStart])
+    await close()
+  }
+})
+
+test("denies launch, resume, foreground adoption and notice before touching the SDK or queuing work", async () => {
+  // given
+  const denied = new Error("test owner is sealed")
+  let reads = 0
+  const session = {
+    get: async () => { reads++; return { data: { id: "parent" } } },
+    messages: async () => { reads++; return { data: [] } },
+    abort: async () => ({ data: true }),
+  }
+  const { manager, sessionID, launch, close } = fixture({ session }, { reserveOwnerWork: () => { throw denied } })
+  try {
+    // when
+    const attempts = await Promise.allSettled([
+      manager.launch(launch),
+      manager.resume({ ...launch, sessionId: "ses_resume_denied" }),
+      manager.adoptForegroundSession({ ...launch, taskId: "bg_denied", sessionId: "ses_adopt_denied", wake: "each", startedAt: new Date() }),
+      manager.queueSessionNotice(sessionID, "notice"),
+    ])
+
+    // then
+    expect(attempts).toEqual(Array.from({ length: 4 }, () => ({ status: "rejected", reason: denied })))
+    expect(reads).toBe(0)
+    expect(manager.getTasksByParentSession(sessionID)).toEqual([])
+    expect(manager.listUndeliveredParentWakes()).toEqual([])
+    expect(manager.countOwnerWork()).toEqual(idle)
+  } finally {
+    await close()
+  }
+})
+
+test("counts the same parent once through notice preparation, deferral, dispatch and consumption", async () => {
+  // given
+  const preparing = Promise.withResolvers<void>()
+  const prepared = Promise.withResolvers<void>()
+  const sending = Promise.withResolvers<void>()
+  const sent = Promise.withResolvers<void>()
+  let active = true
+  let holds = 0
+  const { manager, sessionID, close } = fixture({ session: {
+    status: async () => ({ data: active ? { [sessionID]: { type: "busy" } } : {} }),
+    messages: async () => {
+      preparing.resolve()
+      await prepared.promise
+      return { data: [] }
+    },
+    promptAsync: async () => {
+      sending.resolve()
+      await sent.promise
+      return { data: {} }
+    },
+  } }, { reserveOwnerWork: () => {
+    holds++
+    return { [Symbol.dispose]: () => { holds-- } }
+  } })
+
+  try {
+    // when
+    const firstFlush = manager.awaitScheduledFlush(sessionID, manager.getScheduledFlushSettledCount(sessionID))
+    const notice = manager.queueSessionNotice(sessionID, "notice")
+    await awaitWithinTestBudget(preparing.promise, "notice context lookup")
+    expect(holds).toBe(1)
+    expect(manager.countOwnerWork()).toEqual(waking)
+    prepared.resolve()
+    await notice
+    expect(holds).toBe(0)
+    expect(manager.countOwnerWork()).toEqual(waking)
+    await awaitWithinTestBudget(firstFlush, "busy-parent deferral")
+    expect(manager.countOwnerWork()).toEqual(waking)
+
+    active = false
+    const nextFlush = manager.awaitScheduledFlush(sessionID, manager.getScheduledFlushSettledCount(sessionID))
+    await awaitWithinTestBudget(sending.promise, "retry prompt dispatch")
+    expect(manager.countOwnerWork()).toEqual(waking)
+    sent.resolve()
+    await awaitWithinTestBudget(nextFlush, "dispatched parent wake")
+    expect(manager.countOwnerWork()).toEqual(waking)
+
+    // then
+    manager.handleEvent({ type: "message.updated", properties: { info: { id: "msg_answer", sessionID, role: "assistant" } } })
+    expect(manager.countOwnerWork()).toEqual(idle)
+  } finally {
+    prepared.resolve()
+    sent.resolve()
+    await close()
+  }
+})
+
+test("keeps a completed child's parent wake counted while its session tears down", async () => {
+  const abortStarted = Promise.withResolvers<void>()
+  const releaseChild = Promise.withResolvers<void>()
+  const child = "ses_owner_work_completed_child"
+  const { manager, sessionID, close } = fixture({ session: {
+    status: async () => ({ data: {} }),
+    abort: async () => {
+      abortStarted.resolve()
+      await releaseChild.promise
+      return { data: true }
+    },
+    todo: async () => ({ data: [] }),
+    messages: async ({ path }: { path: { id: string } }) => ({
+      data: path.id === child
+        ? [{ info: { id: "msg_result", role: "assistant", time: { created: Date.now() } }, parts: [{ type: "text", text: "Result" }] }]
+        : [],
+    }),
+    promptAsync: async () => ({ data: {} }),
+  } })
+  try {
+    const task = await manager.adoptForegroundSession({
+      taskId: "bg_owner_work_completed_child", sessionId: child, parentSessionId: sessionID,
+      agent: "explore", description: "Read", wake: "each", startedAt: new Date(Date.now() - 10_000),
+    })
+    const flushed = manager.awaitScheduledFlush(sessionID, manager.getScheduledFlushSettledCount(sessionID))
+    manager.handleEvent({ type: "session.idle", properties: { sessionID: child } })
+    await awaitWithinTestBudget(abortStarted.promise, "terminal child teardown")
+    expect(manager.getTask(task.id)?.status).toBe("completed")
+    expect(manager.countOwnerWork()).toEqual(waking)
+    releaseChild.resolve()
+    await awaitWithinTestBudget(flushed, "terminal child notice")
+    manager.handleEvent({ type: "message.updated", properties: { info: { id: "msg_parent_result", sessionID, role: "assistant" } } })
+    expect(manager.countOwnerWork()).toEqual(idle)
+  } finally {
+    releaseChild.resolve()
+    await close()
+  }
+})
+
+test("concurrent shutdown callers both wait for the in-progress teardown", async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const { manager, close } = fixture({}, { onShutdown: async () => { entered.resolve(); await release.promise } })
+  try {
+    const first = manager.shutdown()
+    await awaitWithinTestBudget(entered.promise, "shutdown callback")
+    const second = manager.shutdown()
+    expect(await Promise.race([second.then(() => "done"), new Promise((resolve) => setImmediate(() => resolve("pending")))])).toBe("pending")
+    release.resolve()
+    await Promise.all([first, second])
+  } finally {
+    release.resolve()
+    await close()
+  }
+})
+
+test.each(["launch", "resume"] as const)("retains owner work for a %s SDK send after gate timeout and cancellation", async (kind) => {
+  const sending = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<{ data: object }>()
+  const child = `ses_pending_${kind}_${crypto.randomUUID()}`
+  let holds = 0
+  const client = { session: {
+    get: async ({ path }: { path: { id: string } }) => ({ data: { id: path.id } }),
+    create: async () => ({ data: { id: child } }),
+    status: async () => ({ data: {} }),
+    messages: async () => ({ data: [] }),
+    promptAsync: () => { sending.resolve(); return reply.promise },
+    abort: async () => ({ data: true }),
+  } }
+  const { manager, sessionID, launch, close } = fixture(client, {
+    enableParentSessionNotifications: false,
+    reserveOwnerWork: () => {
+      holds++
+      return { [Symbol.dispose]: () => { holds-- } }
+    },
+  })
+
+  jest.useFakeTimers()
+  try {
+    if (kind === "resume") {
+      const previous = await manager.trackTask({ ...launch, taskId: `bg_${child}`, sessionId: child })
+      await manager.cancelTask(previous.id, { skipNotification: true })
+    }
+    const task = await (kind === "launch" ? manager.launch(launch) : manager.resume({ ...launch, sessionId: child }))
+    await awaitWithinTestBudget(sending.promise, `${kind} SDK send`)
+    await drainReadyWork()
+
+    expect(manager.hasActiveChildTasks(sessionID)).toBe(true)
+    jest.advanceTimersByTime(DEFAULT_PROMPT_DISPATCH_TIMEOUT_MS)
+    await drainReadyWork()
+    const gate = await dispatchInternalPrompt({
+      mode: "async", client, sessionID: child, source: "owner-work-probe", queueBehavior: "defer",
+      input: { path: { id: child }, body: { parts: [{ type: "text", text: "probe" }] } },
+    })
+    expect(gate).toMatchObject({ status: "reserved", expiresAt: expect.any(Number) })
+
+    expect(await manager.cancelTask(task.id, { skipNotification: true })).toBe(true)
+    expect(manager.countOwnerWork()).toEqual(idle)
+    expect(holds).toBe(1)
+    reply.resolve({ data: {} })
+    await drainReadyWork()
+    expect(holds).toBe(0)
+  } finally {
+    reply.resolve({ data: {} })
+    await drainReadyWork()
+    jest.useRealTimers()
+    await close()
+  }
+})

@@ -6,6 +6,7 @@ import { isAmbiguousPostDispatchPromptFailure } from "../../shared/prompt-failur
 import { promptOriginDispatchOptions, type PromptOrigin } from "../../shared/prompt-origin"
 import { createPromptTimeoutContext, PROMPT_TIMEOUT_MS } from "../../shared/prompt-timeout-context"
 import { log } from "../../shared/logger"
+import type { ReserveOwnerWork } from "../running-jobs/owner-idle"
 import type { OpencodeClient } from "./constants"
 import type { BackgroundTask } from "./types"
 import { TaskRecoveryError, TaskRecoveryStore, type TaskRecoveryRecord } from "./task-recovery-store"
@@ -40,6 +41,12 @@ const HistorySchema = z.array(
   }),
 )
 
+type TaskRecoveryOptions = {
+  readonly canDispatch: () => boolean
+  readonly config?: { readonly recoverySweepMinAgeMs?: number }
+  readonly reserveOwnerWork?: ReserveOwnerWork
+}
+
 export class TaskRecovery {
   private readonly store = new TaskRecoveryStore()
   private readonly generations = new Map<string, string>()
@@ -49,8 +56,7 @@ export class TaskRecovery {
 
   constructor(
     private readonly client: OpencodeClient,
-    private readonly canDispatch: () => boolean,
-    private readonly config?: { readonly recoverySweepMinAgeMs?: number },
+    private readonly options: TaskRecoveryOptions,
   ) {
     this.worker = new TaskWorkerOwnership(async (sessionId, generation) => {
       if (!this.owns(sessionId, generation) || !this.generations.has(sessionId)) return "unknown"
@@ -73,7 +79,7 @@ export class TaskRecovery {
     try {
       const result = await sweepTaskRecoveryRecords({
         store: this.store,
-        minAgeMs: this.config?.recoverySweepMinAgeMs ?? DEFAULT_RECOVERY_SWEEP_MIN_AGE_MS,
+        minAgeMs: this.options.config?.recoverySweepMinAgeMs ?? DEFAULT_RECOVERY_SWEEP_MIN_AGE_MS,
         intervalMs: RECOVERY_SWEEP_INTERVAL_MS,
         budget: RECOVERY_SWEEP_BUDGET,
         childPresence: async (sessionId) => sessions?.lookup(sessionId) ?? "unknown",
@@ -258,6 +264,7 @@ export class TaskRecovery {
       readonly onDispatchStarted?: () => void
     },
   ): Promise<void> {
+    using ownerWork = this.options.reserveOwnerWork?.()
     const timeout = createPromptTimeoutContext({}, PROMPT_TIMEOUT_MS)
     try {
       const result = await dispatchInternalPrompt({
@@ -269,7 +276,8 @@ export class TaskRecovery {
         settleMs: 0,
         ...promptOriginDispatchOptions(options.promptOrigin),
         queueBehavior: "defer",
-        shouldDispatch: () => this.canDispatch() && this.owns(input.path.id, generation) && options.isCurrent(),
+        shouldDispatch: () => this.options.canDispatch() && this.owns(input.path.id, generation) && options.isCurrent(),
+        reserveDispatch: this.options.reserveOwnerWork,
         onDispatchStarted: options.onDispatchStarted,
       })
       if (timeout.wasTimedOut())

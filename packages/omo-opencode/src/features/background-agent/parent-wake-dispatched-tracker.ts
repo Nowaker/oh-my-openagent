@@ -83,12 +83,16 @@ export class ParentWakeDispatchedTracker {
   }
 
   clearWake(sessionID: string): void {
+    this.clearWakeTimer(sessionID)
+    this.dispatchedParentWakes.delete(sessionID)
+  }
+
+  clearWakeTimer(sessionID: string): void {
     const timer = this.dispatchedParentWakeTimers.get(sessionID)
     if (timer) {
       clearTimeout(timer)
       this.dispatchedParentWakeTimers.delete(sessionID)
     }
-    this.dispatchedParentWakes.delete(sessionID)
   }
 
   trackWake(sessionID: string, wake: PendingParentWake, dispatchedAt: number): void {

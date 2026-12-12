@@ -16,6 +16,7 @@ type ParentWakeFlushRunnerDeps = {
   readonly pendingQueue: ParentWakePendingQueue
   readonly dispatchedTracker: ParentWakeDispatchedTracker
   readonly sessionInspector: ParentWakeSessionInspector
+  readonly isOpen: () => boolean
   readonly busyParentWakeDelayMs?: number
 }
 
@@ -25,6 +26,7 @@ export class ParentWakeFlushRunner {
   constructor(private readonly deps: ParentWakeFlushRunnerDeps) {}
 
   async flushPendingParentWake(sessionID: string): Promise<void> {
+    if (!this.deps.isOpen()) return
     if (!this.deps.pendingQueue.hasWake(sessionID)) {
       this.clearPendingParentWakeTimer(sessionID)
       return
@@ -159,6 +161,7 @@ export class ParentWakeFlushRunner {
   }
 
   schedulePendingParentWakeFlush(sessionID: string, delayMs?: number): void {
+    if (!this.deps.isOpen()) return
     this.deps.pendingQueue.scheduleFlush(
       sessionID,
       async () => {
@@ -224,6 +227,7 @@ export class ParentWakeFlushRunner {
       readonly skipPromptGateStatusCheck?: boolean
     },
   ): Promise<void> {
+    if (!this.deps.isOpen()) return
     // Mark the dispatch in-flight BEFORE the pending entry is deleted so there is
     // never an observable instant where neither the pending queue, the dispatched
     // tracker, nor this marker reports an owed wake. The dispatch await below can
@@ -248,11 +252,14 @@ export class ParentWakeFlushRunner {
           : {}),
         emptyAssistantTurnRetry: options.emptyAssistantTurnRetry,
         toolWaitDecision: options.toolWaitDecision,
+        shouldDispatch: this.deps.isOpen,
+        reserveDispatch: this.deps.notifierDeps.reserveOwnerWork,
         getDispatchedWake: () => this.deps.dispatchedTracker.getWake(sessionID),
         hasRecordedPromptAfterDispatch: (wake) =>
           this.deps.sessionInspector.hasRecordedPromptMessageAfterDispatchedWake(sessionID, wake),
-        trackDispatchedWake: (wake, dispatchedAt) =>
-          this.deps.dispatchedTracker.trackWake(sessionID, wake, dispatchedAt),
+        trackDispatchedWake: (wake, dispatchedAt) => {
+          if (this.deps.isOpen()) this.deps.dispatchedTracker.trackWake(sessionID, wake, dispatchedAt)
+        },
         requeueWake: (wake) => this.requeueWake(sessionID, wake),
         scheduleFlush: (delayMs) => this.schedulePendingParentWakeFlush(sessionID, delayMs),
       })
@@ -303,6 +310,6 @@ export class ParentWakeFlushRunner {
   }
 
   private requeueWake(sessionID: string, latestWake: PendingParentWake): void {
-    this.deps.pendingQueue.requeueWake(sessionID, latestWake)
+    if (this.deps.isOpen()) this.deps.pendingQueue.requeueWake(sessionID, latestWake)
   }
 }

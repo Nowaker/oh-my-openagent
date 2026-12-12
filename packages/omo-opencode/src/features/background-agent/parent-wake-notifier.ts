@@ -23,6 +23,7 @@ export class ParentWakeNotifier {
   private readonly sessionInspector: ParentWakeSessionInspector
   private readonly flushRunner: ParentWakeFlushRunner
   private readonly onPendingWakeRequeued?: (sessionID: string) => void
+  private closed = false
 
   constructor(deps: ParentWakeNotifierDeps, options: ParentWakeNotifierOptions) {
     this.onPendingWakeRequeued = deps.onPendingWakeRequeued
@@ -33,6 +34,7 @@ export class ParentWakeNotifier {
     this.dispatchedTracker = new ParentWakeDispatchedTracker({
       failureRequeueWindowMs: options.failureRequeueWindowMs,
       onFailureRequeueWindowElapsed: (sessionID, wake) => {
+        if (this.closed) return
         void handleDispatchedParentWakeWindowElapsed({
           sessionID,
           wake,
@@ -42,7 +44,7 @@ export class ParentWakeNotifier {
           scheduleFlush: () => this.schedulePendingParentWakeFlush(sessionID),
         }).catch((error: unknown) => {
           logParentWakeWindowRecoveryError(sessionID, error)
-          rescheduleParentWakeWindowRecoveryAfterError(sessionID, wake, this.dispatchedTracker)
+          if (!this.closed) rescheduleParentWakeWindowRecoveryAfterError(sessionID, wake, this.dispatchedTracker)
         })
       },
     })
@@ -58,6 +60,7 @@ export class ParentWakeNotifier {
       pendingQueue: this.pendingQueue,
       dispatchedTracker: this.dispatchedTracker,
       sessionInspector: this.sessionInspector,
+      isOpen: () => !this.closed,
       ...(options.busyParentWakeDelayMs !== undefined ? { busyParentWakeDelayMs: options.busyParentWakeDelayMs } : {}),
     })
   }
@@ -83,6 +86,7 @@ export class ParentWakeNotifier {
   }
 
   reserveNotificationPreparation(sessionID: string): void {
+    if (this.closed) return
     this.dispatchedTracker.reserveNotificationPreparation(sessionID)
   }
 
@@ -92,6 +96,18 @@ export class ParentWakeNotifier {
 
   hasNotificationPreparation(sessionID: string): boolean {
     return this.dispatchedTracker.hasNotificationPreparation(sessionID)
+  }
+
+  private *wakeEntries(): IterableIterator<readonly [string, PendingParentWake?]> {
+    for (const sessionID of this.dispatchedTracker.notificationPreparationSessions()) yield [sessionID]
+    yield* this.pendingQueue.getWakes()
+    for (const sessionID of this.pendingQueue.getTimers().keys()) yield [sessionID]
+    yield* this.dispatchedTracker.getInFlightWakes()
+    yield* this.dispatchedTracker.getWakes()
+  }
+
+  *undeliveredWakeSessions(): IterableIterator<string> {
+    for (const [sessionID] of this.wakeEntries()) yield sessionID
   }
 
   /**
@@ -111,11 +127,7 @@ export class ParentWakeNotifier {
       }
       owed.set(sessionID, entry)
     }
-    for (const sessionID of this.dispatchedTracker.notificationPreparationSessions()) add(sessionID)
-    for (const [sessionID, wake] of this.pendingQueue.getWakes()) add(sessionID, wake)
-    for (const sessionID of this.pendingQueue.getTimers().keys()) add(sessionID)
-    for (const [sessionID, wake] of this.dispatchedTracker.getInFlightWakes()) add(sessionID, wake)
-    for (const [sessionID, wake] of this.dispatchedTracker.getWakes()) add(sessionID, wake)
+    for (const [sessionID, wake] of this.wakeEntries()) add(sessionID, wake)
     return [...owed.values()]
   }
 
@@ -130,6 +142,7 @@ export class ParentWakeNotifier {
     shouldReply: boolean,
     delayMs?: number,
   ): void {
+    if (this.closed) return
     this.pendingQueue.queueWake(sessionID, notification, promptContext, shouldReply)
     this.schedulePendingParentWakeFlush(sessionID, delayMs)
   }
@@ -143,14 +156,24 @@ export class ParentWakeNotifier {
   }
 
   async requeueDispatchedParentWake(sessionID: string, reason: string): Promise<boolean> {
+    if (this.closed) return false
     const wake = this.dispatchedTracker.getWake(sessionID)
     if (!wake) {
       return false
     }
 
-    await settleAfterSessionIdle()
-
-    if (await this.sessionInspector.hasAssistantOrToolOutputAfterDispatchedWake(sessionID, wake)) {
+    this.dispatchedTracker.clearWakeTimer(sessionID)
+    let consumed: boolean
+    try {
+      await settleAfterSessionIdle()
+      if (this.closed || this.dispatchedTracker.getWake(sessionID) !== wake) return false
+      consumed = await this.sessionInspector.hasAssistantOrToolOutputAfterDispatchedWake(sessionID, wake)
+    } catch (error) {
+      if (!this.closed && this.dispatchedTracker.getWake(sessionID) === wake) this.dispatchedTracker.refreshWakeTimer(sessionID)
+      throw error
+    }
+    if (this.closed || this.dispatchedTracker.getWake(sessionID) !== wake) return false
+    if (consumed) {
       this.clearDispatchedParentWake(sessionID)
       log("[background-agent] Ignored late parent wake failure after assistant output:", {
         sessionID,
@@ -170,6 +193,7 @@ export class ParentWakeNotifier {
   }
 
   requeueDispatchedParentWakeAfterEmptyAssistantTurn(sessionID: string): boolean {
+    if (this.closed) return false
     const wake = this.dispatchedTracker.getWake(sessionID)
     if (!wake) {
       return false
@@ -191,13 +215,19 @@ export class ParentWakeNotifier {
     this.flushRunner.clearPendingParentWakeTimer(sessionID)
   }
 
+  stopDelivery(): void {
+    this.closed = true
+  }
+
   shutdown(): void {
+    this.stopDelivery()
     this.pendingQueue.shutdown()
     this.dispatchedTracker.shutdown()
     this.sessionInspector.shutdown()
   }
 
   private requeueWake(sessionID: string, latestWake: PendingParentWake): void {
+    if (this.closed) return
     this.pendingQueue.requeueWake(sessionID, latestWake)
     this.onPendingWakeRequeued?.(sessionID)
   }
