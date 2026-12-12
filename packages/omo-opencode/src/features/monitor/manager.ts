@@ -10,6 +10,7 @@ import {
   createRealScheduler,
   resolveMonitorTimeoutMs,
   type InternalMonitorState,
+  type MonitorInjector,
   type MonitorManagerDeps,
   type MonitorManagerOptions,
 } from "./manager-internals"
@@ -21,6 +22,8 @@ import {
 } from "./monitor-state-factory"
 import { MonitorRingBuffer } from "./ring-buffer"
 import { MonitorOutputFile, monitorOutputPath, removeMonitorOutputFile } from "./output-file"
+import { MonitorOwnerWork } from "./owner-work"
+import type { MonitoredProcess } from "./process"
 import type {
   MonitorId,
   MonitorManager as MonitorManagerContract,
@@ -43,7 +46,8 @@ export class MonitorManager implements MonitorManagerContract {
   private readonly registerCleanup: typeof registerManagerForCleanup
   private readonly unregisterCleanup: typeof unregisterManagerForCleanup
   private readonly logger: typeof log
-  private shutdownTriggered = false
+  private readonly ownerWork: MonitorOwnerWork
+  private shutdownPromise: Promise<void> | undefined
 
   constructor(private readonly options: MonitorManagerOptions) {
     this.config = { ...DEFAULT_MONITOR_CONFIG, ...options.config }
@@ -51,13 +55,14 @@ export class MonitorManager implements MonitorManagerContract {
     this.registerCleanup = options.deps?.registerManagerForCleanup ?? registerManagerForCleanup
     this.unregisterCleanup = options.deps?.unregisterManagerForCleanup ?? unregisterManagerForCleanup
     this.logger = options.deps?.log ?? log
+    this.ownerWork = new MonitorOwnerWork(options.reserveOwnerWork, this.logger)
     this.registerCleanup(this)
   }
 
   async start(opts: MonitorStartOpts): Promise<MonitorRecord> {
+    if (this.shutdownPromise) throw new Error("Monitor manager is shutting down")
     this.assertSessionCapacity(opts.parentSessionId)
 
-    const id = this.createId()
     const filterResult = createMonitorFilter(opts.matchPattern, {
       patternMaxLength: this.config.pattern_max_length,
     })
@@ -66,53 +71,92 @@ export class MonitorManager implements MonitorManagerContract {
     }
 
     const timeoutMs = resolveMonitorTimeoutMs(opts.timeoutMs, this.config.max_runtime_ms)
-    const monitoredProcess = spawnMonitorProcess(this.options.deps, opts.command, timeoutMs ?? Number.POSITIVE_INFINITY)
-    const outputFile = new MonitorOutputFile(monitorOutputPath(opts.parentSessionId, id, this.options.deps?.outputRoot))
-    const ring = new MonitorRingBuffer({ ringMaxLines: this.config.ring_max_lines })
-    const batcher = new MonitorBatcher({
-      batchMaxLines: this.config.batch_max_lines,
-      batchMaxBytes: this.config.batch_max_bytes,
-      flushIntervalMs: this.config.flush_interval_ms,
-      scheduler: this.scheduler,
-    })
-
-    const record: MonitorRecord = {
-      id,
-      command: opts.command,
-      label: opts.label ?? id,
-      mode: opts.mode ?? "idle",
-      parentSessionId: opts.parentSessionId,
-      startedAt: new Date(this.scheduler.now()),
-      status: "running",
-      counters: ring.getCounters(),
-      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      outputFile: outputFile.path,
-      eventsDelivered: 0,
+    const work = this.ownerWork.begin()
+    let id: MonitorId | undefined
+    let monitoredProcess: MonitoredProcess | undefined
+    try {
+      id = this.createId()
+      monitoredProcess = spawnMonitorProcess(this.options.deps, opts.command, timeoutMs ?? Number.POSITIVE_INFINITY)
+      const state = this.initializeMonitor({ id, opts, timeoutMs, monitoredProcess, filter: filterResult.filter, work })
+      this.addMonitor(state)
+      observeProcessExit(state, this.logger, (parentSessionId) => this.enforceTerminalRetention(parentSessionId))
+      return { ...state.record }
+    } catch (error) {
+      try {
+        monitoredProcess?.kill("SIGTERM")
+      } catch (cleanupError) {
+        this.logger("[monitor] Failed to stop monitor after setup error", { monitorId: id, error: cleanupError })
+      }
+      throw error
+    } finally {
+      work.observeProcess(monitoredProcess, id)
     }
+  }
 
-    const injector = createMonitorInjector(
-      this.options.deps,
-      this.options.pluginContext,
-      record,
-      (monitorId, delayMs, operation) => this.scheduleFlush(monitorId, delayMs, operation),
-      this.options.busyParentWakeDelayMs,
-    )
-    const state = createMonitorState({
-      record,
-      monitoredProcess,
-      filter: filterResult.filter,
-      ring,
-      batcher,
-      injector,
-      config: this.config,
-      logger: this.logger,
-      now: () => this.scheduler.now(),
-      outputFile,
-    })
+  countOwnerWork(): number {
+    return this.ownerWork.count()
+  }
 
-    this.addMonitor(state)
-    observeProcessExit(state, this.logger, (parentSessionId) => this.enforceTerminalRetention(parentSessionId))
-    return { ...record }
+  private initializeMonitor(input: {
+    readonly id: MonitorId
+    readonly opts: MonitorStartOpts
+    readonly timeoutMs: number | undefined
+    readonly monitoredProcess: MonitoredProcess
+    readonly filter: { matches(text: string): boolean }
+    readonly work: ReturnType<MonitorOwnerWork["begin"]>
+  }): InternalMonitorState {
+    const { id, opts, timeoutMs, monitoredProcess, filter, work } = input
+    let outputFile: MonitorOutputFile | undefined
+    let injector: MonitorInjector | undefined
+    try {
+      const ring = new MonitorRingBuffer({ ringMaxLines: this.config.ring_max_lines })
+      const batcher = new MonitorBatcher({
+        batchMaxLines: this.config.batch_max_lines,
+        batchMaxBytes: this.config.batch_max_bytes,
+        flushIntervalMs: this.config.flush_interval_ms,
+        scheduler: this.scheduler,
+      })
+      outputFile = new MonitorOutputFile(monitorOutputPath(opts.parentSessionId, id, this.options.deps?.outputRoot))
+      const record: MonitorRecord = {
+        id,
+        command: opts.command,
+        label: opts.label ?? id,
+        mode: opts.mode ?? "idle",
+        parentSessionId: opts.parentSessionId,
+        startedAt: new Date(this.scheduler.now()),
+        status: "running",
+        counters: ring.getCounters(),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        outputFile: outputFile.path,
+        eventsDelivered: 0,
+      }
+      injector = createMonitorInjector(
+        this.options,
+        record,
+        (monitorId, delayMs, operation) => this.scheduleFlush(monitorId, delayMs, operation),
+      )
+      return createMonitorState({
+        record, monitoredProcess, filter, ring, batcher, injector,
+        config: this.config,
+        logger: this.logger,
+        now: () => this.scheduler.now(),
+        outputFile,
+        onOutputFinished: () => {
+          this.clearScheduledFlush(id)
+          work.finishOutput()
+        },
+      })
+    } catch (error) {
+      this.clearScheduledFlush(id)
+      injector?.cancelMonitor(id)
+      if (injector) void injector.whenDrained(id).then(work.finishOutput)
+      else work.finishOutput()
+      if (outputFile) {
+        outputFile.close()
+        removeMonitorOutputFile(outputFile.path)
+      }
+      throw error
+    }
   }
 
   async stop(id: MonitorId): Promise<void> {
@@ -129,9 +173,14 @@ export class MonitorManager implements MonitorManagerContract {
     state.stopped = true
     state.record.status = "stopped"
     this.clearScheduledFlush(id)
-    state.batcher.destroy()
-    state.pipeline.stop()
-    state.process.kill("SIGTERM")
+    state.injector.cancelMonitor(id)
+    try {
+      state.batcher.destroy()
+      state.pipeline.stop()
+    } finally {
+      state.finishOutput()
+      state.process.kill("SIGTERM")
+    }
     this.enforceTerminalRetention(state.record.parentSessionId)
   }
 
@@ -189,24 +238,23 @@ export class MonitorManager implements MonitorManagerContract {
     }
   }
 
-  async shutdown(): Promise<void> {
-    if (this.shutdownTriggered) {
-      return
-    }
-    this.shutdownTriggered = true
+  shutdown(): Promise<void> {
+    this.shutdownPromise ??= Promise.resolve().then(() => this.shutdownMonitors())
+    return this.shutdownPromise
+  }
 
+  private async shutdownMonitors(): Promise<void> {
     for (const id of [...this.scheduledFlushTimers.keys()]) {
       this.clearScheduledFlush(id)
     }
 
-    const states = [...this.monitors.values()]
-    await Promise.all(states.map((state) => this.stop(state.record.id)))
-    for (const state of states) {
-      if (state.record.outputFile) removeMonitorOutputFile(state.record.outputFile)
-    }
-    this.monitors.clear()
-    this.monitorsByParentSession.clear()
+    const ids = [...this.monitors.keys()]
+    const stops = await Promise.allSettled(ids.map((id) => this.stop(id)))
+    for (const id of ids) this.removeMonitor(id)
+    await this.ownerWork.waitForShutdown()
     this.unregisterCleanup(this)
+    const failure = stops.find((result) => result.status === "rejected")
+    if (failure) throw failure.reason
   }
 
   private createId(): MonitorId {
@@ -226,7 +274,7 @@ export class MonitorManager implements MonitorManagerContract {
 
   private clearScheduledFlush(monitorId: string): void {
     const timer = this.scheduledFlushTimers.get(monitorId)
-    if (!timer) {
+    if (timer === undefined) {
       return
     }
 
@@ -262,6 +310,7 @@ export class MonitorManager implements MonitorManagerContract {
     if (!state) {
       return
     }
+    state.injector.cancelMonitor(id)
     if (state.record.outputFile) removeMonitorOutputFile(state.record.outputFile)
     const ids = this.monitorsByParentSession.get(state.record.parentSessionId)
     if (!ids) {

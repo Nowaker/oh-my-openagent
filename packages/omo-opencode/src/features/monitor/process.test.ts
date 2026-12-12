@@ -190,8 +190,8 @@ describe("spawnMonitoredProcess", () => {
   describe("#given max runtime expires before process exit", () => {
     test("#when watchdog fires #then it kills the group and resolves as SIGALRM", async () => {
       // given
-      const pendingExit = new Promise<number>(() => {})
-      const subprocess = createFakeSubprocess({ pid: 2468, exited: pendingExit })
+      const actualExit = Promise.withResolvers<number>()
+      const subprocess = createFakeSubprocess({ pid: 2468, exited: actualExit.promise })
       const spawnCalls: SpawnCall[] = []
       const clock = createFakeClock()
       const killCalls: Array<{ pid: number; signal: string | number | undefined }> = []
@@ -206,17 +206,26 @@ describe("spawnMonitoredProcess", () => {
       )
 
       // when
+      let reaped = false
+      void monitored.reaped.then(() => {
+        reaped = true
+      })
       clock.fireByMs(1234)
       const result = await monitored.exited
 
       // then
       expect(result).toEqual({ code: null, signal: "SIGALRM" })
+      expect(reaped).toBe(false)
       expect(killCalls).toEqual([{ pid: -2468, signal: "SIGTERM" }])
       clock.fireByMs(5_000)
       expect(killCalls).toEqual([
         { pid: -2468, signal: "SIGTERM" },
         { pid: -2468, signal: "SIGKILL" },
       ])
+      actualExit.resolve(1)
+      await monitored.reaped
+      expect(reaped).toBe(true)
+      expect(clock.calls.find((call) => call.ms === 5_000)?.cleared).toBe(true)
     })
   })
 
@@ -275,7 +284,7 @@ describe("spawnMonitoredProcess real subprocess smoke", () => {
           clearTimer: (handle) => clearTimeout(handle),
         },
       )
-      const [stdout, exit] = await Promise.all([readProcessStream(monitored.stdout), monitored.exited])
+      const [stdout, exit] = await Promise.all([readProcessStream(monitored.stdout), monitored.exited, monitored.reaped])
 
       // then
       expect(stdout.split("\n").filter(Boolean)).toEqual(["a", "b"])

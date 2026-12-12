@@ -1,5 +1,3 @@
-import type { PluginInput } from "@opencode-ai/plugin"
-
 import { log } from "../../shared"
 import type { MonitorBatcher } from "./batcher"
 import { LineStream } from "./line-stream"
@@ -8,6 +6,7 @@ import type {
   InternalMonitorState,
   MonitorInjector,
   MonitorManagerDeps,
+  MonitorManagerOptions,
   MonitorPromptClient,
 } from "./manager-internals"
 import {
@@ -35,11 +34,14 @@ interface MonitorStateFactoryInput {
   config: typeof DEFAULT_MONITOR_CONFIG
   logger: typeof log
   now: () => number
+  onOutputFinished: () => void
   outputFile?: MonitorOutputFile
 }
 
 export function createMonitorState(input: MonitorStateFactoryInput): InternalMonitorState {
   const { record, monitoredProcess, filter, ring, batcher, injector, config, logger, now, outputFile } = input
+  const rateLimiter = new MonitorRateLimiter(now)
+  let waitingForOutput = false
 
   const pipeline = createMonitorPipeline(
     {
@@ -66,7 +68,12 @@ export function createMonitorState(input: MonitorStateFactoryInput): InternalMon
     batcher,
     pipeline,
     injector,
-    rateLimiter: new MonitorRateLimiter(now),
+    finishOutput() {
+      if (waitingForOutput) return
+      waitingForOutput = true
+      void injector.whenDrained(record.id).then(input.onOutputFinished)
+    },
+    rateLimiter,
     suppressedEvents: 0,
     stopped: false,
   }
@@ -102,12 +109,30 @@ export function observeProcessExit(
   logger: typeof log,
   onTerminal: (parentSessionId: string) => void,
 ): void {
-  void state.process.exited
-    .then((result) => {
-      if (state.record.status === "stopped") {
-        return
+  const monitorId = state.record.id
+  function finishTerminalOutput(): void {
+    try {
+      try {
+        state.batcher.flushNow({ allowEmpty: true })
+      } finally {
+        state.batcher.destroy()
+        state.pipeline.stop()
       }
+      void state.injector.flushMonitor(monitorId).catch((error) => {
+        logger("[monitor] Failed to flush terminal monitor output", { monitorId, error })
+      })
+    } catch (error) {
+      state.injector.cancelMonitor(monitorId)
+      throw error
+    } finally {
+      state.finishOutput()
+      onTerminal(state.record.parentSessionId)
+    }
+  }
 
+  void state.process.exited.then(
+    (result) => {
+      if (state.stopped) return
       state.record.status = "exited"
       if (result.code !== null) {
         state.record.exitCode = result.code
@@ -116,35 +141,17 @@ export function observeProcessExit(
         state.record.signal = result.signal
       }
       state.record.counters = state.ring.getCounters()
-      state.batcher.flushNow({ allowEmpty: true })
-      state.batcher.destroy()
-      state.pipeline.stop()
-      void state.injector.flushMonitor(state.record.id).catch((flushError) => {
-        logger("[monitor] Failed to flush monitor output after process exit", {
-          monitorId: state.record.id,
-          error: flushError,
-        })
-      })
-      onTerminal(state.record.parentSessionId)
-    })
-    .catch((error) => {
-      if (state.record.status === "stopped") {
-        return
-      }
-
+      finishTerminalOutput()
+    },
+    (error) => {
+      if (state.stopped) return
       state.record.status = "failed"
-      state.batcher.flushNow({ allowEmpty: true })
-      state.batcher.destroy()
-      state.pipeline.stop()
-      void state.injector.flushMonitor(state.record.id).catch((flushError) => {
-        logger("[monitor] Failed to flush monitor output after process failure", {
-          monitorId: state.record.id,
-          error: flushError,
-        })
-      })
-      logger("[monitor] monitored process failed", { monitorId: state.record.id, error })
-      onTerminal(state.record.parentSessionId)
-    })
+      logger("[monitor] monitored process failed", { monitorId, error })
+      finishTerminalOutput()
+    },
+  ).catch((error) => {
+    logger("[monitor] Failed to finalize monitor output", { monitorId, error })
+  })
 }
 
 export function spawnMonitorProcess(
@@ -169,12 +176,11 @@ export function spawnMonitorProcess(
 }
 
 export function createMonitorInjector(
-  deps: MonitorManagerDeps | undefined,
-  pluginContext: Pick<PluginInput, "client" | "directory">,
+  options: MonitorManagerOptions,
   record: MonitorRecord,
   scheduleFlush: (monitorId: string, delayMs: number, operation: () => Promise<void>) => void,
-  busyParentWakeDelayMs?: number,
 ): MonitorInjector {
+  const { deps, pluginContext, busyParentWakeDelayMs, reserveOwnerWork } = options
   if (deps?.createInjector) {
     return deps.createInjector(record, scheduleFlush)
   }
@@ -187,6 +193,7 @@ export function createMonitorInjector(
     userMessageInProgressWindowMs: MONITOR_OUTPUT_USER_MESSAGE_IN_PROGRESS_WINDOW_MS,
     postDispatchHoldMs: MONITOR_OUTPUT_POST_DISPATCH_HOLD_MS,
     maxActiveDeferMs: busyParentWakeDelayMs ?? MONITOR_OUTPUT_MAX_ACTIVE_DEFER_MS,
+    ...(reserveOwnerWork ? { reserveOwnerWork } : {}),
     scheduleFlush,
   })
 }

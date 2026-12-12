@@ -4,6 +4,7 @@ import type {
   PromptAsyncInput,
   PromptDispatchClient,
 } from "@oh-my-opencode/utils/prompt-async-gate/types"
+import type { ReserveOwnerWork } from "../running-jobs/owner-idle"
 import type { MonitorRecord, OutputBatch } from "./types"
 
 export type MonitorPromptClient = PromptDispatchClient & InternalPromptDispatchArgs<PromptAsyncInput>["client"]
@@ -15,6 +16,7 @@ export type MonitorOutputInjectorDeps = {
   readonly acceptedMessageSkewMs: number
   readonly userMessageInProgressWindowMs: number
   readonly postDispatchHoldMs: number
+  readonly reserveOwnerWork?: ReserveOwnerWork
   /** Undefined keeps the unbounded legacy deferral. */
   readonly maxActiveDeferMs?: number
   readonly dispatchInternalPrompt?: (

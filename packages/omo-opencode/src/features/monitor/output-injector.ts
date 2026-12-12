@@ -18,11 +18,16 @@ import type { MonitorRecord, OutputBatch } from "./types"
 
 const SAME_SOURCE_RETRY_MS = 2_000
 
+type MonitorDispatch = { handoffStarted: boolean }
+
 export class MonitorOutputInjector {
   private readonly pendingOutputs: Map<string, PendingMonitorOutput> = new Map()
   private readonly dispatchedOutputs: Map<string, DispatchedMonitorOutput> = new Map()
   private readonly deliveredSources: Set<string> = new Set()
   private readonly queuedAtBySource: Map<string, number> = new Map()
+  private readonly cancelledMonitors = new Set<string>()
+  private readonly inFlightOutputs = new Map<string, Set<MonitorDispatch>>()
+  private readonly drainReceipts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
 
   constructor(private readonly deps: MonitorOutputInjectorDeps) {
     if (deps.postDispatchHoldMs <= 0) {
@@ -31,6 +36,7 @@ export class MonitorOutputInjector {
   }
 
   queueBatch(record: MonitorRecord, batch: OutputBatch): void {
+    if (this.cancelledMonitors.has(record.id)) return
     const source = this.createSource(record, batch)
     if (this.deliveredSources.has(source)) {
       return
@@ -53,6 +59,36 @@ export class MonitorOutputInjector {
 
   getPendingBatches(monitorId: string): OutputBatch[] {
     return [...(this.pendingOutputs.get(monitorId)?.batches ?? [])]
+  }
+
+  cancelMonitor(monitorId: string): void {
+    this.cancelledMonitors.add(monitorId)
+    this.pendingOutputs.delete(monitorId)
+    const inFlight = this.inFlightOutputs.get(monitorId)
+    if (inFlight) {
+      for (const output of inFlight) {
+        if (!output.handoffStarted) inFlight.delete(output)
+      }
+    }
+    this.resolveIfDrained(monitorId)
+  }
+
+  whenDrained(monitorId: string): Promise<void> {
+    if (this.isDrained(monitorId)) return Promise.resolve()
+    const receipt = this.drainReceipts.get(monitorId) ?? Promise.withResolvers<void>()
+    this.drainReceipts.set(monitorId, receipt)
+    return receipt.promise
+  }
+
+  private isDrained(monitorId: string): boolean {
+    return !this.pendingOutputs.get(monitorId)?.batches.length && !this.inFlightOutputs.get(monitorId)?.size
+  }
+
+  private resolveIfDrained(monitorId: string): void {
+    if (!this.isDrained(monitorId)) return
+    const receipt = this.drainReceipts.get(monitorId)
+    this.drainReceipts.delete(monitorId)
+    receipt?.resolve()
   }
 
   async flushMonitor(monitorId: string): Promise<void> {
@@ -117,7 +153,7 @@ export class MonitorOutputInjector {
       return
     }
 
-    while (pending.batches.length > 0) {
+    while (!this.cancelledMonitors.has(monitorId) && pending.batches.length > 0) {
       const batch = pending.batches[0]
       if (!batch) {
         break
@@ -138,14 +174,25 @@ export class MonitorOutputInjector {
       pending.batches.shift()
       this.deleteIfDrained(monitorId, pending)
 
-      const delivered = await this.dispatchBatch(pending.record, batch, source, forceActiveDispatch)
-      if (!delivered) {
-        this.requeueBatch(pending.record, batch)
-        return
+      const inFlight = this.inFlightOutputs.get(monitorId) ?? new Set<MonitorDispatch>()
+      const output = { handoffStarted: false }
+      inFlight.add(output)
+      this.inFlightOutputs.set(monitorId, inFlight)
+      try {
+        const delivered = await this.dispatchBatch(pending.record, batch, { source, forceActiveDispatch, output })
+        if (!delivered) {
+          this.requeueBatch(pending.record, batch)
+          return
+        }
+      } finally {
+        inFlight.delete(output)
+        if (inFlight.size === 0 && this.inFlightOutputs.get(monitorId) === inFlight) this.inFlightOutputs.delete(monitorId)
+        this.resolveIfDrained(monitorId)
       }
     }
 
     this.deleteIfDrained(monitorId, pending)
+    this.resolveIfDrained(monitorId)
   }
 
   // A batch queued while a dispatch is awaited lands in a new pending entry, which this flush must not delete.
@@ -158,9 +205,9 @@ export class MonitorOutputInjector {
   private async dispatchBatch(
     record: MonitorRecord,
     batch: OutputBatch,
-    source: string,
-    forceActiveDispatch: boolean,
+    dispatch: { readonly source: string; readonly forceActiveDispatch: boolean; readonly output: MonitorDispatch },
   ): Promise<boolean> {
+    const { source, forceActiveDispatch, output } = dispatch
     const sessionID = record.parentSessionId
     const content = formatMonitorBatch(record, batch, record.counters)
     const promptContext = await (this.deps.resolvePromptContext ?? resolveMonitorParentPromptContext)(
@@ -168,9 +215,11 @@ export class MonitorOutputInjector {
       this.deps.directory,
       sessionID,
     )
+    if (this.cancelledMonitors.has(record.id)) return false
     const dispatchStartedAt = this.now()
 
     try {
+      output.handoffStarted = true
       const promptResult = await this.dispatchInternalPrompt({
         mode: "async",
         client: this.deps.client,
@@ -181,6 +230,8 @@ export class MonitorOutputInjector {
         postDispatchHoldMs: this.deps.postDispatchHoldMs,
         checkStatus: !forceActiveDispatch,
         checkToolState: !forceActiveDispatch,
+        shouldDispatch: () => !this.cancelledMonitors.has(record.id),
+        ...(this.deps.reserveOwnerWork ? { reserveDispatch: this.deps.reserveOwnerWork } : {}),
         input: {
           path: { id: sessionID },
           body: {
@@ -265,6 +316,7 @@ export class MonitorOutputInjector {
   }
 
   private requeueBatch(record: MonitorRecord, batch: OutputBatch): void {
+    if (this.cancelledMonitors.has(record.id)) return
     const source = this.createSource(record, batch)
     if (this.deliveredSources.has(source)) {
       return
@@ -326,6 +378,7 @@ export class MonitorOutputInjector {
   }
 
   private scheduleFlush(monitorId: string, delayMs = this.deps.pendingRetryMs): void {
+    if (this.cancelledMonitors.has(monitorId)) return
     this.deps.scheduleFlush?.(monitorId, delayMs, () => this.flushMonitor(monitorId))
   }
 

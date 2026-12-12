@@ -14,6 +14,8 @@ export interface SpawnDeps {
 export interface MonitoredProcess {
   kill(signal?: NodeJS.Signals): void
   exited: Promise<{ code: number | null; signal: string | null }>
+  /** Real child settlement, separate from the watchdog's early SIGALRM report. */
+  readonly reaped: Promise<void>
   stdout: ReadableStream<Uint8Array>
   stderr: ReadableStream<Uint8Array>
 }
@@ -77,7 +79,7 @@ export function spawnMonitoredProcess(
   // A monitor command is shell code (pipes, loops, `&&`), so it runs through a shell, the one bash runs.
   const argv = openCodeShellArgv(deps.shell ?? openCodeShellTypeResolver.resolveShellPath(), opts.command)
 
-  const subprocess = spawnDetachedProcess(argv, opts, deps.spawn ?? runtimeSpawn)
+  let subprocess: SpawnedMonitorProcess
   let actualExited = false
   let publicExitSettled = false
   let watchdogTimer: TimerHandle | undefined
@@ -115,16 +117,19 @@ export function spawnMonitoredProcess(
       killProcessGroup(subprocess.pid, signal)
     }
     if (graceTimer === undefined) {
-      graceTimer = deps.setTimer(() => {
-        if (!actualExited) {
-          if (subprocess.pid !== undefined) {
-            killProcessGroup(subprocess.pid, "SIGKILL")
-          }
-        }
-      }, KILL_GRACE_MS)
+      const escalate = () => {
+        if (!actualExited && subprocess.pid !== undefined) killProcessGroup(subprocess.pid, "SIGKILL")
+      }
+      try {
+        graceTimer = deps.setTimer(escalate, KILL_GRACE_MS)
+      } catch (error) {
+        escalate()
+        throw error
+      }
     }
   }
 
+  // Arm before spawn so a timer setup failure cannot strand a child without a receipt.
   // An infinite or non-positive runtime means the process runs until its source ends or it is stopped.
   if (Number.isFinite(opts.maxRuntimeMs) && opts.maxRuntimeMs > 0) {
     watchdogTimer = deps.setTimer(() => {
@@ -134,24 +139,33 @@ export function spawnMonitoredProcess(
     }, opts.maxRuntimeMs)
   }
 
-  subprocess.exited
-    .then((code) => {
-      actualExited = true
-      clearWatchdog()
-      clearGraceTimer()
-      settlePublicExit({ code, signal: subprocess.signalCode ?? null })
-    })
-    .catch((error) => {
-      void error
-      actualExited = true
-      clearWatchdog()
-      clearGraceTimer()
-      settlePublicExit({ code: null, signal: null })
-    })
+  try {
+    subprocess = spawnDetachedProcess(argv, opts, deps.spawn ?? runtimeSpawn)
+  } catch (error) {
+    clearWatchdog()
+    throw error
+  }
+
+  function finish(result: ExitResult): void {
+    actualExited = true
+    clearWatchdog()
+    clearGraceTimer()
+    settlePublicExit(result)
+  }
+
+  const reaped = subprocess.exited.then(
+    (code) => finish({ code, signal: subprocess.signalCode ?? null }),
+    (error) => {
+      finish({ code: null, signal: null })
+      // A failed spawn without a PID leaves no child; an error for a known PID is not a reap receipt.
+      if (subprocess.pid !== undefined) throw error
+    },
+  )
 
   return {
     kill,
     exited: publicExit,
+    reaped,
     stdout: subprocess.stdout,
     stderr: subprocess.stderr,
   }

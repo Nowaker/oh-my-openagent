@@ -21,6 +21,8 @@ export type MonitorPromptClient = PromptDispatchClient & InternalPromptDispatchA
 export interface MonitorInjector {
   queueBatch(record: MonitorRecord, batch: OutputBatch): void
   flushMonitor(monitorId: string): Promise<void>
+  cancelMonitor(monitorId: string): void
+  whenDrained(monitorId: string): Promise<void>
 }
 
 export interface InternalMonitorState {
@@ -30,6 +32,7 @@ export interface InternalMonitorState {
   batcher: MonitorBatcher
   pipeline: MonitorPipeline
   injector: MonitorInjector
+  finishOutput(): void
   rateLimiter: MonitorRateLimiter
   /** Events the rate limit dropped since the last delivered batch. */
   suppressedEvents: number
@@ -56,6 +59,7 @@ export interface MonitorManagerOptions {
   config?: Partial<MonitorConfig>
   /** `background_task.busyParentWakeDelayMs`: how long a batch for a busy parent waits before it goes into the running turn. */
   busyParentWakeDelayMs?: number
+  readonly reserveOwnerWork?: () => Disposable
   deps?: MonitorManagerDeps
 }
 

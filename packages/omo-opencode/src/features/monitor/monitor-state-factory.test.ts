@@ -50,16 +50,23 @@ describe("createMonitorState rate limit", () => {
       monitoredProcess: {
         kill() {},
         exited: new Promise(() => {}),
+        reaped: new Promise(() => {}),
         stdout: stdout.stream,
         stderr: new ReadableStream(),
       },
       filter: { matches: () => true },
       ring: new MonitorRingBuffer({ ringMaxLines: 100 }),
       batcher: new MonitorBatcher({ batchMaxLines: 1, batchMaxBytes: 1_000, flushIntervalMs: 0, scheduler }),
-      injector: { queueBatch: (_record, batch) => queued.push(batch), flushMonitor: async () => {} },
+      injector: {
+        queueBatch: (_record, batch) => queued.push(batch),
+        flushMonitor: async () => {},
+        cancelMonitor: () => {},
+        whenDrained: async () => {},
+      },
       config: DEFAULT_MONITOR_CONFIG,
       logger: () => {},
       now: () => now,
+      onOutputFinished: () => {},
     })
 
     // when: 15 one-line batches at once, then one more after the refill interval

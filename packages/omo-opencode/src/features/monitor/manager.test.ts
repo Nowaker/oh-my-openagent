@@ -24,6 +24,8 @@ interface FakeTimer {
 interface FakeInjector {
   queueBatch(record: MonitorRecord, batch: OutputBatch): void
   flushMonitor(monitorId: string): Promise<void>
+  cancelMonitor(monitorId: string): void
+  whenDrained(monitorId: string): Promise<void>
   queued: Array<{ record: MonitorRecord; batch: OutputBatch }>
   flushed: string[]
 }
@@ -42,6 +44,7 @@ function createNeverExitingProcess(killCalls: string[]): MonitoredProcess {
       killCalls.push(signal)
     },
     exited: new Promise(() => {}),
+    reaped: new Promise(() => {}),
     stdout: createEmptyStream(),
     stderr: createEmptyStream(),
   }
@@ -86,6 +89,8 @@ function createFakeInjector(): FakeInjector {
     async flushMonitor(monitorId) {
       this.flushed.push(monitorId)
     },
+    cancelMonitor() {},
+    async whenDrained() {},
   }
 }
 
@@ -413,6 +418,7 @@ describe("MonitorManager", () => {
             return {
               kill() {},
               exited,
+              reaped: exited.then(() => {}, () => {}),
               stdout: createEmptyStream(),
               stderr: createEmptyStream(),
             }
@@ -420,6 +426,8 @@ describe("MonitorManager", () => {
           createInjector() {
             return {
               queueBatch() {},
+              cancelMonitor() {},
+              async whenDrained() {},
               async flushMonitor(monitorId: string) {
                 flushed.push(monitorId)
               },
