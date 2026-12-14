@@ -1,5 +1,6 @@
 import { resolveRegisteredAgentName } from "../claude-code-session-state"
-import type { RecoveryPointerIdentity } from "./parent-wake-run-notice"
+import type { ParentWakeReceipt } from "../running-jobs/types"
+import type { RunWakePart } from "./parent-wake-run-notice"
 
 export type ParentWakePromptContext = {
   agent?: string
@@ -17,14 +18,17 @@ export type PendingParentWake = {
   noReplyAdmittedAt?: number
   /** Notices already deposited in the parent by an admit-only dispatch; a later reply dispatch does not repeat them. */
   admittedNotifications?: string[]
-  storedRunNotices?: readonly string[]
-  recoveryPointerIdentity?: RecoveryPointerIdentity
-  dispatchedRunPrompt?: { readonly text: string; readonly identity: RecoveryPointerIdentity | undefined }
+  retainedReplyReceipts?: readonly ParentWakeReceipt[]
+  dispatchedRunPrompt?: RunWakePart
+  holdReason?: string
   toolCallDeferralStartedAt?: number
   allowEmptyAssistantTurnRetry?: boolean
   noAssistantOutputRetryCount?: number
   lostDispatchRetry?: boolean
   gateHoldExpiresAt?: number
+  gateHistoryLimit?: number
+  keyedNotices?: readonly string[]
+  displacedNotices?: readonly string[]
 }
 
 export function resolveParentWakePromptContext(promptContext: ParentWakePromptContext): ParentWakePromptContext {
@@ -47,9 +51,9 @@ export function cloneParentWake(wake: PendingParentWake): PendingParentWake {
     ...(wake.dispatchedAt !== undefined ? { dispatchedAt: wake.dispatchedAt } : {}),
     ...(wake.noReplyAdmittedAt !== undefined ? { noReplyAdmittedAt: wake.noReplyAdmittedAt } : {}),
     ...(wake.admittedNotifications !== undefined ? { admittedNotifications: [...wake.admittedNotifications] } : {}),
-    ...(wake.storedRunNotices !== undefined ? { storedRunNotices: wake.storedRunNotices } : {}),
-    ...(wake.recoveryPointerIdentity !== undefined ? { recoveryPointerIdentity: wake.recoveryPointerIdentity } : {}),
+    ...(wake.retainedReplyReceipts !== undefined ? { retainedReplyReceipts: wake.retainedReplyReceipts } : {}),
     ...(wake.dispatchedRunPrompt !== undefined ? { dispatchedRunPrompt: wake.dispatchedRunPrompt } : {}),
+    ...(wake.holdReason !== undefined ? { holdReason: wake.holdReason } : {}),
     ...(wake.toolCallDeferralStartedAt !== undefined
       ? { toolCallDeferralStartedAt: wake.toolCallDeferralStartedAt }
       : {}),
@@ -61,6 +65,9 @@ export function cloneParentWake(wake: PendingParentWake): PendingParentWake {
       : {}),
     ...(wake.lostDispatchRetry !== undefined ? { lostDispatchRetry: wake.lostDispatchRetry } : {}),
     ...(wake.gateHoldExpiresAt !== undefined ? { gateHoldExpiresAt: wake.gateHoldExpiresAt } : {}),
+    ...(wake.gateHistoryLimit !== undefined ? { gateHistoryLimit: wake.gateHistoryLimit } : {}),
+    ...(wake.keyedNotices !== undefined ? { keyedNotices: wake.keyedNotices } : {}),
+    ...(wake.displacedNotices !== undefined ? { displacedNotices: wake.displacedNotices } : {}),
   }
 }
 

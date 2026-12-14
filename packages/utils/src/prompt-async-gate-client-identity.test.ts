@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 import { afterEach, describe, expect, test } from "bun:test"
+import { createInternalAgentTextPart, withInternalNoReplyMarker } from "./internal-initiator-marker"
 
 import { isAmbiguousPostDispatchPromptFailure } from "./prompt-failure-classifier"
 import {
@@ -203,3 +204,32 @@ describe("prompt-async-gate client-identity characterization", () => {
     }
   })
 })
+
+test.each(["error envelope", "MessageAbortedError", "clipped internal tail", "malformed row"] as const)(
+  "a final history check holds a reply after %s", async (failure) => {
+    const blocker = { info: { role: "assistant", finish: "tool-calls" },
+      parts: [{ type: "tool", tool: "bash", state: { status: "running" } }] }
+    const tail = Array.from({ length: 32 }, () => ({ info: { role: "user" },
+      parts: [withInternalNoReplyMarker(createInternalAgentTextPart("a deposit"))] }))
+    let submissions = 0
+    const sessionID = `gate-unknown-${failure}`
+    const result = await dispatchInternalPrompt({
+      mode: "async", source: "test:final-history", sessionID, queueBehavior: "defer", settleMs: 0,
+      input: { path: { id: sessionID }, query: { directory: "/tmp", limit: 32 }, body: { parts: [] } },
+      client: { session: {
+        status: async () => ({ data: {} }),
+        messages: async ({ query }) => {
+          if (failure === "error envelope") return { error: { name: "HistoryUnavailable" }, data: [] }
+          if (failure === "MessageAbortedError") throw Object.assign(new Error("aborted"), { name: failure })
+          if (failure === "malformed row") return { data: [null] }
+          const history = [blocker, ...tail]
+          return { data: query.limit === undefined ? history : history.slice(-query.limit) }
+        },
+        promptAsync: async () => { submissions++; return {} },
+      } },
+    })
+
+    expect(submissions).toBe(0)
+    expect(result.status).toBe("history-unknown")
+  },
+)

@@ -10,7 +10,7 @@ import {
   extractAutoRetrySignal,
   containsErrorContent,
 } from "./error-classifier"
-import { canPrepareFallback, createFallbackState } from "./fallback-state"
+import { areRuntimeModelsEquivalent, canPrepareFallback, commitFallbackAttempt, createFallbackState } from "./fallback-state"
 import { getFallbackModelsForSession } from "./fallback-models"
 import { resolveFallbackBootstrapModel } from "./fallback-bootstrap-model"
 import { dispatchFallbackRetry } from "./fallback-retry-dispatcher"
@@ -162,6 +162,11 @@ export function createMessageUpdateHandler(deps: HookDeps, helpers: AutoRetryHel
           model,
         })
         const availableModels = getFallbackModelsForSession(sessionID, resolvedAgent, pluginConfig)
+        if (state && pendingFallbackModel && model && areRuntimeModelsEquivalent(model, pendingFallbackModel) &&
+          !areRuntimeModelsEquivalent(state.currentModel, pendingFallbackModel)) {
+          const index = availableModels.findIndex((candidate) => areRuntimeModelsEquivalent(candidate, pendingFallbackModel))
+          if (index >= 0) commitFallbackAttempt(state, { failedModel: state.currentModel, model: pendingFallbackModel, index })
+        }
         if (!canPrepareFallback(state, availableModels, deps.config, model)) {
           log(`[${HOOK_NAME}] fallback exhausted; leaving native retry running (fallback-exhausted-no-abort)`, {
             sessionID,

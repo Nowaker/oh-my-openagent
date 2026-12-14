@@ -2,7 +2,7 @@ import type { AutoRetryDispatchOutcome, HookDeps } from "./types"
 import { COMPACTION_WATCHDOG_BUDGET_MS, HOOK_NAME } from "./constants"
 import { log } from "../../shared/logger"
 import { getFallbackModelsForSession } from "./fallback-models"
-import { canPrepareFallback, prepareFallback } from "./fallback-state"
+import { canPrepareFallback, commitFallbackAttempt, prepareFallback } from "./fallback-state"
 import { restoreFallbackState, snapshotFallbackState } from "./fallback-state-snapshot"
 import { subagentSessions } from "../../features/claude-code-session-state"
 import { getCompaction, recordCompactionEnd } from "../../shared/compaction-in-flight"
@@ -24,10 +24,12 @@ export function createFallbackTimeoutHelpers(
     newModel: string,
     resolvedAgent: string | undefined,
     source: string,
+    awaitAdmission?: boolean,
   ) => Promise<AutoRetryDispatchOutcome>,
 ) {
   const { config, options, sessionStates, sessionRetryInFlight, sessionFallbackTimeouts, pluginConfig } = deps
   const sessionResolvedAgents = new Map<string, string>()
+  const preAdmissionRefusals = new WeakMap<NonNullable<ReturnType<typeof sessionStates.get>>, number>()
 
   const clearSessionFallbackTimeout = (sessionID: string) => {
     cancelPendingWatchdog(sessionFallbackTimeouts, sessionID)
@@ -189,8 +191,14 @@ export function createFallbackTimeoutHelpers(
         result.newModel,
         effectiveResolvedAgent,
         "session.timeout",
+        true,
       )
-      if (dispatchOutcome.accepted) return
+      if (dispatchOutcome.accepted) {
+        preAdmissionRefusals.delete(state)
+        if (stillOwnsExpiry()) commitFallbackAttempt(state, { failedModel: stateSnapshot.currentModel, model: result.newModel,
+          index: fallbackModels.indexOf(result.newModel) })
+        return
+      }
 
       // Identity alone is not ownership: a superseding retry can advance the same
       // FallbackState object without replacing it. Only the dispatch that still
@@ -207,25 +215,27 @@ export function createFallbackTimeoutHelpers(
         return
       }
 
-      // A rejected dispatch still burned an attempt. Restoring the snapshot
-      // verbatim would rewind attemptCount as well, leaving the guard in
-      // prepareFallback unreachable and the timeout loop unbounded (#6637).
-      const attemptsUsed = state.attemptCount
       restoreFallbackState(state, stateSnapshot)
-      state.attemptCount = attemptsUsed
+      const refusals = (preAdmissionRefusals.get(state) ?? 0) + 1
+      preAdmissionRefusals.set(state, refusals)
 
       log(`[${HOOK_NAME}] Session timeout fallback dispatch was not accepted`, {
         sessionID,
         status: dispatchOutcome.status,
         reason: dispatchOutcome.reason,
-        attemptCount: attemptsUsed,
+        preAdmissionRefusals: refusals,
       })
 
-      if (attemptsUsed >= config.max_fallback_attempts) {
-        const stillOwnsRestoredAttempt = () => sessionStates.get(sessionID) === state && state.attemptCount === attemptsUsed
-        await failSessionFallbackTerminally(sessionID, stillOwnsRestoredAttempt, {
-          reason: "max fallback attempts reached",
-          attemptCount: attemptsUsed,
+      if (dispatchOutcome.status === "history-unknown") {
+        await showWatchdogToast(sessionID, "Runtime fallback blocked: prompt history could not be verified")
+        return
+      }
+
+      if (refusals >= config.max_fallback_attempts) {
+        preAdmissionRefusals.delete(state)
+        await failSessionFallbackTerminally(sessionID, stillOwnsExpiry, {
+          reason: "fallback dispatch remained blocked before admission",
+          attemptCount: state.attemptCount,
         })
         return
       }

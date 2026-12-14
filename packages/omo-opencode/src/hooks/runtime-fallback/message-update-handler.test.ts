@@ -184,8 +184,10 @@ function createRuntimeFallbackHelpers(deps: HookDeps, operations: string[]): Aut
     },
     clearSessionFallbackTimeout: () => {},
     scheduleSessionFallbackTimeout: () => {},
-    autoRetryWithFallback: async (_sessionID: string, model: string) => {
+    autoRetryWithFallback: async (sessionID: string, model: string) => {
       operations.push(`retry:${model}`)
+      const state = deps.sessionStates.get(sessionID)
+      if (state) state.pendingFallbackModel = model
       return { accepted: true, status: "dispatched" }
     },
     resolveAgentForSessionFromContext: async () => undefined,

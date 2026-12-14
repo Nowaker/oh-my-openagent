@@ -23,9 +23,11 @@ type MessageInfo = {
   tools?: Record<string, boolean | "allow" | "deny" | "ask">
 }
 
+export type ContinuationDeferralReason = "active" | "reserved" | "history-unknown"
+
 export type ContinuationPromptResult =
   | { status: "dispatched" }
-  | { status: "deferred"; reason: "active" | "reserved" }
+  | { status: "deferred"; reason: ContinuationDeferralReason }
   | { status: "rejected"; error: Error }
 
 function extractPromptAsyncError(response: unknown): unknown | undefined {
@@ -82,6 +84,7 @@ export async function injectContinuationPrompt(
     apiTimeoutMs: number
     inheritFromSessionID?: string
     idleSettleMs?: number
+    shouldDispatch?: () => boolean
   },
 ): Promise<ContinuationPromptResult> {
   let agent: string | undefined
@@ -147,6 +150,7 @@ export async function injectContinuationPrompt(
       source: "ralph-loop",
       settleMs: options.idleSettleMs,
       queueBehavior: "defer",
+      shouldDispatch: options.shouldDispatch,
       input: {
         path: { id: options.sessionID },
         body: {
@@ -171,7 +175,7 @@ export async function injectContinuationPrompt(
     if (promptResult.status === "cancelled") {
       return { status: "deferred", reason: "active" }
     }
-    if (promptResult.status === "active" || promptResult.status === "reserved") {
+    if (promptResult.status === "active" || promptResult.status === "reserved" || promptResult.status === "history-unknown") {
       return { status: "deferred", reason: promptResult.status }
     }
     if (promptResult.status !== "dispatched") {

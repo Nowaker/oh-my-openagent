@@ -226,7 +226,7 @@ async function drainPromptQueue(
         promptQueueRetryStates.set(entry.id, { failureCount })
       }
 
-      if (result.status === "active" || result.status === "reserved" || retryableQueuedFailure) {
+      if (result.status === "active" || result.status === "history-unknown" || result.status === "reserved" || retryableQueuedFailure) {
         const queued = queuedResult(entry, 1, result.status === "reserved" ? result.reservedBy : entry.source)
         if (awaitedEntry?.id === entry.id) {
           awaitedResult = queued

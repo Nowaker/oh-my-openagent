@@ -291,6 +291,7 @@ export class TaskRecovery {
           releasePromptAsyncReservation(input.path.id, "background-agent-launch")
           throw result.error
         case "active":
+        case "history-unknown":
         case "reserved":
         case "cancelled":
         case "unavailable":

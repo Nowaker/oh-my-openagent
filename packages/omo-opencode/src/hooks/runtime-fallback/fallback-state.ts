@@ -97,14 +97,16 @@ export function prepareFallback(
     attempt: state.attemptCount + 1,
   })
 
-  const failedModel = state.currentModel
-  const now = Date.now()
-
-  state.fallbackIndex = fallbackModels.indexOf(nextModel)
-  state.failedModels.set(failedModel, now)
-  state.attemptCount++
-  state.currentModel = nextModel
-  state.pendingFallbackModel = nextModel
-
   return { success: true, newModel: nextModel }
+}
+
+export function commitFallbackAttempt(state: FallbackState, input: {
+  readonly failedModel: string
+  readonly model: string
+  readonly index: number
+}): void {
+  state.fallbackIndex = input.index
+  state.failedModels.set(input.failedModel, Date.now())
+  state.attemptCount++
+  if (state.currentModel === input.failedModel) state.currentModel = input.model
 }

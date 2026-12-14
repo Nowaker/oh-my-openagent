@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -8,11 +8,13 @@ import { createOpencodeClient } from "@opencode-ai/sdk"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { releasePromptAsyncReservation } from "../../shared/prompt-async-gate"
 import { BackgroundManager } from "../background-agent"
+import { identifyRunWakePart, recoveryPointerText, runWakePromptPart } from "../background-agent/parent-wake-run-notice"
+import { stripInternalInitiatorMarkers } from "../../shared/internal-initiator-marker"
 import { withRunningJobsClaim } from "./claim-on-message"
 import { createRunningJobsLedger } from "./wiring"
 
 type SessionPath = { readonly path: { readonly id: string } }
-type TextPart = { readonly type: "text"; readonly text: string; readonly synthetic?: boolean }
+type TextPart = { readonly type: "text"; readonly text: string; readonly synthetic?: boolean; readonly id?: string }
 type SessionMessage = {
   readonly info: {
     readonly id: string
@@ -27,7 +29,13 @@ type SessionMessage = {
 
 test.each([
   ["acknowledged", true],
-  ["stored without a reply", false],
+  ["followed by a failed reply", false],
+  ["admitted without an assistant row", false],
+  ["admitted before another unread input", false],
+  ["admitted before an unrelated answered input", false],
+  ["present in an unkeyed grouped notice", false],
+  ["followed by unrelated output", false],
+  ["already followed by an admitted pointer", false],
 ] satisfies [scenario: string, acknowledged: boolean][])("#given an interrupted task notice is %s #when the parent reopens #then only an owed reply is retriggered", async (_scenario, acknowledged) => {
   const directory = mkdtempSync(join(tmpdir(), "omo-interrupted-task-recovery-"))
   const previousDataHome = process.env.XDG_DATA_HOME
@@ -64,6 +72,7 @@ test.each([
   ]
   const childHistory: SessionMessage[] = []
   let childStatus: typeof idle | typeof busy = idle
+  let parentStatus: typeof idle | typeof busy = idle
   const childStarted = Promise.withResolvers<void>()
   type ParentDelivery = {
     readonly messageID: string
@@ -76,12 +85,20 @@ test.each([
   const pointerAdmitted = Promise.withResolvers<ParentDelivery>()
   const admissions = [parentAdmitted, pointerAdmitted] as const
   const serverUrl = new URL("http://127.0.0.1:1")
-  const client = createOpencodeClient({ baseUrl: serverUrl.href })
+  const resumed: string[][] = []
+  const client = createOpencodeClient({ baseUrl: serverUrl.href, fetch: async (request) => {
+    const url = new URL(request.url)
+    if (request.method !== "POST" || url.pathname !== `/session/${parentID}/send-now`) return new Response(null, { status: 404 })
+    const unread = parentHistory.slice(parentHistory.findLastIndex(({ info }) => info.role === "assistant") + 1)
+      .filter(({ info }) => info.role === "user").map(({ info }) => info.id)
+    resumed.push(unread)
+    return Response.json({ sessionID: parentID, messageIDs: unread })
+  } })
   Object.assign(client.session, {
     create: async () => ({ data: child }),
     get: async ({ path }: SessionPath) => ({ data: sessions.find((session) => session.id === path.id) }),
-    children: async ({ path }: SessionPath) => ({ data: sessions.filter((session) => session.parentID === path.id) }),
-    status: async () => ({ data: { [rootID]: idle, [parentID]: idle, [childID]: childStatus } }),
+    children: async ({ path }: SessionPath) => ({ data: sessions.filter((session) => "parentID" in session && session.parentID === path.id) }),
+    status: async () => ({ data: { [rootID]: idle, [parentID]: parentStatus, [childID]: childStatus } }),
     messages: async ({ path }: SessionPath) => ({
       data: path.id === parentID ? parentHistory : path.id === childID ? childHistory : [],
     }),
@@ -102,8 +119,9 @@ test.each([
         childStarted.resolve()
       }
       if (path.id === parentID) {
-        const messageID = body?.messageID ?? `msg_000000000003${suffix}`
-        parentHistory.push({ info: { id: messageID, sessionID: parentID, role: "user", time: { created } }, parts })
+        const messageID = body?.messageID ?? `msg_000000000003${suffix}_${parentDeliveries.length}`
+        parentHistory.push({ info: { id: messageID, sessionID: parentID, role: "user", time: { created } },
+          parts: parts.map((part, index) => ({ ...part, id: part.id ?? `prt_${parentDeliveries.length}_${index}` })) })
         const delivery = { messageID, created, noReply: body?.noReply === true, text: parts.map((part) => part.text).join("\n") }
         admissions[parentDeliveries.length]?.resolve(delivery)
         parentDeliveries.push(delivery)
@@ -163,8 +181,8 @@ test.each([
     manager.handleEvent({ type: "message.updated", properties: { info } })
   }
 
-  async function closeHost({ ledger, manager }: ReturnType<typeof openHost>): Promise<void> {
-    ledger.flush()
+  async function closeHost({ ledger, manager }: ReturnType<typeof openHost>, persistReceipts = true): Promise<void> {
+    if (persistReceipts) ledger.flush()
     ledger.shutdown()
     await manager.shutdown()
     releasePromptAsyncReservation(parentID, "background-agent-parent-wake")
@@ -200,6 +218,7 @@ test.each([
     // then
     expect(delivery.noReply).toBe(false)
     expect(delivery.text).toContain("<task-notification>")
+    if (!task.runId) throw new Error("missing run identity")
     const noticeFields = [...delivery.text.matchAll(/<(task-id|session-id|run-id|status)>([^<]+)<\/\1>/g)].map(
       ([, field, value]) => [field, value] as const,
     )
@@ -212,8 +231,82 @@ test.each([
     expect(noticeFields).toHaveLength(4)
 
     if (acknowledged) acknowledge(reopened.manager, delivery)
-    await closeHost(reopened)
+    const displaced = _scenario === "admitted before another unread input" || _scenario === "admitted before an unrelated answered input"
+    if (_scenario === "followed by unrelated output") {
+      acknowledge(reopened.manager, { ...delivery, messageID: parentMessageID })
+    }
+    if (!acknowledged && !displaced && _scenario !== "admitted without an assistant row" && _scenario !== "present in an unkeyed grouped notice") {
+      parentHistory.push({ info: { id: "msg_failed_reply", sessionID: parentID, parentID: delivery.messageID,
+        role: "assistant", finish: "error", time: { created: delivery.created + 2, completed: delivery.created + 2 } }, parts: [] })
+    }
+    if (_scenario === "present in an unkeyed grouped notice") {
+      const index = parentHistory.findIndex(({ info }) => info.id === delivery.messageID)
+      const originalRow = parentHistory[index]
+      if (!originalRow) throw new Error("missing admitted notice")
+      parentHistory[index] = { info: originalRow.info, parts: [{ type: "text", synthetic: true, id: "prt_old_group",
+        text: `<system-reminder>\n[BACKGROUND TASK GROUP COMPLETE]\n<task-notification>\n<task>\n<run-id>${task.runId}</run-id>\n</task>\n</task-notification>\n</system-reminder>` }] }
+    }
+    await closeHost(reopened, _scenario !== "present in an unkeyed grouped notice")
 
+    if (displaced) {
+      const anotherInput = "msg_unrelated_after_wake"
+      parentHistory.push({ info: { id: anotherInput, sessionID: parentID, role: "user", time: { created: delivery.created + 1 } },
+        parts: [{ type: "text", text: "Unrelated input" }] })
+      if (_scenario === "admitted before an unrelated answered input") {
+        acknowledge(reopened.manager, { ...delivery, messageID: anotherInput })
+      }
+      const replay = openHost()
+      parentStatus = busy
+      await replay.receiveFirstMessage({ sessionID: parentID }, undefined)
+      await replay.manager["flushPendingParentWake"](parentID)
+      expect(parentDeliveries).toHaveLength(1)
+      parentStatus = idle
+      const elapsed = spyOn(Date, "now").mockReturnValue(delivery.created + 15_000)
+      try {
+        await replay.manager["flushPendingParentWake"](parentID)
+      } finally { elapsed.mockRestore() }
+      expect(resumed).toEqual([])
+      expect(parentDeliveries).toHaveLength(2)
+      const pointer = parentDeliveries[1]
+      if (!pointer) throw new Error("missing recovery reference")
+      expect(pointer.noReply).toBe(false)
+      expect(pointer.text.match(/<resume-run-id>([^<]+)<\/resume-run-id>/)?.[1]).toBe(task.runId)
+      expect(pointer.text).not.toContain("<task-notification>")
+      await replay.manager.recoverInterruptedTaskRuns(parentID)
+      await replay.manager["flushPendingParentWake"](parentID)
+      expect(parentDeliveries).toHaveLength(2)
+      acknowledge(replay.manager, pointer)
+      await closeHost(replay)
+      const restartedAgain = openHost()
+      await restartedAgain.receiveFirstMessage({ sessionID: parentID }, undefined)
+      expect(restartedAgain.manager.listUndeliveredParentWakes()).toEqual([])
+      expect(parentDeliveries).toHaveLength(2)
+      return
+    }
+
+    if (_scenario === "admitted without an assistant row" || _scenario === "already followed by an admitted pointer" ||
+      _scenario === "present in an unkeyed grouped notice") {
+      if (_scenario === "already followed by an admitted pointer") {
+        const pointer = recoveryPointerText(task.runId)
+        const identity = identifyRunWakePart(parentID, stripInternalInitiatorMarkers(delivery.text), pointer)
+        parentHistory.push({ info: { id: "msg_live_pointer", sessionID: parentID, role: "user", time: { created: delivery.created + 1 } },
+          parts: [{ ...runWakePromptPart(identity, false), id: "prt_live_pointer" }] })
+      }
+      const replay = openHost()
+      await replay.receiveFirstMessage({ sessionID: parentID }, undefined)
+      await replay.manager["flushPendingParentWake"](parentID)
+      expect(parentDeliveries).toHaveLength(1)
+      const wake = replay.manager.listUndeliveredParentWakes().find(({ sessionID }) => sessionID === parentID)
+      if (_scenario === "present in an unkeyed grouped notice") {
+        expect(wake?.holdReason).toBe("legacy-group-admission-unverified")
+        expect(resumed).toEqual([])
+      } else {
+        const expected = _scenario === "already followed by an admitted pointer" ? "msg_live_pointer" : delivery.messageID
+        expect(resumed).toEqual([[expected]])
+        expect(wake?.holds?.map(({ reason }) => reason)).toContain("admitted-awaiting-consumption")
+      }
+      return
+    }
     if (!acknowledged) {
       const replay = openHost()
       const pointer = await receiveWake(replay, pointerAdmitted.promise)

@@ -2,9 +2,10 @@ import { expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { tmpdir } from "node:os"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
-import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import { TaskRunStore } from "../running-jobs/task-run-store"
+import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
 import type { OpencodeClient } from "./opencode-client"
+import { identifyRunWakePart, runWakePromptPart } from "./parent-wake-run-notice"
 import { TaskRunRecovery } from "./task-run-recovery"
 import type { BackgroundTask } from "./types"
 
@@ -23,10 +24,17 @@ test.each(["arming", "firing"] as const)("keeps durable run recovery for a later
   const store = new TaskRunStore()
   let sealed = deniedWhile === "arming"
   let historyReads = 0
+  const terminal = {
+    notification: buildBackgroundTaskNotificationText({
+      task: { ...task, status: "completed" }, duration: "1s", statusText: "COMPLETED", allComplete: false, remainingCount: 1,
+    }),
+    shouldReply: false,
+  }
+  const receipt = runWakePromptPart(identifyRunWakePart(parentSessionId, terminal.notification), true)
   const recovery = new TaskRunRecovery({
     client: unsafeTestValue<OpencodeClient>({ session: { messages: async () => {
       historyReads++
-      return { data: [{ info: { id: "msg_notice", role: "user" }, parts: [createInternalAgentTextPart(`<run-id>${runId}</run-id>`)] }] }
+      return { data: [{ info: { id: "msg_notice", role: "user" }, parts: [{ ...receipt, id: "prt_notice" }] }] }
     } } }),
     directory: tmpdir(),
     ownerIdentity: async () => ({ owner }),
@@ -40,7 +48,6 @@ test.each(["arming", "firing"] as const)("keeps durable run recovery for a later
   jest.useFakeTimers()
   try {
     recovery.start(task, { owner })
-    const terminal = { notification: "done", shouldReply: false }
     recovery.terminal(task, terminal)
     sealed = deniedWhile === "firing"
     jest.advanceTimersByTime(5_000)

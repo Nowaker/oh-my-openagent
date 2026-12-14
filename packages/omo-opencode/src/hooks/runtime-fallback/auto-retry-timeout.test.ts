@@ -88,7 +88,7 @@ describe("createFallbackTimeoutHelpers", () => {
     restoreRuntimeFallbackTestClock()
   })
 
-  test("#given timeout fallback dispatch is blocked #when the timeout fires #then fallback state is restored with the attempt consumed", async () => {
+  test("a blocked timeout dispatch does not consume an attempt", async () => {
     // given
     const sessionID = "session-timeout-dispatch-blocked"
     SessionCategoryRegistry.register(sessionID, "test")
@@ -115,7 +115,7 @@ describe("createFallbackTimeoutHelpers", () => {
     expect(retryModel).toBe("litellm/openai.eu.gpt-5.5")
     expect(state.currentModel).toBe("openai/gpt-5.4")
     expect(state.fallbackIndex).toBe(-1)
-    expect(state.attemptCount).toBe(1)
+    expect(state.attemptCount).toBe(0)
     expect(state.pendingFallbackModel).toBe(undefined)
     expect(state.failedModels.size).toBe(0)
   })
@@ -151,13 +151,13 @@ describe("createFallbackTimeoutHelpers", () => {
 
     // then
     expect(dispatchCount).toBe(1)
-    expect(state.attemptCount).toBe(1)
+    expect(state.attemptCount).toBe(0)
     expect(deps.sessionAwaitingFallbackResult.has(sessionID)).toBe(true)
     expect(deps.sessionFallbackTimeouts.has(sessionID)).toBe(true)
     helpers.clearSessionFallbackTimeout(sessionID)
   })
 
-  test("#given every timeout dispatch is rejected #when the attempt cap is reached #then retries stop and the caller sees a terminal failure", async () => {
+  test("the separate refusal budget stops blocked retries without spending model attempts", async () => {
     // given
     const sessionID = "session-timeout-rejected-until-cap"
     SessionCategoryRegistry.register(sessionID, "test")
@@ -188,7 +188,7 @@ describe("createFallbackTimeoutHelpers", () => {
 
     // then
     expect(dispatchCount).toBe(2)
-    expect(state.attemptCount).toBe(2)
+    expect(state.attemptCount).toBe(0)
     expect(state.currentModel).toBe("openai/gpt-5.4")
     expect(state.fallbackIndex).toBe(-1)
     expect(deps.sessionAwaitingFallbackResult.has(sessionID)).toBe(false)
@@ -197,7 +197,7 @@ describe("createFallbackTimeoutHelpers", () => {
     expect(toasts).toEqual([
       {
         title: "Model Fallback Failed",
-        message: "No fallback model could be reached (max fallback attempts reached)",
+        message: "No fallback model could be reached (fallback dispatch remained blocked before admission)",
         variant: "error",
       },
     ])

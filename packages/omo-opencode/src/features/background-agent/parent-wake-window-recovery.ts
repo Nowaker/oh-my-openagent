@@ -20,7 +20,6 @@ export async function handleDispatchedParentWakeWindowElapsed(input: ParentWakeW
   if (!currentWake || currentWake.dispatchedAt !== input.wake.dispatchedAt) {
     return
   }
-
   const hasOutput = await input.sessionInspector.hasAssistantOrToolOutputAfterDispatchedWake(input.sessionID, input.wake)
   if (input.dispatchedTracker.getWake(input.sessionID) !== currentWake) return
   if (hasOutput) {

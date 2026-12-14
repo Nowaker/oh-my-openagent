@@ -3,7 +3,7 @@ import type { RalphLoopState } from "./types"
 import { log } from "../../shared/logger"
 import { HOOK_NAME } from "./constants"
 import { buildContinuationPrompt } from "./continuation-prompt-builder"
-import { injectContinuationPrompt } from "./continuation-prompt-injector"
+import { injectContinuationPrompt, type ContinuationDeferralReason } from "./continuation-prompt-injector"
 import { createIterationSession, selectSessionInTui } from "./session-reset-strategy"
 
 type ContinuationOptions = {
@@ -18,7 +18,7 @@ type ContinuationOptions = {
 
 export type ContinuationResult =
   | { status: "dispatched"; sessionID: string }
-  | { status: "dispatch_deferred"; reason: "active" | "reserved" }
+  | { status: "dispatch_deferred"; reason: ContinuationDeferralReason }
   | { status: "session_creation_rejected" }
   | { status: "dispatch_rejected"; error: unknown }
 

@@ -11,6 +11,7 @@ export type PromptAsyncInput = {
 export type PromptMessagesQuery = {
   readonly directory: string
   readonly limit?: number
+  readonly before?: string
 }
 
 export type PromptAsyncClient<TInput> = {
@@ -19,6 +20,7 @@ export type PromptAsyncClient<TInput> = {
     readonly messages?: (input: {
       readonly path: { readonly id: string }
       readonly query: PromptMessagesQuery
+      readonly signal?: AbortSignal
     }) => Promise<unknown>
     readonly promptAsync?: (input: TInput) => Promise<unknown>
   }
@@ -30,6 +32,7 @@ export type PromptClient<TInput> = {
     readonly messages?: (input: {
       readonly path: { readonly id: string }
       readonly query: PromptMessagesQuery
+      readonly signal?: AbortSignal
     }) => Promise<unknown>
     readonly prompt?: (input: TInput) => Promise<unknown>
   }
@@ -54,6 +57,7 @@ type InternalPromptDispatchCommonArgs<TInput> = {
   readonly dispatchTimeoutMs?: number
   readonly checkStatus?: boolean
   readonly checkToolState?: boolean
+  readonly ignoreKnownToolBlocker?: boolean
   readonly durableRetry?: boolean
   readonly shouldDispatch?: () => boolean | Promise<boolean>
   /** Holds an inserted queue entry and, separately, the actual dispatch even beyond the gate timeout. */
@@ -81,6 +85,7 @@ export type InternalPromptDispatchResult =
   | { readonly status: "dispatched"; readonly response: unknown }
   | { readonly status: "queued"; readonly queuedBy: string; readonly position: number }
   | { readonly status: "active" }
+  | { readonly status: "history-unknown"; readonly clipped?: true }
   | { readonly status: "reserved"; readonly reservedBy: string; readonly expiresAt?: number }
   | { readonly status: "cancelled" }
   | { readonly status: "unavailable" }
@@ -107,6 +112,7 @@ export type PromptDispatchClient = {
     readonly messages?: (input: {
       readonly path: { readonly id: string }
       readonly query: PromptMessagesQuery
+      readonly signal?: AbortSignal
     }) => Promise<unknown>
   }
 }
@@ -126,6 +132,7 @@ export type QueuedInternalPrompt = {
   readonly queueRetryMs: number
   readonly checkStatus: boolean
   readonly checkToolState: boolean
+  readonly ignoreKnownToolBlocker?: boolean
   readonly durableRetry: boolean
   readonly shouldDispatch?: () => boolean | Promise<boolean>
   readonly reserveDispatch?: () => Disposable

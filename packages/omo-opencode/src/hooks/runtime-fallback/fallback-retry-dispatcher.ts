@@ -2,7 +2,7 @@ import type { AutoRetryHelpers } from "./auto-retry"
 import type { AutoRetryDispatchOutcome, HookDeps, FallbackState } from "./types"
 import { HOOK_NAME } from "./constants"
 import { log } from "../../shared/logger"
-import { prepareFallback } from "./fallback-state"
+import { commitFallbackAttempt, prepareFallback } from "./fallback-state"
 import { restoreFallbackState, snapshotFallbackState } from "./fallback-state-snapshot"
 
 type DispatchFallbackRetryOptions = {
@@ -42,6 +42,7 @@ export async function dispatchFallbackRetry(
       result.newModel,
       options.resolvedAgent,
       options.source,
+      true,
     )
     const dispatchOutcome = rawDispatchOutcome ?? {
       accepted: true,
@@ -65,6 +66,11 @@ export async function dispatchFallbackRetry(
         reason: dispatchOutcome.reason,
       })
       return
+    }
+    if (deps.sessionStates.get(options.sessionID) === options.state && options.state.attemptCount === attempt) {
+      commitFallbackAttempt(options.state, { failedModel: snapshot.currentModel, model: result.newModel,
+        index: options.fallbackModels.indexOf(result.newModel) })
+      if (rawDispatchOutcome === undefined) options.state.pendingFallbackModel = result.newModel
     }
     if (deps.config.notify_on_fallback) {
       await deps.ctx.client.tui

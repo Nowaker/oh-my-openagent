@@ -1,10 +1,10 @@
-import { log, normalizeSDKResponse } from "../../shared"
-import { isPromptMessageInspectionAborted } from "@oh-my-opencode/utils/prompt-async-gate/message-inspection-error"
+import { isPlainRecord } from "@oh-my-opencode/utils/record-type-guard"
+import { isRecord, log } from "../../shared"
+import { DEFAULT_PROMPT_DISPATCH_TIMEOUT_MS, withDispatchTimeout } from "@oh-my-opencode/utils/prompt-async-gate/timing"
 import type { PromptDispatchClient, PromptMessagesQuery } from "@oh-my-opencode/utils/prompt-async-gate/types"
 import { getErrorText } from "./error-classifier"
 import type { PendingParentWake } from "./parent-wake-dedupe"
-import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
-import { observeStoredRunNotices } from "./parent-wake-run-notice"
+import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
 import {
   getParentWakeSessionHistoryDeferralDecision,
   hasAssistantOrToolOutputAfterParentWake,
@@ -14,11 +14,14 @@ import {
   type ToolWaitDeferralDecision,
 } from "./parent-wake-session-history"
 
+const MAX_WAKE_HISTORY_ROWS = 512
+
 type ParentWakeSessionInspectorClient = {
   readonly session: {
     readonly messages: (input: {
       readonly path: { readonly id: string }
       readonly query: PromptMessagesQuery
+      readonly signal?: AbortSignal
     }) => Promise<unknown>
   }
 }
@@ -59,17 +62,16 @@ export class ParentWakeSessionInspector {
     return false
   }
 
-  async isUserMessageInProgress(sessionID: string): Promise<boolean> {
-    const messages = await this.loadMessages(sessionID)
+  async isUserMessageInProgress(sessionID: string, snapshot = this.loadMessages(sessionID)): Promise<boolean> {
+    const messages = (await snapshot)?.messages
     return parentWakeUserMessageIsInProgress({
       messages,
       windowMs: this.options.userMessageInProgressWindowMs,
     })
   }
 
-  async shouldDeferForHistory(sessionID: string, wake: PendingParentWake): Promise<ToolWaitDeferralDecision> {
-    const messages = await this.loadMessages(sessionID)
-    observeStoredRunNotices(wake, messages)
+  async shouldDeferForHistory(sessionID: string, wake: PendingParentWake, snapshot = this.loadMessages(sessionID)): Promise<ToolWaitDeferralDecision> {
+    const messages = (await snapshot)?.messages
     return getParentWakeSessionHistoryDeferralDecision({
       sessionID,
       messages,
@@ -79,8 +81,7 @@ export class ParentWakeSessionInspector {
   }
 
   async hasRecordedPromptMessageAfterDispatchedWake(sessionID: string, wake: PendingParentWake): Promise<boolean> {
-    const messages = await this.loadMessages(sessionID)
-    observeStoredRunNotices(wake, messages)
+    const messages = (await this.loadMessages(sessionID))?.messages
     return hasRecordedParentWakePromptMessage({
       messages,
       wake,
@@ -89,7 +90,7 @@ export class ParentWakeSessionInspector {
   }
 
   async hasAssistantOutputAfterAdmittedWake(sessionID: string, wake: PendingParentWake): Promise<boolean> {
-    const messages = await this.loadMessages(sessionID)
+    const messages = (await this.loadMessages(sessionID))?.messages
     return hasAssistantOutputAfterParentWakeAdmission({
       messages,
       wake,
@@ -97,8 +98,7 @@ export class ParentWakeSessionInspector {
   }
 
   async hasAssistantOrToolOutputAfterDispatchedWake(sessionID: string, wake: PendingParentWake): Promise<boolean> {
-    const messages = await this.loadMessages(sessionID)
-    observeStoredRunNotices(wake, messages)
+    const messages = (await this.loadMessages(sessionID))?.messages
     return hasAssistantOrToolOutputAfterParentWake({
       messages,
       wake,
@@ -109,20 +109,52 @@ export class ParentWakeSessionInspector {
     this.recentParentSessionActivity.clear()
   }
 
-  private async loadMessages(sessionID: string): Promise<ParentWakeSessionMessage[] | undefined> {
-    return readParentWakeSessionMessages(this.client, { sessionID, directory: this.options.directory })
+  async loadMessages(sessionID: string, scanOlder = false,
+    enough?: (messages: readonly ParentWakeSessionMessage[]) => boolean): Promise<ParentWakeHistory | undefined> {
+    return readParentWakeSessionMessages(this.client, { sessionID, directory: this.options.directory, scanOlder, enough })
   }
 }
 
 export async function readParentWakeSessionMessages(
   client: PromptDispatchClient,
-  input: { readonly sessionID: string; readonly directory: string },
-): Promise<ParentWakeSessionMessage[] | undefined> {
+  input: { readonly sessionID: string; readonly directory: string; readonly scanOlder?: boolean;
+    readonly enough?: (messages: readonly ParentWakeSessionMessage[]) => boolean },
+): Promise<ParentWakeHistory | undefined> {
   const { sessionID, directory } = input
+  const abort = new AbortController()
+  const pages: ParentWakeSessionMessage[][] = []
+  const cursors = new Set<string>()
+  const snapshot = (complete: boolean): ParentWakeHistory | undefined =>
+    pages.length > 0 ? { messages: [...pages].reverse().flat(), complete } : undefined
+  const scan = async (): Promise<ParentWakeHistory | undefined> => {
+    let before: string | undefined
+    while (!abort.signal.aborted) {
+      const request = client.session?.messages?.({ path: { id: sessionID },
+        query: { directory, limit: MAX_WAKE_HISTORY_ROWS, ...(before && { before }) }, signal: abort.signal })
+      if (!request) return snapshot(false)
+      const response = await request
+      if (abort.signal.aborted || (isRecord(response) && response.error != null)) return snapshot(false)
+      const messages: unknown = Array.isArray(response) ? response : isRecord(response) ? response.data : undefined
+      if (!Array.isArray(messages) || messages.length > MAX_WAKE_HISTORY_ROWS || !messages.every(isParentWakeHistoryRow)) {
+        log("[background-agent] Malformed parent wake history:", { sessionID })
+        return snapshot(false)
+      }
+      const raw = isRecord(response) ? response.response : undefined
+      const headers = isRecord(raw) && isRecord(raw.headers) ? raw.headers : undefined
+      const cursorReadable = typeof headers?.get === "function"
+      const cursor = headers && typeof headers.get === "function" ? headers.get("x-next-cursor") : undefined
+      pages.push(messages)
+      if (typeof cursor !== "string" || !cursor) return snapshot(cursorReadable || messages.length < MAX_WAKE_HISTORY_ROWS)
+      if (!input.scanOlder || messages.length === 0 || cursors.has(cursor) || (pages.length === 1 && input.enough?.(messages))) {
+        return snapshot(false)
+      }
+      cursors.add(cursor)
+      before = cursor
+    }
+    return snapshot(false)
+  }
   try {
-    const messagesResp = await client.session?.messages?.({ path: { id: sessionID }, query: { directory } })
-    const fallback: ParentWakeSessionMessage[] = []
-    return normalizeSDKResponse(messagesResp, fallback)
+    return await withDispatchTimeout(scan(), DEFAULT_PROMPT_DISPATCH_TIMEOUT_MS, "Parent wake history")
   } catch (error) {
     const errorText =
       error instanceof Error ? `${error.name}: ${error.message}` : getErrorText(error) || String(error)
@@ -130,6 +162,28 @@ export async function readParentWakeSessionMessages(
       sessionID,
       error: errorText,
     })
-    return isPromptMessageInspectionAborted(error) ? [] : undefined
+    return snapshot(false)
+  } finally {
+    abort.abort()
   }
+}
+
+function isParentWakeHistoryRow(row: unknown): row is ParentWakeSessionMessage {
+  if (!isPlainRecord(row) || (row.info !== undefined && !isPlainRecord(row.info))) return false
+  const info = isPlainRecord(row.info) ? row.info : row
+  const role = info.role ?? row.role
+  if (role !== "user" && role !== "assistant" && role !== "tool") return false
+  if ((info.id !== undefined && typeof info.id !== "string") ||
+    (info.parentID !== undefined && typeof info.parentID !== "string") ||
+    (row.id !== undefined && typeof row.id !== "string") ||
+    (info.time !== undefined && !isPlainRecord(info.time))) return false
+  if (row.parts === undefined) return true
+  return Array.isArray(row.parts) && row.parts.every((part: unknown) =>
+    isPlainRecord(part) && typeof part.type === "string" &&
+    (part.text === undefined || typeof part.text === "string") &&
+    (part.id === undefined || typeof part.id === "string") &&
+    (part.time === undefined || isPlainRecord(part.time)) &&
+    (part.state === undefined || isPlainRecord(part.state)) &&
+    (part.metadata === undefined || isPlainRecord(part.metadata)),
+  )
 }

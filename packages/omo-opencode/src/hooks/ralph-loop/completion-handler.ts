@@ -1,7 +1,7 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { log } from "../../shared/logger"
 import { buildContinuationPrompt } from "./continuation-prompt-builder"
-import { HOOK_NAME } from "./constants"
+import { HOOK_NAME, ULTRAWORK_VERIFICATION_PROMISE } from "./constants"
 import { injectContinuationPrompt } from "./continuation-prompt-injector"
 import type { RalphLoopState } from "./types"
 import { releasePromptAsyncReservation } from "../shared/prompt-async-gate"
@@ -9,7 +9,11 @@ import { releasePromptAsyncReservation } from "../shared/prompt-async-gate"
 type LoopStateController = {
   clear: () => boolean
   markVerificationPending: (sessionID: string) => RalphLoopState | null
+  getState?: () => RalphLoopState | null
 }
+
+const verificationRetries = new WeakMap<LoopStateController, ReturnType<typeof setTimeout>>()
+const verificationChecks = new WeakSet<LoopStateController>()
 
 const ignoreBestEffortFailure = (): void => undefined
 
@@ -32,32 +36,50 @@ export async function handleDetectedCompletion(
     loopState: LoopStateController
     directory: string
     apiTimeoutMs: number
+    retryCount?: number
   },
 ): Promise<void> {
   const { sessionID, state, loopState, directory, apiTimeoutMs } = input
 
   if (state.ultrawork && !state.verification_pending) {
-    if (state.verification_session_id) {
-      ctx.client.session.abort({ path: { id: state.verification_session_id } }).catch(ignoreBestEffortFailure)
+    const isCurrent = () => {
+      if (!loopState.getState) return true
+      const current = loopState.getState()
+      return current?.active === true && current.session_id === sessionID && current.started_at === state.started_at &&
+        current.iteration === state.iteration && !current.verification_pending
     }
-
-    const verificationState = loopState.markVerificationPending(sessionID)
-    if (!verificationState) {
-      log(`[${HOOK_NAME}] Failed to transition ultrawork loop to verification`, {
-        sessionID,
-      })
-      return
-    }
+    if (!isCurrent() || verificationChecks.has(loopState)) return
+    clearTimeout(verificationRetries.get(loopState))
+    verificationRetries.delete(loopState)
+    const verificationState = { ...state, verification_pending: true, completion_promise: ULTRAWORK_VERIFICATION_PROMISE,
+      verification_attempt_id: undefined, verification_attempt_started_at: undefined, verification_session_id: undefined }
 
     releasePromptAsyncReservation(sessionID, "ralph-loop:completion-detected", {
       reservedBy: HOOK_NAME,
     })
+    verificationChecks.add(loopState)
     const promptResult = await injectContinuationPrompt(ctx, {
       sessionID,
       prompt: buildContinuationPrompt(verificationState),
       directory,
       apiTimeoutMs,
-    })
+      shouldDispatch: isCurrent,
+    }).finally(() => verificationChecks.delete(loopState))
+    if (!isCurrent()) return
+    if (promptResult.status === "deferred") {
+      const retryCount = Math.min((input.retryCount ?? 0) + 1, 16)
+      if (loopState.getState) {
+        const timer = setTimeout(() => {
+          verificationRetries.delete(loopState)
+          if (isCurrent()) void handleDetectedCompletion(ctx, { ...input, retryCount }).catch((error: unknown) => {
+            log(`[${HOOK_NAME}] Verification retry failed`, { sessionID, error: String(error) })
+          })
+        }, retryCount <= 12 ? 1_000 : 5_000 * (retryCount - 12))
+        timer.unref?.()
+        verificationRetries.set(loopState, timer)
+      }
+      return
+    }
     if (promptResult.status === "rejected") {
       log(`[${HOOK_NAME}] Failed to inject ultrawork verification prompt`, {
         sessionID,
@@ -73,6 +95,13 @@ export async function handleDetectedCompletion(
       return
     }
 
+    if (!loopState.markVerificationPending(sessionID)) {
+      log(`[${HOOK_NAME}] Failed to transition ultrawork loop to verification`, { sessionID })
+      return
+    }
+    if (state.verification_session_id) {
+      ctx.client.session.abort({ path: { id: state.verification_session_id } }).catch(ignoreBestEffortFailure)
+    }
     showToastBestEffort(ctx, {
       title: "ULTRAWORK LOOP",
       message: "DONE detected. Oracle verification is now required.",

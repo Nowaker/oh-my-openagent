@@ -411,8 +411,9 @@ export class BackgroundManager {
       client: this.client,
       directory: this.directory,
       ownerIdentity: () => this.taskRecovery.ownerIdentity(),
-      queue: (sessionID, notice, shouldReply) => this.prepareSessionNotice(sessionID, notice, shouldReply),
+      queue: (sessionID, notice, shouldReply, recoverDisplaced) => this.prepareSessionNotice(sessionID, notice, shouldReply, recoverDisplaced),
       hasPendingWake: (sessionID) => this.hasPendingParentWake(sessionID),
+      settleReceipts: (sessionID, notice) => this.parentWakeNotifier.settleRunNotice(sessionID, notice),
       reserveOwnerWork: this.reserveOwnerWork,
     })
     this.registerProcessCleanup()
@@ -1354,7 +1355,7 @@ The fallback retry session is now created and can be inspected directly.
    */
   hasPendingParentWake(sessionID: string): boolean {
     return this.hasUndeliveredParentWake(sessionID) || this.notificationQueueByParent.has(sessionID) ||
-      this.parentWakeNotifier.getDispatchedParentWakes().has(sessionID)
+      this.parentWakeNotifier.hasDispatchedParentWake(sessionID)
   }
 
   private hasUndeliveredParentWake(sessionID: string): boolean {
@@ -2327,7 +2328,7 @@ The fallback retry session is now created and can be inspected directly.
       const role = info.role
       if (!sessionID) return
       if (isEmptyNoProgressAssistantTurnInfo(info)) {
-        const dispatchedWake = this.parentWakeNotifier.getDispatchedParentWakes().get(sessionID)
+        const dispatchedWake = this.parentWakeNotifier.getLegacyDispatchedParentWake(sessionID)
         if (dispatchedWake) {
           this.parentWakeNotifier.requeueDispatchedParentWakeAfterEmptyAssistantTurn(sessionID)
           return
@@ -2382,7 +2383,7 @@ The fallback retry session is now created and can be inspected directly.
       if (!isMessagePartForSession(partInfo, sessionID)) return
       const isUserPart = partInfo?.role === "user"
       const isInternalWakePart = isInternalInitiatorTextPart(partInfo, sessionID)
-      const dispatchedWake = this.parentWakeNotifier.getDispatchedParentWakes().get(sessionID)
+      const dispatchedWake = this.parentWakeNotifier.getLegacyDispatchedParentWake(sessionID)
       const holdDispatchedWakeForTextDelta = this.shouldHoldDispatchedParentWakeForTextDelta(
         event.type,
         partInfo,
@@ -2511,7 +2512,8 @@ The fallback retry session is now created and can be inspected directly.
     if (event.type === "session.idle") {
       if (!props || typeof props !== "object") return
       const sessionID = resolveSessionEventID(props)
-      if (sessionID && (this.notificationQueueByParent.has(sessionID) || this.parentWakeNotifier.getPendingParentWakes().has(sessionID))) {
+      if (sessionID && (this.notificationQueueByParent.has(sessionID) || this.parentWakeNotifier.getPendingParentWakes().has(sessionID) ||
+        this.parentWakeNotifier.hasRunReceipts(sessionID))) {
         void this.enqueueNotificationForParent(sessionID, () => this.flushPendingParentWake(sessionID)).catch(
           (error) => {
             log("[background-agent] Failed to flush pending parent wake:", { sessionID, error })
@@ -2540,7 +2542,12 @@ The fallback retry session is now created and can be inspected directly.
       if (!sessionID) return
 
       const resolved = this.resolveTaskAttemptBySession(sessionID)
-      if (this.parentWakeNotifier.getDispatchedParentWakes().has(sessionID) || !resolved?.isCurrent) {
+      if (this.parentWakeNotifier.hasRunReceipts(sessionID)) {
+        void this.enqueueNotificationForParent(sessionID, () => this.flushPendingParentWake(sessionID)).catch((error: unknown) => {
+          log("[background-agent] Failed to reconcile parent receipt on session error:", { sessionID, error })
+        })
+      }
+      if (this.parentWakeNotifier.getLegacyDispatchedParentWake(sessionID) || !resolved?.isCurrent) {
         void this.requeueDispatchedParentWake(sessionID, "session.error")
           .then(() => {
             this.clearParentWakeTextDeltaBuffers(sessionID)
@@ -2557,6 +2564,11 @@ The fallback retry session is now created and can be inspected directly.
       const errorObj = props?.error as { name?: string; message?: string } | undefined
       const errorName = errorObj?.name
       const errorMessage = props ? getSessionErrorMessage(props) : undefined
+
+      // session.error has no prompt ID. An opaque error just after a wake started a
+      // reply is not enough evidence to fail the child that owns this session.
+      if (errorName === "UnknownError" && (!errorMessage || errorMessage === errorName) &&
+        this.parentWakeNotifier.hasRecentRunReplyDispatch(sessionID)) return
 
       const errorInfo = { name: errorName, message: errorMessage }
       void this.handleSessionErrorEvent({
@@ -3005,11 +3017,11 @@ The task was re-queued on a fallback model after a retryable failure.
     await this.prepareSessionNotice(sessionID, notification, shouldReply)
   }
 
-  private async prepareSessionNotice(sessionID: string, notification: string, shouldReply: boolean): Promise<void> {
+  private async prepareSessionNotice(sessionID: string, notification: string, shouldReply: boolean, recoverDisplaced?: true): Promise<void> {
     using preparation = this.trackNotificationPreparation(sessionID)
     const promptContext = await this.resolveParentWakePromptContext({ id: sessionID, parentSessionId: sessionID })
     if (this.shutdownTriggered) return
-    this.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS)
+    this.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS, recoverDisplaced)
   }
 
   recoverInterruptedTaskRuns(parentSessionID: string): Promise<void> {
@@ -3416,6 +3428,7 @@ The task was re-queued on a fallback model after a retryable failure.
 
   private countPendingParentWakes(): number {
     const parents = new Set(this.parentWakeNotifier.undeliveredWakeSessions())
+    for (const wake of this.taskRunRecovery.listHolds()) parents.add(wake.sessionID)
     for (const parent of this.notificationQueueByParent.keys()) parents.add(parent)
     for (const parent of this.pendingNotifications.keys()) parents.add(parent)
     return parents.size
@@ -3423,7 +3436,12 @@ The task was re-queued on a fallback model after a retryable failure.
 
   /** Wakes this process still owes a parent session, which a restart of this process would lose with it. */
   listUndeliveredParentWakes(): UndeliveredParentWake[] {
-    return this.parentWakeNotifier.listUndeliveredWakes()
+    return this.parentWakeNotifier.listUndeliveredWakes(this.taskRunRecovery.listHolds())
+  }
+
+  restoreParentWakeReceipt(sessionID: string, receipt: Parameters<ParentWakeNotifier["restoreReceipt"]>[1]): void {
+    this.parentWakeNotifier.restoreReceipt(sessionID, receipt)
+    this.updateBackgroundTaskMarker(sessionID)
   }
 
   /**
@@ -3747,13 +3765,11 @@ The task was re-queued on a fallback model after a retryable failure.
     let variant: string | undefined
 
     try {
-      const messagesResp = await messagesInDirectory(
-        this.client,
-        {
-          path: { id: task.parentSessionId },
-        },
-        this.directory,
-      )
+      const abort = new AbortController()
+      const deadline = setTimeout(() => abort.abort(), 5_000)
+      const messagesResp = await this.client.session.messages({
+        path: { id: task.parentSessionId }, query: { directory: this.directory, limit: 32 }, signal: abort.signal,
+      }).finally(() => clearTimeout(deadline))
       const messages = normalizeSDKResponse(
         messagesResp,
         [] as Array<{
@@ -3859,9 +3875,10 @@ The task was re-queued on a fallback model after a retryable failure.
     promptContext: ParentWakePromptContext,
     shouldReply: boolean,
     delayMs?: number,
+    recoverDisplaced?: true,
   ): void {
     if (this.shutdownTriggered) return
-    this.parentWakeNotifier.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, delayMs)
+    this.parentWakeNotifier.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, delayMs, recoverDisplaced)
     this.updateBackgroundTaskMarker(sessionID)
   }
 

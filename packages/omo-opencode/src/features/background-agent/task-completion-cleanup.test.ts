@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { TASK_CLEANUP_DELAY_MS } from "./constants"
 import { BackgroundManager } from "./manager"
+import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 import type { BackgroundTask } from "./types"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../hooks/shared/prompt-async-gate"
 import { OMO_INTERNAL_INITIATOR_MARKER } from "../../shared/internal-initiator-marker"
@@ -11,21 +12,14 @@ type PromptAsyncCall = {
   path: { id: string }
   body: {
     noReply?: boolean
-    parts?: unknown[]
+    parts?: ParentWakeSessionMessage["parts"]
   }
   query?: {
     directory: string
   }
 }
 
-type SessionMessageForTest = {
-  info?: {
-    role?: string
-    finish?: string
-    time?: { created?: number }
-  }
-  parts?: Array<{ type?: string; text?: string; state?: { status?: string } }>
-}
+type SessionMessageForTest = ParentWakeSessionMessage
 
 type FakeTimers = {
   getDelay: (timer: ReturnType<typeof setTimeout>) => number | undefined
@@ -268,22 +262,6 @@ async function waitForDeferredWake(manager: BackgroundManager, promptAsyncCalls:
   for (let attempts = 0; attempts < 12 && promptAsyncCalls.length === 0; attempts += 1) {
     await flushParentWake(manager)
     if (promptAsyncCalls.length > 0) break
-    await fakeTimers.runNext()
-  }
-}
-
-async function waitForRequeuedParentWake(manager: BackgroundManager, sessionID: string): Promise<void> {
-  if (!fakeTimers) {
-    throw new Error("Fake timers must be installed before waiting for parent wakes")
-  }
-
-  for (
-    let attempts = 0;
-    attempts < 12 && (getPendingParentWakes(manager).get(sessionID)?.notifications.length ?? 0) === 0;
-    attempts += 1
-  ) {
-    await flushParentWake(manager, sessionID)
-    if ((getPendingParentWakes(manager).get(sessionID)?.notifications.length ?? 0) > 0) break
     await fakeTimers.runNext()
   }
 }
@@ -1120,16 +1098,17 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       expect(notificationPayload).toContain("ALL BACKGROUND TASKS COMPLETE")
     })
 
-    test("#when completion notification send is aborted #then parent wake is requeued for retry", async () => {
+    test("#when completion notification send is aborted #then an unconfirmed notice stays owed without resending", async () => {
       // given
       const sessionStatuses: Record<string, { type: string }> = {
         "parent-1": { type: "busy" },
       }
       const promptError = new Error("Request aborted while waiting for input")
       promptError.name = "MessageAbortedError"
+      const history: SessionMessageForTest[] = []
       const { manager, promptAsyncCalls } = createManager(true, sessionStatuses, async () => {
         throw promptError
-      })
+      }, history)
       managerUnderTest = manager
       const task = createTask({
         id: "task-a",
@@ -1146,14 +1125,20 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       sessionStatuses["parent-1"] = { type: "idle" }
       manager.handleEvent({ type: "session.idle", properties: { sessionID: "parent-1" } })
       await waitForDeferredWake(manager, promptAsyncCalls)
-      await waitForRequeuedParentWake(manager, "parent-1")
+      await flushParentWake(manager)
 
       // then
       expect(promptAsyncCalls).toHaveLength(1)
       expect(getPendingNotifications(manager).get("parent-1")).toBeUndefined()
-      const queuedNotifications = getPendingParentWakes(manager).get("parent-1")?.notifications ?? []
-      expect(queuedNotifications).toHaveLength(1)
-      expect(queuedNotifications[0]).toContain("ALL BACKGROUND TASKS COMPLETE")
+      expect(manager.listUndeliveredParentWakes()).toEqual([expect.objectContaining({ sessionID: "parent-1",
+        holdReason: "admission-unconfirmed", notifications: [expect.stringContaining("ALL BACKGROUND TASKS COMPLETE")] })])
+      const parts = promptAsyncCalls[0]?.body.parts ?? []
+      history.push({ info: { id: "msg_late_wake", role: "user" }, parts: parts.map((part, index) => ({ ...part, id: `prt_late_wake_${index}` })) },
+        { info: { role: "assistant", parentID: "msg_late_wake", finish: "stop", time: { completed: 1 } },
+          parts: [{ type: "text", text: "Handled the background result" }] })
+      await flushParentWake(manager)
+      expect(manager.listUndeliveredParentWakes()).toEqual([])
+      expect(promptAsyncCalls).toHaveLength(1)
     })
   })
 

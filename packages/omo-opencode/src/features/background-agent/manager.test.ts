@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { describe, test, expect, beforeEach, afterEach, afterAll, spyOn, mock } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
+import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 import * as sharedModule from "../../shared"
 import {
   clearAllDelegatedChildSessionBootstrap,
@@ -1953,6 +1954,7 @@ describe("BackgroundManager.notifyParentSession - dynamic message lookup", () =>
   test("should skip compaction agent and use nearest non-compaction message", async () => {
     //#given
     let capturedBody: Record<string, unknown> | undefined
+    const parentReadLimits: Array<number | undefined> = []
     const client = {
       session: {
         prompt: async () => ({}),
@@ -1961,22 +1963,26 @@ describe("BackgroundManager.notifyParentSession - dynamic message lookup", () =>
           return {}
         },
         abort: async () => ({}),
-        messages: async () => ({
-          data: [
+        messages: async ({ path, query }: { path: { id: string }; query?: { limit?: number } }) => {
+          if (path.id === "session-parent") parentReadLimits.push(query?.limit)
+          return { data: [
             {
               info: {
+                role: "user",
                 agent: "sisyphus",
                 model: { providerID: "anthropic", modelID: "claude-opus-4.7" },
               },
             },
             {
               info: {
+                role: "assistant",
+                finish: "stop",
                 agent: "compaction",
                 model: { providerID: "anthropic", modelID: "claude-sonnet-4.6" },
               },
             },
-          ],
-        }),
+          ] }
+        },
       },
     }
     const manager = new BackgroundManager({ pluginContext: createPluginInput(client) })
@@ -2002,6 +2008,7 @@ describe("BackgroundManager.notifyParentSession - dynamic message lookup", () =>
     //#then
     expect(capturedBody?.agent).toBe("sisyphus")
     expect(capturedBody?.model).toEqual({ providerID: "anthropic", modelID: "claude-opus-4.7" })
+    expect(parentReadLimits[0]).toBe(32)
 
     manager.shutdown()
   })
@@ -2117,11 +2124,14 @@ describe("BackgroundManager.notifyParentSession - dynamic message lookup", () =>
 })
 
 describe("BackgroundManager.notifyParentSession - aborted parent", () => {
-  test("should fall back and still notify when parent session messages are aborted", async () => {
+  test("retains an owed notice when parent history is aborted, then uses the fallback context when it is readable", async () => {
     //#given
-    let promptCalled = false
-    const promptMock = async () => {
-      promptCalled = true
+    let historyReadable = false
+    let submissions = 0
+    const submitted = Promise.withResolvers<{ agent?: string }>()
+    const promptMock = async ({ body }: { body: { agent?: string } }) => {
+      submissions++
+      submitted.resolve(body)
       return {}
     }
     const client = {
@@ -2130,6 +2140,7 @@ describe("BackgroundManager.notifyParentSession - aborted parent", () => {
         promptAsync: promptMock,
         abort: async () => ({}),
         messages: async () => {
+          if (historyReadable) return { data: [] }
           const error = new Error("User aborted")
           error.name = "MessageAbortedError"
           throw error
@@ -2145,6 +2156,7 @@ describe("BackgroundManager.notifyParentSession - aborted parent", () => {
       description: "task aborted parent",
       prompt: "test",
       agent: "explore",
+      parentAgent: "sisyphus",
       status: "completed",
       startedAt: new Date(),
       completedAt: new Date(),
@@ -2152,13 +2164,22 @@ describe("BackgroundManager.notifyParentSession - aborted parent", () => {
     getPendingByParent(manager).set("session-parent", new Set([task.id, "task-remaining"]))
 
     //#when
-    await cast<{ notifyParentSession: (task: BackgroundTask) => Promise<void> }>(manager).notifyParentSession(task)
-    await waitForCoalescedFlush(manager, "session-parent")
+    try {
+      await cast<{ notifyParentSession: (task: BackgroundTask) => Promise<void> }>(manager).notifyParentSession(task)
+      await waitForCoalescedFlush(manager, "session-parent")
 
-    //#then
-    expect(promptCalled).toBe(true)
-
-    manager.shutdown()
+      //#then
+      expect(manager.listUndeliveredParentWakes()).toEqual([
+        expect.objectContaining({ sessionID: "session-parent", holdReason: "history-unavailable" }),
+      ])
+      expect(submissions).toBe(0)
+      historyReadable = true
+      manager.handleEvent({ type: "session.idle", properties: { sessionID: "session-parent" } })
+      expect(await awaitWithinTestBudget(submitted.promise, "the held parent notice")).toMatchObject({ agent: "sisyphus" })
+      expect(submissions).toBe(1)
+    } finally {
+      await manager.shutdown()
+    }
   })
 
   test("should swallow aborted error from prompt", async () => {
@@ -2203,9 +2224,14 @@ describe("BackgroundManager.notifyParentSession - aborted parent", () => {
     manager.shutdown()
   })
 
-  test("should queue notification when promptAsync aborts while parent is idle", async () => {
+  test("keeps an aborted idle-parent send owed until the exact receipt can be reconciled", async () => {
     //#given
-    const promptMock = async () => {
+    const history: ParentWakeSessionMessage[] = []
+    let submissions = 0
+    const promptMock = async ({ body }: { body: { parts: NonNullable<ParentWakeSessionMessage["parts"]> } }) => {
+      submissions++
+      history.push({ info: { id: "msg_aborted_wake", role: "user" },
+        parts: body.parts.map((part, index) => ({ ...part, id: `prt_aborted_wake_${index}` })) })
       const error = new Error("Request aborted while waiting for input")
       error.name = "MessageAbortedError"
       throw error
@@ -2215,7 +2241,7 @@ describe("BackgroundManager.notifyParentSession - aborted parent", () => {
         prompt: promptMock,
         promptAsync: promptMock,
         abort: async () => ({}),
-        messages: async () => ({ data: [] }),
+        messages: async () => ({ data: history }),
       },
     }
     const manager = new BackgroundManager({ pluginContext: createPluginInput(client) })
@@ -2234,16 +2260,22 @@ describe("BackgroundManager.notifyParentSession - aborted parent", () => {
     getPendingByParent(manager).set("session-parent", new Set([task.id]))
 
     //#when
-    await cast<{ notifyParentSession: (task: BackgroundTask) => Promise<void> }>(manager).notifyParentSession(task)
-    await waitForCoalescedFlush(manager, "session-parent")
+    try {
+      await cast<{ notifyParentSession: (task: BackgroundTask) => Promise<void> }>(manager).notifyParentSession(task)
+      await waitForCoalescedFlush(manager, "session-parent")
 
-    //#then
-    const pendingWake = getPendingParentWakes(manager).get("session-parent")
-    expect(pendingWake?.notifications).toHaveLength(1)
-    expect(pendingWake?.notifications[0]).toContain("<system-reminder>")
-    expect(pendingWake?.notifications[0]).toContain("[ALL BACKGROUND TASKS COMPLETE]")
-
-    manager.shutdown()
+      //#then
+      expect(manager.listUndeliveredParentWakes()).toEqual([expect.objectContaining({ sessionID: "session-parent",
+        holdReason: "admission-unconfirmed", notifications: [expect.stringContaining("[ALL BACKGROUND TASKS COMPLETE]")] })])
+      expect(submissions).toBe(1)
+      history.push({ info: { role: "assistant", parentID: "msg_aborted_wake", finish: "stop", time: { completed: 1 } },
+        parts: [{ type: "text", text: "Handled the background result" }] })
+      await cast<{ flushPendingParentWake: (id: string) => Promise<void> }>(manager).flushPendingParentWake("session-parent")
+      expect(manager.listUndeliveredParentWakes()).toEqual([])
+      expect(submissions).toBe(1)
+    } finally {
+      await manager.shutdown()
+    }
   })
 })
 
@@ -2321,6 +2353,7 @@ describe("BackgroundManager.notifyParentSession - variant propagation", () => {
           data: [
             {
               info: {
+                role: "user",
                 agent: "explore",
                 model: {
                   providerID: "anthropic",

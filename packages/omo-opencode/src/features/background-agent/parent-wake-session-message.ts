@@ -1,6 +1,19 @@
+export type ParentWakeHistory = {
+  readonly messages: readonly ParentWakeSessionMessage[]
+  readonly complete: boolean
+}
+
+export function isOnlyUnreadWake(history: readonly ParentWakeSessionMessage[], messageID: string): boolean {
+  const lastAssistant = history.findLastIndex((row) => (row.info?.role ?? row.role) === "assistant")
+  if (lastAssistant < 0) return false
+  const users = history.slice(lastAssistant + 1).filter((row) => (row.info?.role ?? row.role) === "user")
+  return users.length === 1 && (users[0]?.info?.id ?? users[0]?.id) === messageID
+}
+
 export type ParentWakeSessionMessage = {
   readonly info?: {
     readonly id?: string
+    readonly parentID?: string
     readonly role?: string
     readonly finish?: string
     readonly error?: unknown
@@ -28,6 +41,7 @@ export type ParentWakeSessionMessage = {
     readonly type?: string
     readonly text?: string
     readonly synthetic?: boolean
+    readonly metadata?: Readonly<Record<string, unknown>>
     readonly content?: unknown
     readonly time?: {
       readonly created?: unknown

@@ -185,4 +185,28 @@ describe("createRunningJobsLedger", () => {
     expect(notices[0]?.[1].split("\n")[1]).toBe("[BACKGROUND NOTICE UNDELIVERED]")
     expect(notices[0]?.[1]).toContain(notice)
   })
+
+  test("a mixed wake restores its keyed legacy receipt instead of replaying the notice", async () => {
+    const root = mkdtempSync(join(tmpdir(), "omo-mixed-wake-wiring-"))
+    roots.push(root)
+    const legacy = "Legacy background result"
+    const run = "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<run-id>6fef89d4-8bb2-4e7e-81d8-4217d7d3ee33</run-id>\n</system-reminder>"
+    const receipt = { notice: legacy, part: { key: "legacy-key", text: legacy }, shouldReply: true, dispatchedAt: 1 }
+    const common = { root, argv: [], isAlive: () => false, bashBackgroundManager: { listAll: () => [] } }
+    const first = createRunningJobsLedger({ ...common, backgroundManager: {
+      listUnfinishedTasks: () => [], queueSessionNotice: async () => {},
+      listUndeliveredParentWakes: () => [{ sessionID: "ses_mixed", notifications: [run, legacy], receipts: [receipt] }],
+    } })
+    first.flush()
+    const transfers: unknown[] = []
+    const replays: string[] = []
+    const reopenedManager = {
+      listUnfinishedTasks: () => [], queueSessionNotice: async (_id: string, notice: string) => { replays.push(notice) },
+      restoreParentWakeReceipt: (sessionID: string, received: typeof receipt) => { transfers.push([sessionID, received]) },
+    }
+    const reopened = createRunningJobsLedger({ ...common, pid: process.pid + 1, backgroundManager: reopenedManager })
+    await reopened.claimSession("ses_mixed")
+    expect(replays).toEqual([])
+    expect(transfers).toEqual([["ses_mixed", receipt]])
+  })
 })

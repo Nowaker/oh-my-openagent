@@ -2,7 +2,7 @@ import { log } from "../../shared/logger"
 import { recoveryPointerRunID, terminalRunIDs } from "../background-agent/parent-wake-run-notice"
 import { formatLostJobNotice } from "./lost-notice"
 import { openedSession, RunningJobsLedger, type RunningJobsRecord } from "./ledger"
-import type { RunningJob } from "./types"
+import type { ParentWakeReceipt, RunningJob } from "./types"
 
 /** How long after start a process claims the session it opened: its server must answer before a notice can wake it. */
 export const STARTUP_CLAIM_DELAY_MS = 5_000
@@ -25,7 +25,11 @@ type TaskSource = {
     sessionID: string
     notifications: readonly string[]
     queuedAt?: number
+    holdReason?: string
+    holds?: ReadonlyArray<{ readonly reason: string }>
+    receipts?: readonly ParentWakeReceipt[]
   }>
+  restoreParentWakeReceipt?(sessionID: string, receipt: ParentWakeReceipt): void
   queueSessionNotice(sessionID: string, notification: string): Promise<void>
   recoverInterruptedTaskRuns?(parentSessionId: string): Promise<void>
 }
@@ -73,14 +77,18 @@ export function createRunningJobsLedger(input: {
       ...(task.sessionId ? { childSessionId: task.sessionId } : { prompt: task.prompt }),
     }))
   const wakes = (): RunningJob[] =>
-    (input.backgroundManager.listUndeliveredParentWakes?.() ?? []).map((wake) => ({
-      kind: "wake",
-      id: `wake_${wake.sessionID}`,
-      sessionId: wake.sessionID,
-      description: `${wake.notifications.length} undelivered background notice${wake.notifications.length === 1 ? "" : "s"}`,
-      startedAt: new Date(wake.queuedAt ?? Date.now()).toISOString(),
-      notifications: [...wake.notifications],
-    }))
+    (input.backgroundManager.listUndeliveredParentWakes?.() ?? []).map((wake) => {
+      const reasons = [...new Set([...(wake.holds ?? []).map(({ reason }) => reason), ...(wake.holdReason ? [wake.holdReason] : [])])]
+      return {
+        kind: "wake",
+        id: `wake_${wake.sessionID}`,
+        sessionId: wake.sessionID,
+        description: `${wake.notifications.length} undelivered background notice${wake.notifications.length === 1 ? "" : "s"}${reasons.length ? ` (${reasons.join(", ")})` : ""}`,
+        startedAt: new Date(wake.queuedAt ?? Date.now()).toISOString(),
+        notifications: [...wake.notifications],
+        ...(wake.receipts?.length ? { receipts: wake.receipts } : {}),
+      }
+    })
   const monitors = (): RunningJob[] =>
     (input.monitorManager?.listRunning() ?? []).map((record) => ({
       kind: "monitor",
@@ -119,8 +127,10 @@ export function createRunningJobsLedger(input: {
       })
       const handoffs: Promise<void>[] = []
       for (const job of jobs) {
+        for (const receipt of job.receipts ?? []) input.backgroundManager.restoreParentWakeReceipt?.(sessionID, receipt)
+        const keyed = new Set(job.receipts?.map(({ notice }) => notice))
         const notifications = job.notifications?.filter(
-          (notice) => terminalRunIDs(notice).length === 0 && recoveryPointerRunID(notice) === undefined,
+          (notice) => !keyed.has(notice) && terminalRunIDs(notice).length === 0 && recoveryPointerRunID(notice) === undefined,
         )
         if (job.kind === "wake" && job.notifications && notifications?.length === 0) continue
         const replay = notifications ? { ...job, notifications } : job

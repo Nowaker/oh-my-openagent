@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,6 +7,9 @@ import { ULTRAWORK_VERIFICATION_PROMISE } from "./constants"
 import { clearState, writeState } from "./storage"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import type { RalphLoopState } from "./types"
+
+const realImmediate = setImmediate
+const drainReady = () => new Promise<void>((resolve) => realImmediate(resolve))
 
 describe("ulw-loop verification", () => {
   const testDir = join(tmpdir(), `ulw-loop-verification-${Date.now()}`)
@@ -74,6 +77,40 @@ describe("ulw-loop verification", () => {
     if (existsSync(testDir)) {
       rmSync(testDir, { recursive: true, force: true })
     }
+  })
+
+  test.each([0, 12])("ULW owns deferred verification after %i additional unreadable retries", async (deferrals) => {
+    const ctx = createMockPluginInput()
+    let readable = false
+    Object.assign(ctx.client.session, { messages: async () => readable ? { data: [] } : { error: { name: "HistoryTimeout" } } })
+    const hook = createRalphLoopHook(ctx, { idleSettleMs: 0, getTranscriptPath: () => parentTranscriptPath })
+    const sessionID = "ses_ulw_unknown_history"
+    hook.startLoop(sessionID, "Build API", { ultrawork: true })
+    writeFileSync(parentTranscriptPath, `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "<promise>DONE</promise>" })}\n`)
+    const idle = () => hook.event({ event: { type: "session.idle", properties: { sessionID } } })
+    jest.useFakeTimers()
+    try {
+      const first = idle()
+      await drainReady()
+      jest.advanceTimersByTime(150)
+      await first
+      expect(hook.getState()?.verification_pending).toBeUndefined()
+      expect(promptCalls).toHaveLength(0)
+      expect(toastCalls.some(({ title }) => title === "ULTRAWORK LOOP")).toBe(false)
+      for (let index = 0; index < deferrals; index++) {
+        jest.advanceTimersByTime(1_000)
+        await drainReady()
+        jest.advanceTimersByTime(150)
+        await drainReady()
+      }
+      readable = true
+      jest.advanceTimersByTime(deferrals === 0 ? 1_000 : 5_000)
+      await drainReady()
+      jest.advanceTimersByTime(150)
+      await drainReady()
+      expect(hook.getState()?.verification_pending).toBe(true)
+      expect(promptCalls).toHaveLength(1)
+    } finally { jest.useRealTimers() }
   })
 
   test("#given ulw loop emits DONE #when idle fires #then verification phase starts instead of completing", async () => {

@@ -1,7 +1,8 @@
 import { log } from "../logger"
 import { isSessionActive, settleAfterSessionIdle } from "../session-idle-settle"
-import { sessionLatestAssistantBlocksInternalPrompt } from "./pending-tool-turn"
+import { readPromptHistorySafety } from "./pending-tool-turn"
 import { rememberRecentPromptDispatch } from "./recent-dispatches"
+import { isRecord } from "../record-type-guard"
 import {
   finishPromptReservation,
   getActiveReservation,
@@ -16,6 +17,17 @@ import type {
   PromptSessionName,
 } from "./types"
 
+export function promptNonAdmissionReason(error: unknown): string | undefined {
+  if (!isRecord(error)) return undefined
+  switch (error.name) {
+    case "SessionArchivedError": return "session-archived"
+    case "ProtectedMessageHistoryError": return "protected-message-history"
+    case "PromptAdmissionError":
+      return isRecord(error.data) && error.data.possiblyAccepted === false ? "admission-rejected" : undefined
+    default: return undefined
+  }
+}
+
 export async function dispatchAfterSessionIdle<TInput>(args: {
   readonly sessionName: PromptSessionName
   readonly client: PromptDispatchClient
@@ -29,6 +41,7 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
   readonly dispatchTimeoutMs: number
   readonly checkStatus: boolean
   readonly checkToolState: boolean
+  readonly ignoreKnownToolBlocker?: boolean
   readonly shouldDispatch?: () => boolean | Promise<boolean>
   readonly reserveDispatch?: () => Disposable
   readonly onDispatchStarted?: () => void
@@ -48,6 +61,7 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
     dispatchTimeoutMs,
     checkStatus,
     checkToolState,
+    ignoreKnownToolBlocker,
     shouldDispatch,
     reserveDispatch,
     onDispatchStarted,
@@ -74,6 +88,7 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
   }
   setPromptReservation(sessionID, reservation)
   let dispatchAttempted = false
+  let definiteNonAdmission = false
   let reservingDispatch = false
 
   try {
@@ -103,23 +118,20 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
       return { status: "active" }
     }
 
-    if (
-      checkToolState &&
-      typeof client.session?.messages === "function" &&
-      (await sessionLatestAssistantBlocksInternalPrompt({
+    if (checkToolState && typeof client.session?.messages === "function") {
+      const safety = await readPromptHistorySafety({
         client,
         sessionID,
         input,
         sessionName,
         source,
         timeoutMs: Math.min(dispatchTimeoutMs, getPromptGateMessagesFetchTimeoutMs()),
-      }))
-    ) {
-      log(`[prompt-async-gate] ${sessionName} skipped because latest assistant is still active`, {
-        sessionID,
-        source,
       })
-      return { status: "active" }
+      if (safety !== "safe" && !(safety === "blocked" && ignoreKnownToolBlocker)) {
+        log(`[prompt-async-gate] ${sessionName} held by final history check`, { sessionID, source, safety })
+        if (safety === "blocked") return { status: "active" }
+        return safety === "clipped" ? { status: "history-unknown", clipped: true } : { status: "history-unknown" }
+      }
     }
 
     const dispatchDecision = shouldDispatch?.()
@@ -163,6 +175,7 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
       dispatchTimeoutMs,
       `[prompt-async-gate] ${sessionName} dispatch`,
     )
+    if (isRecord(response) && promptNonAdmissionReason(response.error)) throw response.error
     rememberRecentPromptDispatch({
       sessionID,
       dedupeKey,
@@ -172,8 +185,9 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
     log(`[prompt-async-gate] ${sessionName} dispatched`, { sessionID, source })
     return { status: "dispatched", response }
   } catch (error) {
+    definiteNonAdmission = promptNonAdmissionReason(error) !== undefined
     const queueRetryable = reservingDispatch ? false : dispatchAttempted && retryDispatchFailure?.(error) === true
-    if (dispatchAttempted) {
+    if (dispatchAttempted && !definiteNonAdmission) {
       rememberRecentPromptDispatch({
         sessionID,
         dedupeKey,
@@ -190,6 +204,6 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
       ...(reservingDispatch || queueRetryable ? { queueRetryable } : {}),
     }
   } finally {
-    finishPromptReservation(sessionID, reservation, dispatchAttempted, postDispatchHoldMs)
+    finishPromptReservation(sessionID, reservation, dispatchAttempted && !definiteNonAdmission, postDispatchHoldMs)
   }
 }

@@ -61,6 +61,7 @@ function createDeps(): HookDeps {
 function createHelpers(
   abortCalls: string[],
   retryCalls: Array<{ sessionID: string; model: string; source: string }>,
+  sessionStates?: HookDeps["sessionStates"],
 ): AutoRetryHelpers {
   return {
     abortSessionRequest: async (sessionID: string) => {
@@ -75,6 +76,8 @@ function createHelpers(
       source: string,
     ) => {
       retryCalls.push({ sessionID, model, source })
+      const state = sessionStates?.get(sessionID)
+      if (state) state.pendingFallbackModel = model
       return { accepted: true, status: "dispatched" }
     },
     resolveAgentForSessionFromContext: async () => undefined,
@@ -270,7 +273,7 @@ describe("createSessionStatusHandler", () => {
     const retryCalls: Array<{ sessionID: string; model: string; source: string }> = []
     const state = createFallbackState("anthropic/claude-opus-4-7")
     deps.sessionStates.set(sessionID, state)
-    const handler = createSessionStatusHandler(deps, createHelpers(abortCalls, retryCalls), deps.sessionStatusRetryKeys)
+    const handler = createSessionStatusHandler(deps, createHelpers(abortCalls, retryCalls, deps.sessionStates), deps.sessionStatusRetryKeys)
     const status = {
       type: "retry",
       attempt: 1,
@@ -522,7 +525,7 @@ describe("createSessionStatusHandler", () => {
     state.failedModels.set("anthropic/claude-opus-4-7", Date.now())
     deps.sessionStates.set(sessionID, state)
 
-    const handler = createSessionStatusHandler(deps, createHelpers(abortCalls, retryCalls), deps.sessionStatusRetryKeys)
+    const handler = createSessionStatusHandler(deps, createHelpers(abortCalls, retryCalls, deps.sessionStates), deps.sessionStatusRetryKeys)
 
     // when
     await handler({

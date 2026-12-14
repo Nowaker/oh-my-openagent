@@ -145,7 +145,7 @@ describe("ralph-loop continuation prompt injector", () => {
     })
 
     // then
-    expect(result).toEqual({ status: "deferred", reason: "active" })
+    expect(result).toEqual({ status: "deferred", reason: "history-unknown" })
     expect(promptCalls).toBe(0)
   })
 

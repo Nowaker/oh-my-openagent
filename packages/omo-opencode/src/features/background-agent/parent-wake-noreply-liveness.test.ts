@@ -4,6 +4,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import { BackgroundManager } from "./manager"
 import { ParentWakeNotifier } from "./parent-wake-notifier"
 import { ParentWakePendingQueue } from "./parent-wake-pending-queue"
+import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 import type { BackgroundTask } from "./types"
 import {
   releaseAllPromptAsyncReservationsForTesting,
@@ -566,13 +567,18 @@ describe("BackgroundManager parent wake recent-activity admission liveness", () 
     promptAsyncCalls: PromptAsyncCall[]
   } {
     const promptAsyncCalls: PromptAsyncCall[] = []
+    const history: ParentWakeSessionMessage[] = []
     const client = {
       session: {
-        messages: async () => [],
+        messages: async () => [...history],
         status: async () => ({ data: sessionStatuses }),
         prompt: async () => ({}),
         promptAsync: async (call: PromptAsyncCall) => {
           promptAsyncCalls.push(call)
+          history.push({ info: { id: `msg_noreply${promptAsyncCalls.length}`, role: "user", time: { created: Date.now() } },
+            parts: (call.body.parts ?? []).filter((part): part is { type: "text"; text: string } =>
+              typeof part === "object" && part !== null && "type" in part && part.type === "text" &&
+              "text" in part && typeof part.text === "string").map((part, index) => ({ ...part, id: `prt_noreply${index}` })) })
           return {}
         },
         abort: async () => ({}),

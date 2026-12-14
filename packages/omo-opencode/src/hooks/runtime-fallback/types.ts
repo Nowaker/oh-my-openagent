@@ -62,7 +62,7 @@ export type AutoRetryDispatchOutcome =
   | {
       readonly accepted: false
       /** `superseded`: another dispatch or a newer fallback generation owns the session, so this call acquired nothing. */
-      readonly status: "blocked" | "superseded" | "invalid-model" | "failed"
+      readonly status: "blocked" | "history-unknown" | "superseded" | "invalid-model" | "failed"
       readonly reason: string
     }
 

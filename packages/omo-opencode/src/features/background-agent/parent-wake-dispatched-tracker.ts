@@ -1,14 +1,20 @@
 import { cloneParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { unrefTimerHandle } from "./parent-wake-timer-handle"
+import { storedRunNotice } from "./parent-wake-run-notice"
+import type { ParentWakeReceipt } from "../running-jobs/types"
+import type { ParentWakeHistory } from "./parent-wake-session-message"
 
 type ParentWakeDispatchedTrackerOptions = {
   readonly failureRequeueWindowMs: number
   readonly onFailureRequeueWindowElapsed: (sessionID: string, wake: PendingParentWake) => void
+  readonly onReceiptCheckDue: (sessionID: string) => void
 }
 
 export class ParentWakeDispatchedTracker {
   private dispatchedParentWakes: Map<string, PendingParentWake> = new Map()
   private dispatchedParentWakeTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
+  private readonly runWakes = new Map<string, Set<PendingParentWake>>()
+  private readonly runWakeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   // Sessions whose wake has left the pending queue but is still mid-dispatch
   // (the `await dispatchInternalPrompt(...)` window, which can span the prompt
   // gate's status/message checks plus the dispatch itself). The pending entry is
@@ -18,6 +24,7 @@ export class ParentWakeDispatchedTracker {
   // Each in-flight dispatch keeps the wake it is sending, so a process that ends mid-dispatch can still say which
   // notices it never delivered.
   private inFlightDispatches: Map<string, PendingParentWake> = new Map()
+  private readonly inFlightReceipts = new Map<string, readonly ParentWakeReceipt[]>()
   // Parent sessions whose final child has been marked terminal but whose wake has
   // not yet been queued, because the completion path is still awaiting the child's
   // session teardown (abort with a 10s timeout, plus the tmux callback). During
@@ -31,19 +38,122 @@ export class ParentWakeDispatchedTracker {
   constructor(private readonly options: ParentWakeDispatchedTrackerOptions) {}
 
   getWakes(): Map<string, PendingParentWake> {
-    return this.dispatchedParentWakes
+    const wakes = new Map(this.dispatchedParentWakes)
+    for (const [sessionID, wake] of this.runWakeEntries()) wakes.set(sessionID, wake)
+    return wakes
   }
 
   getTimers(): Map<string, ReturnType<typeof setTimeout>> {
-    return this.dispatchedParentWakeTimers
+    return new Map([...this.dispatchedParentWakeTimers, ...this.runWakeTimers])
+  }
+
+  *entries(): IterableIterator<readonly [string, PendingParentWake]> {
+    yield* this.dispatchedParentWakes
+    yield* this.runWakeEntries()
+  }
+
+  private *runWakeEntries(): IterableIterator<readonly [string, PendingParentWake]> {
+    for (const [sessionID, receipts] of this.runWakes) {
+      for (const wake of receipts) yield [sessionID, wake]
+    }
+  }
+
+  hasRunWakes(sessionID: string): boolean {
+    return this.runWakes.has(sessionID)
+  }
+
+  hasRecentRunReplyDispatch(sessionID: string): boolean {
+    const cutoff = Date.now() - this.options.failureRequeueWindowMs
+    for (const wake of this.runWakes.get(sessionID) ?? []) {
+      if (wake.shouldReply && wake.dispatchedAt !== undefined && wake.dispatchedAt >= cutoff) return true
+    }
+    return false
+  }
+
+  hasWake(sessionID: string): boolean {
+    return this.dispatchedParentWakes.has(sessionID) || this.hasRunWakes(sessionID)
+  }
+
+  hasRunNotice(sessionID: string, notification: string, key?: string): boolean {
+    for (const wake of this.runWakes.get(sessionID) ?? []) {
+      if (wake.notifications.includes(notification) && (key === undefined || wake.dispatchedRunPrompt?.key === key)) return true
+    }
+    return false
+  }
+
+  settleRunNotice(sessionID: string, notice: string): void {
+    const receipts = this.runWakes.get(sessionID)
+    if (!receipts) return
+    for (const wake of receipts) if (wake.notifications.includes(notice)) receipts.delete(wake)
+    this.clearEmptyRunWakes(sessionID, receipts)
+  }
+
+  reconcileRunWakes(sessionID: string, history: ParentWakeHistory | undefined): PendingParentWake[] {
+    const receipts = this.runWakes.get(sessionID)
+    const retry: PendingParentWake[] = []
+    if (!receipts) return retry
+    for (const wake of receipts) {
+      const part = wake.dispatchedRunPrompt
+      if (!part) continue
+      const state = history ? storedRunNotice(part, history.messages) : undefined
+      if (state === "consumed" || (!wake.shouldReply && (state === "no-reply" || state === "reply" || state === "failed-reply"))) {
+        receipts.delete(wake)
+      } else if (wake.shouldReply && history?.complete &&
+        (state === "failed-reply" || (state === "no-reply" && wake.noReplyAdmittedAt !== undefined))) {
+        const dispatchedAt = wake.dispatchedAt
+        const retainedReplyReceipts = dispatchedAt === undefined ? wake.retainedReplyReceipts : wake.notifications.map((notice) => ({
+          notice, part, shouldReply: true, dispatchedAt,
+          ...(wake.noReplyAdmittedAt !== undefined ? { admitOnly: true as const } : {}),
+        }))
+        retry.push({ promptContext: wake.promptContext, notifications: wake.notifications, shouldReply: true,
+          keyedNotices: wake.notifications, queuedAt: wake.queuedAt, allowEmptyAssistantTurnRetry: true, retainedReplyReceipts })
+        receipts.delete(wake)
+      } else {
+        wake.holdReason = state === "conflicting" ? "stored-notice-conflict" : state === undefined ? "history-unavailable"
+          : state === "absent" || state === "unidentified" ? "admission-unconfirmed" : "admitted-awaiting-consumption"
+      }
+    }
+    this.clearEmptyRunWakes(sessionID, receipts)
+    return retry
+  }
+
+  private clearEmptyRunWakes(sessionID: string, receipts: ReadonlySet<PendingParentWake>): void {
+    if (receipts.size === 0) {
+      this.runWakes.delete(sessionID)
+      clearTimeout(this.runWakeTimers.get(sessionID))
+      this.runWakeTimers.delete(sessionID)
+    }
+  }
+
+  markReceiptCheckFailed(sessionID: string): void {
+    for (const wake of this.runWakes.get(sessionID) ?? []) wake.holdReason = "receipt-reconciliation-failed"
+  }
+
+  ensureRunWakeTimer(sessionID: string): void {
+    if (!this.hasRunWakes(sessionID) || this.runWakeTimers.has(sessionID)) return
+    const timer = setTimeout(() => {
+      this.runWakeTimers.delete(sessionID)
+      this.options.onReceiptCheckDue(sessionID)
+    }, this.options.failureRequeueWindowMs)
+    unrefTimerHandle(timer)
+    this.runWakeTimers.set(sessionID, timer)
   }
 
   markInFlight(sessionID: string, wake: PendingParentWake): void {
     this.inFlightDispatches.set(sessionID, wake)
   }
 
+  markInFlightReceipts(sessionID: string, receipts: readonly ParentWakeReceipt[]): void {
+    if (receipts.length > 0 && this.hasInFlight(sessionID)) this.inFlightReceipts.set(sessionID, receipts)
+  }
+
+  getInFlightReceipts(sessionID: string): readonly ParentWakeReceipt[] {
+    return this.inFlightReceipts.get(sessionID) ?? []
+  }
+
   clearInFlight(sessionID: string): void {
     this.inFlightDispatches.delete(sessionID)
+    this.inFlightReceipts.delete(sessionID)
   }
 
   hasInFlight(sessionID: string): boolean {
@@ -96,9 +206,16 @@ export class ParentWakeDispatchedTracker {
   }
 
   trackWake(sessionID: string, wake: PendingParentWake, dispatchedAt: number): void {
-    this.clearWake(sessionID)
     const dispatchedWake = cloneParentWake(wake)
     dispatchedWake.dispatchedAt = dispatchedAt
+    if (dispatchedWake.dispatchedRunPrompt) {
+      const receipts = this.runWakes.get(sessionID) ?? new Set<PendingParentWake>()
+      receipts.add(dispatchedWake)
+      this.runWakes.set(sessionID, receipts)
+      this.ensureRunWakeTimer(sessionID)
+      return
+    }
+    this.clearWake(sessionID)
     this.dispatchedParentWakes.set(sessionID, dispatchedWake)
     this.scheduleFailureWindowTimer(sessionID)
   }
@@ -128,12 +245,16 @@ export class ParentWakeDispatchedTracker {
   }
 
   shutdown(): void {
+    for (const timer of this.runWakeTimers.values()) clearTimeout(timer)
+    this.runWakeTimers.clear()
+    this.runWakes.clear()
     for (const timer of this.dispatchedParentWakeTimers.values()) {
       clearTimeout(timer)
     }
     this.dispatchedParentWakeTimers.clear()
     this.dispatchedParentWakes.clear()
     this.inFlightDispatches.clear()
+    this.inFlightReceipts.clear()
     this.notificationPreparations.clear()
   }
 }

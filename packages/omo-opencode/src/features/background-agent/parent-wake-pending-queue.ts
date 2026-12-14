@@ -47,6 +47,7 @@ export class ParentWakePendingQueue {
     notification: string,
     promptContext: ParentWakePromptContext,
     shouldReply: boolean,
+    recoverDisplaced?: true,
   ): void {
     const now = Date.now()
     const resolvedPromptContext = resolveParentWakePromptContext(promptContext)
@@ -60,6 +61,7 @@ export class ParentWakePendingQueue {
       pendingWake.notifications = mergedNotifications
       pendingWake.promptContext = resolvedPromptContext
       pendingWake.shouldReply = pendingWake.shouldReply || shouldReply
+      if (recoverDisplaced) pendingWake.displacedNotices = [...new Set([...(pendingWake.displacedNotices ?? []), notification])]
       if (notificationsChanged) {
         delete pendingWake.noReplyAdmittedAt
         delete pendingWake.noAssistantOutputRetryCount
@@ -73,6 +75,7 @@ export class ParentWakePendingQueue {
       notifications: [notification],
       shouldReply,
       queuedAt: now,
+      ...(recoverDisplaced ? { displacedNotices: [notification] } : {}),
     })
   }
 
@@ -95,11 +98,9 @@ export class ParentWakePendingQueue {
           ...new Set([...(pendingWake.admittedNotifications ?? []), ...latestWake.admittedNotifications]),
         ]
       }
-      if (latestWake.storedRunNotices) {
-        pendingWake.storedRunNotices = [...new Set([...(pendingWake.storedRunNotices ?? []), ...latestWake.storedRunNotices])]
-      }
-      if (latestWake.recoveryPointerIdentity) {
-        pendingWake.recoveryPointerIdentity = latestWake.recoveryPointerIdentity
+      if (latestWake.retainedReplyReceipts) {
+        pendingWake.retainedReplyReceipts = [...new Map([...(pendingWake.retainedReplyReceipts ?? []), ...latestWake.retainedReplyReceipts]
+          .map((receipt) => [receipt.part.key, receipt])).values()]
       }
       pendingWake.toolCallDeferralStartedAt ??= latestWake.toolCallDeferralStartedAt
       pendingWake.allowEmptyAssistantTurnRetry ||= latestWake.allowEmptyAssistantTurnRetry
@@ -107,6 +108,9 @@ export class ParentWakePendingQueue {
       if (latestWake.gateHoldExpiresAt !== undefined) {
         pendingWake.gateHoldExpiresAt = latestWake.gateHoldExpiresAt
       }
+      if (latestWake.gateHistoryLimit !== undefined) pendingWake.gateHistoryLimit = latestWake.gateHistoryLimit
+      if (latestWake.keyedNotices) pendingWake.keyedNotices = [...new Set([...(pendingWake.keyedNotices ?? []), ...latestWake.keyedNotices])]
+      if (latestWake.displacedNotices) pendingWake.displacedNotices = [...new Set([...(pendingWake.displacedNotices ?? []), ...latestWake.displacedNotices])]
       const noAssistantOutputRetryCount = Math.max(
         pendingWake.noAssistantOutputRetryCount ?? 0,
         latestWake.noAssistantOutputRetryCount ?? 0,

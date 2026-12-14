@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test"
 
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { setPromptReservation } from "@oh-my-opencode/utils/prompt-async-gate/reservations"
-import { getQueuedPromptBlocker, isPromptQueueDraining } from "@oh-my-opencode/utils/prompt-async-gate/queue"
 import { createAutoRetryHelpers } from "./auto-retry"
 import { createFallbackState } from "./fallback-state"
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
@@ -147,7 +146,37 @@ describe("session timeout fallback through the real internal-prompt gate", () =>
     restoreRuntimeFallbackTestClock()
   })
 
-  test("#given the real gate rejects every timeout dispatch as reserved #when the attempt cap is reached #then no prompt is sent, attempts are preserved, and the caller is failed terminally", async () => {
+  test("unreadable history does not spend a watchdog attempt and can recover beyond fast retries", async () => {
+    SessionCategoryRegistry.register(SESSION_ID, "test")
+    const harness = createGateHarness()
+    const deps = createDeps(harness)
+    const state = createFallbackState("openai/gpt-5.4")
+    deps.sessionStates.set(SESSION_ID, state)
+    deps.sessionAwaitingFallbackResult.add(SESSION_ID)
+    const { messages } = harness.ctx.client.session
+    let reads = 0
+    let readable = false
+    harness.ctx.client.session.messages = async (input) => ++reads === 1 || readable
+      ? messages(input) : { error: { name: "HistoryTimeout" } }
+    const helpers = createAutoRetryHelpers(deps)
+    const clock = installRuntimeFallbackTestClock()
+
+    helpers.scheduleSessionFallbackTimeout(SESSION_ID, undefined)
+    expect(await pumpUntil(clock, () => reads >= 8)).toBe(true)
+    await flushPromptGateMicrotasks()
+    expect(state.attemptCount).toBe(0)
+    expect(state.currentModel).toBe("openai/gpt-5.4")
+    expect(harness.promptModels).toEqual([])
+    expect(harness.toastTitles).toEqual([])
+    readable = true
+
+    expect(await pumpUntil(clock, () => state.attemptCount === 1 && harness.promptModels.length === 1)).toBe(true)
+    helpers.clearSessionFallbackTimeout(SESSION_ID)
+    expect(harness.promptModels).toEqual(["litellm/openai.eu.gpt-5.5"])
+    expect(state.currentModel).toBe("litellm/openai.eu.gpt-5.5")
+  })
+
+  test("the real gate can exhaust the refusal budget without committing a model attempt", async () => {
     // given
     SessionCategoryRegistry.register(SESSION_ID, "test")
     const harness = createGateHarness()
@@ -166,7 +195,7 @@ describe("session timeout fallback through the real internal-prompt gate", () =>
     // then
     expect(reachedTerminalFailure).toBe(true)
     expect(harness.promptModels).toEqual([])
-    expect(state.attemptCount).toBe(2)
+    expect(state.attemptCount).toBe(0)
     expect(state.currentModel).toBe("openai/gpt-5.4")
     expect(state.fallbackIndex).toBe(-1)
     expect(deps.sessionAwaitingFallbackResult.has(SESSION_ID)).toBe(false)
@@ -175,15 +204,12 @@ describe("session timeout fallback through the real internal-prompt gate", () =>
     expect(harness.toastTitles).toEqual(["Model Fallback Failed"])
   })
 
-  test("#given the real gate reports the session active #when the timeout dispatch is queued and accepted #then exactly one prompt is sent for the accepted retry", async () => {
+  test("an active session keeps the timeout retry uncharged until one prompt is admitted", async () => {
     // given
     SessionCategoryRegistry.register(SESSION_ID, "test")
     const harness = createGateHarness()
     harness.sessionStatus = "busy"
     const deps = createDeps(harness)
-    // The queued dispatch drains on the gate's own retry interval. A timeout
-    // shorter than that drain would re-arm and prepare a second attempt, which
-    // is a separate retry rather than a duplicate of this one.
     deps.options = { session_timeout_ms: 5_000 }
     const state = createFallbackState("openai/gpt-5.4")
     deps.sessionStates.set(SESSION_ID, state)
@@ -193,14 +219,15 @@ describe("session timeout fallback through the real internal-prompt gate", () =>
 
     // when
     helpers.scheduleSessionFallbackTimeout(SESSION_ID, undefined)
-    const preparedFallback = await pumpUntil(clock, () => state.attemptCount > 0)
+    const retryOwned = await pumpUntil(clock, () => deps.sessionRetryInFlight.has(SESSION_ID))
+    expect(state.attemptCount).toBe(0)
     harness.sessionStatus = "idle"
     const dispatched = await pumpUntil(clock, () => harness.promptModels.length > 0)
     helpers.clearSessionFallbackTimeout(SESSION_ID)
     await flushPromptGateMicrotasks()
 
     // then
-    expect(preparedFallback).toBe(true)
+    expect(retryOwned).toBe(true)
     expect(dispatched).toBe(true)
     expect(harness.promptModels).toEqual(["litellm/openai.eu.gpt-5.5"])
     expect(state.attemptCount).toBe(1)
@@ -208,7 +235,7 @@ describe("session timeout fallback through the real internal-prompt gate", () =>
     expect(deps.sessionAwaitingFallbackResult.has(SESSION_ID)).toBe(true)
   })
 
-  test("#given the real gate queued a timeout dispatch while the session was active #when the session state is replaced before the queue drains #then the stale completion is rejected without a duplicate prompt", async () => {
+  test("replacing the session state invalidates an owned timeout retry before admission", async () => {
     // given
     SessionCategoryRegistry.register(SESSION_ID, "test")
     const harness = createGateHarness()
@@ -223,21 +250,15 @@ describe("session timeout fallback through the real internal-prompt gate", () =>
 
     // when
     helpers.scheduleSessionFallbackTimeout(SESSION_ID, undefined)
-    // The queued dispatch is now polling the still-busy session on the gate's
-    // own retry interval. Replace the FallbackState object entirely - the same
-    // generation change a manual model switch or a fresher dispatch produces -
-    // while that queued entry is still pending its shouldDispatch revalidation.
     const queued = await pumpUntil(clock, () => deps.sessionRetryInFlight.has(SESSION_ID))
     const replacementState = createFallbackState("google/gemini-2.5-pro")
     deps.sessionStates.set(SESSION_ID, replacementState)
     harness.sessionStatus = "idle"
-    // The stale entry is dropped by shouldDispatch, not by a prompt being
-    // sent, so promptModels/sessionRetryInFlight never transition here. The
-    // gate's own queue state (no blocker, not draining) is the actual signal
-    // that the pending dispatch drained and was rejected.
+    let settled = false
+    deps.onRetryDispatchSettled = () => { settled = true }
     const drained = await pumpUntil(
       clock,
-      () => getQueuedPromptBlocker(SESSION_ID) === undefined && !isPromptQueueDraining(SESSION_ID),
+      () => settled,
     )
     helpers.clearSessionFallbackTimeout(SESSION_ID)
     await flushPromptGateMicrotasks()

@@ -1,5 +1,13 @@
 export type RunningJobKind = "task" | "monitor" | "bash" | "wake"
 
+export type ParentWakeReceipt = {
+  readonly notice: string
+  readonly part: { readonly key: string; readonly text: string }
+  readonly shouldReply: boolean
+  readonly admitOnly?: true
+  readonly dispatchedAt: number
+}
+
 /** One unfinished job of a session, as the ledger records it: enough to tell the session what was lost and how to resume it. */
 export interface RunningJob {
   readonly kind: RunningJobKind
@@ -18,4 +26,5 @@ export interface RunningJob {
   readonly outputPath?: string
   /** A wake's notices, which a later process delivers again when this one ended before the session read them. */
   readonly notifications?: readonly string[]
+  readonly receipts?: readonly ParentWakeReceipt[]
 }

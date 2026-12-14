@@ -23,6 +23,10 @@ const RunningJobSchema = z.object({
   timeoutMs: z.number().optional(),
   outputPath: z.string().optional(),
   notifications: z.array(z.string()).readonly().optional(),
+  receipts: z.array(z.object({
+    notice: z.string(), part: z.object({ key: z.string().min(1), text: z.string() }),
+    shouldReply: z.boolean(), dispatchedAt: z.number(), admitOnly: z.literal(true).optional(),
+  })).readonly().optional(),
 })
 
 export const RunningJobsRecordSchema = z.object({

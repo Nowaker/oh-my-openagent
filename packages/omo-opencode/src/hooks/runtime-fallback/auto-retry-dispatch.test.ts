@@ -115,6 +115,32 @@ describe("createAutoRetryDispatcher reserved-session retry (#5109)", () => {
     expect(state.pendingFallbackModel).toBe("openai/gpt-5.4")
   })
 
+  test("unknown history keeps an owned fallback retry without starting its watchdog before admission", async () => {
+    const calls = { count: 0 }
+    const deps = createDeps(calls)
+    const sessionID = "ses_fallback_unknown_history"
+    const state = createFallbackState("anthropic/claude-opus-4-7")
+    deps.sessionStates.set(sessionID, state)
+    let reads = 0
+    let readable = false
+    const messages = deps.ctx.client.session.messages
+    deps.ctx.client.session.messages = async () => ++reads === 1 || readable ? messages() : { error: { name: "HistoryTimeout" } }
+    const { createAutoRetryDispatcher } = await import("./auto-retry-dispatch")
+    const watchdog: number[] = []
+    const retry = createAutoRetryDispatcher(deps, () => watchdog.push(calls.count), () => {})
+    const clock = installRuntimeFallbackTestClock()
+    const pending = retry(sessionID, "openai/gpt-5.4", undefined, "session.error")
+    await flushPromptGateMicrotasks()
+    await clock.advanceBy(0)
+    expect(watchdog).toEqual([])
+    expect(calls.count).toBe(0)
+    readable = true
+    await clock.advanceBy(500)
+    expect(await pending).toMatchObject({ accepted: true })
+    expect(calls.count).toBe(1)
+    expect(watchdog).toEqual([1])
+  })
+
   test("#given the retried dispatch fails ambiguously after the reservation releases #when auto retry runs #then the pending fallback is preserved as possibly accepted", async () => {
     // given
     const promptCalls = { count: 0 }

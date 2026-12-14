@@ -42,6 +42,7 @@ export function createAutoRetryDispatcher(
     newModel: string,
     resolvedAgent: string | undefined,
     source: string,
+    awaitAdmission = false,
   ): Promise<AutoRetryDispatchOutcome> => {
     if (sessionRetryInFlight.has(sessionID)) {
       log(`[${HOOK_NAME}] Retry already in flight, skipping (${source})`, { sessionID })
@@ -67,6 +68,7 @@ export function createAutoRetryDispatcher(
     const hadAwaitingFallbackResult = sessionAwaitingFallbackResult.has(sessionID)
     const fallbackState = sessionStates.get(sessionID)
     const fallbackAttempt = fallbackState?.attemptCount
+    const effectiveRetryModel = stringifyRuntimeModelWithVariant(retryModelPayload.model, retryModelPayload.variant)
     const isCurrentFallbackGeneration = () =>
       sessionStates.get(sessionID) === fallbackState && fallbackState?.attemptCount === fallbackAttempt
     const staleGenerationOutcome = (): AutoRetryDispatchOutcome => {
@@ -78,11 +80,6 @@ export function createAutoRetryDispatcher(
     const previousCurrentModel = fallbackState?.currentModel
     const previousPendingFallbackModel = fallbackState?.pendingFallbackModel
     const previousPendingFallbackPromptMayHaveBeenAccepted = fallbackState?.pendingFallbackPromptMayHaveBeenAccepted
-    const effectiveRetryModel = stringifyRuntimeModelWithVariant(retryModelPayload.model, retryModelPayload.variant)
-    if (fallbackState && effectiveRetryModel) {
-      fallbackState.currentModel = effectiveRetryModel
-      fallbackState.pendingFallbackModel = effectiveRetryModel
-    }
     sessionRetryInFlight.add(sessionID)
     let retryDispatched = false
     let retryMayHaveBeenAccepted = false
@@ -127,12 +124,6 @@ export function createAutoRetryDispatcher(
 
       const retryAgent = resolvedAgent ?? getSessionAgent(sessionID)
       const launchAgent = resolveRegisteredAgentName(retryAgent)
-      if (!hadAwaitingFallbackResult) {
-        scheduleSessionFallbackTimeout(sessionID, retryAgent)
-        armedWatchdog = true
-        sessionAwaitingFallbackResult.add(sessionID)
-      }
-
       const retryPromptInput = {
         path: { id: sessionID },
         body: {
@@ -150,6 +141,16 @@ export function createAutoRetryDispatcher(
       const wasInternallyAborted = internallyAbortedSessions.has(sessionID)
       const originDispatch = promptOriginDispatchOptions(usingFetchedUserParts ? originalRetryMetadata.promptOrigin : undefined)
       const reserveDispatch = deps.options?.reserveOwnerWork
+      let retryingUnknownHistory = false
+      const stageModel = () => {
+        if (isCurrentFallbackGeneration() && fallbackState && effectiveRetryModel) fallbackState.pendingFallbackModel = effectiveRetryModel
+      }
+      const armWatchdog = () => {
+        if (!isCurrentFallbackGeneration() || armedWatchdog) return
+        scheduleSessionFallbackTimeout(sessionID, retryAgent)
+        armedWatchdog = true
+        sessionAwaitingFallbackResult.add(sessionID)
+      }
       const dispatchRetryPrompt = (retrySource: string, queueBehavior?: "defer") =>
         dispatchInternalPrompt({
           mode: "async",
@@ -160,14 +161,40 @@ export function createAutoRetryDispatcher(
           ...originDispatch,
           ...(reserveDispatch ? { reserveDispatch } : {}),
           ...(queueBehavior ? { queueBehavior } : {}),
-          ...(wasInternallyAborted ? { checkToolState: false } : {}),
+          ignoreKnownToolBlocker: wasInternallyAborted,
           shouldDispatch: isCurrentFallbackGeneration,
+          onDispatchStarted: () => {
+            stageModel()
+            if (!retryingUnknownHistory || queueBehavior !== "defer") armWatchdog()
+          },
           input: retryPromptInput,
         })
 
+      const retryUnknownHistory = async (initial: InternalPromptDispatchResult): Promise<InternalPromptDispatchResult> => {
+        if ((initial.status !== "history-unknown" && !(awaitAdmission && initial.status === "active")) ||
+          !isCurrentFallbackGeneration()) return initial
+        retryingUnknownHistory = true
+        clearSessionFallbackTimeout(sessionID)
+        using retryOwner = reserveDispatch?.()
+        let result: InternalPromptDispatchResult = initial
+        for (let attempt = 0; result.status === "history-unknown" || result.status === "active" || result.status === "reserved";
+          attempt = Math.min(attempt + 1, 9)) {
+          const delay = attempt < 6 ? 250 * (attempt + 1) : 5_000 * (attempt - 5)
+          await new Promise<void>((resolve) => setTimeout(resolve, delay))
+          if (!isCurrentFallbackGeneration()) break
+          result = await dispatchRetryPrompt(`runtime-fallback:${source}:history-retry`, "defer")
+        }
+        return result
+      }
+      const unreadableHistory = (): AutoRetryDispatchOutcome => ({
+        accepted: false, status: "history-unknown", reason: "prompt history remained unreadable after bounded retries",
+      })
+
       if (!isCurrentFallbackGeneration()) return staleGenerationOutcome()
-      let promptResult = await dispatchRetryPrompt(`runtime-fallback:${source}`, "defer")
+      let promptResult = await retryUnknownHistory(await dispatchRetryPrompt(`runtime-fallback:${source}`, "defer"))
       if (!isCurrentFallbackGeneration()) return staleGenerationOutcome()
+      if (promptResult.status === "history-unknown" || (retryingUnknownHistory &&
+        (promptResult.status === "active" || promptResult.status === "reserved"))) return unreadableHistory()
       if (promptResult.status === "active") {
         log(`[${HOOK_NAME}] Session active, queueing fallback dispatch (${source})`, {
           sessionID,
@@ -178,6 +205,8 @@ export function createAutoRetryDispatcher(
       }
       if (promptResult.status === "failed") {
         if (isAmbiguousPostDispatchPromptFailure(promptResult)) {
+          armWatchdog()
+          if (fallbackState && effectiveRetryModel) fallbackState.currentModel = effectiveRetryModel
           retryMayHaveBeenAccepted = true
           log(
             `[${HOOK_NAME}] Auto-retry prompt failed after dispatch may have been accepted (${source}); preserving fallback state`,
@@ -205,15 +234,18 @@ export function createAutoRetryDispatcher(
           })
           await new Promise((r) => setTimeout(r, delay))
           if (!isCurrentFallbackGeneration()) return staleGenerationOutcome()
-          reservedResult = await dispatchRetryPrompt(
+          reservedResult = await retryUnknownHistory(await dispatchRetryPrompt(
             `runtime-fallback:${source}:reserved-retry-${attempt + 1}`,
             "defer",
-          )
+          ))
           if (!isCurrentFallbackGeneration()) return staleGenerationOutcome()
           if (reservedResult.status !== "reserved") break
         }
+        if (reservedResult.status === "history-unknown" || (retryingUnknownHistory && reservedResult.status === "active")) return unreadableHistory()
         if (reservedResult.status === "failed") {
           if (isAmbiguousPostDispatchPromptFailure(reservedResult)) {
+            armWatchdog()
+            if (fallbackState && effectiveRetryModel) fallbackState.currentModel = effectiveRetryModel
             retryMayHaveBeenAccepted = true
             log(
               `[${HOOK_NAME}] Auto-retry prompt failed after dispatch may have been accepted (${source}); preserving fallback state`,
@@ -226,6 +258,7 @@ export function createAutoRetryDispatcher(
           }
           throw reservedResult.error
         }
+        if (reservedResult.status === "dispatched") armWatchdog()
         if (!isInternalPromptDispatchAccepted(reservedResult)) {
           log(`[${HOOK_NAME}] Auto-retry skipped by promptAsync gate after reserved retries (${source})`, {
             sessionID,
@@ -242,12 +275,11 @@ export function createAutoRetryDispatcher(
         return { accepted: false, status: "blocked", reason: `prompt gate returned ${promptResult.status}` }
       }
       if (!isCurrentFallbackGeneration()) return staleGenerationOutcome()
-      if (hadAwaitingFallbackResult) {
-        scheduleSessionFallbackTimeout(sessionID, retryAgent)
-      }
-      sessionAwaitingFallbackResult.add(sessionID)
+      if (promptResult.status === "dispatched") armWatchdog()
       const state = sessionStates.get(sessionID)
       if (state) {
+        if (effectiveRetryModel) state.currentModel = effectiveRetryModel
+        if (promptResult.status === "queued" && effectiveRetryModel) state.pendingFallbackModel = effectiveRetryModel
         state.pendingFallbackPromptMayHaveBeenAccepted = false
       }
       retryDispatched = true

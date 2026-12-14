@@ -11,6 +11,7 @@ import {
   releaseAllPromptAsyncReservationsForTesting,
 } from "../../shared/prompt-async-gate"
 import { BackgroundManager, type BackgroundManagerConfig } from "./manager"
+import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 
 const idle = { queuedTasks: 0, runningTasks: 0, pendingParentWakes: 0 }
 const waking = { ...idle, pendingParentWakes: 1 }
@@ -192,6 +193,7 @@ test("keeps a completed child's parent wake counted while its session tears down
   const abortStarted = Promise.withResolvers<void>()
   const releaseChild = Promise.withResolvers<void>()
   const child = "ses_owner_work_completed_child"
+  const parentHistory: ParentWakeSessionMessage[] = []
   const { manager, sessionID, close } = fixture({ session: {
     status: async () => ({ data: {} }),
     abort: async () => {
@@ -203,9 +205,13 @@ test("keeps a completed child's parent wake counted while its session tears down
     messages: async ({ path }: { path: { id: string } }) => ({
       data: path.id === child
         ? [{ info: { id: "msg_result", role: "assistant", time: { created: Date.now() } }, parts: [{ type: "text", text: "Result" }] }]
-        : [],
+        : parentHistory,
     }),
-    promptAsync: async () => ({ data: {} }),
+    promptAsync: async ({ body }: { body: { parts: NonNullable<ParentWakeSessionMessage["parts"]> } }) => {
+      parentHistory.push({ info: { id: "msg_parent_wake", role: "user" },
+        parts: body.parts.map((part, index) => ({ ...part, id: `prt_parent_wake${index}` })) })
+      return { data: {} }
+    },
   } })
   try {
     const task = await manager.adoptForegroundSession({
@@ -219,7 +225,11 @@ test("keeps a completed child's parent wake counted while its session tears down
     expect(manager.countOwnerWork()).toEqual(waking)
     releaseChild.resolve()
     await awaitWithinTestBudget(flushed, "terminal child notice")
-    manager.handleEvent({ type: "message.updated", properties: { info: { id: "msg_parent_result", sessionID, role: "assistant" } } })
+    expect(manager.countOwnerWork()).toEqual(waking)
+    parentHistory.push({ info: { id: "msg_parent_result", parentID: "msg_parent_wake", role: "assistant",
+      finish: "stop", time: { completed: 1 } }, parts: [{ type: "text", text: "I read the result" }] })
+    manager.handleEvent({ type: "session.idle", properties: { sessionID } })
+    await drainReadyWork()
     expect(manager.countOwnerWork()).toEqual(idle)
   } finally {
     releaseChild.resolve()
@@ -240,6 +250,75 @@ test("concurrent shutdown callers both wait for the in-progress teardown", async
     await Promise.all([first, second])
   } finally {
     release.resolve()
+    await close()
+  }
+})
+
+test.each(["idle event", "fallback timer"] as const)("two receipt-only notices settle with one history read on the %s", async (trigger) => {
+  jest.useFakeTimers()
+  const history: ParentWakeSessionMessage[] = []
+  let receiptReads = 0
+  let counting = false
+  const { manager, sessionID, close } = fixture({ session: {
+    status: async () => ({ data: {} }),
+    messages: async () => {
+      if (counting) receiptReads++
+      return { data: [...history] }
+    },
+    promptAsync: async ({ body }: { body: { parts: NonNullable<ParentWakeSessionMessage["parts"]> } }) => {
+      history.push({ info: { role: "user", id: "msg_both" }, parts: body.parts.map((part, index) => ({ ...part, id: `prt_both${index}` })) })
+      return {}
+    },
+  } })
+  try {
+    for (const id of ["c14e3d40-62b2-4301-8f3e-acde182f0001", "c14e3d40-62b2-4301-8f3e-acde182f0002"]) {
+      await manager.queueSessionNotice(sessionID, `<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<run-id>${id}</run-id>\n</system-reminder>`)
+    }
+    manager.handleEvent({ type: "session.idle", properties: { sessionID } })
+    await drainReadyWork()
+    jest.advanceTimersByTime(150)
+    await drainReadyWork()
+    expect(manager.listUndeliveredParentWakes()[0]?.notifications).toHaveLength(2)
+    expect(history).toHaveLength(1)
+    history.push({ info: { role: "assistant", parentID: "msg_both", finish: "stop", time: { completed: 1 } },
+      parts: [{ type: "text", text: "Handled both results" }] })
+    counting = true
+
+    if (trigger === "idle event") manager.handleEvent({ type: "session.idle", properties: { sessionID } })
+    else jest.advanceTimersByTime(5_000)
+    await drainReadyWork()
+
+    expect(receiptReads).toBe(1)
+    expect(manager.hasPendingParentWake(sessionID)).toBe(false)
+    expect(manager.listUndeliveredParentWakes()).toEqual([])
+  } finally {
+    jest.useRealTimers()
+    await close()
+  }
+})
+
+test("a running child still handles its own session error while it owes a keyed parent receipt", async () => {
+  jest.useFakeTimers()
+  const child = "ses_nested_parent_with_receipt"
+  const { manager, sessionID, close } = fixture({ session: {
+    status: async () => ({ data: {} }), messages: async () => ({ data: [] }), abort: async () => ({}),
+    promptAsync: async () => ({}),
+  } })
+  try {
+    const task = await manager.adoptForegroundSession({ taskId: "bg_nested_receipt", sessionId: child, parentSessionId: sessionID,
+      agent: "explore", description: "nested parent", wake: "each", startedAt: new Date() })
+    await manager.queueSessionNotice(child, "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<run-id>c14e3d40-62b2-4301-8f3e-acde182f0001</run-id>\n</system-reminder>")
+    manager.handleEvent({ type: "session.idle", properties: { sessionID: child } })
+    await drainReadyWork()
+    jest.advanceTimersByTime(150)
+    await drainReadyWork()
+    expect(manager.listUndeliveredParentWakes().find((wake) => wake.sessionID === child)?.notifications).toHaveLength(1)
+    manager.handleEvent({ type: "session.error", properties: { sessionID: child,
+      error: { name: "UnknownError", data: { message: "Agent not found" } } } })
+    await drainReadyWork()
+    expect(manager.getTask(task.id)?.status).toBe("interrupt")
+  } finally {
+    jest.useRealTimers()
     await close()
   }
 })
