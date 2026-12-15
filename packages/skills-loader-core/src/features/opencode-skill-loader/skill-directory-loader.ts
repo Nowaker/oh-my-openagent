@@ -21,6 +21,7 @@ export async function loadSkillsFromDir(options: {
   provenance?: SkillProvenance
   onDiagnostic?: SkillDiagnosticSink
   ancestry?: ReadonlySet<string>
+  optionalRoot?: boolean
 }): Promise<LoadedSkill[]> {
   const directory = typeof options.skillsDir === "string" ? undefined : options.skillsDir
   const discovered = typeof options.skillsDir === "string" ? options.skillsDir : options.skillsDir.discovered
@@ -79,6 +80,7 @@ export async function loadSkillsFromDir(options: {
             const nested = await loadSkillsFromDir({
               ...options,
               skillsDir: path,
+              optionalRoot: false,
               provenance: entryProvenance,
               ancestry,
               namePrefix: namePrefix ? `${namePrefix}/${entry.name}` : entry.name,
@@ -104,6 +106,12 @@ export async function loadSkillsFromDir(options: {
       }
     }
   } catch (error) {
+    if (
+      options.optionalRoot &&
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    ) return []
     reportSkillLoadError(error, discovered, options.onDiagnostic)
   }
   return [...skillMap.values()]

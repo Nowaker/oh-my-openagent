@@ -17,9 +17,7 @@ import { loadSkillsFromDir } from "./skill-directory-loader"
 import type { SkillProvenance } from "./skill-provenance"
 
 export async function loadUserSkills(): Promise<Record<string, CommandDefinition>> {
-  const userSkillsDir = join(getClaudeConfigDir(), "skills")
-  const skills = await loadSkillsFromDir({ skillsDir: userSkillsDir, scope: "user" })
-  return skillsToCommandDefinitionRecord(skills)
+  return skillsToCommandDefinitionRecord(await discoverUserClaudeSkills())
 }
 
 export async function loadProjectSkills(
@@ -30,9 +28,7 @@ export async function loadProjectSkills(
 }
 
 export async function loadOpencodeGlobalSkills(): Promise<Record<string, CommandDefinition>> {
-  const skillDirs = getOpenCodeSkillDirs({ binary: "opencode" })
-  const allSkills = await Promise.all(skillDirs.map((skillsDir) => loadSkillsFromDir({ skillsDir, scope: "opencode" })))
-  return skillsToCommandDefinitionRecord(deduplicateSkillsByName(allSkills.flat()))
+  return skillsToCommandDefinitionRecord(await discoverOpencodeGlobalSkills())
 }
 
 export async function loadOpencodeProjectSkills(
@@ -52,9 +48,7 @@ export async function loadProjectAgentsSkills(
 export async function loadGlobalAgentsSkills(
   homeDirectory: string = getHomeDirectory(),
 ): Promise<Record<string, CommandDefinition>> {
-  const agentsGlobalDir = join(homeDirectory, ".agents", "skills")
-  const skills = await loadSkillsFromDir({ skillsDir: agentsGlobalDir, scope: "user" })
-  return skillsToCommandDefinitionRecord(skills)
+  return skillsToCommandDefinitionRecord(await discoverGlobalAgentsSkills(homeDirectory))
 }
 
 export interface DiscoverSkillsOptions {
@@ -133,7 +127,7 @@ export async function getSkillByName(
 
 export async function discoverUserClaudeSkills(): Promise<LoadedSkill[]> {
   const userSkillsDir = join(getClaudeConfigDir(), "skills")
-  return loadSkillsFromDir({ skillsDir: userSkillsDir, scope: "user" })
+  return loadSkillsFromDir({ skillsDir: userSkillsDir, scope: "user", optionalRoot: true })
 }
 
 export async function discoverProjectClaudeSkills(
@@ -160,7 +154,9 @@ export async function discoverProjectClaudeSkills(
 
 export async function discoverOpencodeGlobalSkills(): Promise<LoadedSkill[]> {
   const skillDirs = getOpenCodeSkillDirs({ binary: "opencode" })
-  const allSkills = await Promise.all(skillDirs.map((skillsDir) => loadSkillsFromDir({ skillsDir, scope: "opencode" })))
+  const allSkills = await Promise.all(
+    skillDirs.map((skillsDir) => loadSkillsFromDir({ skillsDir, scope: "opencode", optionalRoot: true })),
+  )
   return deduplicateSkillsByName(allSkills.flat())
 }
 
@@ -187,7 +183,7 @@ export async function discoverOpencodeProjectSkills(
 }
 
 export async function discoverSharedSkills(): Promise<LoadedSkill[]> {
-  return loadSkillsFromDir({ skillsDir: sharedSkillsRootPath(), scope: "shared" })
+  return loadSkillsFromDir({ skillsDir: sharedSkillsRootPath(), scope: "shared", optionalRoot: true })
 }
 
 export async function discoverProjectAgentsSkills(
@@ -214,5 +210,5 @@ export async function discoverProjectAgentsSkills(
 
 export async function discoverGlobalAgentsSkills(homeDirectory: string = getHomeDirectory()): Promise<LoadedSkill[]> {
   const agentsGlobalDir = join(homeDirectory, ".agents", "skills")
-  return loadSkillsFromDir({ skillsDir: agentsGlobalDir, scope: "user" })
+  return loadSkillsFromDir({ skillsDir: agentsGlobalDir, scope: "user", optionalRoot: true })
 }
