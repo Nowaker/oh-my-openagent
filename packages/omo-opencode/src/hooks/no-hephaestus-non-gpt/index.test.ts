@@ -55,6 +55,10 @@ describe("no-hephaestus-non-gpt hook", () => {
     await expect(second).rejects.toMatchObject({
       name: "HephaestusRequiresGptError",
     })
+    // OpenCode shows a chat.message error whose own `promptRefusal` is true to the sender, instead of a generic error.
+    const refusal = await first?.catch((error: unknown) => error)
+    expect(Object.hasOwn(refusal as object, "promptRefusal")).toBe(true)
+    expect((refusal as { promptRefusal?: unknown }).promptRefusal).toBe(true)
     expect(showToast).toHaveBeenCalledTimes(2)
     expect(output1.message.agent).toBeUndefined()
     expect(output2.message.agent).toBeUndefined()
