@@ -421,6 +421,19 @@ test("a fresh notice in a batch with an unconsumed reply admission is still subm
 const realImmediate = setImmediate
 const drainReady = () => new Promise<void>((resolve) => realImmediate(resolve))
 
+test("the final OpenCode history page preserves valid parts with nullable optional fields", async () => {
+  const part = { id: "prt_wire", type: "text", text: "parent input" }
+  const row = { info: { role: "user", id: "msg_wire", time: { created: NOW } },
+    parts: [{ ...part, time: null, metadata: null, synthetic: null }] }
+  const read = (data: unknown) => readParentWakeSessionMessages({ session: { messages: async () => ({
+    data, response: new Response(null),
+  }) } }, { sessionID: PARENT, directory: "/tmp/test-omo", scanOlder: true })
+
+  expect(await read([row])).toEqual({ messages: [{ ...row, parts: [part] }], complete: true })
+  expect(await read([{ ...row, parts: [{ ...row.parts[0], metadata: [] }] }])).toBeUndefined()
+  expect(await read([{ ...row, parts: [{ ...row.parts[0], time: "unknown" }] }])).toBeUndefined()
+})
+
 test("a receipt-history timeout cancels the bounded SDK read", async () => {
   jest.useFakeTimers()
   const started = Promise.withResolvers<{ signal?: AbortSignal; limit?: number }>()

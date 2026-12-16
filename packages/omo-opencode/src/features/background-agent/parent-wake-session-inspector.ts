@@ -16,6 +16,15 @@ import {
 
 const MAX_WAKE_HISTORY_ROWS = 512
 
+type HistoryPart = NonNullable<ParentWakeSessionMessage["parts"]>[number]
+type WireHistoryRow = Omit<ParentWakeSessionMessage, "parts"> & {
+  readonly parts?: readonly (Omit<HistoryPart, "time" | "metadata" | "synthetic"> & {
+    readonly time?: HistoryPart["time"] | null
+    readonly metadata?: HistoryPart["metadata"] | null
+    readonly synthetic?: boolean | null
+  })[]
+}
+
 type ParentWakeSessionInspectorClient = {
   readonly session: {
     readonly messages: (input: {
@@ -143,9 +152,10 @@ export async function readParentWakeSessionMessages(
       const headers = isRecord(raw) && isRecord(raw.headers) ? raw.headers : undefined
       const cursorReadable = typeof headers?.get === "function"
       const cursor = headers && typeof headers.get === "function" ? headers.get("x-next-cursor") : undefined
-      pages.push(messages)
+      const page = messages.map(normalizeHistoryRow)
+      pages.push(page)
       if (typeof cursor !== "string" || !cursor) return snapshot(cursorReadable || messages.length < MAX_WAKE_HISTORY_ROWS)
-      if (!input.scanOlder || messages.length === 0 || cursors.has(cursor) || (pages.length === 1 && input.enough?.(messages))) {
+      if (!input.scanOlder || messages.length === 0 || cursors.has(cursor) || (pages.length === 1 && input.enough?.(page))) {
         return snapshot(false)
       }
       cursors.add(cursor)
@@ -168,7 +178,7 @@ export async function readParentWakeSessionMessages(
   }
 }
 
-function isParentWakeHistoryRow(row: unknown): row is ParentWakeSessionMessage {
+function isParentWakeHistoryRow(row: unknown): row is WireHistoryRow {
   if (!isPlainRecord(row) || (row.info !== undefined && !isPlainRecord(row.info))) return false
   const info = isPlainRecord(row.info) ? row.info : row
   const role = info.role ?? row.role
@@ -182,8 +192,16 @@ function isParentWakeHistoryRow(row: unknown): row is ParentWakeSessionMessage {
     isPlainRecord(part) && typeof part.type === "string" &&
     (part.text === undefined || typeof part.text === "string") &&
     (part.id === undefined || typeof part.id === "string") &&
-    (part.time === undefined || isPlainRecord(part.time)) &&
+    (part.synthetic == null || typeof part.synthetic === "boolean") &&
+    (part.time == null || isPlainRecord(part.time)) &&
     (part.state === undefined || isPlainRecord(part.state)) &&
-    (part.metadata === undefined || isPlainRecord(part.metadata)),
+    (part.metadata == null || isPlainRecord(part.metadata)),
   )
+}
+
+function normalizeHistoryRow(row: WireHistoryRow): ParentWakeSessionMessage {
+  if (!row.parts) return { ...row, parts: undefined }
+  return { ...row, parts: row.parts.map(({ time, metadata, synthetic, ...part }) => ({ ...part,
+    ...(time != null && { time }), ...(metadata != null && { metadata }), ...(synthetic != null && { synthetic }),
+  })) }
 }
