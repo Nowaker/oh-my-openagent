@@ -193,7 +193,7 @@ function isParentWakeHistoryRow(row: unknown): row is WireHistoryRow {
     (part.text === undefined || typeof part.text === "string") &&
     (part.id === undefined || typeof part.id === "string") &&
     (part.synthetic == null || typeof part.synthetic === "boolean") &&
-    (part.time == null || isPlainRecord(part.time)) &&
+    (part.time === undefined || (part.type === "text" && part.time === null) || isPlainRecord(part.time)) &&
     (part.state === undefined || isPlainRecord(part.state)) &&
     (part.metadata == null || isPlainRecord(part.metadata)),
   )

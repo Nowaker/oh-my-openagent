@@ -114,21 +114,28 @@ const orphanedTail: ParentWakeSessionMessage = {
   parts: [{ type: "text", text: "Please carry on" }],
 }
 
-test.each(["stored and answered", "stored on older page", "absent"] as const)("full receipt pages: %s", async (scenario) => {
+test.each(["stored and answered", "stored on older page", "absent", "malformed reasoning time", "malformed retry time"] as const)("full receipt pages: %s", async (scenario) => {
   const receipt = { info: { id: "msg_receipt", role: "user" }, parts: [
     { ...runWakePromptPart(identifyRunWakePart(PARENT, RUN_NOTICE), false), id: "prt_receipt" },
   ] }
   const answer = { info: { role: "assistant", parentID: "msg_receipt", finish: "stop", time: { completed: NOW } },
     parts: [{ type: "text", text: "Handled" }] }
   const history = [...Array.from({ length: 512 }, () => orphanedTail), ...(scenario === "stored and answered" ? [receipt, answer] : [])]
+  const malformedPartType = scenario === "malformed reasoning time" ? "reasoning" : scenario === "malformed retry time" ? "retry" : undefined
   const requests: unknown[] = []
   let submissions = 0
   const notifier = createNotifier(async () => { submissions++; return {} }, async ({ query }) => {
     if (query.limit !== 512) return { data: history.slice(-(query.limit ?? 32)) }
     const before = "before" in query ? query.before : undefined
     requests.push(before)
-    if (before === "older") return { data: scenario === "stored on older page" ? [receipt] : [orphanedTail] }
-    return { data: history.slice(-512), response: { headers: new Headers({ "x-next-cursor": "older" }) } }
+    if (before === "older") return {
+      data: scenario === "stored on older page"
+        ? [{ ...receipt, parts: receipt.parts.map((part) => ({ ...part, time: null })) }]
+        : [orphanedTail],
+      response: new Response(null),
+    }
+    const data = malformedPartType ? [...history.slice(-511), { ...answer, parts: [{ type: malformedPartType, time: null }] }] : history.slice(-512)
+    return { data, response: { headers: new Headers({ "x-next-cursor": "older" }) } }
   })
   try {
     notifier.queuePendingParentWake(PARENT, RUN_NOTICE, {}, true, 60_000)
@@ -138,7 +145,10 @@ test.each(["stored and answered", "stored on older page", "absent"] as const)("f
       expect(notifier.listUndeliveredWakes()).toEqual([])
       expect(requests).toEqual([undefined])
     }
-    if (scenario !== "stored and answered") expect(requests).toContain("older")
+    if (malformedPartType) {
+      expect(requests).toEqual([undefined])
+      expect(notifier.listUndeliveredWakes()[0]?.holdReason).toBe("history-unavailable")
+    } else if (scenario !== "stored and answered") expect(requests).toContain("older")
     if (scenario === "stored on older page") expect(notifier.listUndeliveredWakes()[0]?.holdReason).toBe("admitted-awaiting-consumption")
   } finally { notifier.shutdown() }
 })
@@ -432,6 +442,7 @@ test("the final OpenCode history page preserves valid parts with nullable option
   expect(await read([row])).toEqual({ messages: [{ ...row, parts: [part] }], complete: true })
   expect(await read([{ ...row, parts: [{ ...row.parts[0], metadata: [] }] }])).toBeUndefined()
   expect(await read([{ ...row, parts: [{ ...row.parts[0], time: "unknown" }] }])).toBeUndefined()
+  expect(await read([{ ...row, parts: [{ ...row.parts[0], synthetic: "true" }] }])).toBeUndefined()
 })
 
 test("a receipt-history timeout cancels the bounded SDK read", async () => {
