@@ -196,7 +196,8 @@ export class TaskRunRecovery {
       }
       if (decision.kind === "send" && (displaced || (!hasPendingWake && (recovered || decision.part.text !== stripInternalInitiatorMarkers(notice))))) {
         this.holds.delete(record.runId)
-        await this.deps.queue(parentSessionId, notice, terminal.shouldReply, displaced ? true : undefined)
+        await this.deps.queue(parentSessionId, notice, terminal.shouldReply,
+          displaced || decision.part.text !== stripInternalInitiatorMarkers(notice) ? true : undefined)
       }
       this.schedule(parentSessionId)
     }

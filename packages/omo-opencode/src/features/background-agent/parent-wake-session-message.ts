@@ -41,6 +41,7 @@ export type ParentWakeSessionMessage = {
     readonly type?: string
     readonly text?: string
     readonly synthetic?: boolean
+    readonly ignored?: boolean | null
     readonly metadata?: Readonly<Record<string, unknown>>
     readonly content?: unknown
     readonly time?: {

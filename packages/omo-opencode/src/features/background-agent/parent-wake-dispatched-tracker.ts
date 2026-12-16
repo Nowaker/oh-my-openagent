@@ -1,6 +1,6 @@
 import { cloneParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { unrefTimerHandle } from "./parent-wake-timer-handle"
-import { storedRunNotice } from "./parent-wake-run-notice"
+import { isRunRecoveryPointer, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
 
@@ -95,18 +95,21 @@ export class ParentWakeDispatchedTracker {
     for (const wake of receipts) {
       const part = wake.dispatchedRunPrompt
       if (!part) continue
-      const state = history ? storedRunNotice(part, history.messages) : undefined
+      const evidence: { displacedToolReply?: boolean } = {}
+      const state = history ? storedRunNotice(part, history.messages, evidence) : undefined
+      const displaced = evidence.displacedToolReply && terminalRunIDs(part.text).length > 0
       if (state === "consumed" || (!wake.shouldReply && (state === "no-reply" || state === "reply" || state === "failed-reply"))) {
         receipts.delete(wake)
       } else if (wake.shouldReply && history?.complete &&
-        (state === "failed-reply" || (state === "no-reply" && wake.noReplyAdmittedAt !== undefined))) {
+        (displaced || state === "failed-reply" || (state === "no-reply" && wake.noReplyAdmittedAt !== undefined))) {
         const dispatchedAt = wake.dispatchedAt
         const retainedReplyReceipts = dispatchedAt === undefined ? wake.retainedReplyReceipts : wake.notifications.map((notice) => ({
           notice, part, shouldReply: true, dispatchedAt,
           ...(wake.noReplyAdmittedAt !== undefined ? { admitOnly: true as const } : {}),
         }))
         retry.push({ promptContext: wake.promptContext, notifications: wake.notifications, shouldReply: true,
-          keyedNotices: wake.notifications, queuedAt: wake.queuedAt, allowEmptyAssistantTurnRetry: true, retainedReplyReceipts })
+          keyedNotices: wake.notifications, queuedAt: wake.queuedAt, allowEmptyAssistantTurnRetry: true, retainedReplyReceipts,
+          ...((displaced || isRunRecoveryPointer(part.text)) && { displacedNotices: wake.notifications }) })
         receipts.delete(wake)
       } else {
         wake.holdReason = state === "conflicting" ? "stored-notice-conflict" : state === undefined ? "history-unavailable"

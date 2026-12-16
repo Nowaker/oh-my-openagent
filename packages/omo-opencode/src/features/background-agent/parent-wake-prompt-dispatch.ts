@@ -14,7 +14,9 @@ import { createEmptyAssistantTurnRetryDedupeKey, createLostDispatchRetryDedupeKe
 import { cloneParentWake, isRedundantParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import {
   isRunWakeNotice,
+  isRunRecoveryPointer,
   runWakePromptPart,
+  terminalRunIDs,
   type RunWakePart,
 } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
@@ -120,6 +122,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       return
     }
 
+    const idleOnly = !noReply && runParts.some(({ notice, part }) => terminalRunIDs(notice).length > 0 && isRunRecoveryPointer(part.text))
     const dispatchStartedAt = Date.now()
     const historyLimit = wake.gateHistoryLimit ?? INITIAL_GATE_HISTORY_LIMIT
     const historyQuery: PromptMessagesQuery = { directory: input.directory, limit: historyLimit }
@@ -135,11 +138,19 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
           : {}),
       settleMs: 0,
       queueBehavior: "defer",
-      shouldDispatch: input.shouldDispatch,
+      shouldDispatch: idleOnly ? async () => {
+        if (await input.shouldDispatch?.() === false) return false
+        const result = await input.client.session?.status?.()
+        if (!isRecord(result) || result.error != null) return false
+        const data = result.data
+        if (typeof data !== "object" || data === null || Array.isArray(data)) return false
+        const current: unknown = Object.getOwnPropertyDescriptor(data, input.sessionID)?.value
+        return current === undefined || (typeof current === "object" && current !== null && "type" in current && current.type === "idle")
+      } : input.shouldDispatch,
       reserveDispatch: input.reserveDispatch,
       onDispatchStarted: () => input.trackInFlightParts?.(runParts, dispatchStartedAt, noReply),
       mapInputForClient: (_client, prompt) => ({ ...prompt, query: { directory: prompt.query.directory } }),
-      checkStatus: input.forceNoReply !== true && input.skipPromptGateStatusCheck !== true,
+      checkStatus: idleOnly || (input.forceNoReply !== true && input.skipPromptGateStatusCheck !== true),
       checkToolState: input.forceNoReply !== true && !input.toolWaitDecision.skipPromptGateToolStateCheck,
       input: {
         path: { id: input.sessionID },

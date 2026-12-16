@@ -9,8 +9,9 @@ import { ParentWakeNotifier } from "./parent-wake-notifier"
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 import { createInternalAgentTextPart, withInternalNoReplyMarker } from "../../shared"
 import { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
-import { identifyRunWakePart, runWakePromptPart } from "./parent-wake-run-notice"
+import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import { readParentWakeSessionMessages } from "./parent-wake-session-inspector"
+import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 
 type ParentWakeNotifierClientForTest = ConstructorParameters<typeof ParentWakeNotifier>[0]["client"]
 
@@ -402,6 +403,138 @@ test("two consecutive reply admissions keep independent receipts until each exac
   }
 })
 
+test("a later answered input displaces a completed tool-only wake without replaying its result", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(NOW)
+  const history: ParentWakeSessionMessage[] = [orphanedTail]
+  const submissions: string[] = []
+  let busy = false
+  const notifier = createNotifier(async ({ body }) => {
+    const id = `msg_displace_${submissions.length}`
+    submissions.push(...body.parts.map((part) => part.text))
+    history.push({ info: { id, role: "user", time: { created: Date.now() } }, parts: body.parts.map((part) => ({ ...part, id: `prt_${id}` })) })
+    return {}
+  }, async ({ query }) => ({ data: history.slice(-(query.limit ?? history.length)) }), 60_000,
+  async () => ({ data: busy ? { [PARENT]: { type: "busy" } } : {} }))
+  const answer = (parentID: string, completed: number) => ({ info: { parentID, role: "assistant", finish: "stop",
+    time: { created: completed - 1, completed } }, parts: [{ type: "text", text: "answer" }] })
+  const inboxInput = (id: string, created: number) => {
+    const block = "[vibeterm_metadata]\ncall: vibeterm_prompt_session\n[/vibeterm_metadata]"
+    const text = `${block}\n\nunrelated input`
+    const mainID = `prt_${id}`
+    return { info: { id, role: "user", time: { created } }, parts: [
+      { id: mainID, type: "text", text, metadata: { vibeterm: { schema: 1, provenance: { block, modelText: text,
+        entries: [{ key: "call", value: { kind: "scalar", value: "vibeterm_prompt_session" } }] } } } },
+      { id: `${mainID}_receipt`, type: "text", text: "", synthetic: true, ignored: true,
+        metadata: { vibetermInboxReceipt: { version: 1, partIds: [mainID] } } },
+    ] }
+  }
+  try {
+    notifier.queuePendingParentWake(PARENT, RUN_NOTICE, {}, true, 60_000)
+    await notifier.flushPendingParentWake(PARENT)
+    expect(submissions).toHaveLength(1)
+    const tool = { info: { parentID: "msg_displace_0", role: "assistant", finish: "tool-calls", time: { created: NOW + 1, completed: NOW + 4 } },
+      parts: [{ type: "tool", state: { status: "running", time: { start: NOW + 1, end: NOW + 4 } } }] }
+    const latest = inboxInput("msg_latest", NOW + 3)
+    const latestTool = { info: { parentID: "msg_latest", role: "assistant", finish: "tool-calls",
+      time: { created: NOW + 8, completed: NOW + 9 } }, parts: [{ type: "tool", state: { status: "completed" } }] }
+    history.push(tool, inboxInput("msg_distinct", NOW + 2), latest, answer("msg_distinct", NOW + 7),
+      latestTool, answer("msg_latest", NOW + 11))
+    clock.mockReturnValue(NOW + 20_000)
+    await notifier.flushPendingParentWake(PARENT)
+    expect(submissions).toHaveLength(1)
+    tool.parts[0].state.status = "completed"
+    const durableDecision = (complete = true) => reconcileRunNotice({ sessionID: PARENT, notice: RUN_NOTICE,
+      history: { messages: history, complete }, wantsReply: true, noReply: false, tracked: false })
+    const pointer = identifyRunWakePart(PARENT, RUN_NOTICE, terminalRunIDs(RUN_NOTICE).map(recoveryPointerText).join("\n\n"))
+    expect(durableDecision(false).kind).toBe("held")
+    const receipt = latest.parts[1]?.metadata.vibetermInboxReceipt
+    if (!receipt) throw new Error("missing fixture inbox receipt")
+    const partIDs = receipt.partIds
+    receipt.partIds = ["prt_wrong"]
+    expect(durableDecision().kind).toBe("held")
+    receipt.partIds = partIDs
+    latestTool.info.time.created = NOW + 3
+    expect(durableDecision().kind).toBe("held")
+    latestTool.info.time.created = NOW + 8
+    tool.parts[0].state.time.end = NOW + 9
+    expect(durableDecision().kind).toBe("held")
+    tool.parts[0].state.time.end = NOW + 4
+    const terminal = history.pop()
+    if (!terminal) throw new Error("missing fixture terminal reply")
+    history.push({ ...terminal, parts: [{ type: "text", text: "hidden", synthetic: true, ignored: true }] })
+    expect(durableDecision().kind).toBe("held")
+    history.pop()
+    history.push(terminal)
+    const original = history[1]
+    if (!original?.parts) throw new Error("missing fixture original receipt")
+    history[1] = { ...original, parts: [...original.parts, ...original.parts] }
+    expect(durableDecision()).toMatchObject({ kind: "held", reason: "stored-notice-conflict" })
+    history[1] = original
+    expect(durableDecision()).toEqual({ kind: "send", part: pointer })
+    notifier.queuePendingParentWake(PARENT, RUN_NOTICE, {}, true, 60_000)
+    busy = true
+    clock.mockReturnValue(NOW + 120_000)
+    await notifier.flushPendingParentWake(PARENT)
+    expect(submissions).toHaveLength(1)
+    busy = false
+    await notifier.flushPendingParentWake(PARENT)
+    await notifier.flushPendingParentWake(PARENT)
+    expect(submissions).toHaveLength(2)
+    expect(submissions[1]).toContain("<resume-run-id>6fef89d4-8bb2-4e7e-81d8-4217d7d3ee33</resume-run-id>")
+    expect(submissions[1]).not.toContain(RUN_NOTICE)
+    expect(history.at(-1)?.parts?.[0]?.metadata?.omoParentWake).toBe(pointer.key)
+    expect(durableDecision().kind).toBe("held")
+    expect(notifier.listUndeliveredWakes()).toHaveLength(1)
+    history.push({ ...answer("msg_displace_1", NOW + 120_001), parts: [{ type: "text", text: "ignored", ignored: true, synthetic: true }] })
+    expect(durableDecision().kind).toBe("held")
+    history.pop()
+    history.push({ ...answer("msg_displace_1", NOW + 120_001), info: { ...answer("msg_displace_1", NOW + 120_001).info,
+      time: { created: NOW + 120_002, completed: NOW + 120_001 } } })
+    expect(durableDecision().kind).toBe("held")
+    history.pop()
+    history.push({ info: { parentID: "msg_displace_1", role: "assistant", finish: "tool-calls", time: { created: NOW + 120_000, completed: NOW + 120_001 } },
+      parts: [{ type: "tool", state: { status: "running" } }] })
+    history.push({ info: { parentID: "msg_displace_1", role: "assistant", finish: "error", time: { created: NOW + 120_002, completed: NOW + 120_003 } }, parts: [] })
+    expect(durableDecision().kind).toBe("held")
+    history.pop()
+    history.pop()
+    history.push({ info: { parentID: "msg_displace_1", role: "assistant", finish: "error", time: { created: NOW + 120_000, completed: NOW + 120_001 } }, parts: [] })
+    expect(durableDecision()).toEqual({ kind: "send", part: identifyRunWakePart(PARENT, RUN_NOTICE, pointer.text, 1) })
+    history.pop()
+    history.push(answer("msg_displace_1", NOW + 120_001))
+    expect(durableDecision()).toEqual({ kind: "settled" })
+    if (original.parts) {
+      const grouped = RUN_NOTICE.replace("</system-reminder>", "<run-id>92fb49a9-1d2a-4b59-a4d9-02ddbf241edf</run-id>\n</system-reminder>")
+      const first = identifyRunWakePart(PARENT, grouped)
+      const text = terminalRunIDs(grouped).map(recoveryPointerText).join("\n\n")
+      const prior = identifyRunWakePart(PARENT, grouped, text)
+      const next = identifyRunWakePart(PARENT, grouped, text, 1)
+      const restoredHistory = history.slice(0, -2)
+      restoredHistory[1] = { ...original, parts: [{ ...runWakePromptPart(first, false), id: "prt_original" }] }
+      restoredHistory.push({ info: { role: "user", id: "msg_group_pointer", time: { created: NOW + 120_000 } },
+        parts: [{ ...runWakePromptPart(prior, false), id: "prt_group_pointer" }] })
+      const sent: unknown[] = []
+      const restored = createNotifier(async ({ body }) => { sent.push(body.parts[0]?.metadata); return {} }, async () => ({ data: restoredHistory }))
+      try {
+        for (const part of [first, prior]) restored.restoreReceipt(PARENT, { notice: grouped, part, shouldReply: true, dispatchedAt: NOW })
+        await restored.flushPendingParentWake(PARENT)
+        expect(sent).toEqual([])
+        restoredHistory.push({ info: { role: "assistant", parentID: "msg_group_pointer", finish: "error",
+          time: { created: NOW + 120_000, completed: NOW + 120_001 } }, parts: [] })
+        clock.mockReturnValue(NOW + 140_000)
+        await restored.flushPendingParentWake(PARENT)
+        expect(sent).toEqual([{ omoParentWake: next.key }])
+      } finally { restored.shutdown() }
+    }
+    await notifier.flushPendingParentWake(PARENT)
+    expect(notifier.listUndeliveredWakes()).toEqual([])
+    expect(submissions).toHaveLength(2)
+  } finally {
+    notifier.shutdown()
+    clock.mockRestore()
+  }
+})
+
 test("a fresh notice in a batch with an unconsumed reply admission is still submitted", async () => {
   const clock = spyOn(Date, "now").mockReturnValue(NOW)
   const history: ParentWakeSessionMessage[] = [orphanedTail]
@@ -581,7 +714,7 @@ test("a mixed noReply deposit keeps a separate reply obligation for both result 
   const notifier = createNotifier(async ({ body }) => {
     const id = `msg_mixed_deposit_${requests.length}`
     requests.push({ noReply: body.noReply, text: body.parts.map(({ text }) => text).join("\n") })
-    history.push({ info: { id, role: "user" }, parts: body.parts.map((part, index) => ({ ...part, id: `prt_${id}_${index}` })) })
+    history.push({ info: { id, role: "user", time: { created: Date.now() } }, parts: body.parts.map((part, index) => ({ ...part, id: `prt_${id}_${index}` })) })
     return {}
   }, async () => ({ data: history }))
   try {
@@ -596,7 +729,7 @@ test("a mixed noReply deposit keeps a separate reply obligation for both result 
     expect(requests[1]?.noReply).toBe(false)
     expect(requests[1]?.text).not.toContain(RUN_NOTICE)
     expect(requests[1]?.text).not.toContain(NOTICE)
-    history.push({ info: { role: "assistant", parentID: "msg_mixed_deposit_1", finish: "stop", time: { completed: 1 } },
+    history.push({ info: { role: "assistant", parentID: "msg_mixed_deposit_1", finish: "stop", time: { created: NOW + 20_000, completed: NOW + 20_001 } },
       parts: [{ type: "text", text: "Handled both" }] })
     await notifier.flushPendingParentWake(PARENT)
     expect(notifier.listUndeliveredWakes()).toEqual([])
@@ -604,6 +737,23 @@ test("a mixed noReply deposit keeps a separate reply obligation for both result 
     notifier.shutdown()
     clock.mockRestore()
   }
+})
+
+test("a grouped pointer holds unless its latest exact step settles a coherent attempt", () => {
+  const pointer = identifyRunWakePart(PARENT, RUN_NOTICE, [
+    recoveryPointerText("6fef89d4-8bb2-4e7e-81d8-4217d7d3ee33"),
+    recoveryPointerText("92fb49a9-1d2a-4b59-a4d9-02ddbf241edf"),
+  ].join("\n\n"))
+  const admission: ParentWakeSessionMessage = { info: { role: "user", id: "msg_pointer", time: { created: 10 } },
+    parts: [{ ...runWakePromptPart(pointer, false), id: "prt_pointer" }] }
+  const step = (finish: string, created: number, completed: number, parts: ParentWakeSessionMessage["parts"]): ParentWakeSessionMessage =>
+    ({ info: { role: "assistant", parentID: "msg_pointer", finish, time: { created, completed } }, parts })
+  const stop = [{ type: "text", text: "Done" }]
+  const tool = (status: string) => [{ type: "tool", state: { status, time: { start: 13, end: 14 } } }]
+  expect(storedRunNotice(pointer, [admission, step("stop", 8, 9, stop)])).toBe("reply")
+  expect(storedRunNotice(pointer, [admission, step("stop", 10, 11, stop), step("tool-calls", 12, 15, tool("completed"))])).toBe("reply")
+  expect(storedRunNotice(pointer, [admission, step("tool-calls", 12, 15, tool("running")), step("error", 16, 17, [])])).toBe("reply")
+  expect(storedRunNotice(pointer, [admission, step("tool-calls", 12, 15, tool("completed")), step("stop", 16, 17, stop)])).toBe("consumed")
 })
 
 test.each(["acknowledged", "write then timeout", "definitely rejected"] as const)("reopening after mixed deposit reconciliation preserves the correct handoff: %s", async (outcome) => {

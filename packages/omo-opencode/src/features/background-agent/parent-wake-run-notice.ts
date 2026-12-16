@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { isPlainRecord } from "@oh-my-opencode/utils/record-type-guard"
 import {
   createInternalAgentTextPart,
   hasInternalNoReplyMarker,
@@ -34,6 +35,10 @@ export function recoveryPointerRunID(notification: string): string | undefined {
   return RECOVERY_POINTER.exec(stripInternalInitiatorMarkers(notification))?.[1]?.toLowerCase()
 }
 
+export function isRunRecoveryPointer(text: string): boolean {
+  return text.split(/\r?\n\r?\n/).every(block => recoveryPointerRunID(block) !== undefined)
+}
+
 export function isRunWakeNotice(notice: string): boolean {
   return terminalRunIDs(notice).length > 0 || recoveryPointerRunID(notice) !== undefined
 }
@@ -59,8 +64,10 @@ export function runWakePromptPart(identity: RunWakePart, noReply: boolean) {
 
 export function storedRunNotice(identity: RunWakePart, messages: readonly ParentWakeSessionMessage[], evidence?: {
   unansweredMessageID?: string
+  displacedToolReply?: boolean
+  explicitFailure?: boolean
 }): RunWakeAdmission {
-  const admitted = new Map<string, { readonly noReply: boolean; answer?: "consumed" | "failed-reply" | "reply" }>()
+  const admitted = new Map<string, { readonly noReply: boolean; answer?: "consumed" | "failed-reply" | "reply"; explicitFailure?: boolean }>()
   let unidentified = false
   let consumed = false
   for (const message of messages) {
@@ -71,12 +78,18 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
       const finish = message.info?.finish ?? message.finish
       const error = message.info?.error ?? message.error
       const completed = typeof (message.info?.time?.completed ?? message.time?.completed) === "number"
-      const text = message.parts?.some((part) => part.type === "text" && part.text?.trim())
+      const text = message.parts?.some(isTerminalText)
+      receipt.explicitFailure = false
       if (!completed || finish === "tool-calls" || finish === "tool_calls") {
         receipt.answer = "reply"
       } else if (error != null || finish === "error" || finish === "length" || finish === "content-filter") {
         receipt.answer = "failed-reply"
-      } else if (finish === "stop" && text) {
+        const startedAt = message.info?.time?.created ?? message.time?.created
+        const completedAt = message.info?.time?.completed ?? message.time?.completed
+        receipt.explicitFailure = typeof startedAt === "number" && typeof completedAt === "number" &&
+          Number.isFinite(startedAt) && Number.isFinite(completedAt) && startedAt <= completedAt &&
+          !message.parts?.some((part) => part.type === "tool" && part.state?.status !== "completed" && part.state?.status !== "error")
+      } else if (finish === "stop" && text && !message.parts?.some((part) => part.type === "tool")) {
         consumed = true
       } else {
         receipt.answer = (finish === "stop" || finish === "unknown") && message.parts !== undefined && !text
@@ -89,18 +102,150 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
       const matchesPayload = role === "user" && typeof text === "string" && isSyntheticOrInternalTextPart(part) &&
         stripInternalInitiatorMarkers(text) === identity.text
       if (part.metadata?.omoParentWake === identity.key) {
-        if (!matchesPayload || !messageID || !part.id) return "conflicting"
+        if (!matchesPayload || !messageID || !part.id || admitted.size > 0) return "conflicting"
         admitted.set(messageID, { noReply: hasInternalNoReplyMarker(text) })
       } else if (matchesPayload && part.metadata?.omoParentWake === undefined) {
         unidentified = true
       }
     }
   }
+  if (admitted.size && isRunRecoveryPointer(identity.text)) {
+    const id = admitted.keys().next().value
+    const admission = messages.find(row => (row.info?.role ?? row.role) === "user" && (row.info?.id ?? row.id) === id)
+    const admittedAt = admission?.info?.time?.created ?? admission?.time?.created
+    const attempt = messages.filter(row => (row.info?.role ?? row.role) === "assistant" && row.info?.parentID === id)
+    if (attempt.length > 0 && (typeof admittedAt !== "number" || !Number.isFinite(admittedAt))) return "reply"
+    let lastEnd = typeof admittedAt === "number" ? admittedAt : 0
+    for (const row of attempt) {
+      const start = row.info?.time?.created ?? row.time?.created
+      const end = row.info?.time?.completed ?? row.time?.completed
+      if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end) ||
+        start < lastEnd || start > end || !row.parts?.every(part => {
+          if (part.type !== "tool") return true
+          const { status, time } = part.state ?? {}
+          return (status === "completed" || status === "error") && typeof time?.start === "number" &&
+            typeof time.end === "number" && start <= time.start && time.start <= time.end && time.end <= end
+        })) return "reply"
+      lastEnd = end
+    }
+    const latest = attempt.at(-1)
+    consumed = latest !== undefined && (latest.info?.finish ?? latest.finish) === "stop" &&
+      (latest.info?.error ?? latest.error) == null && latest.parts?.some(isTerminalText) === true &&
+      !latest.parts.some(part => part.type === "tool")
+  }
   if (consumed) return "consumed"
   const replies = [...admitted.values()].filter(({ noReply, answer }) => !noReply || answer !== undefined)
-  if (evidence) evidence.unansweredMessageID = [...admitted.entries()].findLast(([, row]) => !row.noReply && row.answer === undefined)?.[0]
+  if (evidence) {
+    evidence.unansweredMessageID = [...admitted.entries()].findLast(([, row]) => !row.noReply && row.answer === undefined)?.[0]
+    const onlyAdmission = admitted.size === 1 ? admitted.entries().next().value : undefined
+    evidence.explicitFailure = onlyAdmission?.[1].explicitFailure === true
+    evidence.displacedToolReply = onlyAdmission?.[1].answer === "reply" && !onlyAdmission[1].noReply &&
+      toolReplyWasDisplaced(messages, onlyAdmission[0])
+  }
   if (replies.some(({ answer }) => answer !== "failed-reply")) return "reply"
   if (replies.length > 0) return "failed-reply"
   if (admitted.size > 0) return "no-reply"
   return unidentified ? "unidentified" : "absent"
+}
+
+function isTerminalText(part: NonNullable<ParentWakeSessionMessage["parts"]>[number]): boolean {
+  return part.type === "text" && typeof part.text === "string" && part.text.trim().length > 0 &&
+    (part.ignored == null || part.ignored === false) && !isSyntheticOrInternalTextPart(part)
+}
+
+function toolReplyWasDisplaced(messages: readonly ParentWakeSessionMessage[], admissionID: string): boolean {
+  const role = (row: ParentWakeSessionMessage) => row.info?.role ?? row.role
+  const newer = messages.findLast((row) => role(row) === "user")
+  const newerID = newer?.info?.id ?? newer?.id
+  const created = newer?.info?.time?.created ?? newer?.time?.created
+  if (!newer || !newerID || newerID === admissionID || typeof created !== "number" || !Number.isFinite(created) ||
+    !isIndependentInput(newer.parts)) return false
+
+  const completion = (row: ParentWakeSessionMessage) => row.info?.time?.completed ?? row.time?.completed
+  const creation = (row: ParentWakeSessionMessage) => row.info?.time?.created ?? row.time?.created
+  const newerIndex = messages.lastIndexOf(newer)
+  const tail = messages.slice(newerIndex + 1).filter((row) => role(row) === "assistant" && row.info?.parentID === newerID)
+  const first = tail[0]
+  const started = first?.info?.time?.created ?? first?.time?.created
+  if (first === undefined || typeof started !== "number" || !Number.isFinite(started) || started < created) return false
+  const startIndex = messages.indexOf(first)
+  const linked = messages.filter((row) => role(row) === "assistant" && row.info?.parentID === admissionID)
+  if (linked.length === 0 || !linked.every((row) => {
+    const finish = row.info?.finish ?? row.finish
+    const completed = completion(row)
+    const begun = creation(row)
+    const tools = row.parts?.filter((part) => part.type === "tool")
+    return (finish === "tool-calls" || finish === "tool_calls") && typeof completed === "number" &&
+      typeof begun === "number" && Number.isFinite(begun) && begun <= completed &&
+      Number.isFinite(completed) && completed < started && (row.info?.error ?? row.error) == null &&
+      !row.parts?.some((part) => part.type === "text" && part.text?.trim()) &&
+      tools !== undefined && tools.length > 0 && tools.every((part) => {
+        const { status, time } = part.state ?? {}
+        return (status === "completed" || status === "error") && typeof time?.start === "number" &&
+          typeof time.end === "number" && begun <= time.start && time.start <= time.end && time.end <= completed
+      })
+  })) return false
+
+  const admissionIndex = messages.findIndex((row) => role(row) === "user" && (row.info?.id ?? row.id) === admissionID)
+  const final = tail.at(-1)
+  const completed = final && completion(final)
+  return admissionIndex >= 0 && newerIndex > admissionIndex && linked.every((row) => messages.indexOf(row) > admissionIndex && messages.indexOf(row) < startIndex) &&
+    !messages.slice(startIndex).some((row) => role(row) === "assistant" && row.info?.parentID !== newerID) && final !== undefined &&
+    tail.every((row) => {
+      const begin = creation(row)
+      const end = completion(row)
+      return typeof begin === "number" && typeof end === "number" && Number.isFinite(end) && started <= begin && begin <= end &&
+        row.parts?.every((part) => part.type !== "tool" || part.state?.status === "completed" || part.state?.status === "error")
+    }) && !final.parts?.some((part) => part.type === "tool") &&
+    typeof completed === "number" && Number.isFinite(completed) && completed >= created &&
+    (final.info?.error ?? final.error) == null && (final.info?.finish ?? final.finish) === "stop" &&
+    final.parts?.some(isTerminalText) === true
+}
+
+function isIndependentInput(parts: ParentWakeSessionMessage["parts"]): boolean {
+  if (!parts?.length || parts.some((part) => part.metadata?.omoParentWake !== undefined ||
+    (typeof part.text === "string" && isRunWakeNotice(part.text)))) return false
+  const visible = parts.filter((part) => part.type === "text" && part.text?.trim() &&
+    (part.ignored == null || part.ignored === false) && !isSyntheticOrInternalTextPart(part))
+  const [main] = visible
+  if (!main) return false
+  if (parts.every((part) => !isSyntheticOrInternalTextPart(part) && part.metadata?.vibetermInboxReceipt === undefined)) return true
+  if (parts.length !== 2 || visible.length !== 1 || !main.id) return false
+  const receipt = parts.find((part) => part !== main)
+  const stamp = receipt?.metadata?.vibetermInboxReceipt
+  const envelope = main.metadata?.vibeterm
+  if (!isPlainRecord(envelope) || envelope.schema !== 1 || !isPlainRecord(envelope.provenance)) return false
+  const { modelText, block, entries, displayText } = envelope.provenance
+  return typeof modelText === "string" && modelText === main.text &&
+    typeof block === "string" && (displayText === undefined || typeof displayText === "string") && boundInboxEntries(block, entries) &&
+    /^\[vibeterm_metadata\]\r?\n(?:(?!\[\/vibeterm_metadata\]).*\r?\n)*call: vibeterm_prompt_session\r?\n(?:(?!\[\/vibeterm_metadata\]).*\r?\n)*\[\/vibeterm_metadata\]\r?\n\s*\S/.test(modelText) &&
+    !!receipt?.id && receipt.id !== main.id && receipt.type === "text" && receipt.text === "" && receipt.synthetic === true && receipt.ignored === true &&
+    isPlainRecord(stamp) && stamp.version === 1 && Object.keys(stamp).length === 2 &&
+    Array.isArray(stamp.partIds) && stamp.partIds.length === 1 && stamp.partIds[0] === main.id
+}
+
+function boundInboxEntries(block: string, entries: unknown): boolean {
+  const lines = block.split(/\r?\n/)
+  if (lines.shift() !== "[vibeterm_metadata]" || lines.pop() !== "[/vibeterm_metadata]" || !Array.isArray(entries)) return false
+  type Pair = { key: string; value: string }
+  const fields: { key: string; scalar: string; map: Pair[]; records: Pair[][] }[] = []
+  for (const line of lines) {
+    const top = /^([\w.-]+):[ \t]*(.*?)\s*$/.exec(line)
+    if (top) {
+      fields.push({ key: top[1], scalar: top[2], map: [], records: [] })
+      continue
+    }
+    const field = fields.at(-1)
+    const nested = /^(-[ \t]+|[ \t]+)([\w.-]+):[ \t]*(.*?)\s*$/.exec(line)
+    if (!field || field.scalar || !nested) return false
+    const pair = { key: nested[2], value: nested[3] }
+    if (nested[1].startsWith("-")) field.records.push([pair])
+    else (field.records.at(-1) ?? field.map).push(pair)
+  }
+  const calls = fields.filter(field => field.key === "call")
+  if (calls.length !== 1 || calls[0]?.scalar !== "vibeterm_prompt_session") return false
+  const parsed = fields.map(({ key, scalar, map, records }) => ({ key, value: records.length
+    ? { kind: "records", records } : map.length ? { kind: "map", entries: map } : { kind: "scalar", value: scalar } }))
+  const keys = ["key", "value", "kind", "entries", "records"]
+  return JSON.stringify(parsed, keys) === JSON.stringify(entries, keys)
 }
