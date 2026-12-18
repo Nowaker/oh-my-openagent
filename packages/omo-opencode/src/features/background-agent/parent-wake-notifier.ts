@@ -4,6 +4,7 @@ import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { ParentWakePromptContext, PendingParentWake } from "./parent-wake-dedupe"
 import { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import { ParentWakeFlushRunner } from "./parent-wake-flush-runner"
+import { runNoticesHistoryFloor } from "./parent-wake-history-floor"
 import { ParentWakePendingQueue } from "./parent-wake-pending-queue"
 import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
 import { ParentWakeSessionInspector } from "./parent-wake-session-inspector"
@@ -103,7 +104,8 @@ export class ParentWakeNotifier {
     if (this.closed || !this.hasRunReceipts(sessionID)) return Promise.resolve()
     const current = this.receiptChecks.get(sessionID)
     if (current) return current
-    const pass = this.sessionInspector.loadMessages(sessionID, true).then((messages) => {
+    const since = runNoticesHistoryFloor(sessionID, this.dispatchedTracker.runWakeNotices(sessionID))
+    const pass = this.sessionInspector.loadMessages(sessionID, true, undefined, since).then((messages) => {
       if (!this.closed) this.acceptReceiptRetries(sessionID, messages)
     }).catch((error: unknown) => {
       this.dispatchedTracker.markReceiptCheckFailed(sessionID)

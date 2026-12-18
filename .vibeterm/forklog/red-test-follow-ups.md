@@ -11,3 +11,9 @@ Load-sensitive or flaky tests found during fork validation. Each entry names the
 - Conditions: another session's full `bun test` ran on m4max at the same time (06:55-07:00 CST); 1-min load 11-25. Both files pass 39/0 alone at `fe9029d9cc` and at `99d3756e98`.
 - Evidence (m4max): `~/projects/nowaker/opencode-tools/.vibeterm/tmp/opencode/w14-triage-v5175-cand-fe902.log` and `.fails.txt`; `w14-diag-{fe9,base}-worktree-files.log`.
 - Next step: make the fixture budget not depend on host load: one bound for the whole fixture setup rather than 10s per git call, or a per-call limit sized for a loaded CI host, keeping the setup-phase error message. Verify by running both files under a parallel CPU/IO load and once alone.
+
+## Interrupted task recovery fails after other background-agent files (open)
+
+- Found: 2026-12-18 by [`ses_d78f8091effe4UDeJOVysjP2Hc`](https://portal.vibeterm.mini.ts.nowaker.net/session/ses_d78f8091effe4UDeJOVysjP2Hc) on the mini at `038ca41859`: `bun test src/features/background-agent/ src/features/running-jobs/` in `packages/omo-opencode` (scratch HOME/TMPDIR, `env -i`) fails 3 rows of `src/features/running-jobs/interrupted-task-recovery.test.ts` ("followed by a failed reply" and "followed by unrelated output" time out at 5 s; "present in an unkeyed grouped notice" fails fast). The file passes 8/0 alone. The whole-package run fails the same rows.
+- Likely cause: the test swaps `process.env.XDG_DATA_HOME` per case while module-level state from earlier files (run stores, prompt-gate reservations, timers) survives into it.
+- Next step: run the file after each earlier file to find the one that leaks state, then reset that state in the leaking file's teardown or in this test's setup.

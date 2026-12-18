@@ -62,6 +62,10 @@ export class ParentWakeDispatchedTracker {
     return this.runWakes.has(sessionID)
   }
 
+  runWakeNotices(sessionID: string): string[] {
+    return [...this.runWakes.get(sessionID) ?? []].flatMap((wake) => wake.notifications)
+  }
+
   hasRecentRunReplyDispatch(sessionID: string): boolean {
     const cutoff = Date.now() - this.options.failureRequeueWindowMs
     for (const wake of this.runWakes.get(sessionID) ?? []) {

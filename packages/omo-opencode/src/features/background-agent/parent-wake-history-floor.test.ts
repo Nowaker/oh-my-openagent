@@ -1,0 +1,181 @@
+/// <reference types="bun-types" />
+import { afterEach, describe, expect, test } from "bun:test"
+import { randomUUID } from "node:crypto"
+import { tmpdir } from "node:os"
+import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { releaseAllPromptAsyncReservationsForTesting } from "../../hooks/shared/prompt-async-gate"
+import { TaskRunStore } from "../running-jobs/task-run-store"
+import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
+import type { OpencodeClient } from "./opencode-client"
+import { ParentWakeNotifier } from "./parent-wake-notifier"
+import { identifyRunWakePart, runWakePromptPart } from "./parent-wake-run-notice"
+import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
+import { TaskRunRecovery } from "./task-run-recovery"
+import type { BackgroundTask } from "./types"
+
+type NotifierClient = ConstructorParameters<typeof ParentWakeNotifier>[0]["client"]
+
+const PAGE = 512
+const ROWS = 15_000
+const BASE = 1_700_000_000_000
+const owner = { id: randomUUID(), hostname: "127.0.0.1", port: 1 }
+
+afterEach(() => {
+  releaseAllPromptAsyncReservationsForTesting()
+})
+
+/** A long parent: one row per second, paged newest first the way OpenCode serves `GET /session/:id/message`. */
+function largeParent(rows: number) {
+  const history: ParentWakeSessionMessage[] = Array.from({ length: rows }, (_, index) => {
+    const id = `msg_${String(index).padStart(6, "0")}`
+    const created = BASE + index * 1_000
+    return index % 2 === 0
+      ? { info: { id, role: "user", time: { created } }, parts: [{ id: `prt_${index}`, type: "text", text: "go on" }] }
+      : { info: { id, role: "assistant", parentID: `msg_${String(index - 1).padStart(6, "0")}`, finish: "stop",
+        time: { created, completed: created + 500 } }, parts: [{ id: `prt_${index}`, type: "text", text: "done" }] }
+  })
+  const scans: Array<string | undefined> = []
+  const messages = async ({ query }: { query: { limit?: number; before?: string } }) => {
+    const limit = query.limit ?? PAGE
+    const end = query.before === undefined ? history.length : history.findIndex((row) => row.info?.id === query.before)
+    const start = Math.max(0, end - limit)
+    if (limit === PAGE) scans.push(query.before)
+    const headers = new Headers(start > 0 ? { "x-next-cursor": history[start]?.info?.id ?? "" } : {})
+    return { data: history.slice(start, end), response: { headers } }
+  }
+  return { history, scans, messages, timeOf: (index: number) => BASE + index * 1_000 }
+}
+
+function runTask(parentSessionId: string): BackgroundTask & { runId: string } {
+  const runId = randomUUID()
+  return { id: `bg_${runId}`, runId, parentSessionId, parentMessageId: "msg_parent", agent: "explore",
+    description: "Read", prompt: "Read", status: "completed" }
+}
+
+function noticeFor(task: BackgroundTask): string {
+  return buildBackgroundTaskNotificationText({ task, duration: "1s", statusText: "COMPLETED", allComplete: true, remainingCount: 0 })
+}
+
+function writeRun(store: TaskRunStore, task: BackgroundTask & { runId: string }, startedAt: number): void {
+  store.write({ version: 1, runId: task.runId, taskId: task.id, parentSessionId: task.parentSessionId,
+    directory: tmpdir(), description: task.description, agent: task.agent, startedAt, owner })
+}
+
+describe("parent wake history reads on a long parent", () => {
+  test("#given a run that started near the end of 15k rows #when its notice is flushed #then the scan stops at the run's start", async () => {
+    const store = new TaskRunStore()
+    const parent = `ses_${randomUUID()}`
+    const fixture = largeParent(ROWS)
+    const task = runTask(parent)
+    writeRun(store, task, fixture.timeOf(ROWS - 100))
+    let submissions = 0
+    const client: NotifierClient = { session: {
+      messages: fixture.messages,
+      status: async () => ({ data: {} }),
+      promptAsync: async () => { submissions++; return { data: {} } },
+    } }
+    const notifier = new ParentWakeNotifier(
+      { client, directory: tmpdir(), enqueueNotificationForParent: async (_sessionID, operation) => { await operation() } },
+      { pendingRetryMs: 1_000, acceptedMessageSkewMs: 100, toolCallDeferMaxMs: 5_000, failureRequeueWindowMs: 60_000,
+        userMessageInProgressWindowMs: 0, parentSessionActivityInProgressWindowMs: 1_000 },
+    )
+    try {
+      notifier.queuePendingParentWake(parent, noticeFor(task), {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+
+      expect(submissions).toBe(1)
+      expect(fixture.scans).toEqual([undefined])
+    } finally {
+      notifier.shutdown()
+      store.remove(parent, task.runId)
+    }
+  })
+
+  test("#given a run started before the newest page #when its notice is stored on an older page #then the scan reaches it and does not resend", async () => {
+    const store = new TaskRunStore()
+    const parent = `ses_${randomUUID()}`
+    const fixture = largeParent(ROWS)
+    const task = runTask(parent)
+    const storedAt = ROWS - 700
+    writeRun(store, task, fixture.timeOf(storedAt - 10))
+    const receipt = runWakePromptPart(identifyRunWakePart(parent, noticeFor(task)), false)
+    const row = fixture.history[storedAt]
+    if (!row?.info) throw new Error("fixture row missing")
+    fixture.history[storedAt] = { info: row.info, parts: [{ ...receipt, id: "prt_receipt" }] }
+    let submissions = 0
+    const client: NotifierClient = { session: {
+      messages: fixture.messages,
+      status: async () => ({ data: {} }),
+      promptAsync: async () => { submissions++; return { data: {} } },
+    } }
+    const notifier = new ParentWakeNotifier(
+      { client, directory: tmpdir(), enqueueNotificationForParent: async (_sessionID, operation) => { await operation() } },
+      { pendingRetryMs: 1_000, acceptedMessageSkewMs: 100, toolCallDeferMaxMs: 5_000, failureRequeueWindowMs: 60_000,
+        userMessageInProgressWindowMs: 0, parentSessionActivityInProgressWindowMs: 1_000 },
+    )
+    try {
+      notifier.queuePendingParentWake(parent, noticeFor(task), {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+
+      expect(submissions).toBe(0)
+      expect(fixture.scans.length).toBe(2)
+    } finally {
+      notifier.shutdown()
+      store.remove(parent, task.runId)
+    }
+  })
+
+  test("#given a run notice for a busy parent #when the flush defers it #then no history is paged", async () => {
+    const store = new TaskRunStore()
+    const parent = `ses_${randomUUID()}`
+    const fixture = largeParent(ROWS)
+    const task = runTask(parent)
+    writeRun(store, task, fixture.timeOf(ROWS - 100))
+    let submissions = 0
+    const client: NotifierClient = { session: {
+      messages: fixture.messages,
+      status: async () => ({ data: { [parent]: { type: "busy" } } }),
+      promptAsync: async () => { submissions++; return { data: {} } },
+    } }
+    const notifier = new ParentWakeNotifier(
+      { client, directory: tmpdir(), enqueueNotificationForParent: async (_sessionID, operation) => { await operation() } },
+      { pendingRetryMs: 1_000, acceptedMessageSkewMs: 100, toolCallDeferMaxMs: 5_000, failureRequeueWindowMs: 60_000,
+        userMessageInProgressWindowMs: 0, parentSessionActivityInProgressWindowMs: 1_000 },
+    )
+    try {
+      notifier.queuePendingParentWake(parent, noticeFor(task), {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+      await notifier.flushPendingParentWake(parent)
+
+      expect(submissions).toBe(0)
+      expect(notifier.getPendingParentWakes().has(parent)).toBe(true)
+      expect(fixture.scans).toEqual([])
+    } finally {
+      notifier.shutdown()
+      store.remove(parent, task.runId)
+    }
+  })
+
+  test("#given a terminal run on a long parent #when recovery reconciles it #then it reads only the pages since the run started", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = largeParent(ROWS)
+    const task = { ...runTask(parent), startedAt: new Date(fixture.timeOf(ROWS - 200)) }
+    const recovery = new TaskRunRecovery({
+      client: unsafeTestValue<OpencodeClient>({ session: { messages: fixture.messages } }),
+      directory: tmpdir(),
+      ownerIdentity: async () => ({ owner }),
+      queue: async () => undefined,
+      hasPendingWake: () => false,
+    })
+    try {
+      recovery.start(task, { owner })
+      recovery.terminal(task, { notification: noticeFor(task), shouldReply: true })
+      await recovery.recover(parent)
+
+      expect(fixture.scans).toEqual([undefined])
+    } finally {
+      recovery.close()
+      new TaskRunStore().remove(parent, task.runId)
+    }
+  })
+})

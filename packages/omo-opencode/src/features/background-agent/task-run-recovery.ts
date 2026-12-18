@@ -6,6 +6,7 @@ import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store
 import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
 import { formatDuration } from "./duration-formatter"
 import type { OpencodeClient } from "./opencode-client"
+import { historyFloorFromRunStarts } from "./parent-wake-history-floor"
 import { identifyRunWakePart, terminalRunIDs } from "./parent-wake-run-notice"
 import { resumeStoredParentWake } from "./resume-stored-parent-wake"
 import type { UndeliveredParentWake } from "./parent-wake-notifier"
@@ -140,7 +141,8 @@ export class TaskRunRecovery {
       this.schedule(parentSessionId)
       return
     }
-    const history = await readParentWakeSessionMessages(this.deps.client, { sessionID: parentSessionId, directory: this.deps.directory, scanOlder: true })
+    const history = await readParentWakeSessionMessages(this.deps.client, { sessionID: parentSessionId,
+      directory: this.deps.directory, scanOlder: true, since: historyFloorFromRunStarts(records.map((record) => record.startedAt)) })
     if (this.closed) return
     if (!history) {
       this.schedule(parentSessionId)

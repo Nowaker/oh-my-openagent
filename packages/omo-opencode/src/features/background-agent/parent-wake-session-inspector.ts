@@ -119,15 +119,19 @@ export class ParentWakeSessionInspector {
   }
 
   async loadMessages(sessionID: string, scanOlder = false,
-    enough?: (messages: readonly ParentWakeSessionMessage[]) => boolean): Promise<ParentWakeHistory | undefined> {
-    return readParentWakeSessionMessages(this.client, { sessionID, directory: this.options.directory, scanOlder, enough })
+    enough?: (messages: readonly ParentWakeSessionMessage[]) => boolean, since?: number): Promise<ParentWakeHistory | undefined> {
+    return readParentWakeSessionMessages(this.client, { sessionID, directory: this.options.directory, scanOlder, enough, since })
   }
 }
 
+/**
+ * Reads the parent's history newest page first. With `scanOlder` it follows older pages until the history ends, or,
+ * given `since`, until a page's oldest row was created before it: the snapshot is then complete for every row since.
+ */
 export async function readParentWakeSessionMessages(
   client: PromptDispatchClient,
   input: { readonly sessionID: string; readonly directory: string; readonly scanOlder?: boolean;
-    readonly enough?: (messages: readonly ParentWakeSessionMessage[]) => boolean },
+    readonly enough?: (messages: readonly ParentWakeSessionMessage[]) => boolean; readonly since?: number },
 ): Promise<ParentWakeHistory | undefined> {
   const { sessionID, directory } = input
   const abort = new AbortController()
@@ -154,6 +158,7 @@ export async function readParentWakeSessionMessages(
       const cursor = headers && typeof headers.get === "function" ? headers.get("x-next-cursor") : undefined
       const page = messages.map(normalizeHistoryRow)
       pages.push(page)
+      if (input.since !== undefined && createdBefore(page[0], input.since)) return snapshot(true)
       if (typeof cursor !== "string" || !cursor) return snapshot(cursorReadable || messages.length < MAX_WAKE_HISTORY_ROWS)
       if (!input.scanOlder || messages.length === 0 || cursors.has(cursor) || (pages.length === 1 && input.enough?.(page))) {
         return snapshot(false)
@@ -176,6 +181,11 @@ export async function readParentWakeSessionMessages(
   } finally {
     abort.abort()
   }
+}
+
+function createdBefore(row: ParentWakeSessionMessage | undefined, since: number): boolean {
+  const created = row?.info?.time?.created ?? row?.time?.created
+  return typeof created === "number" && Number.isFinite(created) && created < since
 }
 
 function isParentWakeHistoryRow(row: unknown): row is WireHistoryRow {

@@ -9,7 +9,9 @@ import type { ParentWakePendingQueue } from "./parent-wake-pending-queue"
 import { sendParentWakePrompt } from "./parent-wake-prompt-dispatch"
 import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
 import type { ParentWakeSessionInspector } from "./parent-wake-session-inspector"
+import type { ParentWakeHistory } from "./parent-wake-session-message"
 import type { ParentWakeNotifierDeps } from "./parent-wake-notifier-types"
+import { runNoticesHistoryFloor } from "./parent-wake-history-floor"
 import { isRunWakeNotice } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 
@@ -24,6 +26,11 @@ type ParentWakeFlushRunnerDeps = {
 }
 
 const PENDING_PARENT_WAKE_MAX_ACTIVE_DEFER_MS = 60_000
+
+function readOnce<T>(read: () => Promise<T>): () => Promise<T> {
+  let started: Promise<T> | undefined
+  return () => (started ??= read())
+}
 
 export class ParentWakeFlushRunner {
   private readonly holdReasons = new Map<string, string>()
@@ -68,10 +75,13 @@ export class ParentWakeFlushRunner {
     if (!latestWake) {
       return
     }
+    // Read on first use: a flush that only defers and reschedules, about once a second while the parent is busy,
+    // must not page the parent's history.
     const receiptHistory = latestWake.notifications.some(isRunWakeNotice) || latestWake.keyedNotices?.length
-      ? this.deps.sessionInspector.loadMessages(sessionID, true, (messages) => latestWake.notifications.every((notice) =>
+      ? readOnce(() => this.deps.sessionInspector.loadMessages(sessionID, true, (messages) => latestWake.notifications.every((notice) =>
         reconcileRunNotice({ sessionID, notice, history: { messages, complete: false }, wantsReply: latestWake.shouldReply,
-          noReply: !latestWake.shouldReply, tracked: false }).kind === "settled")) : undefined
+          noReply: !latestWake.shouldReply, tracked: false }).kind === "settled"), this.historyFloor(sessionID, latestWake)))
+      : undefined
     if (await this.dropAdmittedWakeConsumedByParent(sessionID, latestWake)) {
       return
     }
@@ -112,7 +122,7 @@ export class ParentWakeFlushRunner {
       return
     }
 
-    const toolWaitDecision = await this.deps.sessionInspector.shouldDeferForHistory(sessionID, latestWake, receiptHistory)
+    const toolWaitDecision = await this.deps.sessionInspector.shouldDeferForHistory(sessionID, latestWake, receiptHistory?.())
     if (toolWaitDecision.defer) {
       if (this.deferReplyWakeWhileUnsafe(sessionID, latestWake)) {
         return
@@ -127,7 +137,7 @@ export class ParentWakeFlushRunner {
       return
     }
 
-    if (await this.deps.sessionInspector.isUserMessageInProgress(sessionID, receiptHistory)) {
+    if (await this.deps.sessionInspector.isUserMessageInProgress(sessionID, receiptHistory?.())) {
       // The user just sent a new message into the parent session. Starting a
       // reply-producing parent-wake right now would race their prompt and, on Electron-hosted
       // OpenCode (macOS arm64), has been observed to crash the sidecar via
@@ -247,6 +257,11 @@ export class ParentWakeFlushRunner {
     return true
   }
 
+  /** The pending wake's history read also settles this parent's dispatched run receipts, so its floor covers both. */
+  private historyFloor(sessionID: string, wake: PendingParentWake): number | undefined {
+    return runNoticesHistoryFloor(sessionID, [...wake.notifications, ...this.deps.dispatchedTracker.runWakeNotices(sessionID)])
+  }
+
   private async sendParentWakePrompt(
     sessionID: string,
     latestWake: PendingParentWake,
@@ -256,7 +271,7 @@ export class ParentWakeFlushRunner {
       readonly forceNoReply?: boolean
       readonly retainPendingWake?: boolean
       readonly skipPromptGateStatusCheck?: boolean
-      readonly receiptHistory?: ReturnType<ParentWakeSessionInspector["loadMessages"]>
+      readonly receiptHistory?: () => Promise<ParentWakeHistory | undefined>
     },
   ): Promise<void> {
     if (!this.deps.isOpen() || this.deps.dispatchedTracker.hasInFlight(sessionID) ||
@@ -306,7 +321,8 @@ export class ParentWakeFlushRunner {
           holds.set(notice, reason)
           this.noticeHolds.set(sessionID, holds)
         },
-        readHistory: () => options.receiptHistory ?? this.deps.sessionInspector.loadMessages(sessionID, true),
+        readHistory: () => options.receiptHistory?.() ??
+          this.deps.sessionInspector.loadMessages(sessionID, true, undefined, this.historyFloor(sessionID, latestWake)),
         dropPendingNotices: (settled) => {
           if (settled.length > 0 && this.deps.pendingQueue.getWake(sessionID) === latestWake && latestWake.notifications === notifications) {
             const remaining = latestWake.notifications.filter((notice) => !settled.includes(notice))
