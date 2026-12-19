@@ -4,6 +4,13 @@ import { isRunRecoveryPointer, storedRunNotice, terminalRunIDs } from "./parent-
 import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
 
+/**
+ * Receipt checks that find nothing changed wait twice as long each time, up to this. An idle m4max tab reread a
+ * parent's history every 5 s for a receipt held unchanged for days (2026-12-18). The parent's idle flush still checks
+ * receipts at once, and a new receipt or any change restarts the checks at the window.
+ */
+const RECEIPT_CHECK_MAX_MS = 30_000
+
 type ParentWakeDispatchedTrackerOptions = {
   readonly failureRequeueWindowMs: number
   readonly onFailureRequeueWindowElapsed: (sessionID: string, wake: PendingParentWake) => void
@@ -15,6 +22,7 @@ export class ParentWakeDispatchedTracker {
   private dispatchedParentWakeTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
   private readonly runWakes = new Map<string, Set<PendingParentWake>>()
   private readonly runWakeTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly receiptCheckDelays = new Map<string, number>()
   // Sessions whose wake has left the pending queue but is still mid-dispatch
   // (the `await dispatchInternalPrompt(...)` window, which can span the prompt
   // gate's status/message checks plus the dispatch itself). The pending entry is
@@ -127,6 +135,7 @@ export class ParentWakeDispatchedTracker {
   private clearEmptyRunWakes(sessionID: string, receipts: ReadonlySet<PendingParentWake>): void {
     if (receipts.size === 0) {
       this.runWakes.delete(sessionID)
+      this.receiptCheckDelays.delete(sessionID)
       clearTimeout(this.runWakeTimers.get(sessionID))
       this.runWakeTimers.delete(sessionID)
     }
@@ -141,9 +150,25 @@ export class ParentWakeDispatchedTracker {
     const timer = setTimeout(() => {
       this.runWakeTimers.delete(sessionID)
       this.options.onReceiptCheckDue(sessionID)
-    }, this.options.failureRequeueWindowMs)
+    }, this.receiptCheckDelays.get(sessionID) ?? this.options.failureRequeueWindowMs)
     unrefTimerHandle(timer)
     this.runWakeTimers.set(sessionID, timer)
+  }
+
+  /** What a receipt check can change: which receipts are held, and why. */
+  receiptState(sessionID: string): string {
+    return [...this.runWakes.get(sessionID) ?? []]
+      .map((wake) => `${wake.dispatchedRunPrompt?.key ?? ""} ${wake.holdReason ?? ""} ${wake.notifications.length}`).join("\n")
+  }
+
+  /** Sets the delay before the next receipt check from whether the one that just ran changed anything. */
+  noteReceiptCheck(sessionID: string, changed: boolean): void {
+    const window = this.options.failureRequeueWindowMs
+    if (changed || !this.hasRunWakes(sessionID)) {
+      this.receiptCheckDelays.delete(sessionID)
+      return
+    }
+    this.receiptCheckDelays.set(sessionID, Math.min((this.receiptCheckDelays.get(sessionID) ?? window) * 2, Math.max(window, RECEIPT_CHECK_MAX_MS)))
   }
 
   markInFlight(sessionID: string, wake: PendingParentWake): void {
@@ -219,6 +244,11 @@ export class ParentWakeDispatchedTracker {
       const receipts = this.runWakes.get(sessionID) ?? new Set<PendingParentWake>()
       receipts.add(dispatchedWake)
       this.runWakes.set(sessionID, receipts)
+      // A new receipt is checked within the window again, not after a back-off the older ones earned.
+      if (this.receiptCheckDelays.delete(sessionID)) {
+        clearTimeout(this.runWakeTimers.get(sessionID))
+        this.runWakeTimers.delete(sessionID)
+      }
       this.ensureRunWakeTimer(sessionID)
       return
     }
@@ -254,6 +284,7 @@ export class ParentWakeDispatchedTracker {
   shutdown(): void {
     for (const timer of this.runWakeTimers.values()) clearTimeout(timer)
     this.runWakeTimers.clear()
+    this.receiptCheckDelays.clear()
     this.runWakes.clear()
     for (const timer of this.dispatchedParentWakeTimers.values()) {
       clearTimeout(timer)

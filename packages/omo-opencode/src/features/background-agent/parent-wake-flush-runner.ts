@@ -23,9 +23,18 @@ type ParentWakeFlushRunnerDeps = {
   readonly reconcileReceipts: (sessionID: string) => Promise<void>
   readonly isOpen: () => boolean
   readonly busyParentWakeDelayMs?: number
+  readonly retryMs: number
+  readonly toolCallDeferMaxMs: number
 }
 
 const PENDING_PARENT_WAKE_MAX_ACTIVE_DEFER_MS = 60_000
+/**
+ * The longest default retry of a hold that has not changed since the last check. Idle m4max tabs rechecked wakes held
+ * as `admitted-awaiting-consumption` every second for days (2026-12-18): two status reads and a history read per
+ * check, 15-25% of a core per tab. The parent's own transitions still check at once (its idle flush, a new notice, a
+ * requeued wake); this bounds how late a missed transition is noticed. A wake's deadlines are never passed.
+ */
+const HELD_RETRY_MAX_MS = 30_000
 
 function readOnce<T>(read: () => Promise<T>): () => Promise<T> {
   let started: Promise<T> | undefined
@@ -35,6 +44,7 @@ function readOnce<T>(read: () => Promise<T>): () => Promise<T> {
 export class ParentWakeFlushRunner {
   private readonly holdReasons = new Map<string, string>()
   private readonly noticeHolds = new Map<string, Map<string, string>>()
+  private readonly heldRetries = new Map<string, { readonly reason: string; readonly delayMs: number }>()
 
   constructor(private readonly deps: ParentWakeFlushRunnerDeps) {}
 
@@ -51,6 +61,7 @@ export class ParentWakeFlushRunner {
     if (!this.deps.pendingQueue.hasWake(sessionID)) {
       this.holdReasons.delete(sessionID)
       this.noticeHolds.delete(sessionID)
+      this.heldRetries.delete(sessionID)
       this.clearPendingParentWakeTimer(sessionID)
       await this.deps.reconcileReceipts(sessionID)
       if (!this.deps.pendingQueue.hasWake(sessionID)) return
@@ -201,6 +212,7 @@ export class ParentWakeFlushRunner {
 
   schedulePendingParentWakeFlush(sessionID: string, delayMs?: number): void {
     if (!this.deps.isOpen()) return
+    const delay = delayMs ?? (this.deps.pendingQueue.getTimers().has(sessionID) ? undefined : this.heldRetryDelay(sessionID))
     this.deps.pendingQueue.scheduleFlush(
       sessionID,
       async () => {
@@ -210,8 +222,44 @@ export class ParentWakeFlushRunner {
           this.deps.notifierDeps.onScheduledFlushSettled?.(sessionID)
         }
       },
-      delayMs,
+      delay,
     )
+  }
+
+  /** Something changed for this parent's wake: the back-off starts over, and a long armed retry comes forward. */
+  resetHeldRetry(sessionID: string): void {
+    const held = this.heldRetries.get(sessionID)
+    this.heldRetries.delete(sessionID)
+    if (!held || held.delayMs <= this.deps.retryMs || !this.deps.pendingQueue.getTimers().has(sessionID)) return
+    this.clearPendingParentWakeTimer(sessionID)
+    this.schedulePendingParentWakeFlush(sessionID)
+  }
+
+  // Doubles while the same hold repeats; a different hold, or none, starts again from the default delay.
+  private heldRetryDelay(sessionID: string): number | undefined {
+    const reason = this.holdReasons.get(sessionID)
+    if (!reason) {
+      this.heldRetries.delete(sessionID)
+      return undefined
+    }
+    const previous = this.heldRetries.get(sessionID)
+    const delayMs = previous?.reason === reason ? Math.min(previous.delayMs * 2, HELD_RETRY_MAX_MS) : this.deps.retryMs
+    this.heldRetries.set(sessionID, { reason, delayMs })
+    const deadline = this.nextDeadlineMs(sessionID)
+    return deadline === undefined ? delayMs : Math.min(delayMs, Math.max(this.deps.retryMs, deadline))
+  }
+
+  // Time left until the wake's next deadline: the forced dispatch into a busy parent, or the end of a tool-call deferral.
+  private nextDeadlineMs(sessionID: string): number | undefined {
+    const wake = this.deps.pendingQueue.getWake(sessionID)
+    if (!wake) return undefined
+    const now = Date.now()
+    const ceiling = this.deps.busyParentWakeDelayMs ?? PENDING_PARENT_WAKE_MAX_ACTIVE_DEFER_MS
+    const remaining = [
+      wake.queuedAt !== undefined && wake.noReplyAdmittedAt === undefined ? wake.queuedAt + ceiling - now : undefined,
+      wake.toolCallDeferralStartedAt !== undefined ? wake.toolCallDeferralStartedAt + this.deps.toolCallDeferMaxMs - now : undefined,
+    ].filter((ms): ms is number => ms !== undefined && ms > 0)
+    return remaining.length > 0 ? Math.min(...remaining) : undefined
   }
 
   // Reply-required wakes must never be consumed by an admit-only noReply
@@ -343,6 +391,7 @@ export class ParentWakeFlushRunner {
       if (!this.deps.pendingQueue.hasWake(sessionID)) {
         this.holdReasons.delete(sessionID)
         this.noticeHolds.delete(sessionID)
+        this.heldRetries.delete(sessionID)
       }
     }
   }

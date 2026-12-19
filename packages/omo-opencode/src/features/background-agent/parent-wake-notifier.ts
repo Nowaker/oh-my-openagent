@@ -72,6 +72,8 @@ export class ParentWakeNotifier {
       sessionInspector: this.sessionInspector,
       reconcileReceipts: (sessionID) => this.reconcileReceipts(sessionID),
       isOpen: () => !this.closed,
+      retryMs: options.pendingRetryMs,
+      toolCallDeferMaxMs: options.toolCallDeferMaxMs,
       ...(options.busyParentWakeDelayMs !== undefined ? { busyParentWakeDelayMs: options.busyParentWakeDelayMs } : {}),
     })
   }
@@ -105,24 +107,30 @@ export class ParentWakeNotifier {
     const current = this.receiptChecks.get(sessionID)
     if (current) return current
     const since = runNoticesHistoryFloor(sessionID, this.dispatchedTracker.runWakeNotices(sessionID))
+    const before = this.dispatchedTracker.receiptState(sessionID)
+    let retried = false
     const pass = this.sessionInspector.loadMessages(sessionID, true, undefined, since).then((messages) => {
-      if (!this.closed) this.acceptReceiptRetries(sessionID, messages)
+      if (!this.closed) retried = this.acceptReceiptRetries(sessionID, messages)
     }).catch((error: unknown) => {
       this.dispatchedTracker.markReceiptCheckFailed(sessionID)
       logParentWakeWindowRecoveryError(sessionID, error)
     }).finally(() => {
       this.receiptChecks.delete(sessionID)
-      if (!this.closed) this.dispatchedTracker.ensureRunWakeTimer(sessionID)
+      if (this.closed) return
+      this.dispatchedTracker.noteReceiptCheck(sessionID, retried || this.dispatchedTracker.receiptState(sessionID) !== before)
+      this.dispatchedTracker.ensureRunWakeTimer(sessionID)
     })
     this.receiptChecks.set(sessionID, pass)
     return pass
   }
 
-  private acceptReceiptRetries(sessionID: string, messages: Awaited<ReturnType<ParentWakeSessionInspector["loadMessages"]>>): void {
-    for (const wake of this.dispatchedTracker.reconcileRunWakes(sessionID, messages)) {
+  private acceptReceiptRetries(sessionID: string, messages: Awaited<ReturnType<ParentWakeSessionInspector["loadMessages"]>>): boolean {
+    const retries = this.dispatchedTracker.reconcileRunWakes(sessionID, messages)
+    for (const wake of retries) {
       this.requeueWake(sessionID, wake)
       this.schedulePendingParentWakeFlush(sessionID)
     }
+    return retries.length > 0
   }
 
   getLegacyDispatchedParentWake(sessionID: string): PendingParentWake | undefined {
@@ -241,6 +249,7 @@ export class ParentWakeNotifier {
   ): void {
     if (this.closed) return
     this.pendingQueue.queueWake(sessionID, notification, promptContext, shouldReply, recoverDisplaced)
+    this.flushRunner.resetHeldRetry(sessionID)
     this.schedulePendingParentWakeFlush(sessionID, delayMs)
   }
 
@@ -326,6 +335,7 @@ export class ParentWakeNotifier {
   private requeueWake(sessionID: string, latestWake: PendingParentWake): void {
     if (this.closed) return
     this.pendingQueue.requeueWake(sessionID, latestWake)
+    this.flushRunner.resetHeldRetry(sessionID)
     this.onPendingWakeRequeued?.(sessionID)
   }
 
