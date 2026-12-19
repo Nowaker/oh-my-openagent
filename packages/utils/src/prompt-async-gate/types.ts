@@ -112,6 +112,7 @@ export type PromptDispatchClient = {
     readonly messages?: (input: {
       readonly path: { readonly id: string }
       readonly query: PromptMessagesQuery
+      readonly headers?: Readonly<Record<string, string>>
       readonly signal?: AbortSignal
     }) => Promise<unknown>
   }

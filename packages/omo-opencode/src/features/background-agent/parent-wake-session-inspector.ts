@@ -26,6 +26,8 @@ const INCREMENTAL_FIRST_ROWS = 50
 const INCREMENTAL_MAX_PAGES = 3
 // A snapshot is read in full again after this long, which bounds how long a missed change in an older row can last.
 const SNAPSHOT_MAX_AGE_MS = 60_000
+// OpenCode's busy log names a request's caller by its user agent; the shared plugin client of an OpenCode process sends none.
+const HISTORY_REQUEST_HEADERS = { "User-Agent": "oh-my-openagent" } as const
 
 type HistoryPart = NonNullable<ParentWakeSessionMessage["parts"]>[number]
 type WireHistoryRow = Omit<ParentWakeSessionMessage, "parts"> & {
@@ -41,6 +43,7 @@ type ParentWakeSessionInspectorClient = {
     readonly messages: (input: {
       readonly path: { readonly id: string }
       readonly query: PromptMessagesQuery
+      readonly headers?: Readonly<Record<string, string>>
       readonly signal?: AbortSignal
     }) => Promise<unknown>
   }
@@ -152,7 +155,7 @@ export async function readParentWakeSessionMessages(
     pages.length > 0 ? { messages: [...pages].reverse().flat(), complete } : undefined
   const readPage = async (limit: number, before: string | undefined) => {
     const request = client.session?.messages?.({ path: { id: sessionID },
-      query: { directory, limit, ...(before && { before }) }, signal: abort.signal })
+      query: { directory, limit, ...(before && { before }) }, headers: HISTORY_REQUEST_HEADERS, signal: abort.signal })
     if (!request) return undefined
     const response = await request
     if (abort.signal.aborted || (isRecord(response) && response.error != null)) return undefined
@@ -167,8 +170,8 @@ export async function readParentWakeSessionMessages(
     const cursor = headers && typeof headers.get === "function" ? headers.get("x-next-cursor") : undefined
     return { page: messages.map(normalizeHistoryRow), cursorReadable, cursor: typeof cursor === "string" && cursor ? cursor : undefined }
   }
-  const scan = async (): Promise<ParentWakeHistory | undefined> => {
-    let before: string | undefined
+  const scan = async (from?: string): Promise<ParentWakeHistory | undefined> => {
+    let before = from
     while (!abort.signal.aborted) {
       const read = await readPage(MAX_WAKE_HISTORY_ROWS, before)
       if (!read) return snapshot(false)
@@ -184,22 +187,33 @@ export async function readParentWakeSessionMessages(
     }
     return snapshot(false)
   }
-  const saved = savedSnapshots.get(client)
   const key = `${sessionID}\0${directory}`
+  const floor = (history: ParentWakeHistory) =>
+    history.complete && input.since !== undefined && createdBefore(history.messages[0], input.since) ? input.since : undefined
   const read = async (): Promise<ParentWakeHistory | undefined> => {
-    const previous = saved?.get(key)
+    const previous = savedSnapshots.get(key)
     if (previous && usable(previous, input)) {
       const reused = await readNewest(previous, readPage)
       if (reused) {
-        remember(client, key, { ...previous, messages: reused.messages })
+        remember(key, { ...previous, messages: reused.messages })
         return reused
       }
     }
+    if (previous && extendable(previous, input)) {
+      // An older floor than the snapshot's: its rows stay, and only the pages below its oldest row are read.
+      const reused = await readNewest(previous, readPage)
+      const older = reused && await scan(rowID(reused.messages[0]))
+      if (reused && older && !abort.signal.aborted) {
+        const history = { messages: [...older.messages, ...reused.messages], complete: older.complete }
+        remember(key, { messages: history.messages, complete: history.complete, since: floor(history), readAt: previous.readAt })
+        return history
+      }
+      pages.length = 0
+      cursors.clear()
+    }
     const history = await scan()
     if (history && !abort.signal.aborted) {
-      remember(client, key, { messages: history.messages, complete: history.complete,
-        since: history.complete && input.since !== undefined && createdBefore(history.messages[0], input.since) ? input.since : undefined,
-        readAt: Date.now() })
+      remember(key, { messages: history.messages, complete: history.complete, since: floor(history), readAt: Date.now() })
     }
     return history
   }
@@ -226,30 +240,49 @@ type SavedSnapshot = {
   readonly readAt: number
 }
 
-// Per client, so callers with different clients (and tests with their own fixtures) never share rows.
-const savedSnapshots = new WeakMap<object, Map<string, SavedSnapshot & { timer?: ReturnType<typeof setTimeout> }>>()
+/*
+ * One snapshot per parent session and directory for the whole process. Every client object reaches the same rows: the
+ * in-process client, the live-server client, and the wrapper `resumeStoredParentWake` builds on each call. Keyed per
+ * client object, that wrapper never found a snapshot, and each recovery read the parent's whole history again: on
+ * m4max (2026-12-19) walks of 5-11 pages of 512 rows about once a minute per parent, a large share of the 204 GB of
+ * part JSON OpenCode re-read for history requests in 40 h.
+ */
+const savedSnapshots = new Map<string, SavedSnapshot & { timer?: ReturnType<typeof setTimeout> }>()
 
-function remember(client: object, key: string, snapshot: SavedSnapshot): void {
-  const map = savedSnapshots.get(client) ?? new Map()
-  savedSnapshots.set(client, map)
-  const previous = map.get(key)
+export function resetParentWakeHistorySnapshotsForTesting(): void {
+  for (const snapshot of savedSnapshots.values()) clearTimeout(snapshot.timer)
+  savedSnapshots.clear()
+}
+
+function remember(key: string, snapshot: SavedSnapshot): void {
+  const previous = savedSnapshots.get(key)
   if (previous?.timer && previous.readAt === snapshot.readAt) {
-    map.set(key, { ...snapshot, timer: previous.timer })
+    savedSnapshots.set(key, { ...snapshot, timer: previous.timer })
     return
   }
   clearTimeout(previous?.timer)
   // A parent read no more is forgotten, so its rows are not held after its wakes settle.
   const timer = setTimeout(() => {
-    if (map.get(key)?.readAt === snapshot.readAt) map.delete(key)
+    if (savedSnapshots.get(key)?.readAt === snapshot.readAt) savedSnapshots.delete(key)
   }, Math.max(0, snapshot.readAt + SNAPSHOT_MAX_AGE_MS - Date.now()))
   unrefTimerHandle(timer)
-  map.set(key, { ...snapshot, timer })
+  savedSnapshots.set(key, { ...snapshot, timer })
+}
+
+function fresh(snapshot: SavedSnapshot): boolean {
+  return Date.now() - snapshot.readAt < SNAPSHOT_MAX_AGE_MS && snapshot.messages.length > 0
 }
 
 function usable(snapshot: SavedSnapshot, input: { readonly scanOlder?: boolean; readonly since?: number }): boolean {
-  if (Date.now() - snapshot.readAt >= SNAPSHOT_MAX_AGE_MS || snapshot.messages.length === 0) return false
+  if (!fresh(snapshot)) return false
   if (!input.scanOlder) return true
   return snapshot.complete && (snapshot.since === undefined || (input.since !== undefined && input.since >= snapshot.since))
+}
+
+/** A fresh snapshot complete back to a later floor than the one asked for, which reading below it can extend. */
+function extendable(snapshot: SavedSnapshot, input: { readonly scanOlder?: boolean; readonly since?: number }): boolean {
+  return fresh(snapshot) && input.scanOlder === true && snapshot.complete && snapshot.since !== undefined &&
+    (input.since === undefined || input.since < snapshot.since)
 }
 
 /**
