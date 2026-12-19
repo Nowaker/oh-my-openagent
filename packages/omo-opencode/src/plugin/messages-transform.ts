@@ -5,7 +5,6 @@ import { log } from "../shared/logger"
 import { normalizeModelID } from "../shared/model-normalization"
 import type { CreatedHooks } from "../create-hooks"
 import { readAutoSwitchContext } from "./auto-switch"
-import { projectRecoveryPointers } from "../features/background-agent/project-recovery-pointers"
 
 const ASSISTANT_PREFILL_RECOVERY_TEXT = "[internal] Continue from the previous assistant state."
 const ASSISTANT_PREFILL_UNSUPPORTED_PROVIDERS = new Set([
@@ -297,9 +296,6 @@ export function createMessagesTransformHandler(args: {
       await runMessagesTransformHookSafely(hook.name, handler, input, output)
     }
 
-    projectRecoveryPointers(output.messages).forEach((message, index) => {
-      output.messages[index] = message
-    })
     ensureUserTurnAfterAssistantTail(output, context?.effective)
   }
 }
