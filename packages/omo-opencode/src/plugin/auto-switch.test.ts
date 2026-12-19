@@ -100,7 +100,7 @@ test("allows only the exact registered primary pair on this owner without rewrit
   }
 })
 
-test.each(["xhigh", "max"])(
+test.each(["medium", "high", "xhigh", "max"])(
   "qualifies reverse OMO at exact Sol %s without changing the session agent",
   async (variant) => {
     const api = createOwner()
@@ -124,7 +124,7 @@ test.each(["xhigh", "max"])(
       await register(hephaestus, configuredAgent(unqualifiedTarget))
       expect(await prepareFor(api, { ...reverse, target: unqualifiedTarget })).toBe("deny")
 
-      const unqualifiedSource = { ...preferred, variant: "high" }
+      const unqualifiedSource = { ...preferred, variant: "low" }
       await register(configuredAgent(unqualifiedSource), sisyphus)
       expect(await prepareFor(api, { ...reverse, source: unqualifiedSource })).toBe("deny")
       expect(getSessionAgent(sessionID)).toBe(preferred.agent)

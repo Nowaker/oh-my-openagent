@@ -37,11 +37,13 @@ function isSol(route: Route): boolean {
   return route.providerID === "openai" && route.modelID === "gpt-6.2-sol"
 }
 
+const REVERSE_SOL_VARIANTS: ReadonlySet<string> = new Set(["medium", "high", "xhigh", "max"])
+
 function qualifiedRolePair(source: Route, target: Route) {
   if (isOpusHigh(source) && isSol(target) && target.variant === "xhigh") {
     return { source: "sisyphus", target: "hephaestus" }
   }
-  if (isSol(source) && (source.variant === "xhigh" || source.variant === "max") && isOpusHigh(target)) {
+  if (isSol(source) && REVERSE_SOL_VARIANTS.has(source.variant) && isOpusHigh(target)) {
     return { source: "hephaestus", target: "sisyphus" }
   }
   return undefined
