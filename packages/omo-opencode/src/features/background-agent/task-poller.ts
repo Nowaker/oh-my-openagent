@@ -1,6 +1,7 @@
 import { log } from "../../shared"
 import type { BackgroundTaskConfig } from "../../config/schema"
 import type { BackgroundTask } from "./types"
+import { readChildPause } from "./child-pause"
 import type { ConcurrencyManager } from "./concurrency"
 import type { OpencodeClient } from "./opencode-client"
 
@@ -77,6 +78,7 @@ export function pruneStaleTasksAndNotifications(args: {
     if (task.status === "running" && sessionStatus !== undefined && isActiveSessionStatus(sessionStatus)) {
       continue
     }
+    if (task.status === "running" && task.sessionId && readChildPause(args.sessionStatuses?.[task.sessionId])) continue
 
     const lastActivity =
       task.status === "running" && task.progress?.lastUpdate ? task.progress.lastUpdate.getTime() : undefined
@@ -118,7 +120,7 @@ export function pruneStaleTasksAndNotifications(args: {
   }
 }
 
-export type SessionStatusMap = Record<string, { type: string }>
+export type SessionStatusMap = Record<string, { type: string; paused?: unknown }>
 
 async function interruptStaleTask(args: {
   task: BackgroundTask
@@ -238,6 +240,8 @@ export async function checkAndInterruptStaleTasks(args: {
     const isCurrent = () => !args.isHandoffReserved?.(sessionID) && task.status === "running" && task.sessionId === sessionID &&
       task.runId === runId && task.currentAttemptID === attemptId
 
+    // A paused child (a person, another session, a Meridian park) is waiting, not stalled; the parent was told why.
+    if (readChildPause(sessionStatuses?.[sessionID])) continue
     const sessionStatus = sessionStatuses?.[sessionID]?.type
     const sessionMissing = sessionStatuses !== undefined && sessionStatus === undefined
     const runtime = now - startedAt.getTime()

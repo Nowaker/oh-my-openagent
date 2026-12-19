@@ -61,6 +61,7 @@ import { ConcurrencyManager } from "./concurrency"
 import { POLLING_INTERVAL_MS, type QueueItem, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
+import { childPausedNotice, childResumedNotice, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -2993,6 +2994,13 @@ The task was re-queued on a fallback model after a retryable failure.
     }
   }
 
+  /** Tells the parent its child was paused or runs again: not a result, so it never counts toward completion. */
+  private async queueChildPauseNotice(task: BackgroundTask, notification: string, shouldReply: boolean): Promise<void> {
+    if (!this.enableParentSessionNotifications) return
+    const parentPromptContext = await this.resolveParentWakePromptContext(task)
+    this.queuePendingParentWake(task.parentSessionId, notification, parentPromptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS)
+  }
+
   markForNotification(task: BackgroundTask): void {
     const queue = this.notifications.get(task.parentSessionId) ?? []
     queue.push({ ...task })
@@ -4095,6 +4103,22 @@ The task was re-queued on a fallback model after a retryable failure.
 
         try {
           const sessionStatus = allStatuses?.[sessionID]
+          const pause = readChildPause(sessionStatus)
+          if (pause && (pause.state === "paused" || !(sessionStatus && isActiveSessionStatus(sessionStatus.type)))) {
+            task.consecutiveErroredIdlePolls = 0
+            if (task.pausedAt !== pause.at) {
+              task.pausedAt = pause.at
+              await this.queueChildPauseNotice(task, childPausedNotice(task, pause), task.wake !== "none")
+            }
+            continue
+          }
+          if (task.pausedAt !== undefined && !pause) {
+            const pausedForMs = Date.now() - task.pausedAt
+            task.pausedAt = undefined
+            task.progress = { ...(task.progress ?? { toolCalls: 0 }), lastUpdate: new Date() }
+            await this.queueChildPauseNotice(task, childResumedNotice(task, pausedForMs), false)
+            if (!isCurrent()) continue
+          }
           // Handle retry before checking running state
           if (sessionStatus?.type === "retry") {
             const retryMessage =

@@ -113,6 +113,8 @@ export interface BackgroundTask {
   consecutiveMissedPolls?: number
   /** Number of consecutive idle polls where the session still ended on an errored assistant turn */
   consecutiveErroredIdlePolls?: number
+  /** The `at` of the child's pause the parent was told about; cleared when it was told the child runs again. */
+  pausedAt?: number
 }
 
 export interface BackgroundTaskSnapshot {
