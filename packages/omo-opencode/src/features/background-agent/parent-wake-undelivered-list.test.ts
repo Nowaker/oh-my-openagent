@@ -901,7 +901,8 @@ test.each([40, 300])("an unchanged tail of %i internal notices widens only up to
   const limits: number[] = []
   let submissions = 0
   const notifier = createNotifier(async () => { submissions++; return {} }, async ({ query }) => {
-    if (query.limit === undefined || query.limit > 256) return { data: history }
+    // The prompt gate widens 32, 64, 128, 256; any other read is the wake's own history read.
+    if (query.limit === undefined || ![32, 64, 128, 256].includes(query.limit)) return { data: history.slice(-(query.limit ?? history.length)) }
     limits.push(query.limit)
     return { data: history.slice(-query.limit) }
   })
