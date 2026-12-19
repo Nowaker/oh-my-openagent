@@ -1951,12 +1951,13 @@ interface CurrentMessage {
 }
 
 describe("BackgroundManager.notifyParentSession - dynamic message lookup", () => {
-  test("should skip compaction agent and use nearest non-compaction message", async () => {
+  test("should route the parent notice by the session row even when the message tail is a compaction", async () => {
     //#given
     let capturedBody: Record<string, unknown> | undefined
     const parentReadLimits: Array<number | undefined> = []
     const client = {
       session: {
+        get: async () => ({ data: { id: "session-parent", agent: "sisyphus", model: { id: "claude-opus-4.7", providerID: "anthropic" } } }),
         prompt: async () => ({}),
         promptAsync: async (args: { body: Record<string, unknown> }) => {
           capturedBody = args.body
@@ -2136,6 +2137,7 @@ describe("BackgroundManager.notifyParentSession - aborted parent", () => {
     }
     const client = {
       session: {
+        get: async () => ({ data: { id: "session-parent", agent: "sisyphus" } }),
         prompt: promptMock,
         promptAsync: promptMock,
         abort: async () => ({}),
@@ -2343,6 +2345,7 @@ describe("BackgroundManager.notifyParentSession - variant propagation", () => {
     const promptCalls: Array<{ body: Record<string, unknown> }> = []
     const client = {
       session: {
+        get: async () => ({ data: { id: "session-parent", agent: "explore", model: { id: "claude-opus-4.7", providerID: "anthropic", variant: "max" } } }),
         prompt: async () => ({}),
         promptAsync: async (args: { path: { id: string }; body: Record<string, unknown> }) => {
           promptCalls.push({ body: args.body })
@@ -6802,6 +6805,7 @@ describe("BackgroundManager.handleEvent - session.error", () => {
     const client = {
       session: {
         status: async () => ({ data: { "parent-session-alias": { type: "idle" } } }),
+        get: async () => ({ data: { id: "parent-session-alias", agent: "atlas" } }),
         messages: async () => ({ data: [] }),
         promptAsync: async (args: { path: { id: string }; body: Record<string, unknown> }) => {
           promptCalls.push(args)

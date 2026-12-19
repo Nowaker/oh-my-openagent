@@ -1,9 +1,12 @@
 import { identifyRunWakePart, recoveryPointerText, storedRunNotice, terminalRunIDs, type RunWakePart } from "./parent-wake-run-notice"
-import { isOnlyUnreadWake, type ParentWakeHistory } from "./parent-wake-session-message"
+import { isOnlyUnreadWake, type ParentWakeHistory, type ParentWakeSessionMessage } from "./parent-wake-session-message"
+
+const FAILED_REPLY_BACKOFF_BASE_MS = 60_000
+const FAILED_REPLY_BACKOFF_MAX_MS = 60 * 60_000
 
 type RunWakeDecision =
   | { readonly kind: "settled" }
-  | { readonly kind: "held"; readonly reason: string; readonly unansweredMessageID?: string }
+  | { readonly kind: "held"; readonly reason: string; readonly unansweredMessageID?: string; readonly retryAt?: number }
   | { readonly kind: "send"; readonly part: RunWakePart }
 
 export function reconcileRunNotice(input: {
@@ -16,10 +19,11 @@ export function reconcileRunNotice(input: {
   readonly fallbackPointer?: string
   readonly recoverDisplaced?: boolean
   readonly isTrackedPart?: (key: string) => boolean
+  readonly now?: number
 }): RunWakeDecision {
   const { sessionID, notice, history: { messages, complete }, wantsReply, noReply, tracked } = input
   const result = identifyRunWakePart(sessionID, notice)
-  const evidence: { unansweredMessageID?: string; displacedToolReply?: boolean } = {}
+  const evidence: { unansweredMessageID?: string; displacedToolReply?: boolean; failedAt?: number } = {}
   const admission = storedRunNotice(result, messages, evidence)
   if (admission === "conflicting") return { kind: "held", reason: "stored-notice-conflict" }
   if (admission === "consumed" || (!wantsReply && (admission === "no-reply" || admission === "reply" || admission === "failed-reply"))) {
@@ -39,12 +43,16 @@ export function reconcileRunNotice(input: {
   let canSendPointer = admission === "no-reply" || admission === "failed-reply" ||
     displaced(evidence.unansweredMessageID) || displacedToolReply
   let toolDisplacementAuthority = displacedToolReply && admission === "reply"
+  let failure = evidence.failedAt === undefined ? undefined : { at: evidence.failedAt, count: 1 }
   if ((canSendPointer || admission === "reply") && pointerText) {
     for (let attempt = 0; attempt <= messages.length; attempt++) {
       const pointer = identifyRunWakePart(sessionID, notice, pointerText, attempt)
-      const pointerEvidence: { unansweredMessageID?: string; explicitFailure?: boolean } = {}
+      const pointerEvidence: { unansweredMessageID?: string; explicitFailure?: boolean; failedAt?: number } = {}
       const reply = storedRunNotice(pointer, messages, pointerEvidence)
       if (reply !== "absent") evidence.unansweredMessageID = pointerEvidence.unansweredMessageID
+      if (reply === "failed-reply") {
+        failure = pointerEvidence.failedAt === undefined ? undefined : { at: pointerEvidence.failedAt, count: (failure?.count ?? 0) + 1 }
+      }
       if (reply === "conflicting") return { kind: "held", reason: "stored-notice-conflict" }
       if (reply === "consumed") return { kind: "settled" }
       if (!canSendPointer && complete && runIDs.length > 0 && reply === "failed-reply" && pointerEvidence.explicitFailure) {
@@ -57,7 +65,11 @@ export function reconcileRunNotice(input: {
         }
       }
       if (reply === "absent" && input.isTrackedPart?.(pointer.key)) return { kind: "held", reason: "admission-unconfirmed" }
-      if (reply === "absent" && !noReply && canSendPointer) return complete ? { kind: "send", part: pointer } : { kind: "held", reason: "receipt-history-incomplete" }
+      if (reply === "absent" && !noReply && canSendPointer) {
+        if (!complete) return { kind: "held", reason: "receipt-history-incomplete" }
+        const retryAt = failure && failedReplyRetryAt(failure, messages, input.now ?? Date.now())
+        return retryAt === undefined ? { kind: "send", part: pointer } : { kind: "held", reason: "failed-reply-backoff", retryAt }
+      }
       const lastTurnRow = messages.findLast((row) => {
         const role = row.info?.role ?? row.role
         return role === "user" || role === "assistant"
@@ -69,4 +81,23 @@ export function reconcileRunNotice(input: {
     }
   }
   return { kind: "held", reason: "admitted-awaiting-consumption", unansweredMessageID: evidence.unansweredMessageID }
+}
+
+/* A turn that failed with an error (provider out of capacity, usage limit, outage) means the session cannot run right
+   now, and pointing it at the notice again at once only fails again.
+   Each consecutive failure doubles the wait, from one minute up to an hour. Any turn that finishes without an error
+   after the failure shows the session can run again, and the pointer is owed at once. */
+function failedReplyRetryAt(failure: { readonly at: number; readonly count: number },
+  messages: readonly ParentWakeSessionMessage[], now: number): number | undefined {
+  const retryAt = failure.at + Math.min(FAILED_REPLY_BACKOFF_BASE_MS * 2 ** (failure.count - 1), FAILED_REPLY_BACKOFF_MAX_MS)
+  if (now >= retryAt) return undefined
+  const ranSince = messages.some((row) => {
+    const created = row.info?.time?.created ?? row.time?.created
+    const completed = row.info?.time?.completed ?? row.time?.completed
+    const finish = row.info?.finish ?? row.finish
+    return (row.info?.role ?? row.role) === "assistant" && typeof created === "number" && created > failure.at &&
+      typeof completed === "number" && (row.info?.error ?? row.error) == null &&
+      finish !== "error" && finish !== "length" && finish !== "content-filter"
+  })
+  return ranSince ? undefined : retryAt
 }

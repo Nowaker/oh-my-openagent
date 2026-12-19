@@ -31,12 +31,14 @@ function createNotifier(
   }),
   failureRequeueWindowMs = 60_000,
   status: Session["status"] = async () => ({ data: {} }),
+  get?: Session["get"],
 ): ParentWakeNotifier {
   const client: ParentWakeNotifierClientForTest = {
     session: {
       messages,
       status,
       promptAsync,
+      ...(get ? { get } : {}),
     },
   }
   return new ParentWakeNotifier(
@@ -555,6 +557,92 @@ test("a fresh notice in a batch with an unconsumed reply admission is still subm
     expect(submitted).toHaveLength(2)
     expect(submitted[1]).toContain(SECOND_RUN_NOTICE)
     expect(submitted[1]).not.toContain(RUN_NOTICE)
+  } finally {
+    notifier.shutdown()
+    clock.mockRestore()
+  }
+})
+
+const providerOut = (parentID: string, created: number, completed: number): ParentWakeSessionMessage => ({
+  info: { role: "assistant", parentID, time: { created, completed }, error: { name: "APIError",
+    data: { message: "Every ChatGPT account this Meridian owns is spent or unavailable.", statusCode: 503, isRetryable: true } } },
+  parts: [],
+})
+
+test("a reply that failed with a provider error is pointed at again only after a doubling back-off or a turn that ran", () => {
+  // given: the notice was stored and its turn failed with a provider error at NOW + 2s
+  const pointerText = terminalRunIDs(RUN_NOTICE).map(recoveryPointerText).join("\n\n")
+  const history: ParentWakeSessionMessage[] = [orphanedTail,
+    { info: { id: "msg_notice", role: "user", time: { created: NOW } },
+      parts: [{ ...runWakePromptPart(identifyRunWakePart(PARENT, RUN_NOTICE), false), id: "prt_notice" }] },
+    providerOut("msg_notice", NOW + 1, NOW + 2_000)]
+  const decide = (now: number) => reconcileRunNotice({ sessionID: PARENT, notice: RUN_NOTICE,
+    history: { messages: history, complete: true }, wantsReply: true, noReply: false, tracked: false, now })
+
+  // then: no pointer for a minute after the failure
+  expect(decide(NOW + 50_000)).toEqual({ kind: "held", reason: "failed-reply-backoff", retryAt: NOW + 62_000 })
+  expect(decide(NOW + 62_000)).toEqual({ kind: "send", part: identifyRunWakePart(PARENT, RUN_NOTICE, pointerText) })
+
+  // when: that pointer fails the same way
+  history.push({ info: { id: "msg_pointer0", role: "user", time: { created: NOW + 62_000 } },
+    parts: [{ ...runWakePromptPart(identifyRunWakePart(PARENT, RUN_NOTICE, pointerText), false), id: "prt_pointer0" }] },
+  providerOut("msg_pointer0", NOW + 62_001, NOW + 63_000))
+  // then: the next one waits twice as long
+  expect(decide(NOW + 150_000)).toEqual({ kind: "held", reason: "failed-reply-backoff", retryAt: NOW + 183_000 })
+  expect(decide(NOW + 183_000)).toEqual({ kind: "send", part: identifyRunWakePart(PARENT, RUN_NOTICE, pointerText, 1) })
+
+  // when: a later turn of the session finishes without an error
+  history.push({ info: { id: "msg_revive", role: "user", time: { created: NOW + 100_000 } }, parts: [{ type: "text", text: "carry on" }] },
+    { info: { role: "assistant", parentID: "msg_revive", finish: "stop", time: { created: NOW + 100_001, completed: NOW + 101_000 } },
+      parts: [{ type: "text", text: "on it" }] })
+  // then: the pointer is owed at once
+  expect(decide(NOW + 102_000)).toEqual({ kind: "send", part: identifyRunWakePart(PARENT, RUN_NOTICE, pointerText, 1) })
+})
+
+test.each([
+  ["a saved route changed to Claude", { agent: "sisyphus", model: { id: "claude-opus-5-5", providerID: "anthropic" } },
+    { agent: "sisyphus", model: { providerID: "anthropic", modelID: "claude-opus-5-5" } }],
+  ["no readable saved route", undefined, {}],
+] as const)("a pointer after a provider failure waits out its back-off and runs on the session row's route: %s", async (_case, row, expected) => {
+  const clock = spyOn(Date, "now").mockReturnValue(NOW)
+  const history: ParentWakeSessionMessage[] = [orphanedTail]
+  const sent: Array<{ agent?: unknown; model?: unknown; variant?: unknown; text: string }> = []
+  let savedRoute: Readonly<Record<string, unknown>> | undefined = { agent: "hephaestus", model: { id: "gpt-6.2-sol", providerID: "openai", variant: "medium" } }
+  const notifier = createNotifier(async ({ body }) => {
+    sent.push({ agent: body.agent, model: body.model, variant: body.variant, text: body.parts.map((part) => part.text).join("\n") })
+    history.push({ info: { id: `msg_wake${sent.length}`, role: "user", time: { created: Date.now() } },
+      parts: body.parts.map((part, index) => ({ ...part, id: `prt_wake${sent.length}_${index}` })) })
+    return {}
+  }, async ({ query }) => ({ data: history.slice(-(query.limit ?? history.length)) }), 60_000, async () => ({ data: {} }),
+  async () => savedRoute === undefined ? { error: { name: "NotFoundError" } } : { data: { id: PARENT, ...savedRoute } })
+  const captured = { agent: "hephaestus", model: { providerID: "openai", modelID: "gpt-6.2-sol" }, variant: "medium" }
+  try {
+    // given: the notice went out while the session row still named the GPT route, and its turn failed for lack of capacity
+    notifier.queuePendingParentWake(PARENT, RUN_NOTICE, captured, true, 60_000)
+    await notifier.flushPendingParentWake(PARENT)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ agent: "hephaestus", model: { providerID: "openai", modelID: "gpt-6.2-sol" }, variant: "medium" })
+    history.push(providerOut("msg_wake1", NOW + 1, NOW + 2_000))
+
+    // when: the wake is flushed again inside the back-off
+    clock.mockReturnValue(NOW + 30_000)
+    notifier.queuePendingParentWake(PARENT, RUN_NOTICE, captured, true, 60_000)
+    await notifier.flushPendingParentWake(PARENT)
+    // then: nothing is sent
+    expect(sent).toHaveLength(1)
+
+    // when: the session row changes, a delivered prompt with a one-off override arrives, and the back-off runs out
+    savedRoute = row
+    history.push({ info: { id: "msg_one_off", role: "user", agent: "hephaestus", model: { providerID: "openai", modelID: "gpt-6.2-sol" },
+      time: { created: NOW + 40_000 } }, parts: [{ id: "prt_one_off", type: "text", text: "a scheduled check" }] })
+    clock.mockReturnValue(NOW + 70_000)
+    notifier.queuePendingParentWake(PARENT, RUN_NOTICE, captured, true, 60_000)
+    await notifier.flushPendingParentWake(PARENT)
+    // then: one pointer goes out on the saved route, never the captured one or the one-off override
+    expect(sent).toHaveLength(2)
+    expect(sent[1]?.text).toContain("<resume-run-id>6fef89d4-8bb2-4e7e-81d8-4217d7d3ee33</resume-run-id>")
+    expect({ agent: sent[1]?.agent, model: sent[1]?.model, variant: sent[1]?.variant })
+      .toEqual({ agent: undefined, model: undefined, variant: undefined, ...expected })
   } finally {
     notifier.shutdown()
     clock.mockRestore()

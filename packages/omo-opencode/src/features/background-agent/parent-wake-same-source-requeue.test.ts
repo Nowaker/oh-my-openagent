@@ -232,7 +232,7 @@ describe("ParentWakeNotifier — same-source reservation requeue (BUG-E)", () =>
     try {
       await notifier.flushPendingParentWake(sessionID)
       expect(promptAsyncCalls).toHaveLength(1)
-      expect(promptAsyncCalls[0]?.body.agent).toBe("sisyphus")
+      expect(promptAsyncCalls[0]?.body.agent).toBeUndefined()
 
       // when
       notifier.queuePendingParentWake(sessionID, "wake A", { agent: "atlas" }, true)
@@ -247,7 +247,7 @@ describe("ParentWakeNotifier — same-source reservation requeue (BUG-E)", () =>
       await notifier.flushPendingParentWake(sessionID)
 
       expect(promptAsyncCalls).toHaveLength(2)
-      expect(promptAsyncCalls[1]?.body.agent).toBe("atlas")
+      expect(promptAsyncCalls[1]?.body.agent).toBeUndefined()
       expect(notifier.getPendingParentWakes().has(sessionID)).toBe(false)
     } finally {
       notifier.shutdown()

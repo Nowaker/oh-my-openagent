@@ -66,8 +66,14 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
   unansweredMessageID?: string
   displacedToolReply?: boolean
   explicitFailure?: boolean
+  failedAt?: number
 }): RunWakeAdmission {
-  const admitted = new Map<string, { readonly noReply: boolean; answer?: "consumed" | "failed-reply" | "reply"; explicitFailure?: boolean }>()
+  const admitted = new Map<string, {
+    readonly noReply: boolean
+    answer?: "consumed" | "failed-reply" | "reply"
+    explicitFailure?: boolean
+    failedAt?: number
+  }>()
   let unidentified = false
   let consumed = false
   for (const message of messages) {
@@ -80,6 +86,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
       const completed = typeof (message.info?.time?.completed ?? message.time?.completed) === "number"
       const text = message.parts?.some(isTerminalText)
       receipt.explicitFailure = false
+      receipt.failedAt = undefined
       if (!completed || finish === "tool-calls" || finish === "tool_calls") {
         receipt.answer = "reply"
       } else if (error != null || finish === "error" || finish === "length" || finish === "content-filter") {
@@ -89,6 +96,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
         receipt.explicitFailure = typeof startedAt === "number" && typeof completedAt === "number" &&
           Number.isFinite(startedAt) && Number.isFinite(completedAt) && startedAt <= completedAt &&
           !message.parts?.some((part) => part.type === "tool" && part.state?.status !== "completed" && part.state?.status !== "error")
+        if (error != null && typeof completedAt === "number" && Number.isFinite(completedAt)) receipt.failedAt = completedAt
       } else if (finish === "stop" && text && !message.parts?.some((part) => part.type === "tool")) {
         consumed = true
       } else {
@@ -139,6 +147,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
     evidence.unansweredMessageID = [...admitted.entries()].findLast(([, row]) => !row.noReply && row.answer === undefined)?.[0]
     const onlyAdmission = admitted.size === 1 ? admitted.entries().next().value : undefined
     evidence.explicitFailure = onlyAdmission?.[1].explicitFailure === true
+    evidence.failedAt = onlyAdmission?.[1].failedAt
     evidence.displacedToolReply = onlyAdmission?.[1].answer === "reply" && !onlyAdmission[1].noReply &&
       toolReplyWasDisplaced(messages, onlyAdmission[0])
   }

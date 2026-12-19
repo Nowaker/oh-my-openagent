@@ -21,6 +21,11 @@ export type ParentWakeNotifierClient = PromptDispatchClient & {
       readonly query: PromptMessagesQuery
     }) => Promise<unknown>
     readonly promptAsync: (input: ParentWakePromptAsyncInput) => Promise<unknown>
+    readonly get?: (input: {
+      readonly path: { readonly id: string }
+      readonly query: { readonly directory: string }
+      readonly signal?: AbortSignal
+    }) => Promise<unknown>
   }
 }
 

@@ -309,7 +309,7 @@ describe("ParentWakeNotifier — user message race guard (issue #4120)", () => {
     releaseAllPromptAsyncReservationsForTesting()
   })
 
-  test("#given pending wake has parent prompt context #when flushing #then promptAsync receives the context", async () => {
+  test("#given pending wake has parent prompt context #when flushing #then promptAsync receives its tools but not the captured route", async () => {
     // given
     const { notifier, promptAsyncCalls } = createNotifier({
       sessionMessages: [
@@ -339,13 +339,9 @@ describe("ParentWakeNotifier — user message race guard (issue #4120)", () => {
 
     // then
     expect(promptAsyncCalls).toHaveLength(1)
-    expect(promptAsyncCalls[0]?.body).toMatchObject({
-      noReply: true,
-      agent: "hephaestus",
-      model: { providerID: "openai", modelID: "gpt-5" },
-      variant: "xhigh",
-      tools: { bash: true, edit: false },
-    })
+    expect(promptAsyncCalls[0]?.body).toMatchObject({ noReply: true, tools: { bash: true, edit: false } })
+    expect([promptAsyncCalls[0]?.body.agent, promptAsyncCalls[0]?.body.model, promptAsyncCalls[0]?.body.variant])
+      .toEqual([undefined, undefined, undefined])
     expect(promptAsyncCalls[0]?.body.parts).toHaveLength(1)
 
     notifier.shutdown()

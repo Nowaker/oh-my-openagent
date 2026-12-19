@@ -7,6 +7,7 @@ import { isFailureParentWake, isRedundantParentWake, type PendingParentWake } fr
 import type { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import type { ParentWakePendingQueue } from "./parent-wake-pending-queue"
 import { sendParentWakePrompt } from "./parent-wake-prompt-dispatch"
+import { readSessionRoute } from "./parent-wake-current-route"
 import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
 import type { ParentWakeSessionInspector } from "./parent-wake-session-inspector"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
@@ -342,6 +343,7 @@ export class ParentWakeFlushRunner {
         client: this.deps.notifierDeps.client,
         directory: this.deps.notifierDeps.directory,
         sessionID,
+        readSessionRoute: () => readSessionRoute(this.deps.notifierDeps.client, sessionID, this.deps.notifierDeps.directory),
         latestWake,
         ...(options.forceNoReply !== undefined ? { forceNoReply: options.forceNoReply } : {}),
         ...(options.retainPendingWake !== undefined ? { retainPendingWake: options.retainPendingWake } : {}),

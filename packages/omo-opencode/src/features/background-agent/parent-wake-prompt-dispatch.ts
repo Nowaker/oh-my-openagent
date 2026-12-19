@@ -20,6 +20,7 @@ import {
   type RunWakePart,
 } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
+import { withSessionRoute, type SessionRoute } from "./parent-wake-current-route"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
 import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
 import { readParentWakeSessionMessages } from "./parent-wake-session-inspector"
@@ -52,6 +53,7 @@ type ParentWakePromptDispatchInput = {
   readonly hasTrackedRunNotice?: (notice: string, key?: string) => boolean
   readonly readHistory?: () => Promise<ParentWakeHistory | undefined>
   readonly reportNoticeHold?: (notice: string, reason: string) => void
+  readonly readSessionRoute?: () => Promise<SessionRoute | undefined>
 }
 
 /** Sent when every pending notice already sits in the parent from an admit-only dispatch and only the turn is owed. */
@@ -93,6 +95,8 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     const settled: string[] = []
     const held: string[] = []
     let holdReason = "admitted-awaiting-consumption"
+    const retryAts: number[] = []
+    let heldWithoutRetry = false
     for (const notice of wake.notifications) {
       if (!history || !isKeyed(notice)) continue
       const decision = reconcileRunNotice({ sessionID: input.sessionID, notice, history,
@@ -102,26 +106,37 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       switch (decision.kind) {
         case "settled": settled.push(notice); break
         case "send": runParts.push({ notice, part: decision.part }); break
-        case "held": held.push(notice); holdReason = decision.reason; input.reportNoticeHold?.(notice, decision.reason); break
+        case "held":
+          held.push(notice)
+          holdReason = decision.reason
+          if (decision.retryAt === undefined) heldWithoutRetry = true
+          else retryAts.push(decision.retryAt)
+          input.reportNoticeHold?.(notice, decision.reason)
+          break
         default: decision satisfies never
       }
     }
     const legacyText = legacy.length ? notificationsFor({ ...wake, notifications: legacy }, noReply) : []
     const parts = runParts.map(({ part }) => runWakePromptPart(part, noReply))
     const legacyPart = legacyText.length > 0 && runParts.length === 0 ? createInternalAgentTextPart(legacyText.join("\n\n")) : undefined
-    if (!legacyPart && legacyText.length > 0) held.push(...legacy)
-    const keepHeld = (): void => {
+    if (!legacyPart && legacyText.length > 0) {
+      held.push(...legacy)
+      heldWithoutRetry = true
+    }
+    const keepHeld = (delayMs?: number): void => {
       input.dropPendingNotices?.(settled)
       if (held.length === 0) return
       input.reportHold?.(holdReason)
       if (!input.retainPendingWake) input.requeueWake({ ...wake, notifications: held })
-      input.scheduleFlush()
+      input.scheduleFlush(delayMs)
     }
     if (parts.length === 0 && !legacyPart) {
-      keepHeld()
+      // Every held notice waits out a failed-reply back-off: check again when the earliest one ends, not every few seconds.
+      keepHeld(!heldWithoutRetry && retryAts.length > 0 ? Math.max(0, Math.min(...retryAts) - Date.now()) : undefined)
       return
     }
 
+    const route = await input.readSessionRoute?.()
     const idleOnly = !noReply && runParts.some(({ notice, part }) => terminalRunIDs(notice).length > 0 && isRunRecoveryPointer(part.text))
     const dispatchStartedAt = Date.now()
     const historyLimit = wake.gateHistoryLimit ?? INITIAL_GATE_HISTORY_LIMIT
@@ -156,7 +171,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
         path: { id: input.sessionID },
         body: {
           noReply,
-          ...input.latestWake.promptContext,
+          ...withSessionRoute(input.latestWake.promptContext, route),
           parts: legacyPart ? [...parts, noReply ? withInternalNoReplyMarker(legacyPart) : legacyPart] : parts,
         },
         query: historyQuery,
