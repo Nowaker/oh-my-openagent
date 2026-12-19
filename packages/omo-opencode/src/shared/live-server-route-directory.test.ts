@@ -49,4 +49,31 @@ describe("live server route directory context", () => {
       globalThis.fetch = originalFetch
     }
   })
+
+  test("#given generated live client #when it sends a request #then the listener sees OmO as its user agent", async () => {
+    //#given
+    const agents = new Map<string, string | null>()
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const request = input instanceof Request ? input : new Request(String(input), init)
+      agents.set(new URL(request.url).pathname, request.headers.get("user-agent"))
+      return Response.json({})
+    }
+    _setFetchImplementationForTesting(fakeFetch)
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = fakeFetch
+    const inProcessClient = {}
+    initLiveServerRoute({ serverUrl: SERVER_URL, directory: "/tmp/project", inProcessClient })
+
+    try {
+      //#when
+      const result = await resolveDispatchClient(inProcessClient, "ses_agent")
+      const client = unsafeTestValue<{ session: { status: () => Promise<unknown> } }>(result.client)
+      await client.session.status()
+
+      //#then
+      expect(agents.get("/session/status")).toBe("oh-my-openagent")
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })
