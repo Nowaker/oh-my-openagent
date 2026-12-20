@@ -13,7 +13,6 @@ import { _resetMemCacheForTesting as resetConnectedProvidersCache } from "./pack
 import { getDataDir, getOmoOpenCodeCacheDir } from "./packages/omo-opencode/src/shared/data-path"
 import { releaseAllPromptAsyncReservationsForTesting } from "./packages/omo-opencode/src/shared/prompt-async-gate"
 import { resetLiveServerRouteForTesting } from "./packages/omo-opencode/src/shared/live-server-route"
-import { resetParentWakeHistorySnapshotsForTesting } from "./packages/omo-opencode/src/features/background-agent/parent-wake-session-inspector"
 import { installModuleMockLifecycle } from "./packages/omo-opencode/src/testing/module-mock-lifecycle"
 import { ensureVendoredLspDaemonBuilt } from "./script/ensure-vendored-lsp-daemon"
 import { installEnvironmentIntegrityCheck } from "./test-support/environment-integrity"
@@ -104,7 +103,6 @@ beforeEach(() => {
   resetConnectedProvidersCache()
   releaseAllPromptAsyncReservationsForTesting()
   resetLiveServerRouteForTesting()
-  resetParentWakeHistorySnapshotsForTesting()
 })
 
 afterEach(() => {
