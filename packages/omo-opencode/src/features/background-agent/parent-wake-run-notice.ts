@@ -20,6 +20,7 @@ const RUN_ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 const TERMINAL_NOTICE = /^<system-reminder>\r?\n\[BACKGROUND TASK (?:COMPLETED|CANCELLED|INTERRUPTED|ERROR|GROUP COMPLETE)\]\r?\n/
 const TERMINAL_RUN_ID = new RegExp(`^<run-id>(${RUN_ID})</run-id>\\r?$`, "gim")
 const RECOVERY_HEADER = "[BACKGROUND TASK RESULTS ABOVE]"
+const NOTICE_AT = /^<notice-at>(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)<\/notice-at>\r?$/m
 const RECOVERY_POINTER = new RegExp(
   `^<system-reminder>\\r?\\n\\[BACKGROUND TASK RESULTS ABOVE\\]\\r?\\n(?:[^<>\\r\\n]+\\r?\\n)*<resume-run-id>(${RUN_ID})</resume-run-id>\\r?\\n</system-reminder>$`,
   "i",
@@ -29,6 +30,21 @@ export function terminalRunIDs(notification: string): readonly string[] {
   if (!TERMINAL_NOTICE.test(notification)) return []
   const metadata = notification.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "")
   return [...new Set([...metadata.matchAll(TERMINAL_RUN_ID)].flatMap(([, id]) => id ? [id.toLowerCase()] : []))]
+}
+
+/*
+ * The time the event a notice reports happened, written into the notice itself. A receipt's key is a hash of the
+ * notice text, so the line ties that time to the receipt identity: no copy of the notice can be stored in the parent
+ * before it, through clears, requeues and restarts. Without the line, a notice that names no run gives no such bound.
+ */
+export function noticeAtLine(at: number): string {
+  return `<notice-at>${new Date(at).toISOString()}</notice-at>`
+}
+
+export function noticeAt(notification: string): number | undefined {
+  const at = NOTICE_AT.exec(notification.replace(/<(result|error)>[\s\S]*?<\/\1>/g, ""))?.[1]
+  const time = at === undefined ? Number.NaN : Date.parse(at)
+  return Number.isFinite(time) ? time : undefined
 }
 
 export function recoveryPointerRunID(notification: string): string | undefined {

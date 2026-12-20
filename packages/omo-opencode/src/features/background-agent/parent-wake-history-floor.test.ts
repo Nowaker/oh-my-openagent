@@ -6,6 +6,7 @@ import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../hooks/shared/prompt-async-gate"
 import { TaskRunStore } from "../running-jobs/task-run-store"
 import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
+import { childPausedNotice } from "./child-pause"
 import type { OpencodeClient } from "./opencode-client"
 import { ParentWakeNotifier } from "./parent-wake-notifier"
 import { identifyRunWakePart, runWakePromptPart } from "./parent-wake-run-notice"
@@ -190,6 +191,81 @@ describe("parent wake history reads on a long parent", () => {
     } finally {
       recovery.close()
       new TaskRunStore().remove(parent, task.runId)
+    }
+  })
+
+  function pausedNotice(task: BackgroundTask, at: number): string {
+    return childPausedNotice(task, { at, state: "paused", park: true, by: "Meridian, which has no account that can serve its model" })
+  }
+
+  function notifierFor(fixture: ReturnType<typeof largeParent>, submissions: Parameters<NonNullable<NotifierClient["session"]["promptAsync"]>>[0][]) {
+    const client: NotifierClient = { session: {
+      messages: fixture.messages,
+      status: async () => ({ data: {} }),
+      promptAsync: async (request) => { submissions.push(request); return { data: {} } },
+    } }
+    return new ParentWakeNotifier(
+      { client, directory: tmpdir(), enqueueNotificationForParent: async (_sessionID, operation) => { await operation() } },
+      { pendingRetryMs: 1_000, acceptedMessageSkewMs: 100, toolCallDeferMaxMs: 5_000, failureRequeueWindowMs: 60_000,
+        userMessageInProgressWindowMs: 0, parentSessionActivityInProgressWindowMs: 1_000 },
+    )
+  }
+
+  test.each(["paused child", "untimed session"])("#given a consumed %s notice on an older page #when the identical notice is queued again with a fresh run #then no second copy is submitted", async (kind) => {
+    const store = new TaskRunStore()
+    const parent = `ses_${randomUUID()}`
+    const fixture = largeParent(ROWS)
+    const child = runTask(parent)
+    const fresh = runTask(parent)
+    const storedAt = ROWS - 700
+    writeRun(store, fresh, fixture.timeOf(ROWS - 100))
+    const notice = kind === "paused child"
+      ? pausedNotice(child, fixture.timeOf(storedAt - 10))
+      : "<system-reminder>\n[BACKGROUND TASK LOST]\nA background job was lost before it finished.\n</system-reminder>"
+    const receipt = runWakePromptPart(identifyRunWakePart(parent, notice), false)
+    const row = fixture.history[storedAt]
+    if (!row?.info) throw new Error("fixture row missing")
+    fixture.history[storedAt] = { info: row.info, parts: [{ ...receipt, id: "prt_receipt" }] }
+    const submissions: Parameters<NonNullable<NotifierClient["session"]["promptAsync"]>>[0][] = []
+    const notifier = notifierFor(fixture, submissions)
+    try {
+      notifier.queuePendingParentWake(parent, noticeFor(fresh), {}, true, 60_000)
+      notifier.queuePendingParentWake(parent, notice, {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+
+      const texts = submissions.flatMap(({ body }) => body.parts.map((part) => (part as { text?: string }).text ?? ""))
+      expect(texts.some((text) => text.includes(receipt.text))).toBe(false)
+      expect(texts.some((text) => text.includes(noticeFor(fresh)))).toBe(true)
+    } finally {
+      notifier.shutdown()
+      store.remove(parent, fresh.runId)
+    }
+  })
+
+  test("#given a wake with a run notice and a timed notice naming no run #when it is flushed and its receipts are checked #then both reads stop at the earlier of the two times", async () => {
+    const store = new TaskRunStore()
+    const parent = `ses_${randomUUID()}`
+    const fixture = largeParent(ROWS)
+    const task = runTask(parent)
+    writeRun(store, task, fixture.timeOf(ROWS - 100))
+    const submissions: Parameters<NonNullable<NotifierClient["session"]["promptAsync"]>>[0][] = []
+    const notifier = notifierFor(fixture, submissions)
+    try {
+      notifier.queuePendingParentWake(parent, noticeFor(task), {}, true, 60_000)
+      notifier.queuePendingParentWake(parent, pausedNotice(runTask(parent), fixture.timeOf(ROWS - 50)), {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+
+      expect(submissions).toHaveLength(1)
+      expect(notifier.getPendingParentWakes().has(parent)).toBe(false)
+      expect(fixture.scans).toEqual([undefined])
+
+      fixture.scans.length = 0
+      await notifier.flushPendingParentWake(parent)
+
+      expect(fixture.scans).toEqual([undefined])
+    } finally {
+      notifier.shutdown()
+      store.remove(parent, task.runId)
     }
   })
 })

@@ -1,4 +1,5 @@
 import { isRecord } from "@oh-my-opencode/utils"
+import { noticeAtLine } from "./parent-wake-run-notice"
 import type { BackgroundTask } from "./types"
 
 /** The `source.client` opencode's park writes when Meridian has no account that can serve the step. */
@@ -48,9 +49,11 @@ export function readChildPause(status: unknown): ChildPause | undefined {
   }
 }
 
-function header(task: BackgroundTask, title: string): string {
+// The time line makes each transition its own receipt: two pauses for the same reason are two notices.
+function header(task: BackgroundTask, title: string, at: number): string {
   return `<system-reminder>
 [${title}]
+${noticeAtLine(at)}
 **ID:** \`${task.id}\`
 **Description:** ${task.description}${task.sessionId ? `\n**Session:** \`${task.sessionId}\`` : ""}`
 }
@@ -61,16 +64,16 @@ export function childPausedNotice(task: BackgroundTask, pause: ChildPause): stri
     : pause.by === "Vibeterm's start queue"
       ? "It starts on its own when a working-session slot opens."
       : "It stays paused until it is unpaused."
-  return `${header(task, "BACKGROUND TASK PAUSED")}
+  return `${header(task, "BACKGROUND TASK PAUSED", pause.at)}
 - Paused by: ${pause.by}${pause.reason ? `\n- Reason: ${pause.reason}` : ""}${pause.route ? `\n- Refused route: \`${pause.route}\`` : ""}
 
 ${ends} The task is still running and is not cancelled for inactivity while paused; you get [BACKGROUND TASK RESUMED] when it continues.
 </system-reminder>`
 }
 
-export function childResumedNotice(task: BackgroundTask, pausedForMs: number): string {
+export function childResumedNotice(task: BackgroundTask, pausedForMs: number, at: number): string {
   const minutes = Math.max(1, Math.round(pausedForMs / 60_000))
-  return `${header(task, "BACKGROUND TASK RESUMED")}
+  return `${header(task, "BACKGROUND TASK RESUMED", at)}
 
 Its session was unpaused after about ${minutes} min and the task is running again; its result arrives as usual.
 </system-reminder>`
