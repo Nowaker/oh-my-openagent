@@ -13,6 +13,8 @@ import { claudeLoaderProbes } from "./claude-loaders"
 import { createScenarioHost } from "./harness"
 import { keywordModeProbes } from "./keyword-modes"
 import { nativeFillProbes } from "./native-fills"
+import { phase8AgentProbes } from "./phase8-agents"
+import { phase8ToolProbes } from "./phase8-tools"
 import { mustTierRows, upstreamRows } from "./rows"
 import { skillsMcpProbes } from "./skills-mcp"
 import type { ParityPlan } from "./suite"
@@ -30,6 +32,8 @@ export function parityPlan(baselineBundle: string | undefined): ParityPlan {
       ...createDelegationProbes(createScenarioHost, "native"),
       ...createDelegationPermissionProbes(createScenarioHost, "native"),
       ...nativeFillProbes,
+      ...phase8ToolProbes,
+      ...phase8AgentProbes,
       ...createAllowedLauncherProbes(createScenarioHost),
       createNativePermissionAskProbe(createScenarioHost),
       createNativeRawLauncherProbe(createScenarioHost),
