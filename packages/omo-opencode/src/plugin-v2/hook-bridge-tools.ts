@@ -3,6 +3,12 @@ import type { Plugin } from "@opencode/plugin"
 import { z } from "zod"
 import { log } from "../shared/logger"
 import type { Registration } from "./hook-bridge-types"
+import { createShellCallLedger, type ShellCallIdentity } from "./shell-call-identity"
+
+type ShellEnvHandler = (
+  input: { readonly cwd: string } & (Partial<ShellCallIdentity> & { readonly source?: "tool" }),
+  output: { env: Record<string, string> },
+) => Promise<void>
 
 type ToolEvent = Parameters<Parameters<Plugin.Context["tool"]["hook"]>[1]>[0]
 type ToolAfter = Extract<ToolEvent, { readonly status: "completed" | "error" }>
@@ -45,14 +51,20 @@ export async function applyToolAfter(
           ?.filter((part) => part.type === "text")
           .map((part) => part.text)
           .join("\n")
+  const nativeTitle = typeof result.metadata?.title === "string" ? result.metadata.title : ""
   const output = {
-    title: typeof result.metadata?.title === "string" ? result.metadata.title : "",
+    title: nativeTitle,
     output: text ?? (typeof result.output === "string" ? result.output : ""),
     metadata: { ...result.metadata },
   }
+  let pathTitle: string | undefined
   if (event.tool === "read" || event.tool === "write" || event.tool === "edit") {
     const path = z.object({ path: z.string() }).safeParse(event.input)
-    if (path.success && output.metadata.filePath === undefined) output.metadata.filePath = path.data.path
+    if (path.success) {
+      if (output.metadata.filePath === undefined) output.metadata.filePath = path.data.path
+      // v1 file tools title their result with the path; the directory AGENTS.md/README injectors read it there.
+      if (nativeTitle === "") output.title = pathTitle = path.data.path
+    }
   }
   const before = output.output
   try {
@@ -81,7 +93,7 @@ export async function applyToolAfter(
     ...result,
     content: updated,
     ...(typeof result.output === "string" && before !== output.output ? { output: output.output } : {}),
-    metadata: { ...output.metadata, title: output.title },
+    metadata: { ...output.metadata, title: output.title === pathTitle ? nativeTitle : output.title },
   }
 }
 
@@ -90,12 +102,11 @@ export async function bridgeToolHooks(ctx: Plugin.Context, hooks: Hooks, registr
   if (before) registrations.push(await ctx.tool.hook("execute.before", (event) => applyToolBefore(event, before)))
   const after = hooks["tool.execute.after"]
   if (after) registrations.push(await ctx.tool.hook("execute.after", (event) => applyToolAfter(event, after)))
-  const shell = hooks["shell.env"]
+  const shell: ShellEnvHandler | undefined = hooks["shell.env"]
   if (shell) {
-    log("[v2-bridge] unsupported mapping", {
-      mapping: "shell.env.source-session-message-call",
-      reason: "shell.create.before has no execution identity or source tag",
-    })
+    const ledger = createShellCallLedger()
+    registrations.push(await ctx.tool.hook("execute.before", (event) => ledger.record(event)))
+    registrations.push(await ctx.tool.hook("execute.after", (event) => ledger.release(event.id)))
     registrations.push(
       await ctx.shell.hook("create.before", async (event) => {
         const output = {
@@ -103,7 +114,8 @@ export async function bridgeToolHooks(ctx: Plugin.Context, hooks: Hooks, registr
             Object.entries(event.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
           ),
         }
-        await shell({ cwd: event.cwd }, output)
+        const identity = ledger.claim(event.command, event.cwd)
+        await shell(identity === undefined ? { cwd: event.cwd } : { cwd: event.cwd, source: "tool", ...identity }, output)
         Object.assign(event.env, output.env)
       }),
     )

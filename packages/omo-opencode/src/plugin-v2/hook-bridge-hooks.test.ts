@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { applyChatMessageView, buildChatMessageView } from "./hook-bridge-chat"
 import { applyChatParamsView, buildChatParamsView } from "./hook-bridge-params"
 import { applyToolAfter, applyToolBefore } from "./hook-bridge-tools"
+import { createShellCallLedger } from "./shell-call-identity"
 import { applyCompactionHook, applyContextHooks } from "./hook-bridge-transforms"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import { createNativeInstructions } from "./native-instructions"
@@ -124,9 +125,25 @@ describe("v2 hook observable effects", () => {
       result: { content: "file content", metadata: { truncated: false } },
     }
     await applyToolAfter(event, async (_input, output) => {
-      output.output = output.metadata.filePath === "nested/fixture.ts" ? "scoped rule applied" : "no file scope"
+      const scoped = output.metadata.filePath === "nested/fixture.ts" && output.title === "nested/fixture.ts"
+      output.output = scoped ? "scoped rule applied" : "no file scope"
     })
     expect(event.result.content).toBe("scoped rule applied")
+    if (event.status !== "completed") throw new Error("fixture must stay completed")
+    expect(event.result.metadata?.title).toBe("")
+  })
+
+  test("hands an agent shell call's identity only to the shell creation running its command", () => {
+    const ledger = createShellCallLedger()
+    const call = { tool: "shell", sessionID: "ses", messageID: "msg", id: "call", input: { command: "ls", workdir: "/w" } }
+    ledger.record(call)
+    ledger.record({ ...call, tool: "read", id: "read-call", input: { command: "ls" } })
+    expect(ledger.claim("ls", "/elsewhere")).toBeUndefined()
+    expect(ledger.claim("ls", "/w")).toEqual({ sessionID: "ses", messageID: "msg", callID: "call" })
+    expect(ledger.claim("ls", "/w")).toBeUndefined()
+    ledger.record({ ...call, id: "released" })
+    ledger.release("released")
+    expect(ledger.claim("ls", "/w")).toBeUndefined()
   })
 
   test("replaces the compaction prompt and appends context in hook order", async () => {

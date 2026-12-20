@@ -10,7 +10,10 @@ const stateText = (value: unknown) => JSON.stringify(value ?? null)
 const rosterSchema = z.object({
   data: z.array(z.looseObject({ id: z.string(), mode: z.string().optional(), hidden: z.boolean().optional() })),
 })
-const sessionAgent = z.object({ data: z.looseObject({ agent: z.string().optional() }) })
+// v2 leaves a defaulted session's own agent unset; the assistant message records the agent that ran.
+const assistantAgents = z.object({
+  data: z.array(z.looseObject({ type: z.string(), agent: z.string().optional() })),
+})
 
 function firstUserText(request: ProviderRequest): string {
   return JSON.stringify(request.messages.find((message) => message.role === "user")?.content ?? null)
@@ -70,10 +73,10 @@ export const phase8AgentProbes: readonly ParityProbe[] = [
         prompt: "Default agent fixture.",
         handler: () => () => ({ kind: "text", text: "Default agent fixture done." }),
         async inspect(host, sessionID) {
-          const session = await host.request(`/api/session/${sessionID}`)
+          const messages = await host.request(`/api/session/${sessionID}/message`)
           const roster = await host.request("/api/agent")
           observed = {
-            agent: sessionAgent.parse(session.body).data.agent,
+            agent: assistantAgents.parse(messages.body).data.find((message) => message.type === "assistant")?.agent,
             roster: rosterSchema.parse(roster.body).data,
           }
         },
@@ -85,7 +88,7 @@ export const phase8AgentProbes: readonly ParityProbe[] = [
       })
       receipt(result, "default-agent-receipt.json", { agent: observed.agent, demoted })
       assert.equal(result.terminal, "session.execution.succeeded", "Default-agent turn failed")
-      assert.equal(observed.agent, "sisyphus", `default session agent was ${observed.agent}`)
+      assert.equal(observed.agent, "sisyphus", `the defaulted turn ran as ${observed.agent}`)
       for (const entry of demoted)
         assert.ok(
           !entry.present || entry.hidden === true || entry.mode !== "primary",
