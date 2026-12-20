@@ -36,9 +36,60 @@ function row(index: number, text = "done"): ParentWakeSessionMessage {
 }
 
 const ids = (messages: readonly ParentWakeSessionMessage[] | undefined) => messages?.map((item) => item.info?.id)
+const sinceFloor = (messages: readonly ParentWakeSessionMessage[] | undefined, since: number) =>
+  messages?.filter((item) => Number(item.info?.time?.created) >= since)
 
 // Wake decisions settle or send a notice from what the parent holds now, so no read may reuse rows an earlier read returned.
 describe("parent wake history reads", () => {
+  test("#given a complete history read #when a turn is appended #then the next read includes the new turn", async () => {
+    const fixture = parent(ROWS)
+    const input = { sessionID: `ses_${randomUUID()}`, directory: "/tmp", scanOlder: true, since: BASE + 1_000_000 }
+    const first = await readParentWakeSessionMessages(fixture.client, input)
+    expect(first?.complete).toBe(true)
+
+    const appended = [row(ROWS), row(ROWS + 1, "the reply")]
+    fixture.history.push(...appended)
+    const second = await readParentWakeSessionMessages(fixture.client, input)
+
+    expect(second?.complete).toBe(true)
+    expect(ids(sinceFloor(second?.messages, input.since))).toEqual(ids([...sinceFloor(first?.messages, input.since) ?? [], ...appended]))
+    expect(second?.messages.at(-1)?.parts?.[0]?.text).toBe("the reply")
+    expect(sinceFloor(second?.messages, input.since)).toEqual(sinceFloor(fixture.history, input.since))
+  })
+
+  test("#given an older running tool #when it completes #then the next read returns its completed state", async () => {
+    const fixture = parent(ROWS)
+    const input = { sessionID: `ses_${randomUUID()}`, directory: "/tmp", scanOlder: true, since: BASE + 1_000_000 }
+    const index = ROWS - 701
+    const finished = row(index)
+    fixture.history[index] = { ...finished, info: { ...finished.info, time: { created: BASE + index * 1_000 } },
+      parts: [{ id: "prt_tool", type: "tool", state: { status: "running" } }] }
+    const first = await readParentWakeSessionMessages(fixture.client, input)
+    const toolStatus = (messages: readonly ParentWakeSessionMessage[] | undefined) =>
+      messages?.find((item) => item.info?.id === finished.info?.id)?.parts?.[0]?.state?.status
+    expect(toolStatus(first?.messages)).toBe("running")
+
+    fixture.history[index] = { ...finished, parts: [{ id: "prt_tool", type: "tool", state: { status: "completed" } }] }
+    const second = await readParentWakeSessionMessages(fixture.client, input)
+
+    expect(toolStatus(second?.messages)).toBe("completed")
+    expect(second).toEqual(await readParentWakeSessionMessages({ session: fixture.client.session }, input))
+  })
+
+  test("#given a complete read to a later floor #when the floor moves earlier #then all history to the earlier floor is returned", async () => {
+    const fixture = parent(ROWS)
+    const input = { sessionID: `ses_${randomUUID()}`, directory: "/tmp", scanOlder: true }
+    const later = await readParentWakeSessionMessages(fixture.client, { ...input, since: BASE + 2_400_000 })
+    expect(later?.complete).toBe(true)
+    const earlierFloor = BASE + 500_000
+    expect(ids(later?.messages)).not.toContain(row(500).info?.id)
+
+    const earlier = await readParentWakeSessionMessages(fixture.client, { ...input, since: earlierFloor })
+
+    expect(earlier?.complete).toBe(true)
+    expect(sinceFloor(earlier?.messages, earlierFloor)).toEqual(fixture.history.slice(500))
+  })
+
   test("#given a finished row older than the newest page #when it changes and the parent is read again #then the read returns the change", async () => {
     const fixture = parent(ROWS)
     const input = { sessionID: `ses_${randomUUID()}`, directory: "/tmp", scanOlder: true, since: BASE + (ROWS - 2_000) * 1_000 }

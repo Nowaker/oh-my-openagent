@@ -91,7 +91,10 @@ describe("parent wake history reads on a long parent", () => {
     }
   })
 
-  test("#given a run started before the newest page #when its notice is stored on an older page #then the scan reaches it and does not resend", async () => {
+  test.each([
+    { change: "kept", expected: 0 },
+    { change: "removed", expected: 1 },
+  ])("#given a consumed receipt on an older page #when it is $change before the next flush #then $expected notices are submitted", async ({ change, expected }) => {
     const store = new TaskRunStore()
     const parent = `ses_${randomUUID()}`
     const fixture = largeParent(ROWS)
@@ -102,11 +105,12 @@ describe("parent wake history reads on a long parent", () => {
     const row = fixture.history[storedAt]
     if (!row?.info) throw new Error("fixture row missing")
     fixture.history[storedAt] = { info: row.info, parts: [{ ...receipt, id: "prt_receipt" }] }
-    let submissions = 0
+    const originalRun = store.read(parent, task.runId)
+    const submissions: Parameters<NonNullable<NotifierClient["session"]["promptAsync"]>>[0][] = []
     const client: NotifierClient = { session: {
       messages: fixture.messages,
       status: async () => ({ data: {} }),
-      promptAsync: async () => { submissions++; return { data: {} } },
+      promptAsync: async (request) => { submissions.push(request); return { data: {} } },
     } }
     const notifier = new ParentWakeNotifier(
       { client, directory: tmpdir(), enqueueNotificationForParent: async (_sessionID, operation) => { await operation() } },
@@ -117,8 +121,18 @@ describe("parent wake history reads on a long parent", () => {
       notifier.queuePendingParentWake(parent, noticeFor(task), {}, true, 60_000)
       await notifier.flushPendingParentWake(parent)
 
-      expect(submissions).toBe(0)
+      expect(submissions).toHaveLength(0)
       expect(fixture.scans.length).toBe(2)
+      expect(notifier.getPendingParentWakes().has(parent)).toBe(false)
+      expect(store.read(parent, task.runId)).toEqual(originalRun)
+
+      if (change === "removed") fixture.history[storedAt] = row
+      notifier.queuePendingParentWake(parent, noticeFor(task), {}, true, 60_000)
+      expect(notifier.getPendingParentWakes().has(parent)).toBe(true)
+      await notifier.flushPendingParentWake(parent)
+
+      expect(submissions.map(({ path, body }) => ({ path, noReply: body.noReply, parts: body.parts })))
+        .toEqual(expected === 0 ? [] : [{ path: { id: parent }, noReply: false, parts: [receipt] }])
     } finally {
       notifier.shutdown()
       store.remove(parent, task.runId)
