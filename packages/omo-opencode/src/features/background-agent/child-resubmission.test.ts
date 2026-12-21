@@ -24,14 +24,14 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     const pause = { at: 1, state: "paused", source: { kind: "api", client: "no_routable_account" },
       error: { resubmissionEvidence: { retryUserID: "msg_original", refusedAssistantID: "msg_refused" } } }
     let parked = true
-    const posts: { operationID: string; messageID: string }[] = []
+    const posts: { operationID: string; messageID: string; agent: string }[] = []
     const resubmit = createChildResubmitter(unsafeTestValue({
       _client: {
         get: async () => ({ data: { version: 1, supported: true } }),
-        post: async ({ body }: { body: { messageID: string; operationID: string } }) => {
+        post: async ({ body }: { body: { messageID: string; operationID: string; selection: { agent: string } } }) => {
           expect(store.read(child)?.resubmission?.request.messageID).toBe(body.messageID)
           expect(store.read(child)?.resubmission?.request.operationID).toBe(body.operationID)
-          posts.push({ operationID: body.operationID, messageID: body.messageID })
+          posts.push({ operationID: body.operationID, messageID: body.messageID, agent: body.selection.agent })
           if (parked) {
             parked = false
             return { response: { status: 502 } }
@@ -40,13 +40,14 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
         },
       },
       session: {
+        message: async () => ({ data: { info: { role: "user", id: "msg_original", agent: "Explore - Exact Stored Name", resubmittedFrom: null } } }),
         status: async () => ({ data: parked ? { [child]: { paused: pause } } : {} }),
         get: async () => ({ data: { parentID: parent, metadata: {
           vibeterm: { lastExecution: { machineId: "fixture-owner" } }, pause: parked ? pause : undefined,
         } } }),
       },
     }))
-    const selection = { agent: "general", provider: "openai", model: "next-model" }
+    const selection = { provider: "openai", model: "next-model" }
     expect(await resubmit(task, selection, "ses_stranger")).toContain("unverified")
     expect(posts).toHaveLength(0)
     expect(await resubmit(task, selection, parent)).toContain("uncertain")
@@ -54,6 +55,7 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect(posts).toHaveLength(1)
     expect(await resubmit(task, selection, parent)).toContain("accepted (claimed)")
     expect(posts).toHaveLength(2)
+    expect(posts[0]?.agent).toBe("Explore - Exact Stored Name")
     expect(posts[1]).toEqual(posts[0])
     expect(store.read(child)?.resubmission?.outcome).toBe("accepted")
   } finally {

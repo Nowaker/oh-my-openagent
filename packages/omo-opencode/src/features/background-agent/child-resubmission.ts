@@ -19,6 +19,7 @@ const ownerSession = z.object({
   }),
 })
 const capability = z.object({ version: z.literal(1), supported: z.literal(true) })
+const storedUser = z.object({ info: z.object({ id: z.string(), role: z.literal("user"), agent: z.string().min(1), resubmittedFrom: z.string().nullish() }) })
 const timeout = () => AbortSignal.timeout(5000)
 const deadline = () => Date.now() + 20_000
 const uncertain = "Resubmission outcome is uncertain. Retry background_output with the same resubmit selection to reuse the saved operation. Do not cancel or relaunch the child."
@@ -45,9 +46,9 @@ export function createChildResubmitter(client: OpencodeClient) {
       if (!owner.success || owner.data.parentID !== caller) return refused("unverified")
       const machineId = owner.data.metadata.vibeterm.lastExecution.machineId
       if (machineId !== process.env.VIBETERM_MACHINE_ID) return refused("wrong-home")
-      const selection = { agent: input.agent, model: { providerID: input.provider, modelID: input.model, variant: input.variant } }
+      const model = { providerID: input.provider, modelID: input.model, variant: input.variant }
       const prior = record.resubmission
-      const sameSelection = prior && JSON.stringify(prior.request.selection) === JSON.stringify(selection)
+      const sameSelection = prior && JSON.stringify(prior.request.selection.model) === JSON.stringify(model)
       const newerPark = current.success && prior && current.data.paused.at !== prior.request.expectedPauseAt
       if (prior && !prior.outcome && !sameSelection) return uncertain
       const replay = prior && (sameSelection && !newerPark || !prior.outcome)
@@ -56,14 +57,28 @@ export function createChildResubmitter(client: OpencodeClient) {
       if (!replay && (!current.success || !pause || pause.at !== current.data.paused.at ||
         pause.source.client !== "no_routable_account" || JSON.stringify(pause.source) !== JSON.stringify(current.data.paused.source)))
         return refused("stale")
-      const request = replay ? { ...prior.request, fence: { ...prior.request.fence, deadlineMs: deadline() } } : pause && {
+      let agent: string | undefined
+      if (!replay && pause) {
+        const readUser = async (messageID: string) => {
+          const response = await client.session.message({ path: { id: child, messageID }, query, signal: timeout() })
+          const parsed = storedUser.safeParse(response.data)
+          return parsed.success && parsed.data.info.id === messageID ? parsed.data.info : undefined
+        }
+        const retry = await readUser(pause.error.resubmissionEvidence.retryUserID)
+        if (!retry) return refused("unsafe")
+        const original = retry.resubmittedFrom ? await readUser(retry.resubmittedFrom) : retry
+        if (!original) return refused("unsafe")
+        if (original.agent !== retry.agent) return refused("agent-change")
+        agent = original.agent
+      }
+      const request = replay ? { ...prior.request, fence: { ...prior.request.fence, deadlineMs: deadline() } } : pause && agent && {
         version: 1 as const,
         expectedPauseAt: pause.at,
         expectedPauseSource: pause.source,
         ...pause.error.resubmissionEvidence,
         operationID: randomUUID(),
         messageID: generateMessageId(),
-        selection,
+        selection: { agent, model },
         fence: { machineId, authority: { kind: "execution" as const, epoch: 0 as const }, deadlineMs: deadline() },
       }
       if (!request) return refused("unsafe")

@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-export type ResubmitSelection = { readonly agent: string; readonly provider: string; readonly model: string; readonly variant?: string }
+export type ResubmitSelection = { readonly provider: string; readonly model: string; readonly variant?: string }
 
 export const pauseSource = z.object({
   kind: z.enum(["tui", "tool", "api"]),
@@ -34,7 +34,8 @@ export const refusalMessages = {
   stale: "The child’s pause or its waiting turn changed. Inspect the task’s current status.",
   unsafe: "The engine could not safely reuse the original child turn.",
   "competing-input": "The child has other admitted or held input. Resolve it before resubmitting.",
-  "unsupported-route": "The engine cannot use that agent and provider/model selection for this park. Choose a supported route different from the refused one.",
+  "agent-change": "The original and retry messages name different agents. Exact resubmission must keep the child’s original agent.",
+  "unsupported-route": "The engine rejected this route. The child must keep its original agent and use a supported provider/model different from the refused one. Explicit autoSwitch or autoReturn set to on also blocks exact resubmission.",
   conflict: "The operation or message ID conflicts with an existing engine record. Inspect the child before trying again.",
   "wrong-home": "The engine that received this request is not the child’s execution home.",
   expired: "The engine’s admission deadline passed. Inspect the task before retrying.",
