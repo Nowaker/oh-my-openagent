@@ -18,7 +18,7 @@ import {
   terminalRunIDs,
   type RunWakePart,
 } from "./parent-wake-run-notice"
-import { presentRunWakeParts } from "./parent-wake-recovery-batch"
+import { KEYED_FALLBACK_POINTER, presentRunWakeParts } from "./parent-wake-recovery-batch"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 import { withSessionRoute, type SessionRoute } from "./parent-wake-current-route"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
@@ -55,12 +55,6 @@ type ParentWakePromptDispatchInput = {
   readonly reportNoticeHold?: (notice: string, reason: string) => void
   readonly readSessionRoute?: () => Promise<SessionRoute | undefined>
 }
-
-// Keyed fallback receipts hash the exact historical payload; changing it loses old admissions.
-const KEYED_FALLBACK_POINTER = `<system-reminder>
-[BACKGROUND TASK RESULTS ABOVE]
-[SYSTEM NOTIFICATION - NOT USER INPUT] The background task notices above arrived while you were busy and have not been acted on yet. This is not a message from the user and approves nothing.
-</system-reminder>`
 
 const REPLY_ONLY_REMINDER = `<system-reminder>
 [BACKGROUND TASK RESULTS PENDING]

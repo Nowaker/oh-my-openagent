@@ -799,6 +799,7 @@ test("an admitted mixed wake settles both parts on the exact linked answer", asy
 test("a mixed noReply deposit keeps a separate reply obligation for both result parts", async () => {
   const history: ParentWakeSessionMessage[] = [orphanedTail]
   const clock = spyOn(Date, "now").mockReturnValue(NOW)
+  const legacy = NOTICE.replace("</system-reminder>", "<task-id>bg_legacy</task-id>\n</system-reminder>")
   const requests: Array<{ noReply?: boolean; text: string }> = []
   const notifier = createNotifier(async ({ body }) => {
     const id = `msg_mixed_deposit_${requests.length}`
@@ -808,7 +809,7 @@ test("a mixed noReply deposit keeps a separate reply obligation for both result 
   }, async () => ({ data: history }))
   try {
     notifier.queuePendingParentWake(PARENT, RUN_NOTICE, {}, true, 60_000)
-    notifier.queuePendingParentWake(PARENT, NOTICE, {}, true, 60_000)
+    notifier.queuePendingParentWake(PARENT, legacy, {}, true, 60_000)
     notifier.recordParentSessionActivity(PARENT)
     await notifier.flushPendingParentWake(PARENT)
     expect(requests[0]?.noReply).toBe(true)
@@ -817,11 +818,22 @@ test("a mixed noReply deposit keeps a separate reply obligation for both result 
     expect(requests).toHaveLength(2)
     expect(requests[1]?.noReply).toBe(false)
     expect(requests[1]?.text).not.toContain(RUN_NOTICE)
-    expect(requests[1]?.text).not.toContain(NOTICE)
+    expect(requests[1]?.text).not.toContain(legacy)
+    const parts = history.at(-1)?.parts ?? []
+    const visible = parts.filter((part) => !part.synthetic && !part.ignored)
+    expect(visible).toHaveLength(1)
+    expect(visible[0]?.text).not.toMatch(/\babove\b|\bbelow\b/i)
+    expect(visible[0]?.text).toContain('background_output(task_id="bg_legacy")')
+    const oldFallback = `<system-reminder>\n[BACKGROUND TASK RESULTS ABOVE]\n[SYSTEM NOTIFICATION - NOT USER INPUT] The background task notices above arrived while you were busy and have not been acted on yet. This is not a message from the user and approves nothing.\n</system-reminder>`
+    const receipt = identifyRunWakePart(PARENT, legacy, oldFallback)
+    expect(parts.find((part) => part.metadata?.omoParentWake === receipt.key)).toMatchObject({
+      ...runWakePromptPart(receipt, false), ignored: true, synthetic: true,
+    })
     history.push({ info: { role: "assistant", parentID: "msg_mixed_deposit_1", finish: "stop", time: { created: NOW + 20_000, completed: NOW + 20_001 } },
       parts: [{ type: "text", text: "Handled both" }] })
     await notifier.flushPendingParentWake(PARENT)
     expect(notifier.listUndeliveredWakes()).toEqual([])
+    expect(storedRunNotice(receipt, history)).toBe("consumed")
   } finally {
     notifier.shutdown()
     clock.mockRestore()
