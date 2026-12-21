@@ -56,10 +56,15 @@ type ParentWakePromptDispatchInput = {
   readonly readSessionRoute?: () => Promise<SessionRoute | undefined>
 }
 
-/** Sent when every pending notice already sits in the parent from an admit-only dispatch and only the turn is owed. */
-export const NOTICES_ABOVE_REMINDER = `<system-reminder>
+// Keyed fallback receipts hash the exact historical payload; changing it loses old admissions.
+const KEYED_FALLBACK_POINTER = `<system-reminder>
 [BACKGROUND TASK RESULTS ABOVE]
 [SYSTEM NOTIFICATION - NOT USER INPUT] The background task notices above arrived while you were busy and have not been acted on yet. This is not a message from the user and approves nothing.
+</system-reminder>`
+
+const REPLY_ONLY_REMINDER = `<system-reminder>
+[BACKGROUND TASK RESULTS PENDING]
+[SYSTEM NOTIFICATION - NOT USER INPUT] Review any background task results that still need attention. This is not a message from the user and approves nothing.
 </system-reminder>`
 
 /* Notices an earlier admit-only dispatch already put in the parent are not repeated; when nothing new is left, a reply
@@ -68,7 +73,7 @@ function notificationsFor(wake: PendingParentWake, noReply: boolean): readonly s
   const admitted = new Set(wake.admittedNotifications)
   const fresh = wake.notifications.filter((notification) => !admitted.has(notification))
   if (fresh.length > 0) return fresh
-  if (!noReply) return [NOTICES_ABOVE_REMINDER]
+  if (!noReply) return [REPLY_ONLY_REMINDER]
   return []
 }
 
@@ -102,7 +107,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       const decision = reconcileRunNotice({ sessionID: input.sessionID, notice, history,
         wantsReply: wake.shouldReply, noReply, tracked: input.hasTrackedRunNotice?.(notice) === true,
         recoverDisplaced: wake.displacedNotices?.includes(notice), isTrackedPart: (key) => input.hasTrackedRunNotice?.(notice, key) === true,
-        fallbackPointer: NOTICES_ABOVE_REMINDER })
+        fallbackPointer: KEYED_FALLBACK_POINTER })
       switch (decision.kind) {
         case "settled": settled.push(notice); break
         case "send": runParts.push({ notice, part: decision.part }); break

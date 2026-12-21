@@ -187,7 +187,7 @@ describe("parent wake noReply admission liveness (issues #4874/#5086)", () => {
       expect(promptAsyncCalls[1]?.body.noReply).toBe(false)
       // the admit-only deposit carried the notice; the owed reply points at it instead of repeating it
       expect(JSON.stringify(promptAsyncCalls[0]?.body.parts)).toContain("ALL BACKGROUND TASKS COMPLETE")
-      expect(JSON.stringify(promptAsyncCalls[1]?.body.parts)).toContain("[BACKGROUND TASK RESULTS ABOVE]")
+      expect(promptAsyncCalls[1]?.body.parts).toHaveLength(1)
       expect(JSON.stringify(promptAsyncCalls[1]?.body.parts)).not.toContain("ALL BACKGROUND TASKS COMPLETE")
       expect(notifier.getPendingParentWakes().has("parent-1")).toBe(false)
     } finally {

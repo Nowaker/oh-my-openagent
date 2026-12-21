@@ -139,7 +139,7 @@ describe("sendParentWakePrompt admitted notices", () => {
     expect(prompts[0]).not.toContain("notice-A")
   })
 
-  test("#given every notice was already deposited #when the owed reply wake is sent #then it carries only the pointer to the notices above", async () => {
+  test("#given every notice was already deposited #when the owed reply wake is sent #then it does not replay or claim the position of the results", async () => {
     // given
     const prompts: string[] = []
     const wake: PendingParentWake = {
@@ -154,7 +154,7 @@ describe("sendParentWakePrompt admitted notices", () => {
 
     // then
     expect(prompts).toHaveLength(1)
-    expect(prompts[0]).toContain("[BACKGROUND TASK RESULTS ABOVE]")
+    expect(prompts[0]).not.toMatch(/\babove\b|\bbelow\b/i)
     expect(prompts[0]).not.toContain("notice-A")
   })
 })
