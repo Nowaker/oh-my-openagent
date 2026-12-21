@@ -1,0 +1,66 @@
+import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { createChildResubmitter } from "./child-resubmission"
+import { TaskRecoveryStore } from "./task-recovery-store"
+import type { BackgroundTask } from "./types"
+
+test("only the parent can retry, and a lost POST reply reuses the persisted operation after the park clears", async () => {
+  const home = mkdtempSync(join(tmpdir(), "omo-resubmit-"))
+  const previous = { XDG_DATA_HOME: process.env.XDG_DATA_HOME, VIBETERM_MACHINE_ID: process.env.VIBETERM_MACHINE_ID }
+  process.env.XDG_DATA_HOME = home
+  process.env.VIBETERM_MACHINE_ID = "fixture-owner"
+  try {
+    const store = new TaskRecoveryStore()
+    const child = "ses_child"
+    const parent = "ses_parent"
+    const task = unsafeTestValue<BackgroundTask>({ id: "bg_task", sessionId: child, parentSessionId: parent })
+    await store.locked(child, async () => store.write({
+      version: 1, sessionId: child, parentSessionId: parent, taskId: task.id, agent: "general", cwd: home, tools: {},
+      generation: crypto.randomUUID(), owner: { id: crypto.randomUUID(), hostname: "localhost", port: 1234 },
+    }))
+    const pause = { at: 1, state: "paused", source: { kind: "api", client: "no_routable_account" },
+      error: { resubmissionEvidence: { retryUserID: "msg_original", refusedAssistantID: "msg_refused" } } }
+    let parked = true
+    const posts: { operationID: string; messageID: string }[] = []
+    const resubmit = createChildResubmitter(unsafeTestValue({
+      _client: {
+        get: async () => ({ data: { version: 1, supported: true } }),
+        post: async ({ body }: { body: { messageID: string; operationID: string } }) => {
+          expect(store.read(child)?.resubmission?.request.messageID).toBe(body.messageID)
+          expect(store.read(child)?.resubmission?.request.operationID).toBe(body.operationID)
+          posts.push({ operationID: body.operationID, messageID: body.messageID })
+          if (parked) {
+            parked = false
+            return { response: { status: 502 } }
+          }
+          return { response: { status: 200 }, data: { kind: "accepted", messageID: body.messageID, dispatch: "claimed" } }
+        },
+      },
+      session: {
+        status: async () => ({ data: parked ? { [child]: { paused: pause } } : {} }),
+        get: async () => ({ data: { parentID: parent, metadata: {
+          vibeterm: { lastExecution: { machineId: "fixture-owner" } }, pause: parked ? pause : undefined,
+        } } }),
+      },
+    }))
+    const selection = { agent: "general", provider: "openai", model: "next-model" }
+    expect(await resubmit(task, selection, "ses_stranger")).toContain("unverified")
+    expect(posts).toHaveLength(0)
+    expect(await resubmit(task, selection, parent)).toContain("uncertain")
+    expect(await resubmit(task, { ...selection, model: "other-model" }, parent)).toContain("uncertain")
+    expect(posts).toHaveLength(1)
+    expect(await resubmit(task, selection, parent)).toContain("accepted (claimed)")
+    expect(posts).toHaveLength(2)
+    expect(posts[1]).toEqual(posts[0])
+    expect(store.read(child)?.resubmission?.outcome).toBe("accepted")
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(home, { recursive: true, force: true })
+  }
+})

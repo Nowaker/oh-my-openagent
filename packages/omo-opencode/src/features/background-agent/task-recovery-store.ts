@@ -3,6 +3,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, w
 import { join } from "node:path"
 import { z } from "zod"
 import { getDataDir } from "../../shared/data-path"
+import { resubmissionRequest } from "./child-resubmission-contract"
 
 export const TaskOwnerSchema = z
   .object({
@@ -30,6 +31,7 @@ export const TaskRecoverySchema = z
     generation: z.string().uuid(),
     owner: TaskOwnerSchema,
     ownerProcess: OwnerProcessSchema.optional(),
+    resubmission: z.object({ request: resubmissionRequest, outcome: z.enum(["accepted", "refused"]).optional() }).optional(),
     category: z.string().optional(),
     teamRunId: z.string().optional(),
     concurrencyGroup: z.string().optional(),
