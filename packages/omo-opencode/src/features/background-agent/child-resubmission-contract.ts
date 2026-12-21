@@ -35,6 +35,7 @@ export const refusalMessages = {
   unsafe: "The engine could not safely reuse the original child turn.",
   "competing-input": "The child has other admitted or held input. Resolve it before resubmitting.",
   "agent-change": "The original and retry messages name different agents. Exact resubmission must keep the child’s original agent.",
+  "source-changed": "The original prompt changed after admission and nothing was sent. Review the prompt, then resubmit again.",
   "unsupported-route": "The engine rejected this route. The child must keep its original agent and use a supported provider/model different from the refused one. Explicit autoSwitch or autoReturn set to on also blocks exact resubmission.",
   conflict: "The operation or message ID conflicts with an existing engine record. Inspect the child before trying again.",
   "wrong-home": "The engine that received this request is not the child’s execution home.",

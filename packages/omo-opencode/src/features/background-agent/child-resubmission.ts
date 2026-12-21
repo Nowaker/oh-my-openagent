@@ -87,6 +87,10 @@ export function createChildResubmitter(client: OpencodeClient) {
         .then((response) => response.response?.status === 200 ? resubmissionReply.safeParse(response.data) : undefined, () => undefined)
       if (!reply?.success || (reply.data.kind === "accepted" && reply.data.messageID !== request.messageID)) return uncertain
       if (reply.data.kind === "refused") {
+        if (reply.data.code === "source-changed") {
+          store.write({ ...record, resubmission: undefined })
+          return refused(reply.data.code)
+        }
         if (replay && prior.outcome !== "refused") return `${refused(reply.data.code)} ${uncertain}`
         store.write({ ...record, resubmission: { request, outcome: "refused" } })
         return refused(reply.data.code)
