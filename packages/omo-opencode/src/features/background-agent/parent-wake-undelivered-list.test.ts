@@ -412,8 +412,8 @@ test("a later answered input displaces a completed tool-only wake without replay
   let busy = false
   const notifier = createNotifier(async ({ body }) => {
     const id = `msg_displace_${submissions.length}`
-    submissions.push(...body.parts.map((part) => part.text))
-    history.push({ info: { id, role: "user", time: { created: Date.now() } }, parts: body.parts.map((part) => ({ ...part, id: `prt_${id}` })) })
+    submissions.push(body.parts.filter((part) => !("ignored" in part && part.ignored)).map((part) => part.text).join("\n"))
+    history.push({ info: { id, role: "user", time: { created: Date.now() } }, parts: body.parts.map((part, index) => ({ ...part, id: `prt_${id}_${index}` })) })
     return {}
   }, async ({ query }) => ({ data: history.slice(-(query.limit ?? history.length)) }), 60_000,
   async () => ({ data: busy ? { [PARENT]: { type: "busy" } } : {} }))
@@ -633,8 +633,9 @@ test.each([
 
     // when: the session row changes, a delivered prompt with a one-off override arrives, and the back-off runs out
     savedRoute = row
-    history.push({ info: { id: "msg_one_off", role: "user", agent: "hephaestus", model: { providerID: "openai", modelID: "gpt-6.2-sol" },
-      time: { created: NOW + 40_000 } }, parts: [{ id: "prt_one_off", type: "text", text: "a scheduled check" }] })
+    const oneOff = { id: "msg_one_off", role: "user", agent: "hephaestus", model: { providerID: "openai", modelID: "gpt-6.2-sol" },
+      time: { created: NOW + 40_000 } }
+    history.push({ info: oneOff, parts: [{ id: "prt_one_off", type: "text", text: "a scheduled check" }] })
     clock.mockReturnValue(NOW + 70_000)
     notifier.queuePendingParentWake(PARENT, RUN_NOTICE, captured, true, 60_000)
     await notifier.flushPendingParentWake(PARENT)
@@ -823,6 +824,68 @@ test("a mixed noReply deposit keeps a separate reply obligation for both result 
     expect(notifier.listUndeliveredWakes()).toEqual([])
   } finally {
     notifier.shutdown()
+    clock.mockRestore()
+  }
+})
+
+test("a recovery burst presents one actionable list and each receipt settles after restart", async () => {
+  const ids = ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003"]
+  const tasks = ["bg_first", "bg_second", "bg_third", "bg_retry"]
+  const notices = tasks.map((task, index) =>
+    `<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<task-id>${task}</task-id>\n<run-id>${ids[index % ids.length]}</run-id>\n</system-reminder>`)
+  const pause = "<system-reminder>\n[BACKGROUND TASK PAUSED]\nA child is paused.\n</system-reminder>"
+  const clock = spyOn(Date, "now").mockReturnValue(NOW)
+  const history: ParentWakeSessionMessage[] = [orphanedTail, { info: { role: "user", id: "msg_deposit", time: { created: NOW - 1 } }, parts: [
+    ...notices.map((notice, index) => ({ ...runWakePromptPart(identifyRunWakePart(PARENT, notice), true), id: `prt_deposit_${index}` })),
+    { ...createInternalAgentTextPart(pause), id: "prt_paused" },
+  ] }]
+  const notifier = createNotifier(async ({ body }) => {
+    history.push({ info: { id: "msg_recovery", role: "user", time: { created: NOW } },
+      parts: body.parts.map((part, index) => ({ ...part, id: `prt_recovery_${index}` })) })
+    return {}
+  }, async () => ({ data: history }))
+  let extraSends = 0
+  const reopened = createNotifier(async () => { extraSends++; return {} }, async () => ({ data: history }))
+  try {
+    for (const notice of notices) notifier.queuePendingParentWake(PARENT, notice, {}, true, 60_000)
+    await notifier.flushPendingParentWake(PARENT)
+    const recovery = history.find(({ info }) => info?.id === "msg_recovery")
+    const visible = recovery?.parts?.filter((part) => !part.synthetic && !part.ignored) ?? []
+    expect(visible).toHaveLength(1)
+    const text = visible[0]?.text ?? ""
+    expect([...text.matchAll(/<resume-run-id>([^<]+)<\/resume-run-id>/g)].map(([, id]) => id)).toEqual(ids)
+    expect([...text.matchAll(/background_output\(task_id="([^"]+)"\)/g)].map(([, id]) => id)).toEqual([tasks[0], tasks[3], tasks[1], tasks[2]])
+    expect(history[1]?.parts?.map((part) => part.text)).toEqual([
+      ...notices.map((notice) => withInternalNoReplyMarker(createInternalAgentTextPart(notice)).text),
+      createInternalAgentTextPart(pause).text,
+    ])
+    const receipts = notifier.listUndeliveredWakes().flatMap((wake) => wake.receipts ?? [])
+    expect(receipts).toHaveLength(notices.length)
+    for (const receipt of receipts) {
+      expect(storedRunNotice(receipt.part, history)).toBe("reply")
+      reopened.restoreReceipt(PARENT, receipt)
+    }
+    notifier.shutdown()
+    await reopened.flushPendingParentWake(PARENT)
+    expect(reopened.listUndeliveredWakes()[0]?.notifications).toEqual(notices)
+    history.push({ info: { role: "assistant", parentID: "msg_recovery", finish: "stop", time: { created: NOW, completed: NOW + 1 } },
+      parts: [{ type: "text", text: "Handled the results." }] })
+    await reopened.flushPendingParentWake(PARENT)
+    expect(reopened.listUndeliveredWakes()).toEqual([])
+    expect(extraSends).toBe(0)
+
+    const missing = receipts[1]
+    const textParts = recovery?.parts
+    if (!missing || !textParts) throw new Error("The lost-receipt fixture was not admitted")
+    const partialHistory = history.map((row) => row === recovery ? {
+      ...row, parts: textParts.filter((part) => part.metadata?.omoParentWake !== missing.part.key),
+    } : row)
+    const decisions = notices.map((notice) => reconcileRunNotice({ sessionID: PARENT, notice,
+      history: { messages: partialHistory, complete: true }, wantsReply: true, noReply: false, tracked: false }))
+    expect(decisions.map(({ kind }) => kind)).toEqual(["settled", "send", "settled", "settled"])
+  } finally {
+    notifier.shutdown()
+    reopened.shutdown()
     clock.mockRestore()
   }
 })

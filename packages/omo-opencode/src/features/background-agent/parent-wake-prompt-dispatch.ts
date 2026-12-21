@@ -15,10 +15,10 @@ import { cloneParentWake, isRedundantParentWake, type PendingParentWake } from "
 import {
   isRunWakeNotice,
   isRunRecoveryPointer,
-  runWakePromptPart,
   terminalRunIDs,
   type RunWakePart,
 } from "./parent-wake-run-notice"
+import { presentRunWakeParts } from "./parent-wake-recovery-batch"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 import { withSessionRoute, type SessionRoute } from "./parent-wake-current-route"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
@@ -117,7 +117,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       }
     }
     const legacyText = legacy.length ? notificationsFor({ ...wake, notifications: legacy }, noReply) : []
-    const parts = runParts.map(({ part }) => runWakePromptPart(part, noReply))
+    const parts = presentRunWakeParts(runParts, noReply)
     const legacyPart = legacyText.length > 0 && runParts.length === 0 ? createInternalAgentTextPart(legacyText.join("\n\n")) : undefined
     if (!legacyPart && legacyText.length > 0) {
       held.push(...legacy)
