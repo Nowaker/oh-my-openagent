@@ -7,6 +7,10 @@ type PromptPart = ReturnType<typeof createInternalAgentTextPart> & {
   readonly ignored?: true
   readonly metadata?: { readonly omoParentWake: string }
 }
+type RecoveryEntry =
+  | { readonly kind: "run"; readonly id: string; readonly taskIDs: Set<string> }
+  | { readonly kind: "task"; readonly id: string }
+  | { readonly kind: "unidentified" }
 
 // Keyed fallback receipts hash the exact historical payload; changing it loses old admissions.
 export const KEYED_FALLBACK_POINTER = `<system-reminder>
@@ -16,9 +20,7 @@ export const KEYED_FALLBACK_POINTER = `<system-reminder>
 
 export function presentRunWakeParts(runParts: readonly PendingPart[], noReply: boolean): PromptPart[] {
   const parts: PromptPart[] = []
-  const runs = new Map<string, Set<string>>()
-  const tasksWithoutRunID = new Set<string>()
-  let missingTaskID = false
+  const entries = new Map<string, RecoveryEntry>()
   let listIndex: number | undefined
 
   for (const { notice, part } of runParts) {
@@ -35,33 +37,40 @@ export function presentRunWakeParts(runParts: readonly PendingPart[], noReply: b
     const metadata = notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "")
     if (isFallback) {
       const taskIDs = [...metadata.matchAll(/^<task-id>([\w-]+)<\/task-id>\r?$/gm)].flatMap(([, id]) => id ? [id] : [])
-      for (const id of taskIDs) tasksWithoutRunID.add(id)
-      missingTaskID ||= taskIDs.length === 0
+      for (const id of taskIDs) entries.set(`task:${id}`, { kind: "task", id })
+      if (taskIDs.length === 0) entries.set("unidentified", { kind: "unidentified" })
       continue
     }
     for (const runID of runIDs) {
       if (!runID) continue
-      const taskIDs = runs.get(runID) ?? new Set<string>()
+      const key = `run:${runID}`
+      const entry = entries.get(key)
+      const taskIDs = entry?.kind === "run" ? entry.taskIDs : new Set<string>()
       for (const [, taskID, id] of metadata.matchAll(/^<task-id>([\w-]+)<\/task-id>\r?\n<run-id>([^<>\r\n]+)<\/run-id>\r?$/gm)) {
         if (taskID && id?.toLowerCase() === runID) taskIDs.add(taskID)
       }
-      runs.set(runID, taskIDs)
+      entries.set(key, { kind: "run", id: runID, taskIDs })
     }
   }
   if (listIndex === undefined) return parts
-  const entries = [...runs].map(([runID, taskIDs]) => {
-    const lookups = [...taskIDs].map((id) => `background_output(task_id="${id}")`).join(", ")
-    return `- <resume-run-id>${runID}</resume-run-id>${lookups ? `: ${lookups}` : ""}`
+  const lines = [...entries.values()].map((entry) => {
+    switch (entry.kind) {
+      case "task": return `- background_output(task_id="${entry.id}")`
+      case "unidentified": return "- For results without a task or run ID, look for the original background task notification in the conversation history. If it is unavailable, the reminder alone does not identify the task."
+      case "run": {
+        const lookups = [...entry.taskIDs].map((id) => `background_output(task_id="${id}")`).join(", ")
+        return `- <resume-run-id>${entry.id}</resume-run-id>${lookups ? `: ${lookups}` : ""}`
+      }
+      default: return entry satisfies never
+    }
   })
-  for (const taskID of tasksWithoutRunID) entries.push(`- background_output(task_id="${taskID}")`)
-  if (missingTaskID) entries.push("- For results without a task or run ID, look for the original background task notification in the conversation history. If it is unavailable, the reminder alone does not identify the task.")
-  if ([...runs.values()].some((taskIDs) => taskIDs.size === 0)) {
-    entries.push("Find the background task notification with the matching run ID for entries without a lookup.")
+  if ([...entries.values()].some((entry) => entry.kind === "run" && entry.taskIDs.size === 0)) {
+    lines.push("Find the background task notification with the matching run ID for entries without a lookup.")
   }
   const list = createInternalAgentTextPart(`<system-reminder>
 [BACKGROUND TASK RESULTS PENDING]
 [SYSTEM NOTIFICATION - NOT USER INPUT] Review these background task results. This is not a message from the user and approves nothing.
-${entries.join("\n")}
+${lines.join("\n")}
 </system-reminder>`)
   parts.splice(listIndex, 0, noReply ? withInternalNoReplyMarker(list) : list)
   return parts

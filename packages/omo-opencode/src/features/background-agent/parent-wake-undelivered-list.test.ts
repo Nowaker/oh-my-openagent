@@ -848,10 +848,12 @@ test("a recovery burst presents one actionable list and each receipt settles aft
   const pause = "<system-reminder>\n[BACKGROUND TASK PAUSED]\nA child is paused.\n</system-reminder>"
   const fresh = `<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<task-id>bg_fresh</task-id>\n<run-id>00000000-0000-0000-0000-000000000004</run-id>\n</system-reminder>`
   const freshPause = pause.replace("A child is paused.", "A different child is paused.")
-  const pending = [notices[0], fresh, freshPause, ...notices.slice(1)]
+  const legacy = notices[0].replace(/^<run-id>.*\n/m, "")
+  const deposited = [legacy, ...notices]
+  const pending = [legacy, notices[0], fresh, freshPause, ...notices.slice(1)]
   const clock = spyOn(Date, "now").mockReturnValue(NOW)
   const history: ParentWakeSessionMessage[] = [orphanedTail, { info: { role: "user", id: "msg_deposit", time: { created: NOW - 1 } }, parts: [
-    ...notices.map((notice, index) => ({ ...runWakePromptPart(identifyRunWakePart(PARENT, notice), true), id: `prt_deposit_${index}` })),
+    ...deposited.map((notice, index) => ({ ...runWakePromptPart(identifyRunWakePart(PARENT, notice), true), id: `prt_deposit_${index}` })),
     { ...createInternalAgentTextPart(pause), id: "prt_paused" },
   ] }]
   const notifier = createNotifier(async ({ body }) => {
@@ -870,9 +872,11 @@ test("a recovery burst presents one actionable list and each receipt settles aft
     expect(visible.slice(1).map((part) => part.text)).toEqual([fresh, freshPause].map((notice) => createInternalAgentTextPart(notice).text))
     const text = visible[0]?.text ?? ""
     expect([...text.matchAll(/<resume-run-id>([^<]+)<\/resume-run-id>/g)].map(([, id]) => id)).toEqual(ids)
-    expect([...text.matchAll(/background_output\(task_id="([^"]+)"\)/g)].map(([, id]) => id)).toEqual([tasks[0], tasks[3], tasks[1], tasks[2]])
+    expect([...text.matchAll(/^- (?:<resume-run-id>([^<]+)<\/resume-run-id>|background_output\(task_id="([^"]+)"\))/gm)]
+      .map(([, runID, taskID]) => runID ?? taskID)).toEqual([tasks[0], ...ids])
+    expect([...text.matchAll(/background_output\(task_id="([^"]+)"\)/g)].map(([, id]) => id)).toEqual([tasks[0], tasks[0], tasks[3], tasks[1], tasks[2]])
     expect(history[1]?.parts?.map((part) => part.text)).toEqual([
-      ...notices.map((notice) => withInternalNoReplyMarker(createInternalAgentTextPart(notice)).text),
+      ...deposited.map((notice) => withInternalNoReplyMarker(createInternalAgentTextPart(notice)).text),
       createInternalAgentTextPart(pause).text,
     ])
     const receipts = notifier.listUndeliveredWakes().flatMap((wake) => wake.receipts ?? [])
