@@ -4,6 +4,7 @@ import { z } from "zod"
 import { log } from "../shared/logger"
 import type { Registration } from "./hook-bridge-types"
 import { createShellCallLedger, type ShellCallIdentity } from "./shell-call-identity"
+import { nativeToolArgs, nativeToolName, v1ToolArgs, v1ToolName } from "./v1-tool-view"
 
 type ShellEnvHandler = (
   input: { readonly cwd: string } & (Partial<ShellCallIdentity> & { readonly source?: "tool" }),
@@ -22,12 +23,12 @@ export async function applyToolBefore(
   event: Pick<ToolBefore, "tool" | "input"> & { readonly sessionID: string; readonly id: string },
   handler: NonNullable<Hooks["tool.execute.before"]>,
 ): Promise<void> {
-  const output: { args: unknown } = { args: event.input }
-  const input = { tool: event.tool, sessionID: event.sessionID, callID: event.id }
+  const output: { args: unknown } = { args: v1ToolArgs(event.input) }
+  const input = { tool: v1ToolName(event.tool), sessionID: event.sessionID, callID: event.id }
   try {
     await handler(input, output)
-    event.tool = input.tool
-    event.input = output.args
+    event.input = nativeToolArgs(output.args, event.input)
+    event.tool = nativeToolName(input.tool, event.tool)
   } catch (error) {
     log("[v2-bridge] tool before hook failed", {
       tool: event.tool,
@@ -68,7 +69,10 @@ export async function applyToolAfter(
   }
   const before = output.output
   try {
-    await handler({ tool: event.tool, sessionID: event.sessionID, callID: event.id, args: event.input }, output)
+    await handler(
+      { tool: v1ToolName(event.tool), sessionID: event.sessionID, callID: event.id, args: v1ToolArgs(event.input) },
+      output,
+    )
   } catch (error) {
     log("[v2-bridge] tool after hook failed", {
       tool: event.tool,
