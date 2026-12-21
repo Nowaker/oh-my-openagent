@@ -10,6 +10,7 @@ export interface CategoryResolutionResult {
   modelInfo: ModelFallbackInfo | undefined
   actualModel: string | undefined
   isUnstableAgent: boolean
+  usedTaskModelDefault?: true
   fallbackChain?: FallbackEntry[] // For runtime retry on model errors
   error?: string
 }
