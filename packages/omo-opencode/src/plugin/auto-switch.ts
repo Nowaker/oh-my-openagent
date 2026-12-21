@@ -40,7 +40,7 @@ function isSol(route: Route): boolean {
 const REVERSE_SOL_VARIANTS: ReadonlySet<string> = new Set(["medium", "high", "xhigh", "max"])
 
 function qualifiedRolePair(source: Route, target: Route) {
-  if (isOpusHigh(source) && isSol(target) && target.variant === "xhigh") {
+  if (isOpusHigh(source) && isSol(target) && (target.variant === "medium" || target.variant === "xhigh")) {
     return { source: "sisyphus", target: "hephaestus" }
   }
   if (isSol(source) && REVERSE_SOL_VARIANTS.has(source.variant) && isOpusHigh(target)) {

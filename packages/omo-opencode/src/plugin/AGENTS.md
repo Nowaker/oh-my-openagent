@@ -90,3 +90,7 @@ const allTools = {
 - `safeHook()` wrapper isolates hook errors so one broken hook does not crash the chain.
 - `filterDisabledTools(allTools, disabled_tools)` prunes tools listed in `disabled_tools` config.
 - `experimental.max_tools` cap trims tool count when set (selects the highest-priority tools).
+
+## Vibeterm auto-switch
+
+The forward Sisyphus Opus 5.5/high to Hephaestus Sol 6.2 hop qualifies at `medium` or `xhigh`. The prepare hook requires both routes to match the registered primary-agent pins exactly, including effort. Effective-request hooks use the same pair check to keep preferred-route prompt settings off the alternate request without changing the saved preference.

@@ -62,26 +62,28 @@ function configuredAgent(route: typeof source) {
   } as const
 }
 
-test("allows only the exact registered primary pair on this owner without rewriting session identity", async () => {
+test.each(["medium", "xhigh"])("allows only the exact registered primary pair at Sol %s without rewriting session identity", async (variant) => {
   const api = createOwner()
   const otherOwner = createOwner()
+  const pinnedTarget = { ...target, variant }
+  const proposal = { ...prepare, target: pinnedTarget }
   const sourceAgent = configuredAgent(source)
-  const targetAgent = configuredAgent(target)
+  const targetAgent = configuredAgent(pinnedTarget)
   await api.config?.({ agent: { [source.agent]: sourceAgent, [target.agent]: targetAgent } })
   updateSessionAgent(sessionID, source.agent)
 
   try {
-    expect(await prepareFor(api, prepare)).toBe("allow")
-    expect(await prepareFor(otherOwner, prepare)).toBe("deny")
+    expect(await prepareFor(api, proposal)).toBe("allow")
+    expect(await prepareFor(otherOwner, proposal)).toBe("deny")
     for (const input of [
-      { ...prepare, version: 2 },
-      { ...prepare, target: { ...target, agent: "hephaestus" } },
-      { ...prepare, source: target, target },
-      { ...prepare, target: { ...target, agent: "build" } },
-      { ...prepare, target: { ...target, variant: "high" } },
-      { ...prepare, source: { ...source, modelID: "seat/claude-opus-5-5" } },
-      { ...prepare, target: { ...target, providerID: "openai-meridian" } },
-      { ...prepare, target: { ...target, modelID: "gpt-6.2-sol-fast" } },
+      { ...proposal, version: 2 },
+      { ...proposal, target: { ...pinnedTarget, agent: "hephaestus" } },
+      { ...proposal, source: pinnedTarget },
+      { ...proposal, target: { ...pinnedTarget, agent: "build" } },
+      { ...proposal, target: { ...pinnedTarget, variant: variant === "medium" ? "xhigh" : "medium" } },
+      { ...proposal, source: { ...source, modelID: "seat/claude-opus-5-5" } },
+      { ...proposal, target: { ...pinnedTarget, providerID: "openai-meridian" } },
+      { ...proposal, target: { ...pinnedTarget, modelID: "gpt-6.2-sol-fast" } },
     ]) {
       expect(await prepareFor(api, input)).toBe("deny")
     }
@@ -93,8 +95,11 @@ test("allows only the exact registered primary pair on this owner without rewrit
       { ...targetAgent, model: "openai/gpt-6.2-astra" },
     ]) {
       await api.config?.({ agent: { [source.agent]: sourceAgent, [target.agent]: ineligible } })
-      expect(await prepareFor(api, prepare)).toBe("deny")
+      expect(await prepareFor(api, proposal)).toBe("deny")
     }
+    const unqualifiedTarget = { ...target, variant: "high" }
+    await api.config?.({ agent: { [source.agent]: sourceAgent, [target.agent]: configuredAgent(unqualifiedTarget) } })
+    expect(await prepareFor(api, { ...proposal, target: unqualifiedTarget })).toBe("deny")
   } finally {
     clearSessionAgent(sessionID)
   }
@@ -163,12 +168,13 @@ test("refuses team mode before an alternate can consume a mailbox message", asyn
 })
 
 test.each([
+  { preferred: source, effective: { ...target, variant: "medium" } },
   { preferred: source, effective: target },
   { preferred: { ...target, variant: "max" }, effective: source },
-])("does not carry preferred prompt settings onto $effective.providerID", async ({ preferred, effective }) => {
+])("does not carry preferred prompt settings onto $effective.providerID/$effective.variant", async ({ preferred, effective }) => {
   const api = createOwner()
   const message = { variant: preferred.variant }
-  const options = effective.providerID === "anthropic" ? { effort: "high" } : { reasoningEffort: "xhigh" }
+  const options = effective.providerID === "anthropic" ? { effort: "high" } : { reasoningEffort: effective.variant }
   const output = { options: { ...options } }
   setSessionPromptParams(sessionID, { options: { reasoningEffort: "low", preferredOnly: true } })
 
