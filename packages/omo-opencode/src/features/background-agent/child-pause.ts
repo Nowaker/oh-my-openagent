@@ -57,7 +57,7 @@ function header(task: BackgroundTask, title: string): string {
 
 export function childPausedNotice(task: BackgroundTask, pause: ChildPause): string {
   const ends = pause.park
-    ? "It unpauses on its own once that pool can route again. To move it now, call background_output with this task ID and resubmit: { agent, provider, model, variant? } for a different route. This keeps the same child and task."
+    ? "It unpauses on its own once that pool can route again. To move it now, call background_output with this task ID and resubmit: { provider, model, variant? } for a different route. This keeps the same agent, child and task."
     : pause.by === "Vibeterm's start queue"
       ? "It starts on its own when a working-session slot opens."
       : "It stays paused until it is unpaused."
