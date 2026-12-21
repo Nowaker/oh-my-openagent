@@ -123,9 +123,10 @@ export const mustTierRows: readonly MatrixRow[] = [
     "bridge-native-glob-origin",
     "baseline-native-glob-rejection",
   ]),
-  skip(
-    "regression-transform-identity",
-    "messages.transform writes back by identity (SwarmStorm/oh-my-openagent#1)",
-    "No runtime probe yet",
-  ),
+  covered("regression-transform-identity", "messages.transform writes back by identity (SwarmStorm/oh-my-openagent#1)", [
+    "transform-identity-insert",
+  ]),
+  covered("regression-v1-tool-view", "v1 tool hooks see bash and filePath for v2 shell and path", [
+    "hooks-bash-file-read-guard",
+  ]),
 ]

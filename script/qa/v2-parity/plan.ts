@@ -15,6 +15,8 @@ import { keywordModeProbes } from "./keyword-modes"
 import { nativeFillProbes } from "./native-fills"
 import { phase8AgentProbes } from "./phase8-agents"
 import { phase8InstructionProbes } from "./phase8-instructions"
+import { phase8ToolViewProbes } from "./phase8-tool-view"
+import { phase8TransformIdentityProbes } from "./phase8-transform-identity"
 import { phase8ToolProbes } from "./phase8-tools"
 import { mustTierRows, upstreamRows } from "./rows"
 import { skillsMcpProbes } from "./skills-mcp"
@@ -36,6 +38,8 @@ export function parityPlan(baselineBundle: string | undefined): ParityPlan {
       ...phase8ToolProbes,
       ...phase8AgentProbes,
       ...phase8InstructionProbes,
+      ...phase8ToolViewProbes,
+      ...phase8TransformIdentityProbes,
       ...createAllowedLauncherProbes(createScenarioHost),
       createNativePermissionAskProbe(createScenarioHost),
       createNativeRawLauncherProbe(createScenarioHost),
