@@ -23,6 +23,7 @@ export type TurnSpec = {
   readonly id: string
   readonly prompt: string
   readonly agent?: string | null
+  readonly model?: string
   readonly omo?: JsonObject
   readonly prepare?: (sandbox: Sandbox) => void | Promise<void>
   readonly handler: (project: string) => ProviderHandler
@@ -71,7 +72,7 @@ export async function phase8Turn(context: ParityContext, spec: TurnSpec): Promis
     body: {
       title: spec.id,
       ...(spec.agent === null ? {} : { agent: spec.agent ?? "sisyphus" }),
-      model: { providerID: "fake", id: "fake-model" },
+      model: { providerID: "fake", id: spec.model ?? "fake-model" },
       permissions: [{ action: "*", resource: "*", effect: "allow" }],
     },
   })

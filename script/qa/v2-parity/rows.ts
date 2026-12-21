@@ -81,6 +81,9 @@ export const mustTierRows: readonly MatrixRow[] = [
     "keyword-hyperplan-ultrawork",
   ]),
   covered("must-rules-default-mode", "Rules and default mode", ["native-instructions", "native-default-mode"]),
+  covered("must-agents-md-hephaestus", "AGENTS.md reaches Hephaestus without rewriting user text", [
+    "agents-md-hephaestus-native",
+  ]),
   covered("must-todo-continuation", "Todo continuation and stop", ["native-todos"]),
   covered(
     "must-compaction",
