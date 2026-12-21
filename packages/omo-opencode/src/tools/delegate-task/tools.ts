@@ -1,6 +1,6 @@
 import { buildForkTaskPrompt, isForkSubagent, readParentModel, resolveForkExecution } from "./fork-subagent"
 import { tool, type ToolDefinition } from "@opencode-ai/plugin"
-import type { DelegatedModelConfig, ToolContextWithMetadata, DelegateTaskToolOptions } from "./types"
+import type { DelegatedModelConfig, DelegateTaskToolOptions } from "./types"
 import { log } from "../../shared/logger"
 import { parseModelString } from "../../shared/model-string-parser"
 import { inheritCybersecFallbackChain, inheritCybersecModel, isCybersecModel } from "../../shared/cybersec-inheritance"
@@ -25,6 +25,7 @@ import { createDelegateTaskPresentation } from "./tool-description"
 import type { AvailableSkill } from "../../agents/dynamic-agent-prompt-builder"
 import { mergeNativeSkillInfos, type NativeSkillEntry } from "../skill/native-skills"
 import type { SkillInfo } from "../skill/types"
+import type { DelegateTaskContext, DelegateTaskDefinition } from "./task-model-default"
 
 async function loadNativeSkillEntries(
   nativeSkills: DelegateTaskToolOptions["nativeSkills"] | undefined,
@@ -132,13 +133,13 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
   const { availableCategories, availableSkills, categoryExamples, description } =
     createDelegateTaskPresentation(options)
 
-  return tool({
+  const definition = tool({
     description,
     args: hasProviderModelPins(options.providerModels)
       ? { ...delegateTaskArgsSchema, ...providerArgSchema }
       : delegateTaskArgsSchema,
     async execute(args, toolContext) {
-      const ctx = toolContext as ToolContextWithMetadata
+      const ctx: DelegateTaskContext = toolContext
       const delegateTaskArgs = await prepareDelegateTaskArgs(args, ctx)
 
       const runInBackground = delegateTaskArgs.run_in_background === true
@@ -225,13 +226,22 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
       let modelInfo: import("../../features/task-toast-manager/types").ModelFallbackInfo | undefined
       let actualModel: string | undefined
       let isUnstableAgent = false
+      let usedTaskModelDefault = false
       let fallbackChain: import("../../shared/model-requirements").FallbackEntry[] | undefined
       let maxPromptTokens: number | undefined
 
       if (delegateTaskArgs.category) {
         const resolution = delegateTaskArgs.provider
           ? resolvePinnedCategoryExecution(delegateTaskArgs, modelOptions, delegateTaskArgs.provider)
-          : await resolveCategoryExecution(delegateTaskArgs, modelOptions, inheritedModel, systemDefaultModel)
+          : await resolveCategoryExecution(
+              delegateTaskArgs,
+              modelOptions,
+              inheritedModel,
+              systemDefaultModel,
+              ctx.taskModelDefault && !delegateTaskArgs.requested_subagent_type
+                ? { capability: ctx.taskModelDefault, parentAgent: parentContext.agent }
+                : undefined,
+            )
         if (resolution.error) {
           return resolution.error
         }
@@ -241,6 +251,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         modelInfo = resolution.modelInfo
         actualModel = resolution.actualModel
         isUnstableAgent = resolution.isUnstableAgent
+        usedTaskModelDefault = resolution.usedTaskModelDefault === true
         fallbackChain = resolution.fallbackChain
         maxPromptTokens = resolution.maxPromptTokens
 
@@ -255,30 +266,6 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
           isRunInBackgroundExplicitlyFalse,
           willForceBackground: isUnstableAgent && isRunInBackgroundExplicitlyFalse,
         })
-
-        if (isUnstableAgent && isRunInBackgroundExplicitlyFalse && !delegateTaskArgs.items?.length) {
-          const systemContent = buildSystemContent({
-            skillContent,
-            skillContents,
-            categoryPromptAppend,
-            agentName: agentToUse,
-            maxPromptTokens,
-            model: categoryModel,
-            availableCategories,
-            availableSkills,
-            nativeSkillInfos,
-          })
-          return executeUnstableAgentTask(
-            delegateTaskArgs,
-            ctx,
-            options,
-            parentContext,
-            agentToUse,
-            categoryModel,
-            systemContent,
-            actualModel,
-          )
-        }
       } else if (isForkSubagent(delegateTaskArgs.subagent_type)) {
         const resolution = resolveForkExecution(
           parentContext.model
@@ -306,7 +293,10 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         fallbackChain = resolution.fallbackChain
       }
 
-      if (isCybersecModel(parentContext.model)) {
+      const forceMonitoredBackground =
+        isUnstableAgent && isExplicitSyncRun(delegateTaskArgs.run_in_background) && !delegateTaskArgs.items?.length
+      // Keep the existing monitored route unchanged, but do not bypass parent inheritance for a saved route.
+      if (isCybersecModel(parentContext.model) && (!forceMonitoredBackground || usedTaskModelDefault)) {
         /* With no resolved model the child runs on the engine's default model,
            so that is the one that would leave the parent's provider. */
         const derived = categoryModel ?? parseModelString(systemDefaultModel ?? "")
@@ -327,6 +317,19 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         availableSkills,
         nativeSkillInfos,
       })
+
+      if (forceMonitoredBackground) {
+        return executeUnstableAgentTask(
+          delegateTaskArgs,
+          ctx,
+          options,
+          parentContext,
+          agentToUse,
+          categoryModel,
+          systemContent,
+          actualModel,
+        )
+      }
 
       if (delegateTaskArgs.items && delegateTaskArgs.items.length > 0) {
         return executeFanOut(
@@ -367,6 +370,8 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
       )
     },
   })
+  const optedIn: DelegateTaskDefinition = { ...definition, taskModelDefault: 1 }
+  return optedIn
 }
 
 function isExplicitSyncRun(runInBackground: unknown): boolean {
