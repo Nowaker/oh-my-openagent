@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
-import { generateMessageId } from "../hook-message-injector/id-generation"
+import { ascendingResubmissionMessageId } from "./resubmission-message-id"
 import { pauseSource, refusalMessages, resubmissionReply, type ResubmitSelection } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
 import { TaskRecoveryStore } from "./task-recovery-store"
@@ -14,11 +14,13 @@ const ownerSession = z.object({
     pause: z.object({
       at: z.number().int().nonnegative(),
       source: pauseSource,
-      error: z.object({ resubmissionEvidence: z.object({ retryUserID: z.string().min(1), refusedAssistantID: z.string().min(1) }) }),
+      error: z.object({ resubmissionEvidence: z.object({ kind: z.string().optional(), retryUserID: z.string().min(1), refusedAssistantID: z.string().min(1) }) }),
     }).optional(),
   }),
 })
 const capability = z.object({ version: z.literal(1), supported: z.literal(true) })
+const historyIds = z.array(z.object({ info: z.object({ id: z.string() }) }))
+const retryConflict = Symbol("retry unadmitted resubmission")
 const storedUser = z.object({ info: z.object({ id: z.string(), role: z.literal("user"), agent: z.string().min(1), resubmittedFrom: z.string().nullish() }) })
 const timeout = () => AbortSignal.timeout(5000)
 const deadline = () => Date.now() + 20_000
@@ -34,7 +36,7 @@ export function createChildResubmitter(client: OpencodeClient) {
     if (!http) return refused("unsupported")
     const url = `/session/${encodeURIComponent(child)}/exact-resubmit`
     const query = task.cwd ? { directory: task.cwd } : undefined
-    return store.locked(child, async () => {
+    const submit = async (canRetry: boolean): Promise<string | typeof retryConflict> => {
       const record = store.read(child)
       if (!record || record.taskId !== task.id || record.parentSessionId !== caller) return refused("unverified")
       const support = await http.get({ url, query, signal: timeout() })
@@ -50,14 +52,18 @@ export function createChildResubmitter(client: OpencodeClient) {
       const prior = record.resubmission
       const sameSelection = prior && JSON.stringify(prior.request.selection.model) === JSON.stringify(model)
       const newerPark = current.success && prior && current.data.paused.at !== prior.request.expectedPauseAt
-      if (prior && !prior.outcome && !sameSelection) return uncertain
-      const replay = prior && (sameSelection && !newerPark || !prior.outcome)
-      if (prior?.outcome === "accepted" && !newerPark && !sameSelection) return refused("stale")
       const pause = owner.data.metadata.pause
+      const evidence = pause?.error.resubmissionEvidence
+      const closedSource = prior && evidence?.kind === "source-changed" && evidence.retryUserID === prior.request.messageID
+      if (prior && !prior.outcome && !sameSelection) return uncertain
+      if (closedSource && !sameSelection) return refused("source-changed")
+      const replay = prior && (!prior.outcome || closedSource)
+      if (prior?.outcome === "accepted" && !newerPark && !closedSource) return refused("stale")
       if (!replay && (!current.success || !pause || pause.at !== current.data.paused.at ||
         pause.source.client !== "no_routable_account" || JSON.stringify(pause.source) !== JSON.stringify(current.data.paused.source)))
         return refused("stale")
       let agent: string | undefined
+      let messageID: string | undefined
       if (!replay && pause) {
         const readUser = async (messageID: string) => {
           const response = await client.session.message({ path: { id: child, messageID }, query, signal: timeout() })
@@ -70,14 +76,20 @@ export function createChildResubmitter(client: OpencodeClient) {
         if (!original) return refused("unsafe")
         if (original.agent !== retry.agent) return refused("agent-change")
         agent = original.agent
+        const history = await client.session.messages({ path: { id: child }, query, signal: timeout() })
+        const parsed = historyIds.safeParse(history.data)
+        if (!parsed.success) return refused("unverified")
+        messageID = ascendingResubmissionMessageId(parsed.data.map(({ info }) => info.id))
+        if (!messageID) return refused("conflict")
       }
-      const request = replay ? { ...prior.request, fence: { ...prior.request.fence, deadlineMs: deadline() } } : pause && agent && {
+      const request = replay ? { ...prior.request, fence: { ...prior.request.fence, deadlineMs: deadline() } } : pause && agent && messageID && {
         version: 1 as const,
         expectedPauseAt: pause.at,
         expectedPauseSource: pause.source,
-        ...pause.error.resubmissionEvidence,
+        retryUserID: pause.error.resubmissionEvidence.retryUserID,
+        refusedAssistantID: pause.error.resubmissionEvidence.refusedAssistantID,
         operationID: randomUUID(),
-        messageID: generateMessageId(),
+        messageID,
         selection: { agent, model },
         fence: { machineId, authority: { kind: "execution" as const, epoch: 0 as const }, deadlineMs: deadline() },
       }
@@ -91,12 +103,22 @@ export function createChildResubmitter(client: OpencodeClient) {
           store.write({ ...record, resubmission: undefined })
           return refused(reply.data.code)
         }
+        if (!replay && reply.data.code === "conflict") {
+          store.write({ ...record, resubmission: undefined })
+          return canRetry ? retryConflict : refused("conflict")
+        }
         if (replay && prior.outcome !== "refused") return `${refused(reply.data.code)} ${uncertain}`
         store.write({ ...record, resubmission: { request, outcome: "refused" } })
         return refused(reply.data.code)
       }
       store.write({ ...record, resubmission: { request, outcome: "accepted" } })
       return `Resubmission accepted (${reply.data.dispatch}): ${request.messageID}. Existing task ${task.id} and child ${child} are unchanged.`
+    }
+    return store.locked(child, async () => {
+      const result = await submit(true)
+      if (result !== retryConflict) return result
+      const retried = await submit(false)
+      return retried === retryConflict ? refused("conflict") : retried
     })
   }
 }

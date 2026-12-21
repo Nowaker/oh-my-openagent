@@ -22,9 +22,11 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
       generation: crypto.randomUUID(), owner: { id: crypto.randomUUID(), hostname: "localhost", port: 1234 },
     }))
     const pause = { at: 1, state: "paused", source: { kind: "api", client: "no_routable_account" },
-      error: { resubmissionEvidence: { retryUserID: "msg_original", refusedAssistantID: "msg_refused" } } }
+      error: { resubmissionEvidence: { kind: "provider-refusal", retryUserID: "msg_original", refusedAssistantID: "msg_refused" } } }
     let parked = true
     let sourceChanged = false
+    let history = ["msg_ffffffffff00ZZZZZZZZZZZZZZ"]
+    let growHistory = false
     const posts: { operationID: string; messageID: string; agent: string }[] = []
     const resubmit = createChildResubmitter(unsafeTestValue({
       _client: {
@@ -33,10 +35,14 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
           expect(store.read(child)?.resubmission?.request.messageID).toBe(body.messageID)
           expect(store.read(child)?.resubmission?.request.operationID).toBe(body.operationID)
           posts.push({ operationID: body.operationID, messageID: body.messageID, agent: body.selection.agent })
+          if (growHistory) {
+            growHistory = false
+            expect(body.messageID > history[0]).toBe(true)
+            history = ["msg_ffffffffff80ZZZZZZZZZZZZZZ"]
+            return { response: { status: 200 }, data: { kind: "refused", code: "conflict" } }
+          }
           if (sourceChanged) {
             sourceChanged = false
-            parked = true
-            pause.at++
             return { response: { status: 200 }, data: { kind: "refused", code: "source-changed" } }
           }
           if (posts.length === 1) {
@@ -47,6 +53,7 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
         },
       },
       session: {
+        messages: async () => ({ data: history.map((id) => ({ info: { id } })) }),
         message: async () => ({ data: { info: { role: "user", id: "msg_original", agent: "Explore - Exact Stored Name", resubmittedFrom: null } } }),
         status: async () => ({ data: parked ? { [child]: { paused: pause } } : {} }),
         get: async () => ({ data: { parentID: parent, metadata: {
@@ -65,6 +72,11 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect(posts[0]?.agent).toBe("Explore - Exact Stored Name")
     expect(posts[1]).toEqual(posts[0])
     expect(store.read(child)?.resubmission?.outcome).toBe("accepted")
+    const admitted = posts[0]
+    if (!admitted) throw new Error("Expected an admitted request")
+    parked = true
+    pause.at++
+    Object.assign(pause.error.resubmissionEvidence, { kind: "source-changed", retryUserID: admitted.messageID })
     sourceChanged = true
     const closed = await resubmit(task, selection, parent)
     expect(closed).toContain("original prompt changed")
@@ -72,10 +84,15 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect(closed).not.toContain("uncertain")
     expect(posts[2]).toEqual(posts[0])
     expect(store.read(child)?.resubmission).toBeUndefined()
+    Object.assign(pause.error.resubmissionEvidence, { retryUserID: "msg_original" })
+    growHistory = true
     expect(await resubmit(task, selection, parent)).toContain("accepted (claimed)")
-    expect(posts).toHaveLength(4)
+    expect(posts).toHaveLength(5)
     expect(posts[3]?.operationID).not.toBe(posts[0]?.operationID)
     expect(posts[3]?.messageID).not.toBe(posts[0]?.messageID)
+    expect(posts[4]?.operationID).not.toBe(posts[3]?.operationID)
+    expect(posts[4]?.messageID).toMatch(/^msg_[0-9a-f]{12}[A-Za-z0-9]{14}$/)
+    expect((posts[4]?.messageID ?? "") > history[0]).toBe(true)
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]
