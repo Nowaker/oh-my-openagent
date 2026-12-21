@@ -167,6 +167,7 @@ export class TaskRecovery {
         cwd,
         owner,
         ownerProcess,
+        resubmission: previous?.resubmission,
         generation,
         tools,
         model: task.model,

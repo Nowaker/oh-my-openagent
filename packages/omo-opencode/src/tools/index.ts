@@ -20,6 +20,7 @@ import type { PluginInput, ToolDefinition } from "@opencode-ai/plugin"
 import type { MonitorManager } from "../features/monitor/types"
 import type { BashBackgroundManager } from "../features/bash-background"
 import type { BackgroundManager } from "../features/background-agent"
+import { createChildResubmitter } from "../features/background-agent/child-resubmission"
 
 type OpencodeClient = PluginInput["client"]
 
@@ -40,7 +41,7 @@ export function createBackgroundTools(
   const outputManager: BackgroundOutputManager = manager
   const cancelClient: BackgroundCancelClient = client
   return {
-    background_output: createBackgroundOutput(outputManager, client),
+    background_output: createBackgroundOutput(outputManager, client, createChildResubmitter(client)),
     background_cancel: createBackgroundCancel(manager, cancelClient, monitorManager, bashBackgroundManager),
   }
 }

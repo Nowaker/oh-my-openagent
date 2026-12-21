@@ -12,6 +12,8 @@ import { formatTaskStatus } from "./task-status-format"
 
 import { getAgentDisplayName } from "../../shared/agent-display-names"
 import { recordBackgroundOutputConsumption } from "../../shared/background-output-consumption"
+import type { ResubmitSelection } from "../../features/background-agent/child-resubmission-contract"
+import type { createChildResubmitter } from "../../features/background-agent/child-resubmission"
 
 const SISYPHUS_JUNIOR_AGENT = getAgentDisplayName("sisyphus-junior")
 const MISSING_BACKGROUND_TASK_RETRY_DELAY_MS = 100
@@ -93,6 +95,7 @@ To inspect this session directly, use \`session_read(session_id="${taskId}")\`, 
 export function createBackgroundOutput(
   manager: BackgroundOutputManager,
   client: BackgroundOutputClient,
+  resubmit?: ReturnType<typeof createChildResubmitter>,
 ): ToolDefinition {
   return tool({
     description: BACKGROUND_OUTPUT_DESCRIPTION,
@@ -105,6 +108,12 @@ export function createBackgroundOutput(
         .optional()
         .describe("Wait for completion (default: false). System notifies when done, so blocking is rarely needed."),
       timeout: tool.schema.number().optional().describe("Max wait time in ms (default: 60000, max: 600000)"),
+      resubmit: tool.schema.object({
+        agent: tool.schema.string().min(1),
+        provider: tool.schema.string().min(1),
+        model: tool.schema.string().min(1),
+        variant: tool.schema.string().min(1).optional(),
+      }).optional().describe("Parent only: resubmit the existing parked child on this explicit agent and provider/model route. Do not combine with output or wait options."),
       full_session: tool.schema
         .boolean()
         .optional()
@@ -130,12 +139,16 @@ export function createBackgroundOutput(
           "Read messages from the END of the session (default: false). Pass true to get the most-recent / final assistant message in the output. Recommended when you want the result of a completed task.",
         ),
     },
-    async execute(args: BackgroundOutputArgs, toolContext) {
+    async execute(args: BackgroundOutputArgs & { resubmit?: ResubmitSelection }, toolContext) {
       try {
         const ctx = toolContext as ToolContextWithMetadata
         const task = await getTaskWithMissingRetry(manager, args.task_id)
         if (!task) {
           return formatTaskNotFoundMessage(args.task_id)
+        }
+        if (args.resubmit) {
+          if (args.block || args.full_session) return "Use resubmit separately from waiting or reading output."
+          return resubmit ? await resubmit(task, args.resubmit, ctx.sessionID) : "Exact child resubmission is unsupported."
         }
 
         const meta = {

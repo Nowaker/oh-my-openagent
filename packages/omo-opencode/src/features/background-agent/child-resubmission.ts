@@ -1,0 +1,83 @@
+import { randomUUID } from "node:crypto"
+import { z } from "zod"
+import { generateMessageId } from "../hook-message-injector/id-generation"
+import { pauseSource, refusalMessages, resubmissionReply, type ResubmitSelection } from "./child-resubmission-contract"
+import type { OpencodeClient } from "./constants"
+import { TaskRecoveryStore } from "./task-recovery-store"
+import type { BackgroundTask } from "./types"
+
+const pausedStatus = z.object({ paused: z.object({ at: z.number().int().nonnegative(), state: z.literal("paused"), source: pauseSource }) })
+const ownerSession = z.object({
+  parentID: z.string(),
+  metadata: z.object({
+    vibeterm: z.object({ lastExecution: z.object({ machineId: z.string().min(1) }) }),
+    pause: z.object({
+      at: z.number().int().nonnegative(),
+      source: pauseSource,
+      error: z.object({ resubmissionEvidence: z.object({ retryUserID: z.string().min(1), refusedAssistantID: z.string().min(1) }) }),
+    }).optional(),
+  }),
+})
+const capability = z.object({ version: z.literal(1), supported: z.literal(true) })
+const timeout = () => AbortSignal.timeout(5000)
+const deadline = () => Date.now() + 20_000
+const uncertain = "Resubmission outcome is uncertain. Retry background_output with the same resubmit selection to reuse the saved operation. Do not cancel or relaunch the child."
+const refused = (code: keyof typeof refusalMessages) => `Resubmission refused (${code}): ${refusalMessages[code]}`
+
+export function createChildResubmitter(client: OpencodeClient) {
+  const store = new TaskRecoveryStore()
+  return async (task: BackgroundTask, input: ResubmitSelection, caller: string): Promise<string> => {
+    const child = task.sessionId
+    if (!child || task.parentSessionId !== caller) return refused("unverified")
+    const http = client["_client"]
+    if (!http) return refused("unsupported")
+    const url = `/session/${encodeURIComponent(child)}/exact-resubmit`
+    const query = task.cwd ? { directory: task.cwd } : undefined
+    return store.locked(child, async () => {
+      const record = store.read(child)
+      if (!record || record.taskId !== task.id || record.parentSessionId !== caller) return refused("unverified")
+      const support = await http.get({ url, query, signal: timeout() })
+      if (!capability.safeParse(support.data).success) return refused("unsupported")
+      const status = await client.session.status({ query, signal: timeout() })
+      const current = pausedStatus.safeParse(status.data?.[child])
+      const session = await client.session.get({ path: { id: child }, query, signal: timeout() })
+      const owner = ownerSession.safeParse(session.data)
+      if (!owner.success || owner.data.parentID !== caller) return refused("unverified")
+      const machineId = owner.data.metadata.vibeterm.lastExecution.machineId
+      if (machineId !== process.env.VIBETERM_MACHINE_ID) return refused("wrong-home")
+      const selection = { agent: input.agent, model: { providerID: input.provider, modelID: input.model, variant: input.variant } }
+      const prior = record.resubmission
+      const sameSelection = prior && JSON.stringify(prior.request.selection) === JSON.stringify(selection)
+      const newerPark = current.success && prior && current.data.paused.at !== prior.request.expectedPauseAt
+      if (prior && !prior.outcome && !sameSelection) return uncertain
+      const replay = prior && (sameSelection && !newerPark || !prior.outcome)
+      if (prior?.outcome === "accepted" && !newerPark && !sameSelection) return refused("stale")
+      const pause = owner.data.metadata.pause
+      if (!replay && (!current.success || !pause || pause.at !== current.data.paused.at ||
+        pause.source.client !== "no_routable_account" || JSON.stringify(pause.source) !== JSON.stringify(current.data.paused.source)))
+        return refused("stale")
+      const request = replay ? { ...prior.request, fence: { ...prior.request.fence, deadlineMs: deadline() } } : pause && {
+        version: 1 as const,
+        expectedPauseAt: pause.at,
+        expectedPauseSource: pause.source,
+        ...pause.error.resubmissionEvidence,
+        operationID: randomUUID(),
+        messageID: generateMessageId(),
+        selection,
+        fence: { machineId, authority: { kind: "execution" as const, epoch: 0 as const }, deadlineMs: deadline() },
+      }
+      if (!request) return refused("unsafe")
+      if (!replay) store.write({ ...record, resubmission: { request } })
+      const reply = await http.post({ url, query, body: request, headers: { "content-type": "application/json" }, signal: timeout() })
+        .then((response) => response.response?.status === 200 ? resubmissionReply.safeParse(response.data) : undefined, () => undefined)
+      if (!reply?.success || (reply.data.kind === "accepted" && reply.data.messageID !== request.messageID)) return uncertain
+      if (reply.data.kind === "refused") {
+        if (replay && prior.outcome !== "refused") return `${refused(reply.data.code)} ${uncertain}`
+        store.write({ ...record, resubmission: { request, outcome: "refused" } })
+        return refused(reply.data.code)
+      }
+      store.write({ ...record, resubmission: { request, outcome: "accepted" } })
+      return `Resubmission accepted (${reply.data.dispatch}): ${request.messageID}. Existing task ${task.id} and child ${child} are unchanged.`
+    })
+  }
+}
