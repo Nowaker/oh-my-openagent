@@ -24,6 +24,7 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     const pause = { at: 1, state: "paused", source: { kind: "api", client: "no_routable_account" },
       error: { resubmissionEvidence: { retryUserID: "msg_original", refusedAssistantID: "msg_refused" } } }
     let parked = true
+    let sourceChanged = false
     const posts: { operationID: string; messageID: string; agent: string }[] = []
     const resubmit = createChildResubmitter(unsafeTestValue({
       _client: {
@@ -32,7 +33,13 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
           expect(store.read(child)?.resubmission?.request.messageID).toBe(body.messageID)
           expect(store.read(child)?.resubmission?.request.operationID).toBe(body.operationID)
           posts.push({ operationID: body.operationID, messageID: body.messageID, agent: body.selection.agent })
-          if (parked) {
+          if (sourceChanged) {
+            sourceChanged = false
+            parked = true
+            pause.at++
+            return { response: { status: 200 }, data: { kind: "refused", code: "source-changed" } }
+          }
+          if (posts.length === 1) {
             parked = false
             return { response: { status: 502 } }
           }
@@ -58,6 +65,17 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect(posts[0]?.agent).toBe("Explore - Exact Stored Name")
     expect(posts[1]).toEqual(posts[0])
     expect(store.read(child)?.resubmission?.outcome).toBe("accepted")
+    sourceChanged = true
+    const closed = await resubmit(task, selection, parent)
+    expect(closed).toContain("original prompt changed")
+    expect(closed).toContain("nothing was sent")
+    expect(closed).not.toContain("uncertain")
+    expect(posts[2]).toEqual(posts[0])
+    expect(store.read(child)?.resubmission).toBeUndefined()
+    expect(await resubmit(task, selection, parent)).toContain("accepted (claimed)")
+    expect(posts).toHaveLength(4)
+    expect(posts[3]?.operationID).not.toBe(posts[0]?.operationID)
+    expect(posts[3]?.messageID).not.toBe(posts[0]?.messageID)
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]
