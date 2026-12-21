@@ -834,6 +834,9 @@ test("a recovery burst presents one actionable list and each receipt settles aft
   const notices = tasks.map((task, index) =>
     `<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<task-id>${task}</task-id>\n<run-id>${ids[index % ids.length]}</run-id>\n</system-reminder>`)
   const pause = "<system-reminder>\n[BACKGROUND TASK PAUSED]\nA child is paused.\n</system-reminder>"
+  const fresh = `<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<task-id>bg_fresh</task-id>\n<run-id>00000000-0000-0000-0000-000000000004</run-id>\n</system-reminder>`
+  const freshPause = pause.replace("A child is paused.", "A different child is paused.")
+  const pending = [notices[0], fresh, freshPause, ...notices.slice(1)]
   const clock = spyOn(Date, "now").mockReturnValue(NOW)
   const history: ParentWakeSessionMessage[] = [orphanedTail, { info: { role: "user", id: "msg_deposit", time: { created: NOW - 1 } }, parts: [
     ...notices.map((notice, index) => ({ ...runWakePromptPart(identifyRunWakePart(PARENT, notice), true), id: `prt_deposit_${index}` })),
@@ -847,11 +850,12 @@ test("a recovery burst presents one actionable list and each receipt settles aft
   let extraSends = 0
   const reopened = createNotifier(async () => { extraSends++; return {} }, async () => ({ data: history }))
   try {
-    for (const notice of notices) notifier.queuePendingParentWake(PARENT, notice, {}, true, 60_000)
+    for (const notice of pending) notifier.queuePendingParentWake(PARENT, notice, {}, true, 60_000)
     await notifier.flushPendingParentWake(PARENT)
     const recovery = history.find(({ info }) => info?.id === "msg_recovery")
     const visible = recovery?.parts?.filter((part) => !part.synthetic && !part.ignored) ?? []
-    expect(visible).toHaveLength(1)
+    expect(visible).toHaveLength(3)
+    expect(visible.slice(1).map((part) => part.text)).toEqual([fresh, freshPause].map((notice) => createInternalAgentTextPart(notice).text))
     const text = visible[0]?.text ?? ""
     expect([...text.matchAll(/<resume-run-id>([^<]+)<\/resume-run-id>/g)].map(([, id]) => id)).toEqual(ids)
     expect([...text.matchAll(/background_output\(task_id="([^"]+)"\)/g)].map(([, id]) => id)).toEqual([tasks[0], tasks[3], tasks[1], tasks[2]])
@@ -860,21 +864,21 @@ test("a recovery burst presents one actionable list and each receipt settles aft
       createInternalAgentTextPart(pause).text,
     ])
     const receipts = notifier.listUndeliveredWakes().flatMap((wake) => wake.receipts ?? [])
-    expect(receipts).toHaveLength(notices.length)
+    expect(receipts).toHaveLength(pending.length)
     for (const receipt of receipts) {
       expect(storedRunNotice(receipt.part, history)).toBe("reply")
       reopened.restoreReceipt(PARENT, receipt)
     }
     notifier.shutdown()
     await reopened.flushPendingParentWake(PARENT)
-    expect(reopened.listUndeliveredWakes()[0]?.notifications).toEqual(notices)
+    expect(reopened.listUndeliveredWakes()[0]?.notifications).toEqual(pending)
     history.push({ info: { role: "assistant", parentID: "msg_recovery", finish: "stop", time: { created: NOW, completed: NOW + 1 } },
       parts: [{ type: "text", text: "Handled the results." }] })
     await reopened.flushPendingParentWake(PARENT)
     expect(reopened.listUndeliveredWakes()).toEqual([])
     expect(extraSends).toBe(0)
 
-    const missing = receipts[1]
+    const missing = receipts.find((receipt) => receipt.notice === notices[1])
     const textParts = recovery?.parts
     if (!missing || !textParts) throw new Error("The lost-receipt fixture was not admitted")
     const partialHistory = history.map((row) => row === recovery ? {
