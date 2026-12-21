@@ -109,11 +109,10 @@ export function createBackgroundOutput(
         .describe("Wait for completion (default: false). System notifies when done, so blocking is rarely needed."),
       timeout: tool.schema.number().optional().describe("Max wait time in ms (default: 60000, max: 600000)"),
       resubmit: tool.schema.object({
-        agent: tool.schema.string().min(1),
         provider: tool.schema.string().min(1),
         model: tool.schema.string().min(1),
         variant: tool.schema.string().min(1).optional(),
-      }).optional().describe("Parent only: resubmit the existing parked child on this explicit agent and provider/model route. Do not combine with output or wait options."),
+      }).strict().optional().describe("Parent only: resubmit the parked child on this provider/model route without changing its agent. Do not combine with output or wait options."),
       full_session: tool.schema
         .boolean()
         .optional()
