@@ -38,10 +38,17 @@ const pauseRefusal = {
   relaunch: "not-resubmittable",
 } as const satisfies Record<Exclude<PauseAction, "other">, keyof typeof refusalMessages | undefined>
 
-/** Who holds a pause that is neither a park nor a recovery, so the parent is told why it cannot resubmit. */
+/** The `source.client` Portal writes when a person pauses a session there. */
+const PORTAL = "portal"
+
+/**
+ * Who holds a pause that is neither a park nor a recovery, so the parent is told why it cannot resubmit. A person's
+ * pause, wherever it was set, is never one the parent agent is told to lift.
+ */
 function heldBy(pause: { readonly root?: string; readonly source: z.infer<typeof pauseSource> }, caller: string) {
-  if (pause.root !== undefined || (pause.source.kind === "tool" && pause.source.sessionID === caller)) return "parent-paused"
-  return pause.source.kind === "tui" ? "user-paused" : "stale"
+  if (pause.source.kind === "tui" || (pause.source.kind === "api" && pause.source.client === PORTAL)) return "user-paused"
+  if (pause.root === undefined && pause.source.kind === "tool" && pause.source.sessionID === caller) return "parent-paused"
+  return "held"
 }
 
 /** The task fields a resubmission needs: a tracked task, or one an owner restart left only in its durable record. */

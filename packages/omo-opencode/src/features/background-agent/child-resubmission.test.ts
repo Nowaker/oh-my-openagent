@@ -159,7 +159,11 @@ test("a child held by a person's or its parent's pause is refused saying so, and
     user: { at: 1, state: "paused", source: { kind: "tui" }, error: evidence },
     parentTool: { at: 1, state: "paused", source: { kind: "tool", sessionID: parent, tool: "session_pause" } },
     inherited: { at: 1, state: "paused", source: { kind: "tui" }, root: "ses_grandparent" },
+    portal: { at: 1, state: "paused", source: { kind: "api", client: "portal" } },
+    inheritedPortal: { at: 1, state: "paused", source: { kind: "api", client: "portal" }, root: parent },
+    inheritedParentTool: { at: 1, state: "paused", source: { kind: "tool", sessionID: parent }, root: parent },
     otherSession: { at: 1, state: "paused", source: { kind: "tool", sessionID: "ses_someone_else" } },
+    startQueue: { at: 1, state: "paused", source: { kind: "api", client: "vibeterm.start-queue" } },
   }
   const replies: Record<string, string> = {}
   let posts = 0
@@ -181,9 +185,13 @@ test("a child held by a person's or its parent's pause is refused saying so, and
   }
 
   expect(posts).toBe(0)
-  expect(replies.user).toContain("Resubmission refused (user-paused)")
+  for (const name of ["user", "inherited", "portal", "inheritedPortal"]) {
+    expect(replies[name]).toContain("Resubmission refused (user-paused)")
+    // A person's pause is never one an agent is told to lift.
+    expect(replies[name]).not.toMatch(/Unpause|lift/)
+  }
   expect(replies.parentTool).toContain("Resubmission refused (parent-paused)")
-  expect(replies.inherited).toContain("Resubmission refused (parent-paused)")
-  expect(replies.otherSession).toContain("Resubmission refused (stale)")
-  for (const name of ["user", "parentTool", "inherited"]) expect(replies[name]).toContain("nothing was sent")
+  expect(replies.parentTool).toContain("Your session paused this child")
+  for (const name of ["inheritedParentTool", "otherSession", "startQueue"]) expect(replies[name]).toContain("Resubmission refused (held)")
+  for (const reply of Object.values(replies)) expect(reply).toContain("nothing was sent")
 }))

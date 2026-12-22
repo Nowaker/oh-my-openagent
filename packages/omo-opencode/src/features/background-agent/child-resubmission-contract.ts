@@ -74,8 +74,9 @@ export const refusalMessages = {
 
 /** Refusals OMO gives on its own, before asking the engine, which never sends these codes. */
 export const localRefusalMessages = {
-  "user-paused": "The user paused this child. Its parent cannot resubmit it under a person's pause, and nothing was sent. It goes on when the user unpauses it.",
-  "parent-paused": "This child is held by a pause on its parent, set by the parent or inherited from a session above it. A resubmission cannot lift that pause, and nothing was sent. Unpause that session instead.",
+  "user-paused": "A person paused this child, or a session above it. Its parent cannot resubmit it under a person's pause, and nothing was sent. It goes on when that person unpauses it.",
+  "parent-paused": "Your session paused this child with a tool. A resubmission cannot lift that pause, and nothing was sent. Unpause the child first if you want to resubmit it.",
+  held: "This child is held by a pause that a tool or a program set, on it or on a session above it. A resubmission cannot lift that pause, and nothing was sent.",
 } as const
 
 export const resubmissionReply = z.discriminatedUnion("kind", [
