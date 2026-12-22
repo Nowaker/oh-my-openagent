@@ -198,6 +198,8 @@ export async function executeSync(
         settleMs: 0,
         ...promptOriginDispatchOptions(createPromptOrigin("subagent")),
         queueBehavior: "defer",
+        // A child created for this call has no earlier turn whose open tool call the prompt could cut into.
+        checkToolState: !session.isNew,
         input: {
           path: { id: sessionID },
           body: {
