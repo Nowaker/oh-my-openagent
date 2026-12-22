@@ -2,6 +2,22 @@ import { z } from "zod"
 
 export type ResubmitSelection = { readonly provider: string; readonly model: string; readonly variant?: string }
 
+/** The `source.client` opencode's park writes when Meridian has no account that can serve the step. */
+export const NO_ROUTABLE_ACCOUNT = "no_routable_account"
+/** The `source.client` opencode writes when it recovers an interrupted exact resubmission. */
+const RECOVERY = "parked-child-recovery"
+const resubmittableRecoveries: ReadonlySet<string | undefined> = new Set(["never-dispatched", "source-changed"])
+
+/** What the parent can do about a child's pause. */
+export type PauseAction = "park" | "resubmit-recovery" | "relaunch-outcome-unknown" | "relaunch" | "other"
+
+export function pauseAction(pause: { readonly client?: string; readonly evidenceKind?: string; readonly recovery?: string }): PauseAction {
+  if (pause.client === NO_ROUTABLE_ACCOUNT) return "park"
+  if (pause.client !== RECOVERY) return "other"
+  if (resubmittableRecoveries.has(pause.evidenceKind)) return "resubmit-recovery"
+  return pause.recovery === "outcome-unknown" ? "relaunch-outcome-unknown" : "relaunch"
+}
+
 export const pauseSource = z.object({
   kind: z.enum(["tui", "tool", "api"]),
   sessionID: z.string().optional(),
@@ -36,6 +52,8 @@ export const refusalMessages = {
   "competing-input": "The child has other admitted or held input. Resolve it before resubmitting.",
   "agent-change": "The original and retry messages name different agents. Exact resubmission must keep the child’s original agent.",
   "source-changed": "The original prompt changed after admission and nothing was sent. Review the prompt, then resubmit again.",
+  "outcome-unknown": "The child’s last step may already have run, so resubmitting it could run it twice. Cancel the task and relaunch it.",
+  "not-resubmittable": "opencode recovered this child’s interrupted resubmission but left nothing it can resubmit. Cancel the task and relaunch it.",
   "unsupported-route": "The engine rejected this route. The child must keep its original agent and use a supported provider/model different from the refused one. Explicit autoSwitch or autoReturn set to on also blocks exact resubmission.",
   conflict: "The operation or message ID conflicts with an existing engine record. Inspect the child before trying again.",
   "wrong-home": "The engine that received this request is not the child’s execution home.",

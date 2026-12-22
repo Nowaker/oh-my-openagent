@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { ascendingResubmissionMessageId } from "./resubmission-message-id"
-import { pauseSource, refusalMessages, resubmissionReply, type ResubmitSelection } from "./child-resubmission-contract"
+import { pauseAction, pauseSource, refusalMessages, resubmissionReply, type PauseAction, type ResubmitSelection } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import type { BackgroundTask } from "./types"
@@ -14,7 +14,10 @@ const ownerSession = z.object({
     pause: z.object({
       at: z.number().int().nonnegative(),
       source: pauseSource,
-      error: z.object({ resubmissionEvidence: z.object({ kind: z.string().optional(), retryUserID: z.string().min(1), refusedAssistantID: z.string().min(1) }) }),
+      recovery: z.string().optional(),
+      error: z.object({
+        resubmissionEvidence: z.object({ kind: z.string().optional(), retryUserID: z.string().min(1), refusedAssistantID: z.string().min(1) }).optional(),
+      }).optional(),
     }).optional(),
   }),
 })
@@ -26,6 +29,13 @@ const timeout = () => AbortSignal.timeout(5000)
 const deadline = () => Date.now() + 20_000
 const uncertain = "Resubmission outcome is uncertain. Retry background_output with the same resubmit selection to reuse the saved operation. Do not cancel or relaunch the child."
 const refused = (code: keyof typeof refusalMessages) => `Resubmission refused (${code}): ${refusalMessages[code]}`
+const pauseRefusal = {
+  park: undefined,
+  "resubmit-recovery": undefined,
+  "relaunch-outcome-unknown": "outcome-unknown",
+  relaunch: "not-resubmittable",
+  other: "stale",
+} as const satisfies Record<PauseAction, keyof typeof refusalMessages | undefined>
 
 export function createChildResubmitter(client: OpencodeClient) {
   const store = new TaskRecoveryStore()
@@ -53,26 +63,28 @@ export function createChildResubmitter(client: OpencodeClient) {
       const sameSelection = prior && JSON.stringify(prior.request.selection.model) === JSON.stringify(model)
       const newerPark = current.success && prior && current.data.paused.at !== prior.request.expectedPauseAt
       const pause = owner.data.metadata.pause
-      const evidence = pause?.error.resubmissionEvidence
+      const evidence = pause?.error?.resubmissionEvidence
       const closedSource = prior && evidence?.kind === "source-changed" && evidence.retryUserID === prior.request.messageID
+      const unpausedAccepted = prior?.outcome === "accepted" && !current.success && !pause
       if (prior && !prior.outcome && !sameSelection) return uncertain
       if (closedSource && !sameSelection) return refused("source-changed")
-      const replay = prior && (!prior.outcome || closedSource)
-      if (prior?.outcome === "accepted" && !newerPark && !closedSource) return refused("stale")
-      const resubmittable = pause?.source.client === "no_routable_account" ||
-        pause?.source.client === "parked-child-recovery" && evidence?.kind === "source-changed"
-      if (!replay && (!current.success || !pause || !resubmittable || pause.at !== current.data.paused.at ||
+      const replay = prior && (!prior.outcome || closedSource || unpausedAccepted)
+      if (prior?.outcome === "accepted" && !newerPark && !closedSource && !unpausedAccepted) return refused("stale")
+      const blocked = pause ? pauseRefusal[pauseAction({ client: pause.source.client, evidenceKind: evidence?.kind, recovery: pause.recovery })] : "stale"
+      if (!replay && blocked) return refused(blocked)
+      if (!replay && (!current.success || !pause || pause.at !== current.data.paused.at ||
         JSON.stringify(pause.source) !== JSON.stringify(current.data.paused.source)))
         return refused("stale")
       let agent: string | undefined
       let messageID: string | undefined
       if (!replay && pause) {
+        if (!evidence) return refused("unsafe")
         const readUser = async (messageID: string) => {
           const response = await client.session.message({ path: { id: child, messageID }, query, signal: timeout() })
           const parsed = storedUser.safeParse(response.data)
           return parsed.success && parsed.data.info.id === messageID ? parsed.data.info : undefined
         }
-        const retry = await readUser(pause.error.resubmissionEvidence.retryUserID)
+        const retry = await readUser(evidence.retryUserID)
         if (!retry) return refused("unsafe")
         const original = retry.resubmittedFrom ? await readUser(retry.resubmittedFrom) : retry
         if (!original) return refused("unsafe")
@@ -84,12 +96,12 @@ export function createChildResubmitter(client: OpencodeClient) {
         messageID = ascendingResubmissionMessageId(parsed.data.map(({ info }) => info.id))
         if (!messageID) return refused("conflict")
       }
-      const request = replay ? { ...prior.request, fence: { ...prior.request.fence, deadlineMs: deadline() } } : pause && agent && messageID && {
+      const request = replay ? { ...prior.request, fence: { ...prior.request.fence, deadlineMs: deadline() } } : pause && evidence && agent && messageID && {
         version: 1 as const,
         expectedPauseAt: pause.at,
         expectedPauseSource: pause.source,
-        retryUserID: pause.error.resubmissionEvidence.retryUserID,
-        refusedAssistantID: pause.error.resubmissionEvidence.refusedAssistantID,
+        retryUserID: evidence.retryUserID,
+        refusedAssistantID: evidence.refusedAssistantID,
         operationID: randomUUID(),
         messageID,
         selection: { agent, model },

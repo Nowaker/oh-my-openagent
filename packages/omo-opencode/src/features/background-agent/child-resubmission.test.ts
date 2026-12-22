@@ -72,6 +72,9 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect(posts[0]?.agent).toBe("Explore - Exact Stored Name")
     expect(posts[1]).toEqual(posts[0])
     expect(store.read(child)?.resubmission?.outcome).toBe("accepted")
+    expect(await resubmit(task, selection, parent)).toContain("accepted (claimed)")
+    expect(posts).toHaveLength(3)
+    expect(posts[2]).toEqual(posts[0])
     const admitted = posts[0]
     if (!admitted) throw new Error("Expected an admitted request")
     parked = true
@@ -83,23 +86,35 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect(closed).toContain("original prompt changed")
     expect(closed).toContain("nothing was sent")
     expect(closed).not.toContain("uncertain")
-    expect(posts[2]).toEqual(posts[0])
+    expect(posts[3]).toEqual(posts[0])
     expect(store.read(child)?.resubmission).toBeUndefined()
     pause.error.resubmissionEvidence.kind = "orphan-no-output"
-    expect(await resubmit(task, selection, parent)).toContain("stale")
-    expect(posts).toHaveLength(3)
+    expect(await resubmit(task, selection, parent)).toContain("Cancel the task and relaunch it")
     Reflect.deleteProperty(pause.error.resubmissionEvidence, "kind")
-    expect(await resubmit(task, selection, parent)).toContain("stale")
-    expect(posts).toHaveLength(3)
-    Object.assign(pause.error.resubmissionEvidence, { kind: "source-changed", retryUserID: "msg_original" })
-    growHistory = true
+    expect(await resubmit(task, selection, parent)).toContain("Cancel the task and relaunch it")
+    const evidence = pause.error
+    Reflect.deleteProperty(pause, "error")
+    Object.assign(pause, { recovery: "outcome-unknown" })
+    const unknown = await resubmit(task, selection, parent)
+    expect(unknown).toContain("may already have run")
+    expect(unknown).toContain("Cancel the task and relaunch it")
+    expect(posts).toHaveLength(4)
+    Object.assign(pause, { error: evidence, recovery: "never-dispatched" })
+    Object.assign(pause.error.resubmissionEvidence, { kind: "never-dispatched", retryUserID: "msg_original" })
     expect(await resubmit(task, selection, parent)).toContain("accepted (claimed)")
     expect(posts).toHaveLength(5)
-    expect(posts[3]?.operationID).not.toBe(posts[0]?.operationID)
-    expect(posts[3]?.messageID).not.toBe(posts[0]?.messageID)
-    expect(posts[4]?.operationID).not.toBe(posts[3]?.operationID)
-    expect(posts[4]?.messageID).toMatch(/^msg_[0-9a-f]{12}[A-Za-z0-9]{14}$/)
-    expect((posts[4]?.messageID ?? "") > history[0]).toBe(true)
+    expect(posts[4]?.operationID).not.toBe(posts[0]?.operationID)
+    pause.at++
+    Object.assign(pause, { recovery: "source-changed" })
+    Object.assign(pause.error.resubmissionEvidence, { kind: "source-changed" })
+    growHistory = true
+    expect(await resubmit(task, selection, parent)).toContain("accepted (claimed)")
+    expect(posts).toHaveLength(7)
+    expect(posts[5]?.operationID).not.toBe(posts[4]?.operationID)
+    expect(posts[5]?.messageID).not.toBe(posts[4]?.messageID)
+    expect(posts[6]?.operationID).not.toBe(posts[5]?.operationID)
+    expect(posts[6]?.messageID).toMatch(/^msg_[0-9a-f]{12}[A-Za-z0-9]{14}$/)
+    expect((posts[6]?.messageID ?? "") > history[0]).toBe(true)
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]
