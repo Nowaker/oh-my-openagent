@@ -4111,7 +4111,8 @@ The task was re-queued on a fallback model after a retryable failure.
             task.consecutiveErroredIdlePolls = 0
             if (task.pausedAt !== pause.at) {
               task.pausedAt = pause.at
-              await this.queueChildPauseNotice(task, childPausedNotice(task, pause), task.wake !== "none")
+              const afterResubmission = pause.action === "park" && this.taskRecovery.resubmitted(sessionID)
+              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, afterResubmission), task.wake !== "none")
             }
             continue
           }

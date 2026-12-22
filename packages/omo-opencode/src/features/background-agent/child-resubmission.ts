@@ -72,7 +72,8 @@ export function createChildResubmitter(client: OpencodeClient) {
       const pause = owner.data.metadata.pause
       const evidence = pause?.error?.resubmissionEvidence
       const closedSource = prior && evidence?.kind === "source-changed" && evidence.retryUserID === prior.request.messageID
-      const unpausedAccepted = prior?.outcome === "accepted" && !current.success && !pause
+      // Replaying an accepted operation sends nothing, so only the selection it was accepted with may ask for it.
+      const unpausedAccepted = prior?.outcome === "accepted" && !current.success && !pause && sameSelection
       if (prior && !prior.outcome && !sameSelection) return uncertain
       if (closedSource && !sameSelection) return refused("source-changed")
       const replay = prior && (!prior.outcome || closedSource || unpausedAccepted)

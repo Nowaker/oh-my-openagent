@@ -164,6 +164,23 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(wakes).toHaveLength(1)
   })
 
+  test("#given a child refused again after a resubmission #when polled #then the notice promises no automatic unpause", async () => {
+    // given
+    const { manager, wakes } = createManager({ status: { type: "idle", paused: PARK } }, "ses-refused-again")
+    manager["tasks"].set("bg_refused_again", createRunningTask("ses-refused-again", { id: "bg_refused_again" }))
+    manager["taskRecovery"].resubmitted = () => true
+
+    // when
+    await poll(manager)
+    await manager.shutdown()
+
+    // then
+    expect(wakes[0]?.notification).toContain("does not unpause on its own")
+    expect(wakes[0]?.notification).not.toContain("unpauses on its own")
+    expect(wakes[0]?.notification).toContain("for a route other than openai/gpt-6.2-sol")
+    expect(wakes[0]?.notification).toContain("If that is refused, cancel it with background_cancel and relaunch it")
+  })
+
   test("#given a recovery pause #when polled #then the notice says whether to resubmit or to cancel and relaunch", async () => {
     // given
     const source = { kind: "api", client: "parked-child-recovery" }
