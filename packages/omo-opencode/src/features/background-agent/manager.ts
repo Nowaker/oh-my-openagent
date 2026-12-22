@@ -4353,9 +4353,10 @@ The task was re-queued on a fallback model after a retryable failure.
               continue
             }
             if (task.pausedAt !== pause.at) {
-              task.pausedAt = pause.at
               const resubmittable = pause.action === "park" && (await parkIsResubmittable(this.client, task, pause))
+              // Recorded only once it is announced: a resume handoff released mid-read leaves it for the next poll.
               if (!isCurrent()) continue
+              task.pausedAt = pause.at
               await this.queueChildPauseNotice(task, childPausedNotice(task, pause, resubmittable), task.wake !== "none")
             }
             continue

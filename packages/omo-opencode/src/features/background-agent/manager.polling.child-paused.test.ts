@@ -168,6 +168,35 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(wakes).toHaveLength(1)
   })
 
+  test("#given a resume handoff that starts while a pause is read and is released without taking over #when polled again #then the pause is announced once", async () => {
+    // given
+    const handoff = Promise.withResolvers<void>()
+    let startHandoff = true
+    const state = {
+      status: { type: "idle", paused: PARK } as Record<string, unknown>,
+      storedPause: () => {
+        if (startHandoff) manager["resumeHandoffs"].set("ses-handoff", handoff.promise)
+        return PARK
+      },
+    }
+    const { manager, wakes } = createManager(state, "ses-handoff")
+    manager["tasks"].set("bg_handoff", createRunningTask("ses-handoff", { id: "bg_handoff" }))
+
+    // when the handoff is in progress during the first poll, then released
+    await poll(manager)
+    const duringHandoff = wakes.length
+    startHandoff = false
+    manager["resumeHandoffs"].delete("ses-handoff")
+    handoff.resolve()
+    await Promise.all([poll(manager), poll(manager)])
+    await poll(manager)
+    await manager.shutdown()
+
+    // then
+    expect(duringHandoff).toBe(0)
+    expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK PAUSED]"])
+  })
+
   test("#given a park #when polled #then a resubmit is offered only while its stored pause carries the evidence for one", async () => {
     // given
     const evidence = { retryUserID: "msg_retry", refusedAssistantID: "msg_refused" }
