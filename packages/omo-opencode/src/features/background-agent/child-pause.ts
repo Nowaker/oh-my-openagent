@@ -1,8 +1,7 @@
 import { isRecord } from "@oh-my-opencode/utils"
+import { pauseAction, type PauseAction } from "./child-resubmission-contract"
 import type { BackgroundTask } from "./types"
 
-/** The `source.client` opencode's park writes when Meridian has no account that can serve the step. */
-const NO_ROUTABLE_ACCOUNT = "no_routable_account"
 /** The `source.client` of a start Vibeterm queued for a working-session slot. */
 const START_QUEUE = "vibeterm.start-queue"
 
@@ -11,7 +10,7 @@ export type ChildPause = {
   readonly at: number
   readonly state: "pending" | "paused"
   readonly by: string
-  readonly park: boolean
+  readonly action: PauseAction
   readonly reason?: string
   readonly route?: string
 }
@@ -27,22 +26,25 @@ export function readChildPause(status: unknown): ChildPause | undefined {
   const client = text(source.client)
   const model = isRecord(pause.error) && isRecord(pause.error.model) ? pause.error.model : undefined
   const route = model && text(model.providerID) && text(model.modelID) ? `${model.providerID}/${model.modelID}` : undefined
-  const park = client === NO_ROUTABLE_ACCOUNT
-  const by = park
+  const evidence = isRecord(pause.error) && isRecord(pause.error.resubmissionEvidence) ? pause.error.resubmissionEvidence : undefined
+  const action = pauseAction({ client, evidenceKind: text(evidence?.kind), recovery: text(pause.recovery) })
+  const by = action === "park"
     ? `Meridian, which has no account that can serve ${route ?? "its model"}`
-    : client === START_QUEUE
-      ? "Vibeterm's start queue"
-      : source.kind === "tool"
-        ? `session ${text(source.sessionID) ?? "(unknown)"}${text(source.tool) ? ` (${text(source.tool)})` : ""}`
-        : source.kind === "tui"
-          ? "the user"
-          : `the API${client ? ` (${client})` : ""}`
+    : action !== "other"
+      ? "opencode, which recovered an interrupted resubmission"
+      : client === START_QUEUE
+        ? "Vibeterm's start queue"
+        : source.kind === "tool"
+          ? `session ${text(source.sessionID) ?? "(unknown)"}${text(source.tool) ? ` (${text(source.tool)})` : ""}`
+          : source.kind === "tui"
+            ? "the user"
+            : `the API${client ? ` (${client})` : ""}`
   const reason = text(pause.reason)
   return {
     at,
     state: pause.state === "pending" ? "pending" : "paused",
     by,
-    park,
+    action,
     ...(reason ? { reason } : {}),
     ...(route ? { route } : {}),
   }
@@ -55,12 +57,30 @@ function header(task: BackgroundTask, title: string): string {
 **Description:** ${task.description}${task.sessionId ? `\n**Session:** \`${task.sessionId}\`` : ""}`
 }
 
+const RESUBMIT = "call background_output with this task ID and resubmit: { provider, model, variant? }. This keeps the same agent, child and task."
+const RELAUNCH = "cancel it with background_cancel and relaunch it."
+
+function pausedEnding(pause: ChildPause): string {
+  switch (pause.action) {
+    case "park":
+      return `It unpauses on its own once that pool can route again. To move it to a different route now, ${RESUBMIT}`
+    case "resubmit-recovery":
+      return `To continue it, ${RESUBMIT}`
+    case "relaunch-outcome-unknown":
+      return `Its last step may already have run, so it cannot be resubmitted or unpaused; ${RELAUNCH}`
+    case "relaunch":
+      return `It cannot be resubmitted; ${RELAUNCH}`
+    case "other":
+      return pause.by === "Vibeterm's start queue" ? "It starts on its own when a working-session slot opens." : "It stays paused until it is unpaused."
+    default: {
+      const unreachable: never = pause.action
+      return unreachable
+    }
+  }
+}
+
 export function childPausedNotice(task: BackgroundTask, pause: ChildPause): string {
-  const ends = pause.park
-    ? "It unpauses on its own once that pool can route again. To move it now, call background_output with this task ID and resubmit: { provider, model, variant? } for a different route. This keeps the same agent, child and task."
-    : pause.by === "Vibeterm's start queue"
-      ? "It starts on its own when a working-session slot opens."
-      : "It stays paused until it is unpaused."
+  const ends = pausedEnding(pause)
   return `${header(task, "BACKGROUND TASK PAUSED")}
 - Paused by: ${pause.by}${pause.reason ? `\n- Reason: ${pause.reason}` : ""}${pause.route ? `\n- Refused route: \`${pause.route}\`` : ""}
 

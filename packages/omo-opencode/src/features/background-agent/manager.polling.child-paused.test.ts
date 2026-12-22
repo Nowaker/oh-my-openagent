@@ -163,4 +163,33 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(whileDraining).toBe(0)
     expect(wakes).toHaveLength(1)
   })
+
+  test("#given a recovery pause #when polled #then the notice says whether to resubmit or to cancel and relaunch", async () => {
+    // given
+    const source = { kind: "api", client: "parked-child-recovery" }
+    const evidence = (kind: string) => ({ resubmissionEvidence: { kind, retryUserID: "msg_retry", refusedAssistantID: "msg_refused" } })
+    const pauses = {
+      "never-dispatched": { ...PARK, source, recovery: "never-dispatched", error: evidence("never-dispatched") },
+      "outcome-unknown": { ...PARK, source, recovery: "outcome-unknown", error: undefined },
+      "no-evidence": { ...PARK, source, recovery: "never-dispatched", error: undefined },
+    }
+    const notices: Record<string, string | undefined> = {}
+    for (const [name, paused] of Object.entries(pauses)) {
+      const { manager, wakes } = createManager({ status: { type: "idle", paused } }, `ses-${name}`)
+      manager["tasks"].set(`bg_${name}`, createRunningTask(`ses-${name}`, { id: `bg_${name}` }))
+      // when
+      await poll(manager)
+      await manager.shutdown()
+      notices[name] = wakes[0]?.notification
+    }
+
+    // then
+    expect(notices["never-dispatched"]).toContain("resubmit: { provider, model, variant? }")
+    expect(notices["never-dispatched"]).not.toContain("relaunch")
+    expect(notices["outcome-unknown"]).toContain("may already have run")
+    expect(notices["outcome-unknown"]).toContain("cancel it with background_cancel and relaunch it")
+    expect(notices["outcome-unknown"]).not.toContain("resubmit:")
+    expect(notices["no-evidence"]).toContain("cancel it with background_cancel and relaunch it")
+    expect(notices["no-evidence"]).not.toContain("resubmit:")
+  })
 })
