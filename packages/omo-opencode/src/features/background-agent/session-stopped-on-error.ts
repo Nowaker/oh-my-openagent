@@ -3,23 +3,30 @@ import { isAbortError } from "../../shared/is-abort-error"
 import { isRecord } from "../../shared/record-type-guard"
 
 type SessionMessage = {
-  info?: { role?: string; error?: unknown; summary?: unknown }
+  info?: { id?: string; role?: string; error?: unknown; summary?: unknown; noReply?: unknown; time?: { created?: number } }
   parts?: ReadonlyArray<{ type?: string; text?: string; ignored?: boolean }>
 }
 
-type AssistantTurn = { readonly kind: "answered" } | { readonly kind: "errored"; readonly error: string }
+export type AssistantTurn = { readonly kind: "answered" } | { readonly kind: "errored"; readonly error: string }
 
 /**
  * How a session's last turn stands: answered, ended on an error, or a prompt after it still waits for its answer.
- * A waiting turn carries the assistant turn behind the prompt, if there is one.
+ * A waiting turn carries the assistant turn behind the prompt, if there is one, and the newest waiting prompt's ID.
  */
-export type LastTurn = AssistantTurn | { readonly kind: "waiting"; readonly behind?: AssistantTurn }
+export type LastTurn =
+  | AssistantTurn
+  | { readonly kind: "waiting"; readonly behind?: AssistantTurn; readonly promptID?: string }
 
 // A session.error whose session then goes idle with no output is only transient if something
 // (runtime-fallback, context-window recovery) re-prompts it. This many consecutive idle polls
 // that still end on the errored assistant turn means nothing did. At the 3s poll interval this
 // is ~30s, above runtime-fallback's worst-case reserved-session backoff (0.5s + ... + 3s = 10.5s).
 export const MIN_ERRORED_IDLE_POLLS = 10
+
+// A prompt stored after the last turn that the engine has not started yet. Starting one takes several database writes,
+// each retried for up to 60 s while the writer is starved, and Vibeterm's start queue holds it as a pause. ~5 min at the
+// 3s poll interval covers several such retries; past that, nothing is running it.
+export const UNANSWERED_PROMPT_IDLE_POLLS = 100
 
 function describeSessionError(error: unknown): string {
   if (!isRecord(error)) {
@@ -33,10 +40,12 @@ function describeSessionError(error: unknown): string {
 }
 
 /**
- * A user message that asks for no answer: an OpenCode notice (pause, unpause), whose every part is ignored text, or an
- * OMO no-reply notice. Any other user message is a prompt.
+ * A user message that asks for no answer: one OpenCode stored as turnless (`noReply`), an OpenCode notice (pause,
+ * unpause), whose every part is ignored text, or an OMO no-reply notice. Any other user message is a prompt; an engine
+ * that does not mark turnless input yet makes a note look like one, which then waits as a prompt does.
  */
 function isNotice(message: SessionMessage): boolean {
+  if (message.info?.noReply === true) return true
   const parts = message.parts ?? []
   return (parts.length > 0 && parts.every((part) => part.type === "text" && part.ignored === true)) ||
     isTerminalNoReplyUserMessage({ info: message.info, parts })
@@ -53,28 +62,33 @@ function isCompaction(message: SessionMessage): boolean {
     : (message.parts ?? []).some((part) => part.type === "compaction")
 }
 
-/** Reads the last assistant turn past any notices and compactions after it; undefined for a session with no turn yet. */
+/**
+ * Reads the last assistant turn past any notices and compactions after it; undefined for a session with no turn yet.
+ * With `since`, an assistant turn created before it belongs to an earlier run and counts as no turn.
+ */
 export function readLastTurn(
   messages: readonly SessionMessage[],
-  options: { readonly ignoreAborts?: boolean } = {},
+  options: { readonly ignoreAborts?: boolean; readonly since?: number } = {},
 ): LastTurn | undefined {
-  let waiting = false
+  let waiting: { readonly kind: "waiting"; readonly promptID?: string } | undefined
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
     const role = message?.info?.role
     if (message && isCompaction(message)) continue
     if (role === "user") {
-      if (!isNotice(message)) waiting = true
+      const id = message?.info?.id
+      if (!waiting && message && !isNotice(message)) waiting = { kind: "waiting", ...(id !== undefined && { promptID: id }) }
       continue
     }
     if (role !== "assistant") continue
+    if (options.since !== undefined && (message?.info?.time?.created ?? 0) < options.since) break
     const error = message?.info?.error
     const turn: AssistantTurn = error === undefined || error === null || (options.ignoreAborts && isAbortError(error))
       ? { kind: "answered" }
       : { kind: "errored", error: describeSessionError(error) }
-    return waiting ? { kind: "waiting", behind: turn } : turn
+    return waiting ? { ...waiting, behind: turn } : turn
   }
-  return waiting ? { kind: "waiting" } : undefined
+  return waiting
 }
 
 /** The error the session's last assistant turn ended on, past any notices; with `ignoreAborts`, none for an abort. */
