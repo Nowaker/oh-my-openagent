@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { BackgroundManager } from "./manager"
+import { DEFAULT_STALE_TIMEOUT_MS } from "./constants"
 import { MIN_ERRORED_IDLE_POLLS } from "./session-stopped-on-error"
 import type { BackgroundTask } from "./types"
 
@@ -77,9 +78,11 @@ function setUp(input: {
   const manager = new BackgroundManager({ pluginContext, enableParentSessionNotifications: true })
   const notices: string[] = []
   const noticed = Promise.withResolvers<void>()
+  let waiting: { count: number; resolve: () => void } | undefined
   manager["queuePendingParentWake"] = (_parent: string, notification: string) => {
     notices.push(notification)
     noticed.resolve()
+    if (waiting && notices.length >= waiting.count) waiting.resolve()
   }
   const concurrency = manager["concurrencyManager"]
   expect(concurrency.tryAcquire(SLOT)).toBe(true)
@@ -108,7 +111,13 @@ function setUp(input: {
   }
   manager["tasks"].set(task.id, task)
   const firstNotice = () => awaitWithinTestBudget(noticed.promise, "the parent's notice")
-  return { manager, task, notices, calls, releases: () => releases, firstNotice }
+  const noticeCount = (count: number) => {
+    if (notices.length >= count) return Promise.resolve()
+    const reached = Promise.withResolvers<void>()
+    waiting = { count, resolve: reached.resolve }
+    return awaitWithinTestBudget(reached.promise, `notice ${count} to the parent`)
+  }
+  return { manager, task, notices, calls, releases: () => releases, firstNotice, noticeCount }
 }
 
 /** Sends session.error then session.idle, and waits until the idle handler has held the child, completed it, or found no output. */
@@ -275,6 +284,131 @@ describe("a background child whose run ended on an error", () => {
     await child.manager.shutdown()
 
     // then
+    expect(child.task.status).toBe("error")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain(TOO_LARGE)
+  })
+
+  const OUTCOME_UNKNOWN_PAUSE = { at: 1_800_000_000_500, state: "paused", mode: "soft",
+    source: { kind: "api", client: "parked-child-recovery" }, recovery: "outcome-unknown", reason: OUTCOME_UNKNOWN }
+  const unreadable = {
+    "an error response": async () => ({ error: { name: "UnknownError" }, response: { status: 500 } }),
+    "a throw": async () => { throw new Error("status read failed") },
+  } as const
+
+  test.each(Object.keys(unreadable) as Array<keyof typeof unreadable>)("#given a parked child with output #when the poll's status read fails with %s #then nothing is reported and nothing is aborted", async (form) => {
+    // given
+    const sessionID = `ses_park_unreadable_${form.length}`
+    let reads = 0
+    const status = async () => (reads++ === 0 ? { data: { [sessionID]: { type: "idle", paused: PARK } } } : unreadable[form]())
+    const child = setUp({ sessionID, status, storedPause: PARK, resumed: true, messages: childHistory(Date.now() - 60_000, "partial", undefined) })
+    await poll(child.manager, 1)
+    await child.firstNotice()
+
+    // when
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS + 2)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK PAUSED]")
+    expect(child.task.status).toBe("running")
+    expect(calls).toEqual([])
+  })
+
+  test.each(Object.keys(unreadable) as Array<keyof typeof unreadable>)("#given an outcome-unknown child with output #when the poll's status read fails with %s #then nothing is reported until the pause can be read, then one ERROR", async (form) => {
+    // given
+    const sessionID = `ses_unknown_unreadable_${form.length}`
+    let readable = false
+    const status = async () => (readable ? { data: { [sessionID]: { type: "idle", paused: OUTCOME_UNKNOWN_PAUSE } } } : unreadable[form]())
+    const child = setUp({ sessionID, status, storedPause: OUTCOME_UNKNOWN_PAUSE, resumed: true,
+      messages: childHistory(Date.now() - 60_000, "partial", undefined) })
+
+    // when
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS + 2)
+    const whileUnreadable = { status: child.task.status, notices: child.notices.length, calls: [...child.calls] }
+    readable = true
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(whileUnreadable).toEqual({ status: "running", notices: 0, calls: [] })
+    expect(child.task.status).toBe("error")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain(OUTCOME_UNKNOWN)
+  })
+
+  test("#given a child parked for longer than the stale timeout #when its status read fails #then it is neither pruned nor timed out", async () => {
+    // given
+    const sessionID = "ses_long_park_unreadable"
+    let reads = 0
+    const status = async () => (reads++ === 0 ? { data: { [sessionID]: { type: "idle", paused: PARK } } } : unreadable["an error response"]())
+    const child = setUp({ sessionID, status, storedPause: PARK, resumed: true, messages: childHistory(Date.now() - 60_000, "partial", undefined) })
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    const longAgo = new Date(Date.now() - DEFAULT_STALE_TIMEOUT_MS - 60_000)
+    child.task.startedAt = longAgo
+    child.task.progress = { toolCalls: 0, lastUpdate: longAgo }
+
+    // when
+    await poll(child.manager, 2)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("running")
+    expect(child.notices).toHaveLength(1)
+    expect(calls).toEqual([])
+  })
+
+  test("#given a parked child whose status read has failed for longer than the stale timeout #when the poll runs #then the inactivity timeout ends it with a notice", async () => {
+    // given
+    const sessionID = "ses_park_unreadable_for_good"
+    let reads = 0
+    const status = async () => (reads++ === 0 ? { data: { [sessionID]: { type: "idle", paused: PARK } } } : unreadable["an error response"]())
+    const child = setUp({ sessionID, status, storedPause: PARK, resumed: true, messages: childHistory(Date.now() - 60_000, "partial", undefined) })
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    const longAgo = new Date(Date.now() - DEFAULT_STALE_TIMEOUT_MS - 60_000)
+    child.task.startedAt = longAgo
+    child.task.progress = { toolCalls: 0, lastUpdate: longAgo }
+    await poll(child.manager, 1)
+    child.manager["statusUnreadableSince"] = Date.now() - DEFAULT_STALE_TIMEOUT_MS - 1
+
+    // when
+    await poll(child.manager, 1)
+    await child.noticeCount(2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).not.toBe("running")
+    expect(child.notices).toHaveLength(2)
+  })
+
+  test("#given a child whose messages cannot be read on session.idle #when the idle event fires #then it is left to the poll, which reads the error", async () => {
+    // given
+    const sessionID = "ses_idle_read_throws"
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages: childHistory(Date.now() - 60_000, "partial", error) })
+    const session = child.manager["client"].session as { messages: (...args: unknown[]) => Promise<unknown> }
+    const read = session.messages
+    let failures = 1
+    session.messages = async (...args: unknown[]) => {
+      if (failures-- > 0) throw new Error("messages read failed")
+      return read(...args)
+    }
+
+    // when
+    await idleAfter(child.manager, sessionID, [])
+    const afterIdle = child.task.status
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS + 1)
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(afterIdle).toBe("running")
     expect(child.task.status).toBe("error")
     expect(child.notices).toHaveLength(1)
     expect(child.notices[0]).toContain(TOO_LARGE)
