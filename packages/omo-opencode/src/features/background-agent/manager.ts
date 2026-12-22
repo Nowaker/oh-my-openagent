@@ -61,7 +61,7 @@ import { ConcurrencyManager } from "./concurrency"
 import { POLLING_INTERVAL_MS, type QueueItem, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
-import { childPausedNotice, childResumedNotice, readChildPause } from "./child-pause"
+import { childPausedNotice, childResumedNotice, parkIsResubmittable, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -4108,8 +4108,9 @@ The task was re-queued on a fallback model after a retryable failure.
             task.consecutiveErroredIdlePolls = 0
             if (task.pausedAt !== pause.at) {
               task.pausedAt = pause.at
-              const afterResubmission = pause.action === "park" && this.taskRecovery.resubmitted(sessionID)
-              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, afterResubmission), task.wake !== "none")
+              const resubmittable = pause.action === "park" && (await parkIsResubmittable(this.client, task, pause))
+              if (!isCurrent()) continue
+              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, resubmittable), task.wake !== "none")
             }
             continue
           }

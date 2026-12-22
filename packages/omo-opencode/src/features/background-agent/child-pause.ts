@@ -1,5 +1,7 @@
 import { isRecord } from "@oh-my-opencode/utils"
+import { log } from "../../shared/logger"
 import { pauseAction, type PauseAction } from "./child-resubmission-contract"
+import type { OpencodeClient } from "./constants"
 import type { BackgroundTask } from "./types"
 
 /** The `source.client` of a start Vibeterm queued for a working-session slot. */
@@ -50,6 +52,27 @@ export function readChildPause(status: unknown): ChildPause | undefined {
   }
 }
 
+/**
+ * Whether the engine can resubmit this parked child. Only the stored pause tells: `session.status()` drops the evidence,
+ * and a park on a later step of a turn never has any, because an earlier step already ran.
+ */
+export async function parkIsResubmittable(client: OpencodeClient, task: BackgroundTask, pause: ChildPause): Promise<boolean> {
+  if (!task.sessionId) return false
+  try {
+    const response = await client.session.get({
+      path: { id: task.sessionId },
+      ...(task.cwd ? { query: { directory: task.cwd } } : {}),
+      signal: AbortSignal.timeout(5000),
+    })
+    const session: unknown = response.data
+    const stored = isRecord(session) && isRecord(session.metadata) ? session.metadata.pause : undefined
+    return isRecord(stored) && stored.at === pause.at && isRecord(stored.error) && isRecord(stored.error.resubmissionEvidence)
+  } catch (error) {
+    log("[background-agent] Could not read a parked child's stored pause:", { sessionID: task.sessionId, error })
+    return false
+  }
+}
+
 function header(task: BackgroundTask, title: string): string {
   return `<system-reminder>
 [${title}]
@@ -60,13 +83,10 @@ function header(task: BackgroundTask, title: string): string {
 const RESUBMIT = "call background_output with this task ID and resubmit: { provider, model, variant? }. This keeps the same agent, child and task."
 const RELAUNCH = "cancel it with background_cancel and relaunch it."
 
-function pausedEnding(pause: ChildPause, afterResubmission: boolean): string {
+function pausedEnding(pause: ChildPause, resubmittable: boolean): string {
   switch (pause.action) {
     case "park":
-      // A linked turn refused again keeps its claimed handoff, which no unpause can send.
-      return afterResubmission
-        ? `Its resubmitted route refused it as well, and it does not unpause on its own. To continue it for a route other than ${pause.route ?? "the one that refused it"}, ${RESUBMIT} If that is refused, ${RELAUNCH}`
-        : `It unpauses on its own once that pool can route again. To move it to a different route now, ${RESUBMIT}`
+      return `It unpauses on its own once that pool can route again.${resubmittable ? ` To move it to a different route now, ${RESUBMIT}` : ""}`
     case "resubmit-recovery":
       // The engine refuses an exact resubmission on the route a never-dispatched recovery was already sent on.
       return `To continue it for a route other than ${pause.route ?? "the one it was sent on"}, ${RESUBMIT}`
@@ -83,8 +103,8 @@ function pausedEnding(pause: ChildPause, afterResubmission: boolean): string {
   }
 }
 
-export function childPausedNotice(task: BackgroundTask, pause: ChildPause, afterResubmission = false): string {
-  const ends = pausedEnding(pause, afterResubmission)
+export function childPausedNotice(task: BackgroundTask, pause: ChildPause, resubmittable = false): string {
+  const ends = pausedEnding(pause, resubmittable)
   return `${header(task, "BACKGROUND TASK PAUSED")}
 - Paused by: ${pause.by}${pause.reason ? `\n- Reason: ${pause.reason}` : ""}${pause.route ? `\n- Refused route: \`${pause.route}\`` : ""}
 

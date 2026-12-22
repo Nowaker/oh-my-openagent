@@ -116,11 +116,6 @@ export class TaskRecovery {
     return this.generations.get(sessionId)
   }
 
-  /** Whether this child's last exact resubmission was accepted, so a later park follows it. */
-  resubmitted(sessionId: string): boolean {
-    return this.store.read(sessionId)?.resubmission?.outcome === "accepted"
-  }
-
   hasRecord(sessionId: string): boolean {
     return this.store.read(sessionId) !== undefined
   }
