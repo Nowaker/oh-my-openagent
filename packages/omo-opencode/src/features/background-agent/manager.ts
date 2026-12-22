@@ -61,7 +61,7 @@ import { ConcurrencyManager } from "./concurrency"
 import { POLLING_INTERVAL_MS, type QueueItem, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
-import { childPausedNotice, childResumedNotice, parkIsResubmittable, readChildPause } from "./child-pause"
+import { childPausedNotice, childResumedNotice, OUTCOME_UNKNOWN_ERROR, parkIsResubmittable, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -86,6 +86,7 @@ import { registerManagerForCleanup, unregisterManagerForCleanup } from "./proces
 import { removeTaskToastTracking } from "./remove-task-toast-tracking"
 import { MIN_SESSION_GONE_POLLS, verifySessionExists as verifySessionStillExists } from "./session-existence"
 import { taskOutputSince } from "./task-output-since"
+import { isAbortError } from "../../shared/is-abort-error"
 import { getStoppedSessionError, MIN_ERRORED_IDLE_POLLS } from "./session-stopped-on-error"
 import { handleSessionIdleBackgroundEvent } from "./session-idle-event-handler"
 import {
@@ -318,6 +319,8 @@ export class BackgroundManager {
   private readonly parentWakeNotifier: ParentWakeNotifier
   private parentWakeTextDeltaBuffers: Map<string, string> = new Map()
   private observedOutputSessions: Set<string> = new Set()
+  /** Children whose last turn ended on an error other than an abort, as their messages last showed. */
+  private erroredTurnSessions: Set<string> = new Set()
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -2162,6 +2165,7 @@ The fallback retry session is now created and can be inspected directly.
 
   private clearSessionOutputObserved(sessionID: string): void {
     this.observedOutputSessions.delete(sessionID)
+    this.erroredTurnSessions.delete(sessionID)
   }
 
   private clearSessionTodoObservation(sessionID: string): void {
@@ -2351,6 +2355,9 @@ The fallback retry session is now created and can be inspected directly.
       if (!resolved?.isCurrent) return
 
       const { task } = resolved
+      // session.idle reads this when it completes on output seen in events, without fetching the messages.
+      if (role === "user" || !info.error || isAbortError(info.error)) this.erroredTurnSessions.delete(sessionID)
+      else this.erroredTurnSessions.add(sessionID)
       if (TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) {
         this.observeDirectChildMessage(task, sessionID, info)
         return
@@ -2531,6 +2538,7 @@ The fallback retry session is now created and can be inspected directly.
           return resolved.task
         },
         idleDeferralTimers: this.idleDeferralTimers,
+        completionHeldForPoll: (id) => this.completionHeldForPoll(id),
         validateSessionHasOutput: (id, outputSince) => this.validateSessionHasOutput(id, outputSince),
         checkSessionTodos: (id) => this.checkSessionTodos(id),
         tryCompleteTask: (task, source) => this.tryCompleteTask(task, source),
@@ -3087,9 +3095,13 @@ The task was re-queued on a fallback model after a retryable failure.
 
       const all = normalizeSDKResponse(
         response,
-        [] as Array<{ info?: { role?: string; finish?: string; time?: { created?: number; completed?: number } } }>,
+        [] as Array<{
+          info?: { role?: string; finish?: string; error?: unknown; time?: { created?: number; completed?: number } }
+        }>,
         { preferResponseOnMissingData: true },
       )
+      if (getStoppedSessionError(all, { ignoreAborts: true })) this.erroredTurnSessions.add(sessionID)
+      else this.erroredTurnSessions.delete(sessionID)
       const messages =
         outputSince === undefined
           ? all
@@ -3154,7 +3166,26 @@ The task was re-queued on a fallback model after a retryable failure.
     }
   }
 
-  private async readStoppedSessionError(sessionID: string): Promise<string | undefined> {
+  /**
+   * The poll, not session.idle, decides on a child that is paused or whose last turn ended on an error other than an
+   * abort: it waits out OpenCode's and OMO's own retries, and never reports such a run COMPLETED.
+   */
+  private async completionHeldForPoll(sessionID: string): Promise<boolean> {
+    // validateSessionHasOutput, which session.idle runs first, refreshed this unless events had shown the output.
+    if (this.erroredTurnSessions.has(sessionID)) return true
+    try {
+      const statuses = normalizeSDKResponse(await this.client.session.status(), {} as SessionStatusMap)
+      return readChildPause(statuses[sessionID]) !== undefined
+    } catch (error) {
+      log("[background-agent] Could not read a child's pause on session.idle:", { sessionID, error })
+      return false
+    }
+  }
+
+  private async readStoppedSessionError(
+    sessionID: string,
+    options?: Parameters<typeof getStoppedSessionError>[1],
+  ): Promise<string | undefined> {
     try {
       const response = await messagesInDirectory(
         this.client,
@@ -3166,7 +3197,7 @@ The task was re-queued on a fallback model after a retryable failure.
       const messages = normalizeSDKResponse(response, [] as Array<{ info?: { role?: string; error?: unknown } }>, {
         preferResponseOnMissingData: true,
       })
-      return getStoppedSessionError(messages)
+      return getStoppedSessionError(messages, options)
     } catch (error) {
       log("[background-agent] Error reading session messages for stopped-session check:", error)
       return undefined
@@ -4106,6 +4137,11 @@ The task was re-queued on a fallback model after a retryable failure.
           const pause = readChildPause(sessionStatus)
           if (pause && (pause.state === "paused" || !(sessionStatus && isActiveSessionStatus(sessionStatus.type)))) {
             task.consecutiveErroredIdlePolls = 0
+            if (pause.action === "relaunch-outcome-unknown") {
+              // Its last step may already have run and nothing can lift this pause: the run ends here, as its only notice.
+              await this.failCrashedTask(task, pause.reason ?? OUTCOME_UNKNOWN_ERROR)
+              continue
+            }
             if (task.pausedAt !== pause.at) {
               task.pausedAt = pause.at
               const resubmittable = pause.action === "park" && (await parkIsResubmittable(this.client, task, pause))
@@ -4212,6 +4248,23 @@ The task was re-queued on a fallback model after a retryable failure.
             log("[background-agent] Polling idle/gone but no valid output yet, waiting:", task.id)
             continue
           }
+
+          // Output written before an error is not a result: only a last turn that did not end on an error completes.
+          const failedTurn = await this.readStoppedSessionError(sessionID, { ignoreAborts: true })
+          if (!isCurrent()) continue
+          if (failedTurn) {
+            task.consecutiveErroredIdlePolls = (task.consecutiveErroredIdlePolls ?? 0) + 1
+            if (task.consecutiveErroredIdlePolls >= MIN_ERRORED_IDLE_POLLS) {
+              log("[background-agent] Session stopped on an error after some output and was not resumed, marking task as error:", {
+                taskId: task.id,
+                sessionID,
+                error: failedTurn.slice(0, 200),
+              })
+              await this.failCrashedTask(task, `Subagent session stopped on an error: ${failedTurn}`)
+            }
+            continue
+          }
+          task.consecutiveErroredIdlePolls = 0
 
           const hasIncompleteTodos = await this.checkSessionTodos(sessionID)
           if (!isCurrent()) continue

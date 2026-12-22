@@ -7,6 +7,10 @@ import type { BackgroundTask } from "./types"
 /** The `source.client` of a start Vibeterm queued for a working-session slot. */
 const START_QUEUE = "vibeterm.start-queue"
 
+/** A task's error when an outcome-unknown recovery pause ends it without a reason of its own. */
+export const OUTCOME_UNKNOWN_ERROR =
+  "The child's last step may already have run, so it was not sent again and cannot be resubmitted. Relaunch it if the work is still needed."
+
 /** A child's pause, read from the fork's `session.status()` entry (`paused`: the session's pause record). */
 export type ChildPause = {
   readonly at: number

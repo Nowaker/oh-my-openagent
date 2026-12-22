@@ -8,6 +8,8 @@ export function handleSessionIdleBackgroundEvent(args: {
   properties: Record<string, unknown>
   findBySession: (sessionID: string) => BackgroundTask | undefined
   idleDeferralTimers: Map<string, ReturnType<typeof setTimeout>>
+  /** True for a child the poll decides on: paused, or whose last turn ended on an error. */
+  completionHeldForPoll: (sessionID: string) => Promise<boolean>
   validateSessionHasOutput: (sessionID: string, outputSince?: number) => Promise<boolean>
   checkSessionTodos: (sessionID: string) => Promise<boolean>
   tryCompleteTask: (task: BackgroundTask, source: string) => Promise<boolean>
@@ -17,6 +19,7 @@ export function handleSessionIdleBackgroundEvent(args: {
     properties,
     findBySession,
     idleDeferralTimers,
+    completionHeldForPoll,
     validateSessionHasOutput,
     checkSessionTodos,
     tryCompleteTask,
@@ -68,6 +71,11 @@ export function handleSessionIdleBackgroundEvent(args: {
 
       if (!hasValidOutput) {
         log("[background-agent] Session.idle but no valid output yet, waiting:", task.id)
+        return
+      }
+
+      if (await completionHeldForPoll(sessionID)) {
+        log("[background-agent] Session.idle on a paused or errored child, left to the poll:", task.id)
         return
       }
 
