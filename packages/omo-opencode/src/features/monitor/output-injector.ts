@@ -7,6 +7,7 @@ import type {
   PromptAsyncInput,
 } from "@oh-my-opencode/utils/prompt-async-gate/types"
 import { formatMonitorBatch } from "./envelope"
+import { hostNoticeSink, type HostNoticeSink } from "./host-notice"
 import { resolveMonitorParentPromptContext } from "./parent-prompt-context"
 import {
   hasAcceptedMessageAfterDispatchedMonitorOutput,
@@ -179,7 +180,12 @@ export class MonitorOutputInjector {
       inFlight.add(output)
       this.inFlightOutputs.set(monitorId, inFlight)
       try {
-        const delivered = await this.dispatchBatch(pending.record, batch, { source, forceActiveDispatch, output })
+        const delivered = await this.dispatchBatch(pending.record, batch, {
+          source,
+          forceActiveDispatch,
+          sessionIdle: !sessionActive,
+          output,
+        })
         if (!delivered) {
           this.requeueBatch(pending.record, batch)
           return
@@ -205,11 +211,22 @@ export class MonitorOutputInjector {
   private async dispatchBatch(
     record: MonitorRecord,
     batch: OutputBatch,
-    dispatch: { readonly source: string; readonly forceActiveDispatch: boolean; readonly output: MonitorDispatch },
+    dispatch: {
+      readonly source: string
+      readonly forceActiveDispatch: boolean
+      readonly sessionIdle: boolean
+      readonly output: MonitorDispatch
+    },
   ): Promise<boolean> {
-    const { source, forceActiveDispatch, output } = dispatch
+    const { source, forceActiveDispatch, sessionIdle, output } = dispatch
     const sessionID = record.parentSessionId
     const content = formatMonitorBatch(record, batch, record.counters)
+    // A batch that would start a turn goes through the host's queue, which may hold it; a running turn takes it now.
+    const sink = sessionIdle ? (this.deps.hostNoticeSink ?? hostNoticeSink)() : null
+    if (sink) {
+      const handed = await this.handToHost(sink, record, batch, { source, content, output })
+      if (handed !== "direct") return handed
+    }
     const promptContext = await (this.deps.resolvePromptContext ?? resolveMonitorParentPromptContext)(
       this.deps.client,
       this.deps.directory,
@@ -311,6 +328,41 @@ export class MonitorOutputInjector {
         batchSeq: batch.batchSeq,
         error,
       })
+      return false
+    }
+  }
+
+  private async handToHost(
+    sink: HostNoticeSink,
+    record: MonitorRecord,
+    batch: OutputBatch,
+    handoff: { readonly source: string; readonly content: string; readonly output: MonitorDispatch },
+  ): Promise<boolean | "direct"> {
+    const { source, content, output } = handoff
+    const sessionID = record.parentSessionId
+    if (this.cancelledMonitors.has(record.id)) return false
+    const fields = { sessionID, monitorId: record.id, batchSeq: batch.batchSeq }
+    const dispatchedAt = this.now()
+    output.handoffStarted = true
+    try {
+      const result = await sink.deliver({ sessionID, key: source, text: createInternalAgentTextPart(content).text })
+      switch (result.kind) {
+        case "accepted":
+          this.trackDelivered(source, { record, batch, content, dispatchedAt })
+          log("[monitor] Handed monitor output to the host's notice queue:", fields)
+          return true
+        case "direct":
+          return "direct"
+        case "retry":
+          this.scheduleFlush(record.id)
+          log("[monitor] Host notice queue did not take monitor output; retrying:", { ...fields, error: result.error })
+          return false
+        default:
+          return result satisfies never
+      }
+    } catch (error) {
+      this.scheduleFlush(record.id)
+      log("[monitor] Failed to hand monitor output to the host's notice queue:", { ...fields, error })
       return false
     }
   }
