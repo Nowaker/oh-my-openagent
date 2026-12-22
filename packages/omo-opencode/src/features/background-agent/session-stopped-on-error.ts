@@ -1,9 +1,17 @@
+import { isTerminalNoReplyUserMessage } from "../../shared/internal-initiator-marker"
 import { isAbortError } from "../../shared/is-abort-error"
 import { isRecord } from "../../shared/record-type-guard"
 
 type SessionMessage = {
   info?: { role?: string; error?: unknown }
+  parts?: ReadonlyArray<{ type?: string; text?: string; ignored?: boolean }>
 }
+
+/** How a session's last turn stands: answered, ended on an error, or a prompt after it still waits for its answer. */
+export type LastTurn =
+  | { readonly kind: "answered" }
+  | { readonly kind: "errored"; readonly error: string }
+  | { readonly kind: "waiting" }
 
 // A session.error whose session then goes idle with no output is only transient if something
 // (runtime-fallback, context-window recovery) re-prompts it. This many consecutive idle polls
@@ -22,18 +30,41 @@ function describeSessionError(error: unknown): string {
   return [name, message].filter((value): value is string => Boolean(value)).join(": ") || "unknown error"
 }
 
-/** The error the session's last message, an assistant turn, ended on; with `ignoreAborts`, none for an abort. */
+/**
+ * A user message that asks for no answer: an OpenCode notice (pause, unpause), whose every part is ignored text, or an
+ * OMO no-reply notice. Any other user message is a prompt.
+ */
+function isNotice(message: SessionMessage): boolean {
+  const parts = message.parts ?? []
+  return (parts.length > 0 && parts.every((part) => part.type === "text" && part.ignored === true)) ||
+    isTerminalNoReplyUserMessage({ info: message.info, parts })
+}
+
+/** Reads the last assistant turn past any notices after it; undefined for a session with no turn yet. */
+export function readLastTurn(
+  messages: readonly SessionMessage[],
+  options: { readonly ignoreAborts?: boolean } = {},
+): LastTurn | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    const role = message?.info?.role
+    if (role === "user") {
+      if (isNotice(message)) continue
+      return { kind: "waiting" }
+    }
+    if (role !== "assistant") continue
+    const error = message?.info?.error
+    if (error === undefined || error === null || (options.ignoreAborts && isAbortError(error))) return { kind: "answered" }
+    return { kind: "errored", error: describeSessionError(error) }
+  }
+  return undefined
+}
+
+/** The error the session's last assistant turn ended on, past any notices; with `ignoreAborts`, none for an abort. */
 export function getStoppedSessionError(
   messages: readonly SessionMessage[],
   options: { readonly ignoreAborts?: boolean } = {},
 ): string | undefined {
-  const latest = messages[messages.length - 1]
-  if (latest?.info?.role !== "assistant") {
-    return undefined
-  }
-  const error = latest.info.error
-  if (error === undefined || error === null || (options.ignoreAborts && isAbortError(error))) {
-    return undefined
-  }
-  return describeSessionError(error)
+  const turn = readLastTurn(messages, options)
+  return turn?.kind === "errored" ? turn.error : undefined
 }

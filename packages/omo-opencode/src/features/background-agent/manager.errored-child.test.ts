@@ -13,7 +13,25 @@ const TOO_LARGE =
   "This resubmitted input was not answered: the model rejected the conversation as too large. Relaunch the subagent on a model with a larger context."
 const SLOT = "openai/gpt-6.2-sol"
 
-type Message = { info: Record<string, unknown>; parts: Array<{ type: string; text?: string }> }
+type Message = { info: Record<string, unknown>; parts: Array<{ type: string; text?: string; ignored?: boolean }> }
+const PARK = {
+  at: 1_800_000_000_000,
+  state: "paused",
+  mode: "soft",
+  source: { kind: "api", client: "no_routable_account" },
+  reason: "No routable ChatGPT account: every seat is spent",
+  error: { model: { providerID: "openai", modelID: "gpt-6.2-sol" } },
+}
+
+/** A user message after the errored step, created 10 ms after it. */
+function userAfter(started: number, parts: Message["parts"]): Message {
+  return { info: { id: "msg_3", role: "user", time: { created: started + 40 } }, parts }
+}
+
+const notices = [
+  ["an OpenCode notice", [{ type: "text", text: "Paused by the parent", ignored: true }]],
+  ["an OMO no-reply notice", [{ type: "text", text: "A background task finished\n<!-- OMO_INTERNAL_NOREPLY -->" }]],
+] as const
 
 function childHistory(started: number, output: "empty" | "partial", error: unknown): Message[] {
   return [
@@ -25,10 +43,19 @@ function childHistory(started: number, output: "empty" | "partial", error: unkno
   ]
 }
 
-function setUp(input: { sessionID: string; status: Record<string, unknown>; storedPause?: unknown; messages: Message[]; resumed: boolean }) {
+function setUp(input: {
+  sessionID: string
+  status: Record<string, unknown> | (() => Promise<unknown>) | null
+  storedPause?: unknown
+  messages: Message[]
+  resumed: boolean
+}) {
   const calls: string[] = []
+  const status = input.status
   const session = {
-    status: async () => ({ data: { [input.sessionID]: input.status } }),
+    ...(status !== null && {
+      status: typeof status === "function" ? status : async () => ({ data: { [input.sessionID]: status } }),
+    }),
     get: async () => ({ data: { id: input.sessionID, metadata: input.storedPause ? { pause: input.storedPause } : {} } }),
     messages: async () => ({ data: input.messages }),
     todo: async () => ({ data: [] }),
@@ -85,6 +112,11 @@ function setUp(input: { sessionID: string; status: Record<string, unknown>; stor
 
 /** Sends session.error then session.idle, and waits until the idle handler has held the child, completed it, or found no output. */
 async function errorThenIdle(manager: BackgroundManager, sessionID: string, error: unknown): Promise<void> {
+  await idleAfter(manager, sessionID, [{ type: "session.error", properties: { sessionID, error } }])
+}
+
+/** Sends the events then session.idle, and waits until the idle handler has held the child, completed it, or found no output. */
+async function idleAfter(manager: BackgroundManager, sessionID: string, events: Array<{ type: string; properties: object }>): Promise<void> {
   const settled = Promise.withResolvers<void>()
   const validate = manager["validateSessionHasOutput"].bind(manager)
   manager["validateSessionHasOutput"] = async (...args: Parameters<typeof validate>) => {
@@ -105,7 +137,7 @@ async function errorThenIdle(manager: BackgroundManager, sessionID: string, erro
       return result
     }
   }
-  manager.handleEvent({ type: "session.error", properties: { sessionID, error } })
+  for (const event of events) manager.handleEvent(event)
   manager.handleEvent({ type: "session.idle", properties: { sessionID } })
   await awaitWithinTestBudget(settled.promise, "the idle handler to hold or complete the child")
 }
@@ -208,6 +240,117 @@ describe("a background child whose run ended on an error", () => {
 
     // when
     await poll(child.manager, 1)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("completed")
+  })
+
+  test.each(notices)("#given an errored step with output followed by %s #when the poll looks #then the error still decides", async (_name, parts) => {
+    // given
+    const sessionID = "ses_notice_poll"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const messages = [...childHistory(started, "partial", error), userAfter(started, [...parts])]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+
+    // when
+    await poll(child.manager, 12)
+    await child.firstNotice()
+    await poll(child.manager, 2)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[0]).toContain(TOO_LARGE)
+    expect(child.task.status).toBe("error")
+    expect(calls.filter((call) => call !== "abort")).toEqual([])
+  })
+
+  test.each(notices)("#given events showed an errored step with output, then %s #when session.idle fires #then the child is left to the poll, which ends it as ERROR", async (_name, parts) => {
+    // given
+    const sessionID = "ses_notice_idle"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const history = childHistory(started, "partial", error)
+    const notice = userAfter(started, [...parts])
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages: [...history, notice] })
+    child.manager["observedOutputSessions"].add(sessionID)
+
+    // when
+    await idleAfter(child.manager, sessionID, [
+      { type: "message.updated", properties: { sessionID, info: { ...history[1]!.info, sessionID } } },
+      { type: "message.updated", properties: { sessionID, info: { ...notice.info, sessionID } } },
+    ])
+    const afterIdle = child.task.status
+    await poll(child.manager, 12)
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(afterIdle).toBe("running")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.task.status).toBe("error")
+  })
+
+  test("#given a real prompt after the errored step that is not answered yet #when the child is idle #then it is neither completed nor failed", async () => {
+    // given
+    const sessionID = "ses_waiting"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const messages = [...childHistory(started, "partial", error), userAfter(started, [{ type: "text", text: "Try again, smaller" }])]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+
+    // when
+    await idleAfter(child.manager, sessionID, [])
+    await poll(child.manager, 12)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("running")
+    expect(child.notices).toEqual([])
+    expect(calls).toEqual([])
+  })
+
+  test("#given a parked child with output whose status read fails once #when session.idle fires #then the poll, not the idle event, decides and reports the park", async () => {
+    // given
+    const sessionID = "ses_status_flake"
+    const started = Date.now() - 60_000
+    let reads = 0
+    const status = async () => (reads++ === 0
+      ? { error: { name: "UnknownError" }, response: { status: 500 } }
+      : { data: { [sessionID]: { type: "idle", paused: PARK } } })
+    const messages = [
+      ...childHistory(started, "partial", undefined),
+    ]
+    const child = setUp({ sessionID, status, storedPause: PARK, resumed: true, messages })
+
+    // when
+    await idleAfter(child.manager, sessionID, [])
+    const afterIdle = child.task.status
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(afterIdle).toBe("running")
+    expect(child.task.status).toBe("running")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK PAUSED]")
+  })
+
+  test("#given a client without a status method #when session.idle fires on a child with output #then it completes as before", async () => {
+    // given
+    const sessionID = "ses_no_status"
+    const child = setUp({ sessionID, status: null, resumed: true, messages: childHistory(Date.now() - 60_000, "partial", undefined) })
+
+    // when
+    await idleAfter(child.manager, sessionID, [])
+    await child.firstNotice()
     await child.manager.shutdown()
 
     // then
