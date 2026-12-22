@@ -1,7 +1,7 @@
 /// <reference types="bun-types" />
 
 import { describe, expect, test } from "bun:test"
-import { getStoppedSessionError } from "./session-stopped-on-error"
+import { getStoppedSessionError, readLastTurn } from "./session-stopped-on-error"
 
 const RATE_LIMIT_ERROR = {
   name: "APIError",
@@ -51,6 +51,22 @@ describe("getStoppedSessionError", () => {
 
     // then
     expect(result).toBe("APIError: Rate limit reached for requests")
+  })
+
+  test("#given a prompt after the errored turn #when the last turn is read #then it is waiting and carries the errored turn behind it", () => {
+    // given
+    const messages = [
+      { info: { role: "user" } },
+      { info: { role: "assistant", error: RATE_LIMIT_ERROR } },
+      { info: { role: "user" }, parts: [{ type: "text", text: "retry" }] },
+      { info: { role: "user" }, parts: [{ type: "text", text: "and another" }] },
+    ]
+
+    // when
+    const result = readLastTurn(messages)
+
+    // then
+    expect(result).toEqual({ kind: "waiting", behind: { kind: "errored", error: "APIError: Rate limit reached for requests" } })
   })
 
   test("#given the latest assistant turn has no error #when read #then the session is not stopped", () => {

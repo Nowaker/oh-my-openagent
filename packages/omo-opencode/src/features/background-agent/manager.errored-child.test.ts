@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { BackgroundManager } from "./manager"
+import { MIN_ERRORED_IDLE_POLLS } from "./session-stopped-on-error"
 import type { BackgroundTask } from "./types"
 
 const OUTCOME_UNKNOWN =
@@ -296,24 +297,68 @@ describe("a background child whose run ended on an error", () => {
     expect(child.task.status).toBe("error")
   })
 
-  test("#given a real prompt after the errored step that is not answered yet #when the child is idle #then it is neither completed nor failed", async () => {
+  test.each([
+    ["a finished child", undefined, "[BACKGROUND TASK COMPLETED]", "completed"],
+    ["an errored child", { name: "ContextOverflowError", data: { message: TOO_LARGE } }, "[BACKGROUND TASK ERROR]", "error"],
+  ] as const)("#given %s with a turnless note after its last turn #when it stays idle past the bound #then the turn behind the note decides, once", async (_name, error, notice, status) => {
     // given
-    const sessionID = "ses_waiting"
+    const sessionID = `ses_note_${status}`
     const started = Date.now() - 60_000
-    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
-    const messages = [...childHistory(started, "partial", error), userAfter(started, [{ type: "text", text: "Try again, smaller" }])]
+    const messages = [...childHistory(started, "partial", error), userAfter(started, [{ type: "text", text: "FYI from the coordinator" }])]
     const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
 
     // when
     await idleAfter(child.manager, sessionID, [])
-    await poll(child.manager, 12)
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS - 1)
+    const beforeBound = child.task.status
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    await poll(child.manager, 2)
+    child.manager.handleEvent({ type: "session.idle", properties: { sessionID } })
+    await poll(child.manager, 2)
     const calls = [...child.calls]
     await child.manager.shutdown()
 
     // then
-    expect(child.task.status).toBe("running")
-    expect(child.notices).toEqual([])
-    expect(calls).toEqual([])
+    expect(beforeBound).toBe("running")
+    expect(child.task.status).toBe(status)
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain(notice)
+    if (error) expect(child.notices[0]).toContain(TOO_LARGE)
+    expect(calls.filter((call) => call !== "abort")).toEqual([])
+  })
+
+  test("#given a prompt after the errored step that a loop picks up #when the child turns busy and answers #then it keeps running until its answer completes it", async () => {
+    // given
+    const sessionID = "ses_picked_up"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const messages: Message[] = [...childHistory(started, "partial", error), userAfter(started, [{ type: "text", text: "Try again, smaller" }])]
+    const state = { type: "idle" }
+    const child = setUp({ sessionID, status: async () => ({ data: { [sessionID]: state } }), resumed: true, messages })
+
+    // when
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS - 1)
+    state.type = "busy"
+    await poll(child.manager, 1)
+    state.type = "idle"
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS - 1)
+    const whileWaiting = { status: child.task.status, notices: child.notices.length }
+    messages.push({
+      info: { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop", time: { created: started + 50, completed: started + 60 } },
+      parts: [{ type: "text", text: "Done, smaller" }],
+    })
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(whileWaiting).toEqual({ status: "running", notices: 0 })
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(calls.filter((call) => call !== "abort")).toEqual([])
   })
 
   test("#given a parked child with output whose status read fails once #when session.idle fires #then the poll, not the idle event, decides and reports the park", async () => {

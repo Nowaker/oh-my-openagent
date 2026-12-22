@@ -7,11 +7,13 @@ type SessionMessage = {
   parts?: ReadonlyArray<{ type?: string; text?: string; ignored?: boolean }>
 }
 
-/** How a session's last turn stands: answered, ended on an error, or a prompt after it still waits for its answer. */
-export type LastTurn =
-  | { readonly kind: "answered" }
-  | { readonly kind: "errored"; readonly error: string }
-  | { readonly kind: "waiting" }
+type AssistantTurn = { readonly kind: "answered" } | { readonly kind: "errored"; readonly error: string }
+
+/**
+ * How a session's last turn stands: answered, ended on an error, or a prompt after it still waits for its answer.
+ * A waiting turn carries the assistant turn behind the prompt, if there is one.
+ */
+export type LastTurn = AssistantTurn | { readonly kind: "waiting"; readonly behind?: AssistantTurn }
 
 // A session.error whose session then goes idle with no output is only transient if something
 // (runtime-fallback, context-window recovery) re-prompts it. This many consecutive idle polls
@@ -45,19 +47,22 @@ export function readLastTurn(
   messages: readonly SessionMessage[],
   options: { readonly ignoreAborts?: boolean } = {},
 ): LastTurn | undefined {
+  let waiting = false
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
     const role = message?.info?.role
     if (role === "user") {
-      if (isNotice(message)) continue
-      return { kind: "waiting" }
+      if (!isNotice(message)) waiting = true
+      continue
     }
     if (role !== "assistant") continue
     const error = message?.info?.error
-    if (error === undefined || error === null || (options.ignoreAborts && isAbortError(error))) return { kind: "answered" }
-    return { kind: "errored", error: describeSessionError(error) }
+    const turn: AssistantTurn = error === undefined || error === null || (options.ignoreAborts && isAbortError(error))
+      ? { kind: "answered" }
+      : { kind: "errored", error: describeSessionError(error) }
+    return waiting ? { kind: "waiting", behind: turn } : turn
   }
-  return undefined
+  return waiting ? { kind: "waiting" } : undefined
 }
 
 /** The error the session's last assistant turn ended on, past any notices; with `ignoreAborts`, none for an abort. */
