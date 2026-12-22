@@ -29,12 +29,12 @@ function createPluginContext(client: object): PluginInput {
 
 type Wake = { readonly notification: string; readonly shouldReply: boolean }
 
-function createManager(state: { status: Record<string, unknown> }, sessionID: string, config?: object) {
+function createManager(state: { status: Record<string, unknown>; storedPause?: () => unknown }, sessionID: string, config?: object) {
   const aborted: string[] = []
   const client = {
     session: {
       status: async () => ({ data: { [sessionID]: state.status } }),
-      get: async () => ({ data: { id: sessionID } }),
+      get: async () => ({ data: { id: sessionID, metadata: { pause: state.storedPause?.() } } }),
       prompt: async () => ({}),
       promptAsync: async () => ({}),
       abort: async () => {
@@ -164,21 +164,30 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(wakes).toHaveLength(1)
   })
 
-  test("#given a child refused again after a resubmission #when polled #then the notice promises no automatic unpause", async () => {
+  test("#given a park #when polled #then a resubmit is offered only while its stored pause carries the evidence for one", async () => {
     // given
-    const { manager, wakes } = createManager({ status: { type: "idle", paused: PARK } }, "ses-refused-again")
-    manager["tasks"].set("bg_refused_again", createRunningTask("ses-refused-again", { id: "bg_refused_again" }))
-    manager["taskRecovery"].resubmitted = () => true
-
-    // when
-    await poll(manager)
-    await manager.shutdown()
+    const evidence = { retryUserID: "msg_retry", refusedAssistantID: "msg_refused" }
+    const withEvidence = { ...PARK, error: { ...PARK.error, resubmissionEvidence: evidence } }
+    const stored: Record<string, () => unknown> = {
+      "first-step": () => withEvidence,
+      "later-step": () => PARK,
+      "newer-pause": () => ({ ...withEvidence, at: PARK.at + 1 }),
+      unreadable: () => { throw new Error("session.get failed") },
+    }
+    const notices: Record<string, string | undefined> = {}
+    for (const [name, storedPause] of Object.entries(stored)) {
+      const { manager, wakes } = createManager({ status: { type: "idle", paused: PARK }, storedPause }, `ses-${name}`)
+      manager["tasks"].set(`bg_${name}`, createRunningTask(`ses-${name}`, { id: `bg_${name}` }))
+      // when
+      await poll(manager)
+      await manager.shutdown()
+      notices[name] = wakes[0]?.notification
+    }
 
     // then
-    expect(wakes[0]?.notification).toContain("does not unpause on its own")
-    expect(wakes[0]?.notification).not.toContain("unpauses on its own")
-    expect(wakes[0]?.notification).toContain("for a route other than openai/gpt-6.2-sol")
-    expect(wakes[0]?.notification).toContain("If that is refused, cancel it with background_cancel and relaunch it")
+    for (const notice of Object.values(notices)) expect(notice).toContain("It unpauses on its own once that pool can route again.")
+    expect(notices["first-step"]).toContain("resubmit: { provider, model, variant? }")
+    for (const name of ["later-step", "newer-pause", "unreadable"]) expect(notices[name]).not.toContain("resubmit:")
   })
 
   test("#given a recovery pause #when polled #then the notice says whether to resubmit or to cancel and relaunch", async () => {
