@@ -101,6 +101,51 @@ describe("getStoppedSessionError", () => {
     expect(result).toBe("APIError: Rate limit reached for requests")
   })
 
+  test("#given a note the engine stored as noReply after the errored turn #when read #then it is a notice and the error decides", () => {
+    // given
+    const messages = [
+      { info: { role: "user" } },
+      { info: { role: "assistant", error: RATE_LIMIT_ERROR } },
+      { info: { role: "user", noReply: true }, parts: [{ type: "text", text: "FYI" }] },
+    ]
+
+    // when
+    const result = getStoppedSessionError(messages)
+
+    // then
+    expect(result).toBe("APIError: Rate limit reached for requests")
+  })
+
+  test("#given prompts after the last turn #when read #then it is waiting on the newest one", () => {
+    // given
+    const messages = [
+      { info: { id: "msg_1", role: "assistant", time: { created: 1 } } },
+      { info: { id: "msg_2", role: "user", time: { created: 2 } }, parts: [{ type: "text", text: "first" }] },
+      { info: { id: "msg_3", role: "user", time: { created: 3 } }, parts: [{ type: "text", text: "second" }] },
+      { info: { id: "msg_4", role: "user", noReply: true, time: { created: 4 } }, parts: [{ type: "text", text: "note" }] },
+    ]
+
+    // when
+    const result = readLastTurn(messages)
+
+    // then
+    expect(result).toEqual({ kind: "waiting", behind: { kind: "answered" }, promptID: "msg_3" })
+  })
+
+  test("#given an errored turn from before the current run #when read since the run started #then there is no turn yet", () => {
+    // given
+    const messages = [
+      { info: { role: "user", time: { created: 1 } } },
+      { info: { role: "assistant", error: RATE_LIMIT_ERROR, time: { created: 2 } } },
+    ]
+
+    // when
+    const result = readLastTurn(messages, { since: 5 })
+
+    // then
+    expect(result).toBeUndefined()
+  })
+
   test("#given the latest assistant turn has no error #when read #then the session is not stopped", () => {
     // given
     const messages = [{ info: { role: "user" } }, { info: { role: "assistant" } }]

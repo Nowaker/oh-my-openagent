@@ -6,7 +6,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { BackgroundManager } from "./manager"
 import { DEFAULT_STALE_TIMEOUT_MS } from "./constants"
-import { MIN_ERRORED_IDLE_POLLS } from "./session-stopped-on-error"
+import { MIN_ERRORED_IDLE_POLLS, UNANSWERED_PROMPT_IDLE_POLLS } from "./session-stopped-on-error"
 import type { BackgroundTask } from "./types"
 
 const OUTCOME_UNKNOWN =
@@ -23,6 +23,11 @@ const PARK = {
   source: { kind: "api", client: "no_routable_account" },
   reason: "No routable ChatGPT account: every seat is spent",
   error: { model: { providerID: "openai", modelID: "gpt-6.2-sol" } },
+}
+
+/** A note OpenCode stored as turnless (noReply), as the engine marks it on the message. */
+function noteAfter(started: number, text: string, id = "msg_3", offset = 40): Message {
+  return { info: { id, role: "user", noReply: true, time: { created: started + offset } }, parts: [{ type: "text", text }] }
 }
 
 /** A user message after the errored step, created 10 ms after it. */
@@ -478,34 +483,170 @@ describe("a background child whose run ended on an error", () => {
     expect(child.task.status).toBe("error")
   })
 
-  test.each([
-    ["a finished child", undefined, "[BACKGROUND TASK COMPLETED]", "completed"],
-    ["an errored child", { name: "ContextOverflowError", data: { message: TOO_LARGE } }, "[BACKGROUND TASK ERROR]", "error"],
-  ] as const)("#given %s with a turnless note after its last turn #when it stays idle past the bound #then the turn behind the note decides, once", async (_name, error, notice, status) => {
+  test("#given a finished child with a turnless note after its last turn #when the poll looks #then it ends COMPLETED at once, once", async () => {
     // given
-    const sessionID = `ses_note_${status}`
+    const sessionID = "ses_note_completed"
     const started = Date.now() - 60_000
-    const messages = [...childHistory(started, "partial", error), userAfter(started, [{ type: "text", text: "FYI from the coordinator" }])]
+    const messages = [...childHistory(started, "partial", undefined), noteAfter(started, "FYI from the coordinator")]
     const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
 
     // when
     await idleAfter(child.manager, sessionID, [])
-    await poll(child.manager, MIN_ERRORED_IDLE_POLLS - 1)
-    const beforeBound = child.task.status
     await poll(child.manager, 1)
     await child.firstNotice()
-    await poll(child.manager, 2)
-    child.manager.handleEvent({ type: "session.idle", properties: { sessionID } })
     await poll(child.manager, 2)
     const calls = [...child.calls]
     await child.manager.shutdown()
 
     // then
-    expect(beforeBound).toBe("running")
-    expect(child.task.status).toBe(status)
+    expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain(notice)
-    if (error) expect(child.notices[0]).toContain(TOO_LARGE)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(calls.filter((call) => call !== "abort")).toEqual([])
+  })
+
+  test("#given an errored child with a turnless note after its last turn #when it stays idle #then it ends ERROR after the error wait, once", async () => {
+    // given
+    const sessionID = "ses_note_error"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const messages = [...childHistory(started, "partial", error), noteAfter(started, "FYI from the coordinator")]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+
+    // when
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS - 1)
+    const beforeBound = child.task.status
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    await poll(child.manager, 2)
+    await child.manager.shutdown()
+
+    // then
+    expect(beforeBound).toBe("running")
+    expect(child.task.status).toBe("error")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain(TOO_LARGE)
+  })
+
+  test("#given a finished child with a real prompt after its last turn that nothing starts #when it stays idle #then it runs for the prompt wait, then its last turn decides once", async () => {
+    // given
+    const sessionID = "ses_real_prompt"
+    const started = Date.now() - 60_000
+    const messages = [...childHistory(started, "partial", undefined), userAfter(started, [{ type: "text", text: "One more thing" }])]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+
+    // when
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+    const beforeBound = { status: child.task.status, notices: child.notices.length }
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    await poll(child.manager, 2)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(beforeBound).toEqual({ status: "running", notices: 0 })
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(1)
+    expect(calls.filter((call) => call !== "abort")).toEqual([])
+  })
+
+  test("#given a waiting prompt #when another prompt is stored #then the prompt wait starts over", async () => {
+    // given
+    const sessionID = "ses_prompt_restart"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [...childHistory(started, "partial", undefined), userAfter(started, [{ type: "text", text: "First" }])]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS - 10)
+
+    // when
+    messages.push({ info: { id: "msg_4", role: "user", time: { created: started + 45 } }, parts: [{ type: "text", text: "Second" }] })
+    await poll(child.manager, 20)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("running")
+    expect(child.notices).toEqual([])
+  })
+
+  test("#given an errored child that waited 9 polls #when a retry prompt is stored #then it is not ended on the next poll", async () => {
+    // given
+    const sessionID = "ses_retry_after_nine"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const messages: Message[] = [...childHistory(started, "partial", error)]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS - 1)
+
+    // when
+    messages.push(userAfter(started, [{ type: "text", text: "Retry, smaller" }]))
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS + 2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("running")
+    expect(child.notices).toEqual([])
+  })
+
+  test("#given a resumed child whose earlier run errored and whose resume prompt is not stored yet #when it stays idle #then the earlier error does not end it", async () => {
+    // given
+    const sessionID = "ses_resume_not_stored"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages: childHistory(started - 1_000, "partial", error) })
+
+    // when
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS + 2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("running")
+    expect(child.notices).toEqual([])
+  })
+
+  test("#given a child that errored before writing output, then got a turnless note #when it stays idle past the error wait #then it ends ERROR with the error, once", async () => {
+    // given
+    const sessionID = "ses_no_output_note"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const messages = [...childHistory(started, "empty", error), noteAfter(started, "Any news?")]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+    // when
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS - 1)
+    const beforeBound = child.task.status
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    await poll(child.manager, 2)
+    await child.manager.shutdown()
+
+    // then
+    expect(beforeBound).toBe("running")
+    expect(child.task.status).toBe("error")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain(TOO_LARGE)
+  })
+
+  test("#given a trailing prompt held in Vibeterm's start queue #when it stays idle past the prompt wait #then the child keeps running", async () => {
+    // given
+    const sessionID = "ses_start_queue"
+    const started = Date.now() - 60_000
+    const queued = { at: started + 45, state: "paused", mode: "soft", source: { kind: "api", client: "vibeterm.start-queue" },
+      reason: "Waiting for a free working-session slot" }
+    const messages = [...childHistory(started, "partial", undefined), userAfter(started, [{ type: "text", text: "Next step" }])]
+    const child = setUp({ sessionID, status: { type: "idle", paused: queued }, storedPause: queued, resumed: true, messages })
+
+    // when
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS + 2)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("running")
+    for (const notice of child.notices) {
+      expect(notice).not.toContain("[BACKGROUND TASK COMPLETED]")
+      expect(notice).not.toContain("[BACKGROUND TASK ERROR]")
+    }
     expect(calls.filter((call) => call !== "abort")).toEqual([])
   })
 
