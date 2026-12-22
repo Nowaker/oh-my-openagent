@@ -67,6 +67,8 @@ test("#given a recorded run whose owner died while its child is parked #when an 
 
     // then
     expect(task).toMatchObject({ id: "bg_recorded", sessionId: child, parentSessionId: parent, runId, status: "running" })
+    // It runs already, so it is not queued for a concurrency slot, and its end releases none.
+    expect(task?.concurrencyKey).toBeUndefined()
     expect(prompts).toEqual([])
     expect(wakes).toHaveLength(1)
     expect(wakes[0]).toContain("[BACKGROUND TASK PAUSED]")

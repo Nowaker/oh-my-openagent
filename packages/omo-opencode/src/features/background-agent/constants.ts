@@ -16,6 +16,8 @@ export const POLLING_INTERVAL_MS = 3000
 export const TASK_CLEANUP_DELAY_MS = 10 * 60 * 1000
 /** How long after an owner starts it adopts the runs a dead owner left, so plugin start is not held up. */
 export const RUN_ADOPTION_START_DELAY_MS = 5_000
+/** How often a startup adoption pass that could not finish is tried again, 5 s apart, before parent activity takes over. */
+export const RUN_ADOPTION_RETRIES = 24
 
 export type OpencodeClient = PluginInput["client"]
 

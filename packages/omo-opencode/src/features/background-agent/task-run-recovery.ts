@@ -13,6 +13,7 @@ import type { UndeliveredParentWake } from "./parent-wake-notifier"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 import { readParentWakeSessionMessages } from "./parent-wake-session-inspector"
 import { isOnlyUnreadWake, type ParentWakeSessionMessage } from "./parent-wake-session-message"
+import { RUN_ADOPTION_RETRIES } from "./constants"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import { probeTaskOwner } from "./task-worker-ownership"
 import type { BackgroundTask } from "./types"
@@ -22,8 +23,10 @@ const MAX_RECOVERY_RETRIES = 24
 const STATUS = z.record(z.string(), z.object({ type: z.string(), paused: z.unknown().optional() }))
 const PARENT = z.object({ id: z.string(), time: z.object({ archived: z.number().optional() }).optional() })
 
-/** What became of a run whose owner is not this process. */
-type PreviousOwner = "live" | "stopped" | "working"
+/**
+ * What became of a run whose owner is not this process; "unknown" when a read failed and the next try may tell.
+ */
+type PreviousOwner = "live" | "stopped" | "working" | "unknown"
 
 type RecoveryDeps = {
   readonly client: OpencodeClient
@@ -47,6 +50,8 @@ export class TaskRunRecovery {
   private readonly checking = new Map<string, Promise<void>>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly retries = new Map<string, number>()
+  private readonly startupTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly startupRetries = new Map<string, number>()
   private closed = false
 
   constructor(private readonly deps: RecoveryDeps) {}
@@ -96,8 +101,14 @@ export class TaskRunRecovery {
   async startup(): Promise<void> {
     for (const parentSessionId of this.store.parents()) {
       if (this.closed) return
-      await this.recover(parentSessionId, true)
+      await this.recoverAtStart(parentSessionId)
     }
+  }
+
+  /** A startup pass waits out a pass already running for the parent instead of being folded into it. */
+  private async recoverAtStart(parentSessionId: string): Promise<void> {
+    for (let running = this.checking.get(parentSessionId); running; running = this.checking.get(parentSessionId)) await running
+    await this.recover(parentSessionId, true)
   }
 
   recover(parentSessionId: string, startup = false): Promise<void> {
@@ -117,7 +128,34 @@ export class TaskRunRecovery {
     } catch (error) {
       if (!(error instanceof Error)) throw error
       log("[background-agent] Could not reconcile durable run notices:", { parentSessionId, error: error.message })
-      this.schedule(parentSessionId)
+      this.retry(parentSessionId, startup)
+    }
+  }
+
+  /** A startup pass is retried as a startup pass, so its retry never takes in records from before adoption. */
+  private retry(parentSessionId: string, startup: boolean): void {
+    if (startup) this.scheduleStartup(parentSessionId)
+    else this.schedule(parentSessionId)
+  }
+
+  private scheduleStartup(parentSessionId: string): void {
+    if (this.closed || this.startupTimers.has(parentSessionId)) return
+    const attempts = this.startupRetries.get(parentSessionId) ?? 0
+    if (attempts >= RUN_ADOPTION_RETRIES) {
+      log("[background-agent] Left recorded runs to parent activity after startup retries:", { parentSessionId, attempts })
+      return
+    }
+    try {
+      using ownerWork = this.deps.reserveOwnerWork?.()
+      this.startupRetries.set(parentSessionId, attempts + 1)
+      const timer = setTimeout(() => {
+        this.startupTimers.delete(parentSessionId)
+        void this.recoverAtStart(parentSessionId).catch((error: unknown) => this.logDeferredRecovery(parentSessionId, error))
+      }, RETRY_MS)
+      timer.unref?.()
+      this.startupTimers.set(parentSessionId, timer)
+    } catch (error) {
+      this.logDeferredRecovery(parentSessionId, error)
     }
   }
 
@@ -147,24 +185,30 @@ export class TaskRunRecovery {
 
   private async reconcile(parentSessionId: string, startup: boolean): Promise<void> {
     // At start only records written by an adopting owner count: an older one may describe a child whose result its
-    // parent already had, and stays with the recovery parent activity starts, as before.
-    const records = this.store.list(parentSessionId).filter((record) =>
-      record.directory === this.deps.directory && (!startup || (record.adoptAtStart === true && !this.local.has(record.runId))))
+    // parent already had, and stays with the recovery parent activity starts, as before. A startup pass also follows
+    // the notices it claimed itself until they are delivered.
+    const records = this.store.list(parentSessionId).filter((record) => record.directory === this.deps.directory &&
+      (!startup || (record.adoptAtStart === true && (!this.local.has(record.runId) || this.recovered.has(record.runId)))))
     if (records.length === 0) {
-      if (!startup) this.retries.delete(parentSessionId)
+      if (startup) this.startupRetries.delete(parentSessionId)
+      else this.retries.delete(parentSessionId)
       return
     }
-    if (startup && !(await this.parentAvailable(parentSessionId))) return
+    if (startup) {
+      const parent = await this.parentAvailable(parentSessionId)
+      if (parent === "unknown") this.retry(parentSessionId, startup)
+      if (parent !== "available") return
+    }
     const hasPendingWake = this.deps.hasPendingWake(parentSessionId)
     if (hasPendingWake && !records.some((record) => !this.local.has(record.runId) || this.recovered.has(record.runId))) {
-      this.schedule(parentSessionId)
+      this.retry(parentSessionId, startup)
       return
     }
     const history = await readParentWakeSessionMessages(this.deps.client, { sessionID: parentSessionId,
       directory: this.deps.directory, scanOlder: true, since: historyFloorFromRunStarts(records.map((record) => record.startedAt)) })
     if (this.closed) return
     if (!history) {
-      this.schedule(parentSessionId)
+      this.retry(parentSessionId, startup)
       return
     }
     for (const record of records) {
@@ -172,13 +216,13 @@ export class TaskRunRecovery {
       const local = this.local.has(record.runId)
       if (local && !record.terminal) continue
       if (hasPendingWake && local && !this.recovered.has(record.runId)) {
-        this.schedule(parentSessionId)
+        this.retry(parentSessionId, startup)
         continue
       }
       const previous = local ? undefined : await this.previousOwner(record)
       // Only an owner start adopts; recovery that parent activity starts waits for the child to stop, as before.
-      if (previous === "live" || (previous === "working" && (!startup || !this.deps.adopt))) {
-        if (!startup) this.schedule(parentSessionId)
+      if (previous === "live" || previous === "unknown" || (previous === "working" && (!startup || !this.deps.adopt))) {
+        if (!startup || previous === "unknown") this.retry(parentSessionId, startup)
         continue
       }
       if (this.closed) return
@@ -201,7 +245,7 @@ export class TaskRunRecovery {
       const stored = storedResultForRun(parentSessionId, record.runId, history.messages)
       if (stored?.kind === "legacy-group") {
         this.hold(record, terminal.notification, "legacy-group-admission-unverified")
-        this.schedule(parentSessionId)
+        this.retry(parentSessionId, startup)
         continue
       }
       const notice = stored?.notice ?? terminal.notification
@@ -231,7 +275,7 @@ export class TaskRunRecovery {
         await this.deps.queue(parentSessionId, notice, terminal.shouldReply,
           displaced || decision.part.text !== stripInternalInitiatorMarkers(notice) ? true : undefined)
       }
-      this.schedule(parentSessionId)
+      this.retry(parentSessionId, startup)
     }
   }
 
@@ -250,10 +294,13 @@ export class TaskRunRecovery {
     }
   }
 
-  private async parentAvailable(parentSessionId: string): Promise<boolean> {
+  /** "gone" only for a parent the engine says is missing or archived; any other failed read may succeed next time. */
+  private async parentAvailable(parentSessionId: string): Promise<"available" | "gone" | "unknown"> {
     const response = await this.deps.client.session.get({ path: { id: parentSessionId }, query: { directory: this.deps.directory } })
+    if (response.error) return response.response?.status === 404 ? "gone" : "unknown"
     const parent = PARENT.safeParse(response.data)
-    return !response.error && parent.success && parent.data.id === parentSessionId && parent.data.time?.archived === undefined
+    if (!parent.success || parent.data.id !== parentSessionId) return "unknown"
+    return parent.data.time?.archived === undefined ? "available" : "gone"
   }
 
   /**
@@ -275,9 +322,9 @@ export class TaskRunRecovery {
     }
     const directory = record.childDirectory ?? record.directory
     const response = await this.deps.client.session.status({ query: { directory } })
-    if (response.error) return "live"
+    if (response.error) return "unknown"
     const statuses = STATUS.safeParse(response.data)
-    if (!statuses.success) return "live"
+    if (!statuses.success) return "unknown"
     const status = statuses.data[record.childSessionId]
     if (status === undefined || status.type === "interrupted") return "stopped"
     return status.type === "idle" && status.paused === undefined ? "stopped" : "working"
@@ -285,8 +332,9 @@ export class TaskRunRecovery {
 
   close(): void {
     this.closed = true
-    for (const timer of this.timers.values()) clearTimeout(timer)
+    for (const timer of [...this.timers.values(), ...this.startupTimers.values()]) clearTimeout(timer)
     this.timers.clear()
+    this.startupTimers.clear()
   }
 }
 

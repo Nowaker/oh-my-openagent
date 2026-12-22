@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store"
+import { RUN_ADOPTION_RETRIES } from "./constants"
 import { TaskRunRecovery } from "./task-run-recovery"
 import { TaskWorkerOwnership } from "./task-worker-ownership"
 
@@ -34,11 +35,14 @@ function run(child: string, over: Partial<TaskRunRecord> = {}): TaskRunRecord {
 
 type Seen = { adopted: string[]; notices: string[] }
 
+/** What the SDK returns for a session that no longer exists. */
+const GONE = { error: { name: "NotFoundError" }, response: { status: 404 } }
+
 function recovery(statuses: Record<string, unknown>, seen: Seen, sessions: Record<string, unknown> = {}) {
   return new TaskRunRecovery({
     client: unsafeTestValue({ session: {
       status: async () => ({ data: statuses }),
-      get: async ({ path }: { path: { id: string } }) => ({ data: path.id in sessions ? sessions[path.id] : { id: path.id, time: {} } }),
+      get: async ({ path }: { path: { id: string } }) => sessions[path.id] === GONE ? GONE : { data: sessions[path.id] ?? { id: path.id, time: {} } },
       messages: async () => ({ data: [] }),
     } }),
     directory,
@@ -93,7 +97,7 @@ test("at owner start a record from before adoption, a live owner, another machin
     for (const record of records) store.write(record)
     const seen: Seen = { adopted: [], notices: [] }
     const statuses = Object.fromEntries(records.map((record) => [record.childSessionId, { type: "idle" }]))
-    const recovering = recovery(statuses, seen, { ses_gone_parent: null, ses_archived_parent: { id: "ses_archived_parent", time: { archived: 5 } } })
+    const recovering = recovery(statuses, seen, { ses_gone_parent: GONE, ses_archived_parent: { id: "ses_archived_parent", time: { archived: 5 } } })
     await recovering.startup()
     recovering.close()
 
@@ -150,6 +154,124 @@ test("recovery that parent activity starts still waits for a working child to st
   await recovering.recover(parent)
   recovering.close()
 
+  expect(seen).toEqual({ adopted: [], notices: [] })
+  expect(new TaskRunStore().read(parent, record.runId)).toEqual(record)
+}))
+
+/** Holds the recovery's 5 s retry timers so a test runs them itself; every other timer runs as usual. */
+function heldRetries() {
+  const real = globalThis.setTimeout
+  const pending: Array<() => void> = []
+  const spy = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, ms?: number, ...rest: unknown[]) => {
+    if (ms !== 5_000) return real(callback, ms, ...rest)
+    pending.push(callback)
+    return { unref() { return this }, [Symbol.toPrimitive]: () => 0 }
+  }) as unknown as typeof setTimeout)
+  return { pending, [Symbol.dispose]: () => spy.mockRestore() }
+}
+
+async function runRetries(recovering: TaskRunRecovery, retries: ReturnType<typeof heldRetries>, parentSessionId = parent) {
+  let runs = 0
+  while (retries.pending.length > 0 && runs < 100) {
+    retries.pending.shift()?.()
+    runs++
+    await recovering["checking"].get(parentSessionId)
+  }
+  return runs
+}
+
+test("a startup pass that has to wait retries as a startup pass: it adopts its own records and leaves older ones alone", () => inScratchData(async () => {
+  using retries = heldRetries()
+  const store = new TaskRunStore()
+  const { adoptAtStart: _marker, ...legacy } = run("ses_old_done")
+  const current = run("ses_new_busy")
+  store.write(legacy)
+  store.write(current)
+  const seen: Seen = { adopted: [], notices: [] }
+  let historyFailed = false
+  const recovering = new TaskRunRecovery({
+    client: unsafeTestValue({ session: {
+      status: async () => ({ data: { ses_old_done: { type: "idle" }, ses_new_busy: { type: "busy" } } }),
+      get: async ({ path }: { path: { id: string } }) => ({ data: { id: path.id, time: {} } }),
+      messages: async () => {
+        if (historyFailed) return { data: [] }
+        historyFailed = true
+        return { error: { name: "UnknownError" }, response: { status: 500 } }
+      },
+    } }),
+    directory,
+    ownerIdentity: async () => newOwner,
+    queue: async (_sessionID, notice) => { seen.notices.push(notice) },
+    hasPendingWake: () => false,
+    adopt: async (record) => {
+      seen.adopted.push(record.childSessionId ?? "")
+      return true
+    },
+  })
+  await recovering.startup()
+  await runRetries(recovering, retries)
+  recovering.close()
+
+  expect(seen).toEqual({ adopted: ["ses_new_busy"], notices: [] })
+  expect(store.read(parent, legacy.runId)).toEqual(legacy)
+}))
+
+test.each(["status", "parent", "history"] as const)("one failed %s read at start is retried as a startup pass, and the busy child is adopted", (failing) => inScratchData(async () => {
+  using retries = heldRetries()
+  new TaskRunStore().write(run("ses_flaky"))
+  const seen: Seen = { adopted: [], notices: [] }
+  const failOnce = (what: typeof failing, ok: unknown) => {
+    let failed = false
+    return async () => {
+      if (failing !== what || failed) return ok
+      failed = true
+      return { error: { name: "UnknownError" }, response: { status: 500 } }
+    }
+  }
+  const recovering = new TaskRunRecovery({
+    client: unsafeTestValue({ session: {
+      status: failOnce("status", { data: { ses_flaky: { type: "busy" } } }),
+      get: failOnce("parent", { data: { id: parent, time: {} } }),
+      messages: failOnce("history", { data: [] }),
+    } }),
+    directory,
+    ownerIdentity: async () => newOwner,
+    queue: async (_sessionID, notice) => { seen.notices.push(notice) },
+    hasPendingWake: () => false,
+    adopt: async (record) => {
+      seen.adopted.push(record.childSessionId ?? "")
+      return true
+    },
+  })
+  await recovering.startup()
+  await runRetries(recovering, retries)
+  recovering.close()
+
+  expect(seen).toEqual({ adopted: ["ses_flaky"], notices: [] })
+}))
+
+test("a startup pass that keeps failing gives up after its retries and leaves the run to parent activity", () => inScratchData(async () => {
+  using retries = heldRetries()
+  const record = run("ses_unreachable")
+  new TaskRunStore().write(record)
+  const seen: Seen = { adopted: [], notices: [] }
+  const recovering = new TaskRunRecovery({
+    client: unsafeTestValue({ session: {
+      status: async () => ({ error: { name: "UnknownError" }, response: { status: 500 } }),
+      get: async () => ({ data: { id: parent, time: {} } }),
+      messages: async () => ({ data: [] }),
+    } }),
+    directory,
+    ownerIdentity: async () => newOwner,
+    queue: async (_sessionID, notice) => { seen.notices.push(notice) },
+    hasPendingWake: () => false,
+    adopt: async () => true,
+  })
+  await recovering.startup()
+  const runs = await runRetries(recovering, retries)
+  recovering.close()
+
+  expect(runs).toBe(RUN_ADOPTION_RETRIES)
   expect(seen).toEqual({ adopted: [], notices: [] })
   expect(new TaskRunStore().read(parent, record.runId)).toEqual(record)
 }))
