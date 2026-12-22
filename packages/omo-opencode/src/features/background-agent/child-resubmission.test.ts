@@ -76,6 +76,7 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     if (!admitted) throw new Error("Expected an admitted request")
     parked = true
     pause.at++
+    pause.source.client = "parked-child-recovery"
     Object.assign(pause.error.resubmissionEvidence, { kind: "source-changed", retryUserID: admitted.messageID })
     sourceChanged = true
     const closed = await resubmit(task, selection, parent)
@@ -84,7 +85,10 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect(closed).not.toContain("uncertain")
     expect(posts[2]).toEqual(posts[0])
     expect(store.read(child)?.resubmission).toBeUndefined()
-    Object.assign(pause.error.resubmissionEvidence, { retryUserID: "msg_original" })
+    pause.error.resubmissionEvidence.kind = "orphan-no-output"
+    expect(await resubmit(task, selection, parent)).toContain("stale")
+    expect(posts).toHaveLength(3)
+    Object.assign(pause.error.resubmissionEvidence, { kind: "source-changed", retryUserID: "msg_original" })
     growHistory = true
     expect(await resubmit(task, selection, parent)).toContain("accepted (claimed)")
     expect(posts).toHaveLength(5)
