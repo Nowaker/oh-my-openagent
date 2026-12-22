@@ -4283,25 +4283,36 @@ The task was re-queued on a fallback model after a retryable failure.
             continue
           }
 
-          // Output written before an error is not a result: only an answered last turn completes. A prompt still
-          // waiting for its answer, or messages that could not be read, leave the child running for the next poll.
+          // Output written before an error is not a result: only an answered last turn completes. An error, or a
+          // message after the last turn that nothing answers, holds an idle child for MIN_ERRORED_IDLE_POLLS polls so
+          // OpenCode's and OMO's own retries and loops go first; a busy poll starts the count over. After that the
+          // assistant turn behind the message decides: nothing runs a prompt left unanswered that long, and a turnless
+          // note (wake=never/later) looks like one. Messages that could not be read leave the child for the next poll.
           const lastTurn = await this.readLastTurn(sessionID)
           if (!isCurrent()) continue
-          if (lastTurn === "unreadable" || lastTurn?.kind === "waiting") {
+          if (lastTurn === "unreadable") {
             task.consecutiveErroredIdlePolls = 0
             continue
           }
-          if (lastTurn?.kind === "errored") {
-            const failedTurn = lastTurn.error
+          const turn = lastTurn?.kind === "waiting" ? lastTurn.behind : lastTurn
+          if (lastTurn?.kind === "waiting" || turn?.kind === "errored") {
             task.consecutiveErroredIdlePolls = (task.consecutiveErroredIdlePolls ?? 0) + 1
-            if (task.consecutiveErroredIdlePolls >= MIN_ERRORED_IDLE_POLLS) {
-              log("[background-agent] Session stopped on an error after some output and was not resumed, marking task as error:", {
+            if (task.consecutiveErroredIdlePolls < MIN_ERRORED_IDLE_POLLS) continue
+            if (lastTurn?.kind === "waiting") {
+              log("[background-agent] A message after the child's last turn stayed unanswered, its last turn decides:", {
                 taskId: task.id,
                 sessionID,
-                error: failedTurn.slice(0, 200),
+                turn: turn?.kind,
               })
-              await this.failCrashedTask(task, `Subagent session stopped on an error: ${failedTurn}`)
             }
+          }
+          if (turn?.kind === "errored") {
+            log("[background-agent] Session stopped on an error after some output and was not resumed, marking task as error:", {
+              taskId: task.id,
+              sessionID,
+              error: turn.error.slice(0, 200),
+            })
+            await this.failCrashedTask(task, `Subagent session stopped on an error: ${turn.error}`)
             continue
           }
           task.consecutiveErroredIdlePolls = 0
