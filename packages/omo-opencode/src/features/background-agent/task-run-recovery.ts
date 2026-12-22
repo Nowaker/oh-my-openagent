@@ -19,7 +19,11 @@ import type { BackgroundTask } from "./types"
 
 const RETRY_MS = 5_000
 const MAX_RECOVERY_RETRIES = 24
-const STATUS = z.record(z.string(), z.object({ type: z.string() }))
+const STATUS = z.record(z.string(), z.object({ type: z.string(), paused: z.unknown().optional() }))
+const PARENT = z.object({ id: z.string(), time: z.object({ archived: z.number().optional() }).optional() })
+
+/** What became of a run whose owner is not this process. */
+type PreviousOwner = "live" | "stopped" | "working"
 
 type RecoveryDeps = {
   readonly client: OpencodeClient
@@ -29,6 +33,8 @@ type RecoveryDeps = {
   readonly hasPendingWake: (sessionId: string) => boolean
   readonly settleReceipts?: (sessionID: string, notice: string) => void
   readonly reserveOwnerWork?: () => Disposable
+  /** Tracks a claimed run whose child still works or waits, without prompting it; false when it cannot. */
+  readonly adopt?: (record: TaskRunRecord) => Promise<boolean>
 }
 
 export class TaskRunRecovery {
@@ -62,6 +68,7 @@ export class TaskRunRecovery {
       startedAt: prior?.startedAt ?? (task.startedAt ?? task.queuedAt)?.getTime() ?? Date.now(),
       ...(task.sessionId ? {} : { prompt: task.prompt }),
       wake: task.wake,
+      adoptAtStart: true,
       ...ownership,
     })
     this.local.add(task.runId)
@@ -85,20 +92,28 @@ export class TaskRunRecovery {
 
   listHolds(): UndeliveredParentWake[] { return [...this.holds.values()] }
 
-  recover(parentSessionId: string): Promise<void> {
+  /** At owner start: adopt or report the runs whose owner died, for every parent, without waiting for parent activity. */
+  async startup(): Promise<void> {
+    for (const parentSessionId of this.store.parents()) {
+      if (this.closed) return
+      await this.recover(parentSessionId, true)
+    }
+  }
+
+  recover(parentSessionId: string, startup = false): Promise<void> {
     if (this.closed) return Promise.resolve()
     const previous = this.checking.get(parentSessionId)
     if (previous) return previous
-    const checking = this.reconcileAdmitted(parentSessionId)
+    const checking = this.reconcileAdmitted(parentSessionId, startup)
       .finally(() => this.checking.delete(parentSessionId))
     this.checking.set(parentSessionId, checking)
     return checking
   }
 
-  private async reconcileAdmitted(parentSessionId: string): Promise<void> {
+  private async reconcileAdmitted(parentSessionId: string, startup: boolean): Promise<void> {
     using ownerWork = this.deps.reserveOwnerWork?.()
     try {
-      await this.reconcile(parentSessionId)
+      await this.reconcile(parentSessionId, startup)
     } catch (error) {
       if (!(error instanceof Error)) throw error
       log("[background-agent] Could not reconcile durable run notices:", { parentSessionId, error: error.message })
@@ -130,12 +145,16 @@ export class TaskRunRecovery {
     log("[background-agent] Kept durable task run notices after deferred reconciliation:", { parentSessionId, error: error.message })
   }
 
-  private async reconcile(parentSessionId: string): Promise<void> {
-    const records = this.store.list(parentSessionId).filter((record) => record.directory === this.deps.directory)
+  private async reconcile(parentSessionId: string, startup: boolean): Promise<void> {
+    // At start only records written by an adopting owner count: an older one may describe a child whose result its
+    // parent already had, and stays with the recovery parent activity starts, as before.
+    const records = this.store.list(parentSessionId).filter((record) =>
+      record.directory === this.deps.directory && (!startup || (record.adoptAtStart === true && !this.local.has(record.runId))))
     if (records.length === 0) {
-      this.retries.delete(parentSessionId)
+      if (!startup) this.retries.delete(parentSessionId)
       return
     }
+    if (startup && !(await this.parentAvailable(parentSessionId))) return
     const hasPendingWake = this.deps.hasPendingWake(parentSessionId)
     if (hasPendingWake && !records.some((record) => !this.local.has(record.runId) || this.recovered.has(record.runId))) {
       this.schedule(parentSessionId)
@@ -156,13 +175,24 @@ export class TaskRunRecovery {
         this.schedule(parentSessionId)
         continue
       }
-      if (!local && !(await this.previousOwnerStopped(record))) {
-        this.schedule(parentSessionId)
+      const previous = local ? undefined : await this.previousOwner(record)
+      // Only an owner start adopts; recovery that parent activity starts waits for the child to stop, as before.
+      if (previous === "live" || (previous === "working" && (!startup || !this.deps.adopt))) {
+        if (!startup) this.schedule(parentSessionId)
         continue
       }
       if (this.closed) return
       const terminal = record.terminal ?? { notification: interruptedNotice(record), shouldReply: true }
-      if (!local) {
+      if (previous === "working") {
+        if (!(await this.store.claim(record, await this.deps.ownerIdentity())) || this.closed) continue
+        this.local.add(record.runId)
+        if (await this.adopt(record)) continue
+        // Claimed but not tracked: its parent hears it was interrupted rather than nothing at all.
+        const claimed = this.store.read(parentSessionId, record.runId)
+        if (!claimed) continue
+        this.store.write({ ...claimed, terminal: claimed.terminal ?? terminal })
+        this.recovered.add(record.runId)
+      } else if (!local) {
         const claimed = await this.store.claim(record, { ...await this.deps.ownerIdentity(), terminal })
         if (!claimed || this.closed) continue
         this.local.add(record.runId)
@@ -210,25 +240,47 @@ export class TaskRunRecovery {
       notifications: [notice], holdReason: reason, holds: [{ notice, reason }] })
   }
 
-  private async previousOwnerStopped(record: TaskRunRecord): Promise<boolean> {
+  private async adopt(record: TaskRunRecord): Promise<boolean> {
+    try {
+      return (await this.deps.adopt?.(record)) === true
+    } catch (error) {
+      if (!(error instanceof Error)) throw error
+      log("[background-agent] Could not adopt a recorded background run:", { runId: record.runId, error: error.message })
+      return false
+    }
+  }
+
+  private async parentAvailable(parentSessionId: string): Promise<boolean> {
+    const response = await this.deps.client.session.get({ path: { id: parentSessionId }, query: { directory: this.deps.directory } })
+    const parent = PARENT.safeParse(response.data)
+    return !response.error && parent.success && parent.data.id === parentSessionId && parent.data.time?.archived === undefined
+  }
+
+  /**
+   * "live" unless the run's owner, and its child's owner, are proven dead: an owner on another machine never is. Then
+   * "working" while the child runs or waits in a pause, "stopped" once it is idle or gone.
+   */
+  private async previousOwner(record: TaskRunRecord): Promise<PreviousOwner> {
     const previousOwner = await probeTaskOwner({
       ...record,
       sessionId: record.childSessionId ?? record.runId,
       generation: record.runId,
     })
-    if (previousOwner !== "dead") return false
-    if (record.terminal || !record.childSessionId) return true
+    if (previousOwner !== "dead") return "live"
+    if (record.terminal || !record.childSessionId) return "stopped"
     const child = this.owners.read(record.childSessionId)
     if (child) {
       const childOwner = await probeTaskOwner({ ...child, recordedAt: statSync(this.owners.path(child.sessionId)).mtimeMs })
-      if (childOwner !== "dead") return false
+      if (childOwner !== "dead") return "live"
     }
     const directory = record.childDirectory ?? record.directory
     const response = await this.deps.client.session.status({ query: { directory } })
-    if (response.error) return false
+    if (response.error) return "live"
     const statuses = STATUS.safeParse(response.data)
-    const status = statuses.data?.[record.childSessionId]
-    return statuses.success && (status === undefined || status.type === "idle" || status.type === "interrupted")
+    if (!statuses.success) return "live"
+    const status = statuses.data[record.childSessionId]
+    if (status === undefined || status.type === "interrupted") return "stopped"
+    return status.type === "idle" && status.paused === undefined ? "stopped" : "working"
   }
 
   close(): void {

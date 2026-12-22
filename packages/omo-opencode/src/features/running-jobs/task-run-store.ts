@@ -39,6 +39,8 @@ const TaskRunRecordSchema = z
     owner: TaskOwnerSchema,
     ownerProcess: OwnerProcessSchema.optional(),
     terminal: z.strictObject({ notification: z.string(), shouldReply: z.boolean() }).readonly().optional(),
+    /** Written by owners that adopt runs at start; a record without it predates that and is left to parent activity. */
+    adoptAtStart: z.literal(true).optional(),
   })
   .refine((record) => record.childSessionId === undefined || record.prompt === undefined, {
     path: ["prompt"],
@@ -153,6 +155,42 @@ export class TaskRunStore {
       }
     }
     return records
+  }
+
+  /** Parent sessions with run records, read from the records themselves since their directories are hashed. */
+  parents(): string[] {
+    let directories: string[]
+    try {
+      directories = readdirSync(this.root)
+    } catch (error) {
+      if (isMissing(error)) return []
+      throw error
+    }
+    const parents: string[] = []
+    for (const directory of directories) {
+      let names: string[]
+      try {
+        names = readdirSync(join(this.root, directory))
+      } catch (error) {
+        if (isMissing(error) || (error instanceof Error && "code" in error && error.code === "ENOTDIR")) continue
+        throw error
+      }
+      for (const name of names) {
+        if (!name.endsWith(".json")) continue
+        let parentSessionId: unknown
+        try {
+          parentSessionId = (JSON.parse(readFileSync(join(this.root, directory, name), "utf8")) as { parentSessionId?: unknown }).parentSessionId
+        } catch (error) {
+          if (error instanceof SyntaxError || isMissing(error)) continue
+          throw error
+        }
+        if (typeof parentSessionId === "string" && parentSessionId && join(this.root, directory) === this.parentDirectory(parentSessionId)) {
+          parents.push(parentSessionId)
+          break
+        }
+      }
+    }
+    return parents
   }
 
   write(record: TaskRunRecord): void {

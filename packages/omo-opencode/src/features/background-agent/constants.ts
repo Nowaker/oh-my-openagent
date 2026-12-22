@@ -14,6 +14,8 @@ export const DEFAULT_SESSION_GONE_TIMEOUT_MS = 60_000
 export const MIN_IDLE_TIME_MS = 5000
 export const POLLING_INTERVAL_MS = 3000
 export const TASK_CLEANUP_DELAY_MS = 10 * 60 * 1000
+/** How long after an owner starts it adopts the runs a dead owner left, so plugin start is not held up. */
+export const RUN_ADOPTION_START_DELAY_MS = 5_000
 
 export type OpencodeClient = PluginInput["client"]
 
