@@ -59,8 +59,10 @@ export function createChildResubmitter(client: OpencodeClient) {
       if (closedSource && !sameSelection) return refused("source-changed")
       const replay = prior && (!prior.outcome || closedSource)
       if (prior?.outcome === "accepted" && !newerPark && !closedSource) return refused("stale")
-      if (!replay && (!current.success || !pause || pause.at !== current.data.paused.at ||
-        pause.source.client !== "no_routable_account" || JSON.stringify(pause.source) !== JSON.stringify(current.data.paused.source)))
+      const resubmittable = pause?.source.client === "no_routable_account" ||
+        pause?.source.client === "parked-child-recovery" && evidence?.kind === "source-changed"
+      if (!replay && (!current.success || !pause || !resubmittable || pause.at !== current.data.paused.at ||
+        JSON.stringify(pause.source) !== JSON.stringify(current.data.paused.source)))
         return refused("stale")
       let agent: string | undefined
       let messageID: string | undefined
