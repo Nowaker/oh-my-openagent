@@ -88,6 +88,9 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     pause.error.resubmissionEvidence.kind = "orphan-no-output"
     expect(await resubmit(task, selection, parent)).toContain("stale")
     expect(posts).toHaveLength(3)
+    Reflect.deleteProperty(pause.error.resubmissionEvidence, "kind")
+    expect(await resubmit(task, selection, parent)).toContain("stale")
+    expect(posts).toHaveLength(3)
     Object.assign(pause.error.resubmissionEvidence, { kind: "source-changed", retryUserID: "msg_original" })
     growHistory = true
     expect(await resubmit(task, selection, parent)).toContain("accepted (claimed)")
