@@ -58,7 +58,7 @@ import {
   resolvePromptContextFromSessionMessages,
 } from "./compaction-aware-message-resolver"
 import { ConcurrencyManager } from "./concurrency"
-import { POLLING_INTERVAL_MS, type QueueItem, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
+import { DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
 import { childPausedNotice, childResumedNotice, OUTCOME_UNKNOWN_ERROR, parkIsResubmittable, readChildPause } from "./child-pause"
@@ -336,6 +336,8 @@ export class BackgroundManager {
   private modelFallbackControllerAccessor?: ModelFallbackControllerAccessor
   private logger: typeof log
   private loggedSessionStatusUnavailable = false
+  /** When the poll's status read began failing, until it succeeds again. */
+  private statusUnreadableSince: number | undefined
   readonly taskHistory = new TaskHistory()
   private cachedCircuitBreakerSettings?: CircuitBreakerSettings
   private readonly scheduledFlushSettledCounts = new Map<string, number>()
@@ -3170,7 +3172,8 @@ The task was re-queued on a fallback model after a retryable failure.
       return true
     } catch (error) {
       log("[background-agent] Error validating session output:", error)
-      // On error, allow completion to proceed (don't block indefinitely)
+      // The poll goes on to read the last turn, which waits for a readable history; session.idle leaves it to the poll.
+      this.unsettledTurnSessions.add(sessionID)
       return true
     }
   }
@@ -3967,8 +3970,9 @@ The task was re-queued on a fallback model after a retryable failure.
     return false
   }
 
-  private pruneStaleTasksAndNotifications(allStatuses?: SessionStatusMap): void {
+  private pruneStaleTasksAndNotifications(allStatuses?: SessionStatusMap, holdPaused?: boolean): void {
     pruneStaleTasksAndNotifications({
+      holdPaused,
       tasks: this.tasks,
       notifications: this.notifications,
       taskTtlMs: this.config?.taskTtlMs,
@@ -4046,8 +4050,9 @@ The task was re-queued on a fallback model after a retryable failure.
     })
   }
 
-  private async checkAndInterruptStaleTasks(allStatuses: SessionStatusMap | undefined): Promise<void> {
+  private async checkAndInterruptStaleTasks(allStatuses: SessionStatusMap | undefined, holdPaused?: boolean): Promise<void> {
     await checkAndInterruptStaleTasks({
+      holdPaused,
       tasks: Array.from(this.tasks.values()).filter((task) =>
         (!task.sessionId || !this.resumeHandoffs.has(task.sessionId)) && this.taskRecovery.owns(task.sessionId)),
       client: this.client,
@@ -4138,7 +4143,15 @@ The task was re-queued on a fallback model after a retryable failure.
       } else {
         try {
           const statusResult = await this.client.session.status()
-          allStatuses = normalizeSDKResponse(statusResult, {})
+          // An error response is as unreadable as a throw: an empty map would show every child idle and unpaused.
+          if (isRecord(statusResult) && statusResult.error) {
+            if (!this.loggedSessionStatusUnavailable) {
+              log("[background-agent] Error polling session statuses:", { error: statusResult.error })
+              this.loggedSessionStatusUnavailable = true
+            }
+          } else {
+            allStatuses = normalizeSDKResponse(statusResult, {})
+          }
         } catch (error) {
           if (!this.loggedSessionStatusUnavailable) {
             log("[background-agent] Error polling session statuses:", { error })
@@ -4147,9 +4160,16 @@ The task was re-queued on a fallback model after a retryable failure.
         }
       }
 
-      this.pruneStaleTasksAndNotifications(allStatuses)
+      if (allStatuses === undefined) this.statusUnreadableSince ??= Date.now()
+      else this.statusUnreadableSince = undefined
+      // A child last seen paused is held while the status cannot be read, for at most the stale timeout; after that the
+      // inactivity timeouts end it with their notice, as they would a child whose status could be read.
+      const holdPaused = this.statusUnreadableSince === undefined ||
+        Date.now() - this.statusUnreadableSince < (this.config?.staleTimeoutMs || DEFAULT_STALE_TIMEOUT_MS)
 
-      await this.checkAndInterruptStaleTasks(allStatuses)
+      this.pruneStaleTasksAndNotifications(allStatuses, holdPaused)
+
+      await this.checkAndInterruptStaleTasks(allStatuses, holdPaused)
 
       for (const task of this.tasks.values()) {
         if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) continue
@@ -4164,7 +4184,9 @@ The task was re-queued on a fallback model after a retryable failure.
         if (!isCurrent()) continue
 
         try {
-          const sessionStatus = allStatuses?.[sessionID]
+          // Without statuses nothing below can be decided: a pause, a resume or an idle child all look alike.
+          if (allStatuses === undefined) continue
+          const sessionStatus = allStatuses[sessionID]
           const pause = readChildPause(sessionStatus)
           if (pause && (pause.state === "paused" || !(sessionStatus && isActiveSessionStatus(sessionStatus.type)))) {
             task.consecutiveErroredIdlePolls = 0
@@ -4225,10 +4247,6 @@ The task was re-queued on a fallback model after a retryable failure.
               sessionID,
               sessionStatus: sessionStatus.type,
             })
-          }
-
-          if (allStatuses === undefined) {
-            continue
           }
 
           // Session is idle or no longer in status response (completed/disappeared)
