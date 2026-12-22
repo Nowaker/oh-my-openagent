@@ -40,6 +40,7 @@ type ExecCommandOptions = {
 }
 
 export type OpenCodeVersionDeps = {
+  getExecArgv: () => readonly string[]
   execCommand: (command: string, options: ExecCommandOptions) => string
   getBinaryPath: () => string | null
   exists: (filePath: string) => boolean
@@ -48,6 +49,7 @@ export type OpenCodeVersionDeps = {
 }
 
 const defaultDeps: OpenCodeVersionDeps = {
+  getExecArgv: () => process.execArgv,
   execCommand: (command, options) => execSync(command, options),
   getBinaryPath: () => {
     const envPath = process.env.OPENCODE_BIN_PATH
@@ -111,12 +113,35 @@ function getPackageVersionFromBinary(binaryPath: string, deps: OpenCodeVersionDe
   }
 }
 
+/**
+ * A compiled opencode carries its own version as a built-in `--user-agent=opencode/<version>` argument. That is the
+ * process this plugin runs in, and reading it costs nothing: `opencode --version` starts the whole binary again and
+ * blocks the server thread for as long as that takes, seconds on a loaded machine.
+ */
+function getRunningVersion(deps: OpenCodeVersionDeps): string | null {
+  for (const arg of deps.getExecArgv()) {
+    const agent = arg.match(/^--user-agent=opencode\/(.+)$/)?.[1]
+    if (agent) return matchVersion(agent)
+  }
+  return null
+}
+
+function matchVersion(text: string): string | null {
+  return text.match(/(\d+\.\d+\.\d+(?:-[\w.]+)?)/)?.[1] ?? null
+}
+
 export function getOpenCodeVersion(deps: Partial<OpenCodeVersionDeps> = {}): string | null {
   if (cachedVersion !== NOT_CACHED) {
     return cachedVersion
   }
 
   const resolvedDeps: OpenCodeVersionDeps = { ...defaultDeps, ...deps }
+  const runningVersion = getRunningVersion(resolvedDeps)
+  if (runningVersion) {
+    cachedVersion = runningVersion
+    return cachedVersion
+  }
+
   const binaryPath = resolvedDeps.getBinaryPath()
   if (binaryPath) {
     const packageVersion = getPackageVersionFromBinary(binaryPath, resolvedDeps)
@@ -135,8 +160,7 @@ export function getOpenCodeVersion(deps: Partial<OpenCodeVersionDeps> = {}): str
       })
       .trim()
 
-    const versionMatch = result.match(/(\d+\.\d+\.\d+(?:-[\w.]+)?)/)
-    cachedVersion = versionMatch?.[1] ?? null
+    cachedVersion = matchVersion(result)
     return cachedVersion
   } catch (error) {
     if (!(error instanceof Error)) {

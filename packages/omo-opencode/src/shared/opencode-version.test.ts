@@ -133,6 +133,28 @@ describe("opencode-version", () => {
       expect(result).toBe(null)
     })
 
+    test("reads the version of the opencode it runs in without touching a binary", () => {
+      // given the arguments a compiled opencode is built with, and another opencode on PATH
+      const calls: string[] = []
+
+      // when getting version
+      const result = getOpenCodeVersion({
+        getExecArgv: () => ["--user-agent=opencode/1.19.6-vt-1091-f5019b302d", "--use-system-ca", "--"],
+        getBinaryPath: () => {
+          calls.push("path")
+          return "/tmp/custom-opencode"
+        },
+        execCommand: () => {
+          calls.push("exec")
+          return "1.14.41"
+        },
+      })
+
+      // then the running version wins and nothing is looked up or spawned
+      expect(result && parseVersion(result)).toEqual([1, 19, 6])
+      expect(calls).toEqual([])
+    })
+
     test("reads adjacent package version before executing opencode binary", () => {
       // given an opencode package next to the resolved binary
       const calls: string[] = []
