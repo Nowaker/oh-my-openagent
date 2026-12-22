@@ -144,3 +144,46 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect((posts[6]?.messageID ?? "") > history[0]).toBe(true)
   }
 }))
+
+test("a child held by a person's or its parent's pause is refused saying so, and nothing is sent", () => inScratchHome(async (home) => {
+  const child = "ses_child"
+  const parent = "ses_parent"
+  const store = new TaskRecoveryStore()
+  await store.locked(child, async () => store.write({
+    version: 1, sessionId: child, parentSessionId: parent, taskId: "bg_task", agent: "general", cwd: home, tools: {},
+    generation: crypto.randomUUID(), owner: { id: crypto.randomUUID(), hostname: "localhost", port: 1234 },
+  }))
+  const task = unsafeTestValue<BackgroundTask>({ id: "bg_task", sessionId: child, parentSessionId: parent })
+  const evidence = { resubmissionEvidence: { kind: "first-step-no-effects", retryUserID: "msg_original", refusedAssistantID: "msg_refused" } }
+  const pauses = {
+    user: { at: 1, state: "paused", source: { kind: "tui" }, error: evidence },
+    parentTool: { at: 1, state: "paused", source: { kind: "tool", sessionID: parent, tool: "session_pause" } },
+    inherited: { at: 1, state: "paused", source: { kind: "tui" }, root: "ses_grandparent" },
+    otherSession: { at: 1, state: "paused", source: { kind: "tool", sessionID: "ses_someone_else" } },
+  }
+  const replies: Record<string, string> = {}
+  let posts = 0
+  for (const [name, pause] of Object.entries(pauses)) {
+    const resubmit = createChildResubmitter(unsafeTestValue({
+      _client: {
+        get: async () => ({ data: { version: 1, supported: true } }),
+        post: async () => {
+          posts++
+          return { response: { status: 200 }, data: { kind: "refused", code: "stale" } }
+        },
+      },
+      session: {
+        status: async () => ({ data: { [child]: { paused: pause } } }),
+        get: async () => ({ data: { parentID: parent, metadata: { vibeterm: { lastExecution: { machineId: "fixture-owner" } }, pause } } }),
+      },
+    }))
+    replies[name] = await resubmit(task, { provider: "openai", model: "next-model" }, parent)
+  }
+
+  expect(posts).toBe(0)
+  expect(replies.user).toContain("Resubmission refused (user-paused)")
+  expect(replies.parentTool).toContain("Resubmission refused (parent-paused)")
+  expect(replies.inherited).toContain("Resubmission refused (parent-paused)")
+  expect(replies.otherSession).toContain("Resubmission refused (stale)")
+  for (const name of ["user", "parentTool", "inherited"]) expect(replies[name]).toContain("nothing was sent")
+}))
