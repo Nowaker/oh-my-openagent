@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
+import { HOST_NOTICE_SINK_KEY, hostNoticeSink, type HostNoticeInput, type HostNoticeResult } from "./host-notice"
 import { MonitorOutputInjector } from "./output-injector"
 import type { MonitorCounters, MonitorRecord, OutputBatch } from "./types"
 import type {
@@ -87,6 +88,8 @@ function createHarness(
     now?: number
     dispatchResults?: InternalPromptDispatchResult[]
     dispatchFn?: (args: InternalPromptDispatchArgs<PromptAsyncInput>) => Promise<InternalPromptDispatchResult>
+    maxActiveDeferMs?: number
+    hostNotice?: (input: HostNoticeInput) => Promise<HostNoticeResult>
   } = {},
 ): Harness {
   let active = opts.active ?? false
@@ -94,6 +97,7 @@ function createHarness(
   const calls: DispatchCall[] = []
   const scheduledFlushes: ScheduledFlush[] = []
   const dispatchResults = [...(opts.dispatchResults ?? [])]
+  const hostNotice = opts.hostNotice
   const client = {
     session: {
       status: async () => ({ data: { "parent-route": { type: active ? "busy" : "idle" } } }),
@@ -116,6 +120,8 @@ function createHarness(
     userMessageInProgressWindowMs: 500,
     postDispatchHoldMs: 250,
     now: () => opts.now ?? 1_000,
+    ...(opts.maxActiveDeferMs === undefined ? {} : { maxActiveDeferMs: opts.maxActiveDeferMs }),
+    hostNoticeSink: () => (hostNotice ? { deliver: hostNotice } : null),
     settleAfterSessionIdle: async () => {},
     dispatchInternalPrompt: async (args) => {
       calls.push({
@@ -301,5 +307,153 @@ describe("MonitorOutputInjector injection route", () => {
       expect(harness.calls.map((call) => call.source)).toEqual(["monitor-output:mon_route:batch-6"])
       expect(harness.injector.getPendingBatches(record.id)).toEqual([])
     })
+  })
+})
+
+describe("MonitorOutputInjector host notice route", () => {
+  function recordingSink(results: HostNoticeResult[] = []) {
+    const notices: HostNoticeInput[] = []
+    return {
+      notices,
+      deliver: async (input: HostNoticeInput): Promise<HostNoticeResult> => {
+        notices.push(input)
+        return results.shift() ?? { kind: "accepted" }
+      },
+    }
+  }
+
+  describe("#given the host publishes a notice sink and the parent session is idle", () => {
+    test("#when a batch flushes #then the host queues it under the batch's key and nothing is prompted directly", async () => {
+      // given
+      const record = createRecord()
+      const batch = createBatch(11, "build finished")
+      const sink = recordingSink()
+      const harness = createHarness({ maxActiveDeferMs: 0, hostNotice: sink.deliver })
+      harness.injector.queueBatch(record, batch)
+
+      // when
+      await harness.injector.flushMonitor(record.id)
+      harness.injector.queueBatch(record, batch)
+      await harness.injector.flushMonitor(record.id)
+
+      // then
+      expect(harness.calls).toEqual([])
+      expect(sink.notices).toHaveLength(1)
+      expect(sink.notices[0]).toMatchObject({ sessionID: "parent-route", key: "monitor-output:mon_route:batch-11" })
+      expect(sink.notices[0]?.text).toStartWith("<system-reminder>\n[MONITOR EVENT]")
+      expect(sink.notices[0]?.text).toContain("build finished")
+      expect(sink.notices[0]?.text).toEndWith("<!-- OMO_INTERNAL_INITIATOR -->")
+      expect(harness.injector.getPendingBatches(record.id)).toEqual([])
+    })
+
+    test("#when the host asks for a retry #then the batch stays pending and the next flush hands it over once", async () => {
+      // given
+      const record = createRecord()
+      const batch = createBatch(12)
+      const sink = recordingSink([{ kind: "retry", error: "home changed" }])
+      const harness = createHarness({ maxActiveDeferMs: 0, hostNotice: sink.deliver })
+      harness.injector.queueBatch(record, batch)
+
+      // when
+      await harness.injector.flushMonitor(record.id)
+
+      // then
+      expect(harness.injector.getPendingBatches(record.id)).toEqual([batch])
+      const retry = harness.scheduledFlushes.at(-1)
+      expect(retry?.delayMs).toBe(25)
+      await retry?.operation()
+      expect(sink.notices.map((notice) => notice.key)).toEqual([
+        "monitor-output:mon_route:batch-12",
+        "monitor-output:mon_route:batch-12",
+      ])
+      expect(harness.calls).toEqual([])
+      expect(harness.injector.getPendingBatches(record.id)).toEqual([])
+    })
+
+    test("#when the host throws #then the batch is kept for the next flush", async () => {
+      // given
+      const record = createRecord()
+      const batch = createBatch(13)
+      const harness = createHarness({
+        maxActiveDeferMs: 0,
+        hostNotice: async () => {
+          throw new Error("inbox store busy")
+        },
+      })
+      harness.injector.queueBatch(record, batch)
+
+      // when
+      await harness.injector.flushMonitor(record.id)
+
+      // then
+      expect(harness.calls).toEqual([])
+      expect(harness.injector.getPendingBatches(record.id)).toEqual([batch])
+    })
+
+    test("#when the host declines the session #then the batch is prompted directly as before", async () => {
+      // given
+      const record = createRecord()
+      const batch = createBatch(14)
+      const sink = recordingSink([{ kind: "direct" }])
+      const harness = createHarness({ maxActiveDeferMs: 0, hostNotice: sink.deliver })
+      harness.injector.queueBatch(record, batch)
+
+      // when
+      await harness.injector.flushMonitor(record.id)
+
+      // then
+      expect(sink.notices).toHaveLength(1)
+      expect(harness.calls.map((call) => call.source)).toEqual(["monitor-output:mon_route:batch-14"])
+      expect(harness.injector.getPendingBatches(record.id)).toEqual([])
+    })
+  })
+
+  describe("#given the host publishes a notice sink and the parent session is running a turn", () => {
+    test("#when a batch flushes #then it goes into the running turn and the host is not asked", async () => {
+      // given
+      const record = createRecord()
+      const batch = createBatch(15)
+      const sink = recordingSink()
+      const harness = createHarness({ active: true, maxActiveDeferMs: 0, hostNotice: sink.deliver })
+      harness.injector.queueBatch(record, batch)
+
+      // when
+      await harness.injector.flushMonitor(record.id)
+
+      // then
+      expect(sink.notices).toEqual([])
+      expect(harness.calls).toHaveLength(1)
+      expect(harness.calls[0]).toMatchObject({
+        source: "monitor-output:mon_route:batch-15",
+        checkStatus: false,
+        checkToolState: false,
+      })
+    })
+  })
+})
+
+describe("hostNoticeSink", () => {
+  function withPublished<T>(value: unknown, read: () => T): T {
+    const previous = Reflect.get(globalThis, HOST_NOTICE_SINK_KEY)
+    Reflect.set(globalThis, HOST_NOTICE_SINK_KEY, value)
+    try {
+      return read()
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, HOST_NOTICE_SINK_KEY)
+      else Reflect.set(globalThis, HOST_NOTICE_SINK_KEY, previous)
+    }
+  }
+
+  test("#given nothing published #then there is no sink", () => {
+    expect(withPublished(undefined, hostNoticeSink)).toBeNull()
+  })
+
+  test("#given a value without deliver #then there is no sink", () => {
+    expect(withPublished({ version: 1 }, hostNoticeSink)).toBeNull()
+  })
+
+  test("#given a sink that answers something unknown #then the batch is retried rather than lost", async () => {
+    const sink = withPublished({ deliver: async () => ({ kind: "queued-elsewhere" }) }, hostNoticeSink)
+    expect(await sink?.deliver({ sessionID: "s", key: "k", text: "t" })).toMatchObject({ kind: "retry" })
   })
 })

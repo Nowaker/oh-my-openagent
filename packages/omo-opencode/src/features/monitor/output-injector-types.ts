@@ -5,6 +5,7 @@ import type {
   PromptDispatchClient,
 } from "@oh-my-opencode/utils/prompt-async-gate/types"
 import type { ReserveOwnerWork } from "../running-jobs/owner-idle"
+import type { HostNoticeSink } from "./host-notice"
 import type { MonitorRecord, OutputBatch } from "./types"
 
 export type MonitorPromptClient = PromptDispatchClient & InternalPromptDispatchArgs<PromptAsyncInput>["client"]
@@ -22,6 +23,8 @@ export type MonitorOutputInjectorDeps = {
   readonly dispatchInternalPrompt?: (
     args: InternalPromptDispatchArgs<PromptAsyncInput>,
   ) => Promise<InternalPromptDispatchResult>
+  /** The host's notice sink for an idle session's batch (default: the one published on `globalThis`). */
+  readonly hostNoticeSink?: () => HostNoticeSink | null
   readonly now?: () => number
   readonly settleAfterSessionIdle?: () => Promise<void>
   readonly scheduleFlush?: (monitorId: string, delayMs: number, operation: () => Promise<void>) => void
