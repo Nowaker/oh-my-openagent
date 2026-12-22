@@ -309,7 +309,9 @@ test.each([
     }
     if (!acknowledged) {
       const replay = openHost()
-      const pointer = await receiveWake(replay, pointerAdmitted.promise)
+      await replay.receiveFirstMessage({ sessionID: parentID }, undefined)
+      await replay.manager["flushPendingParentWake"](parentID)
+      const pointer = await awaitWithinTestBudget(pointerAdmitted.promise, "the recovery pointer after the receipt check")
       expect(pointer.noReply).toBe(false)
       expect(pointer.text.match(/<resume-run-id>([^<]+)<\/resume-run-id>/)?.[1]).toBe(task.runId)
       expect(pointer.text).not.toContain("<task-notification>")
