@@ -2317,6 +2317,20 @@ The fallback retry session is now created and can be inspected directly.
     })
   }
 
+  /**
+   * A child the prompt wait ended still has that prompt stored: should the engine start it after all, its answer is
+   * tracked as the child's next run, as a prompt stored after the run ended would be.
+   */
+  private awaitLateAnswer(task: BackgroundTask, sessionID: string, lastTurn: LastTurn | undefined | "unreadable"): void {
+    if (lastTurn === "unreadable" || lastTurn?.kind !== "waiting" || lastTurn.promptID === undefined) return
+    if (!this.canObserveDirectChildTurn(task, sessionID) || this.directChildTurns.has(task)) return
+    this.directChildTurns.set(task, {
+      messageID: lastTurn.promptID,
+      startedAt: new Date(lastTurn.promptCreated ?? Date.now()),
+      previousRunId: task.runId,
+    })
+  }
+
   private async confirmDirectChildTurn(task: BackgroundTask, sessionID: string, candidate: DirectChildTurn): Promise<void> {
     using ownerWork = this.reserveOwnerWork?.()
     candidate.confirming = true
@@ -4319,6 +4333,7 @@ The task was re-queued on a fallback model after a retryable failure.
                 },
               )
               await this.failCrashedTask(task, `Subagent session stopped on an error without producing output: ${settled.error}`)
+              this.awaitLateAnswer(task, sessionID, lastTurn)
               continue
             }
             log("[background-agent] Polling idle/gone but no valid output yet, waiting:", task.id)
@@ -4339,6 +4354,7 @@ The task was re-queued on a fallback model after a retryable failure.
               error: turn.error.slice(0, 200),
             })
             await this.failCrashedTask(task, `Subagent session stopped on an error: ${turn.error}`)
+            this.awaitLateAnswer(task, sessionID, lastTurn)
             continue
           }
 
@@ -4350,6 +4366,7 @@ The task was re-queued on a fallback model after a retryable failure.
           }
 
           await this.tryCompleteTask(task, completionSource)
+          this.awaitLateAnswer(task, sessionID, lastTurn)
         } catch (error) {
           log("[background-agent] Poll error for task:", { taskId: task.id, error })
         }

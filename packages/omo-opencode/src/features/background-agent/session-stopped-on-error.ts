@@ -15,7 +15,7 @@ export type AssistantTurn = { readonly kind: "answered" } | { readonly kind: "er
  */
 export type LastTurn =
   | AssistantTurn
-  | { readonly kind: "waiting"; readonly behind?: AssistantTurn; readonly promptID?: string }
+  | { readonly kind: "waiting"; readonly behind?: AssistantTurn; readonly promptID?: string; readonly promptCreated?: number }
 
 // A session.error whose session then goes idle with no output is only transient if something
 // (runtime-fallback, context-window recovery) re-prompts it. This many consecutive idle polls
@@ -70,14 +70,17 @@ export function readLastTurn(
   messages: readonly SessionMessage[],
   options: { readonly ignoreAborts?: boolean; readonly since?: number } = {},
 ): LastTurn | undefined {
-  let waiting: { readonly kind: "waiting"; readonly promptID?: string } | undefined
+  let waiting: { readonly kind: "waiting"; readonly promptID?: string; readonly promptCreated?: number } | undefined
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
     const role = message?.info?.role
     if (message && isCompaction(message)) continue
     if (role === "user") {
       const id = message?.info?.id
-      if (!waiting && message && !isNotice(message)) waiting = { kind: "waiting", ...(id !== undefined && { promptID: id }) }
+      const created = message?.info?.time?.created
+      if (!waiting && message && !isNotice(message)) {
+        waiting = { kind: "waiting", ...(id !== undefined && { promptID: id }), ...(created !== undefined && { promptCreated: created }) }
+      }
       continue
     }
     if (role !== "assistant") continue
