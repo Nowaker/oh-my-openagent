@@ -87,7 +87,7 @@ import { removeTaskToastTracking } from "./remove-task-toast-tracking"
 import { MIN_SESSION_GONE_POLLS, verifySessionExists as verifySessionStillExists } from "./session-existence"
 import { taskOutputSince } from "./task-output-since"
 import { isAbortError } from "../../shared/is-abort-error"
-import { getStoppedSessionError, MIN_ERRORED_IDLE_POLLS } from "./session-stopped-on-error"
+import { getStoppedSessionError, type LastTurn, MIN_ERRORED_IDLE_POLLS, readLastTurn } from "./session-stopped-on-error"
 import { handleSessionIdleBackgroundEvent } from "./session-idle-event-handler"
 import {
   hasOutputSignalFromPart,
@@ -178,6 +178,11 @@ type ResumeTaskSnapshot = {
   parentTools?: Record<string, boolean>
   concurrencyKey?: string
   concurrencyGroup?: string
+}
+
+/** A last turn that ended on an error, or a prompt after it still waiting: the child is not finished. */
+function isUnsettled(turn: LastTurn | undefined): boolean {
+  return turn?.kind === "errored" || turn?.kind === "waiting"
 }
 
 const TERMINAL_BACKGROUND_TASK_STATUSES = new Set<BackgroundTask["status"]>([
@@ -319,8 +324,11 @@ export class BackgroundManager {
   private readonly parentWakeNotifier: ParentWakeNotifier
   private parentWakeTextDeltaBuffers: Map<string, string> = new Map()
   private observedOutputSessions: Set<string> = new Set()
-  /** Children whose last turn ended on an error other than an abort, as their messages last showed. */
-  private erroredTurnSessions: Set<string> = new Set()
+  /**
+   * Children that may not be finished, as their messages or events last showed: the last turn ended on an error other
+   * than an abort, or a user message came after it (a prompt still waiting, or a notice only a read can tell apart).
+   */
+  private unsettledTurnSessions: Set<string> = new Set()
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -2168,7 +2176,7 @@ The fallback retry session is now created and can be inspected directly.
 
   private clearSessionOutputObserved(sessionID: string): void {
     this.observedOutputSessions.delete(sessionID)
-    this.erroredTurnSessions.delete(sessionID)
+    this.unsettledTurnSessions.delete(sessionID)
   }
 
   private clearSessionTodoObservation(sessionID: string): void {
@@ -2359,8 +2367,9 @@ The fallback retry session is now created and can be inspected directly.
 
       const { task } = resolved
       // session.idle reads this when it completes on output seen in events, without fetching the messages.
-      if (role === "user" || !info.error || isAbortError(info.error)) this.erroredTurnSessions.delete(sessionID)
-      else this.erroredTurnSessions.add(sessionID)
+      // An event carries no parts, so a user message holds the child until a read tells a notice from a prompt.
+      if (role === "assistant" && (!info.error || isAbortError(info.error))) this.unsettledTurnSessions.delete(sessionID)
+      else this.unsettledTurnSessions.add(sessionID)
       if (TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) {
         this.observeDirectChildMessage(task, sessionID, info)
         return
@@ -3103,8 +3112,8 @@ The task was re-queued on a fallback model after a retryable failure.
         }>,
         { preferResponseOnMissingData: true },
       )
-      if (getStoppedSessionError(all, { ignoreAborts: true })) this.erroredTurnSessions.add(sessionID)
-      else this.erroredTurnSessions.delete(sessionID)
+      if (isUnsettled(readLastTurn(all, { ignoreAborts: true }))) this.unsettledTurnSessions.add(sessionID)
+      else this.unsettledTurnSessions.delete(sessionID)
       const messages =
         outputSince === undefined
           ? all
@@ -3175,13 +3184,35 @@ The task was re-queued on a fallback model after a retryable failure.
    */
   private async completionHeldForPoll(sessionID: string): Promise<boolean> {
     // validateSessionHasOutput, which session.idle runs first, refreshed this unless events had shown the output.
-    if (this.erroredTurnSessions.has(sessionID)) return true
+    if (this.unsettledTurnSessions.has(sessionID)) return true
+    // A client with no status route has never reported pauses; one that failed to answer is asked again by the poll.
+    if (typeof this.client.session.status !== "function") return false
     try {
-      const statuses = normalizeSDKResponse(await this.client.session.status(), {} as SessionStatusMap)
+      const response = await this.client.session.status()
+      if (isRecord(response) && response.error) {
+        log("[background-agent] Could not read a child's pause on session.idle, left to the poll:", { sessionID })
+        return true
+      }
+      const statuses = normalizeSDKResponse(response, {} as SessionStatusMap)
       return readChildPause(statuses[sessionID]) !== undefined
     } catch (error) {
-      log("[background-agent] Could not read a child's pause on session.idle:", { sessionID, error })
-      return false
+      log("[background-agent] Could not read a child's pause on session.idle, left to the poll:", { sessionID, error })
+      return true
+    }
+  }
+
+  /** The child's last turn, or "unreadable" when its messages could not be read. */
+  private async readLastTurn(sessionID: string): Promise<LastTurn | undefined | "unreadable"> {
+    try {
+      const response = await messagesInDirectory(this.client, { path: { id: sessionID } }, this.directory)
+      if (isRecord(response) && response.error) return "unreadable"
+      const messages = normalizeSDKResponse(response, [] as Parameters<typeof readLastTurn>[0], {
+        preferResponseOnMissingData: true,
+      })
+      return readLastTurn(messages, { ignoreAborts: true })
+    } catch (error) {
+      log("[background-agent] Could not read a child's last turn:", { sessionID, error })
+      return "unreadable"
     }
   }
 
@@ -4252,10 +4283,16 @@ The task was re-queued on a fallback model after a retryable failure.
             continue
           }
 
-          // Output written before an error is not a result: only a last turn that did not end on an error completes.
-          const failedTurn = await this.readStoppedSessionError(sessionID, { ignoreAborts: true })
+          // Output written before an error is not a result: only an answered last turn completes. A prompt still
+          // waiting for its answer, or messages that could not be read, leave the child running for the next poll.
+          const lastTurn = await this.readLastTurn(sessionID)
           if (!isCurrent()) continue
-          if (failedTurn) {
+          if (lastTurn === "unreadable" || lastTurn?.kind === "waiting") {
+            task.consecutiveErroredIdlePolls = 0
+            continue
+          }
+          if (lastTurn?.kind === "errored") {
+            const failedTurn = lastTurn.error
             task.consecutiveErroredIdlePolls = (task.consecutiveErroredIdlePolls ?? 0) + 1
             if (task.consecutiveErroredIdlePolls >= MIN_ERRORED_IDLE_POLLS) {
               log("[background-agent] Session stopped on an error after some output and was not resumed, marking task as error:", {

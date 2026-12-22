@@ -35,6 +35,24 @@ describe("getStoppedSessionError", () => {
     expect(result).toBeUndefined()
   })
 
+  test.each([
+    ["an OpenCode notice", { type: "text", text: "Paused", ignored: true }],
+    ["an OMO no-reply notice", { type: "text", text: "Noted\n<!-- OMO_INTERNAL_NOREPLY -->" }],
+  ])("#given %s after the errored turn #when read #then the errored turn still decides", (_name, part) => {
+    // given
+    const messages = [
+      { info: { role: "user" } },
+      { info: { role: "assistant", error: RATE_LIMIT_ERROR } },
+      { info: { role: "user" }, parts: [part] },
+    ]
+
+    // when
+    const result = getStoppedSessionError(messages)
+
+    // then
+    expect(result).toBe("APIError: Rate limit reached for requests")
+  })
+
   test("#given the latest assistant turn has no error #when read #then the session is not stopped", () => {
     // given
     const messages = [{ info: { role: "user" } }, { info: { role: "assistant" } }]

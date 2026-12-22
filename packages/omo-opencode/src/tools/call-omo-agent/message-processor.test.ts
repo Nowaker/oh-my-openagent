@@ -36,6 +36,23 @@ describe("call_omo_agent reading a child's answer", () => {
     expect(result).not.toContain("Partial words")
   })
 
+  test("#given a notice after the errored turn #when its messages are read #then the error is still returned", async () => {
+    // given
+    const sessionID = "ses_errored_then_notice"
+    const messages = [
+      { info: { id: `msg_${sessionID}_1`, role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "work" }] },
+      turn(sessionID, { name: "UnknownError", data: { message: ENGINE_TEXT } }),
+      { info: { id: `msg_${sessionID}_3`, role: "user", time: { created: 3 } }, parts: [{ type: "text", text: "Paused", ignored: true }] },
+    ]
+
+    // when
+    const result = await processMessages(sessionID, context(messages))
+
+    // then
+    expect(result).toContain(ENGINE_TEXT)
+    expect(result).not.toContain("Partial words")
+  })
+
   test("#given the sync prompt reply carries the error #when it is read #then the error is returned", async () => {
     // given
     const sessionID = "ses_errored_reply"
