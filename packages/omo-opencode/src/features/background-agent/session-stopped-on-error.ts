@@ -1,3 +1,4 @@
+import { isAbortError } from "../../shared/is-abort-error"
 import { isRecord } from "../../shared/record-type-guard"
 
 type SessionMessage = {
@@ -21,13 +22,17 @@ function describeSessionError(error: unknown): string {
   return [name, message].filter((value): value is string => Boolean(value)).join(": ") || "unknown error"
 }
 
-export function getStoppedSessionError(messages: readonly SessionMessage[]): string | undefined {
+/** The error the session's last message, an assistant turn, ended on; with `ignoreAborts`, none for an abort. */
+export function getStoppedSessionError(
+  messages: readonly SessionMessage[],
+  options: { readonly ignoreAborts?: boolean } = {},
+): string | undefined {
   const latest = messages[messages.length - 1]
   if (latest?.info?.role !== "assistant") {
     return undefined
   }
   const error = latest.info.error
-  if (error === undefined || error === null) {
+  if (error === undefined || error === null || (options.ignoreAborts && isAbortError(error))) {
     return undefined
   }
   return describeSessionError(error)

@@ -194,9 +194,9 @@ describe("BackgroundManager polling a child session that is paused", () => {
     // given
     const source = { kind: "api", client: "parked-child-recovery" }
     // The pause as session.status() reports it: a resendable recovery keeps its refusal record, minus the engine-only evidence.
+    // An outcome-unknown recovery ends the task instead (manager.errored-child.test.ts).
     const pauses = {
       "never-dispatched": { ...PARK, source, recovery: "never-dispatched" },
-      "outcome-unknown": { ...PARK, source, recovery: "outcome-unknown", error: undefined },
       "no-evidence": { ...PARK, source, recovery: "never-dispatched", error: undefined },
     }
     const notices: Record<string, string | undefined> = {}
@@ -213,9 +213,6 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(notices["never-dispatched"]).toContain("resubmit: { provider, model, variant? }")
     expect(notices["never-dispatched"]).toContain("for a route other than openai/gpt-6.2-sol")
     expect(notices["never-dispatched"]).not.toContain("relaunch")
-    expect(notices["outcome-unknown"]).toContain("may already have run")
-    expect(notices["outcome-unknown"]).toContain("cancel it with background_cancel and relaunch it")
-    expect(notices["outcome-unknown"]).not.toContain("resubmit:")
     expect(notices["no-evidence"]).toContain("cancel it with background_cancel and relaunch it")
     expect(notices["no-evidence"]).not.toContain("resubmit:")
   })

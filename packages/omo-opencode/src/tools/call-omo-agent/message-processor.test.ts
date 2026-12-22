@@ -1,0 +1,62 @@
+/// <reference types="bun-types" />
+
+import { describe, expect, test } from "bun:test"
+import type { PluginInput } from "@opencode-ai/plugin"
+import { processMessages, readSyncReply } from "./message-processor"
+
+const ENGINE_TEXT =
+  "The model's route refused this subagent's resubmitted input without proof that it had not run, so the step may already have run. It was not sent again. Relaunch the subagent."
+
+function turn(sessionID: string, error: unknown) {
+  return {
+    info: { id: `msg_${sessionID}_2`, role: "assistant" as const, sessionID, error, time: { created: 2 } },
+    parts: [{ type: "text", text: "Partial words" }],
+  }
+}
+
+function context(messages: unknown[]): PluginInput {
+  return { client: { session: { messages: async () => ({ data: messages }) } } } as unknown as PluginInput
+}
+
+describe("call_omo_agent reading a child's answer", () => {
+  test("#given the child's last turn ended on an error #when its messages are read #then the error is returned, not its partial text", async () => {
+    // given
+    const sessionID = "ses_errored_history"
+    const messages = [
+      { info: { id: `msg_${sessionID}_1`, role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "work" }] },
+      turn(sessionID, { name: "UnknownError", data: { message: ENGINE_TEXT } }),
+    ]
+
+    // when
+    const result = await processMessages(sessionID, context(messages))
+
+    // then
+    expect(result).toStartWith("Error:")
+    expect(result).toContain(ENGINE_TEXT)
+    expect(result).not.toContain("Partial words")
+  })
+
+  test("#given the sync prompt reply carries the error #when it is read #then the error is returned", async () => {
+    // given
+    const sessionID = "ses_errored_reply"
+    const reply = readSyncReply({ data: turn(sessionID, { name: "UnknownError", data: { message: ENGINE_TEXT } }) }, sessionID)
+
+    // when
+    const result = await processMessages(sessionID, context([]), reply)
+
+    // then
+    expect(result).toStartWith("Error:")
+    expect(result).toContain(ENGINE_TEXT)
+  })
+
+  test("#given the child's last turn was aborted #when it is read #then its text is returned as before", async () => {
+    // given
+    const sessionID = "ses_aborted_history"
+
+    // when
+    const result = await processMessages(sessionID, context([turn(sessionID, { name: "MessageAbortedError", data: { message: "aborted" } })]))
+
+    // then
+    expect(result).toBe("Partial words")
+  })
+})

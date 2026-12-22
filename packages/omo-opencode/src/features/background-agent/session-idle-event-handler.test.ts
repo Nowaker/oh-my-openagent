@@ -30,6 +30,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: {},
         findBySession: () => undefined,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: () => Promise.resolve(true),
         checkSessionTodos: () => Promise.resolve(false),
         tryCompleteTask,
@@ -51,6 +52,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: { sessionID: 123 },
         findBySession: () => undefined,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: () => Promise.resolve(true),
         checkSessionTodos: () => Promise.resolve(false),
         tryCompleteTask,
@@ -72,6 +74,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: { sessionID: "ses-unknown" },
         findBySession: () => undefined,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: () => Promise.resolve(true),
         checkSessionTodos: () => Promise.resolve(false),
         tryCompleteTask,
@@ -94,6 +97,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: { sessionID: task.sessionId! },
         findBySession: () => task,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: () => Promise.resolve(true),
         checkSessionTodos: () => Promise.resolve(false),
         tryCompleteTask,
@@ -116,6 +120,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: { sessionID: task.sessionId! },
         findBySession: () => task,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: () => Promise.resolve(true),
         checkSessionTodos: () => Promise.resolve(false),
         tryCompleteTask,
@@ -144,6 +149,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
           properties: { sessionID: task.sessionId! },
           findBySession: () => task,
           idleDeferralTimers,
+          completionHeldForPoll: () => Promise.resolve(false),
           validateSessionHasOutput: () => Promise.resolve(true),
           checkSessionTodos: () => Promise.resolve(false),
           tryCompleteTask: () => Promise.resolve(true),
@@ -176,6 +182,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
           properties: { sessionID: task.sessionId! },
           findBySession: () => task,
           idleDeferralTimers,
+          completionHeldForPoll: () => Promise.resolve(false),
           validateSessionHasOutput: () => Promise.resolve(true),
           checkSessionTodos: () => Promise.resolve(false),
           tryCompleteTask: () => Promise.resolve(true),
@@ -207,6 +214,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
           properties: { sessionID: task.sessionId! },
           findBySession: () => task,
           idleDeferralTimers,
+          completionHeldForPoll: () => Promise.resolve(false),
           validateSessionHasOutput: () => Promise.resolve(true),
           checkSessionTodos: () => Promise.resolve(false),
           tryCompleteTask: () => Promise.resolve(true),
@@ -224,6 +232,30 @@ describe("handleSessionIdleBackgroundEvent", () => {
   })
 
   describe("#given elapsed time >= MIN_IDLE_TIME_MS", () => {
+    it("#when the child is paused or its last turn ended on an error #then it is left to the poll", async () => {
+      //#given
+      const task = createRunningTask()
+      const tryCompleteTask = mock(() => Promise.resolve(true))
+      const checkSessionTodos = mock(() => Promise.resolve(false))
+
+      //#when
+      handleSessionIdleBackgroundEvent({
+        properties: { sessionID: task.sessionId! },
+        findBySession: () => task,
+        idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(true),
+        validateSessionHasOutput: () => Promise.resolve(true),
+        checkSessionTodos,
+        tryCompleteTask,
+        emitIdleEvent: () => {},
+      })
+
+      //#then every promise the handler chained has settled once the next macrotask runs
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(checkSessionTodos).not.toHaveBeenCalled()
+      expect(tryCompleteTask).not.toHaveBeenCalled()
+    })
+
     it("#when session has valid output and no incomplete todos #then should complete task", async () => {
       //#given
       const task = createRunningTask()
@@ -234,6 +266,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: { sessionID: task.sessionId! },
         findBySession: () => task,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: () => Promise.resolve(true),
         checkSessionTodos: () => Promise.resolve(false),
         tryCompleteTask,
@@ -255,6 +288,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: { sessionID: task.sessionID! },
         findBySession: () => task,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: () => Promise.resolve(true),
         checkSessionTodos: () => Promise.resolve(false),
         tryCompleteTask,
@@ -276,6 +310,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: { sessionID: task.sessionId! },
         findBySession: () => task,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: () => Promise.resolve(false),
         checkSessionTodos: () => Promise.resolve(false),
         tryCompleteTask,
@@ -297,6 +332,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: { sessionID: task.sessionId! },
         findBySession: () => task,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: () => Promise.resolve(true),
         checkSessionTodos: () => Promise.resolve(true),
         tryCompleteTask,
@@ -318,6 +354,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: { sessionID: task.sessionId! },
         findBySession: () => task,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: async () => {
           task.status = "completed"
           return true
@@ -342,6 +379,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
         properties: { sessionID: task.sessionId! },
         findBySession: () => task,
         idleDeferralTimers: new Map(),
+        completionHeldForPoll: () => Promise.resolve(false),
         validateSessionHasOutput: () => Promise.resolve(true),
         checkSessionTodos: async () => {
           task.status = "cancelled"

@@ -1,10 +1,11 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { z } from "zod"
+import { getStoppedSessionError } from "../../features/background-agent/session-stopped-on-error"
 import { log, normalizeSDKResponse } from "../../shared"
 import { consumeNewMessages } from "../../shared/session-cursor"
 
 interface SDKMessage {
-  info?: { role?: string; time?: { created?: number } }
+  info?: { role?: string; error?: unknown; time?: { created?: number } }
   parts?: Array<{ type: string; text?: string; content?: string | Array<{ type: string; text?: string }> }>
 }
 
@@ -14,6 +15,7 @@ const syncReplySchema = z.object({
     id: z.string().min(1),
     role: z.literal("assistant"),
     sessionID: z.string(),
+    error: z.unknown().optional(),
     time: z.object({ created: z.number() }).optional(),
   }),
   parts: z.array(textPartSchema.extend({ content: z.union([z.string(), z.array(textPartSchema)]).optional() })),
@@ -53,6 +55,10 @@ export async function processMessages(sessionID: string, ctx: PluginInput, syncR
   })
 
   const newMessages = consumeNewMessages(sessionID, sortedMessages)
+
+  // Text written before an error is not the child's answer, and the error must reach the caller.
+  const failedTurn = getStoppedSessionError(sortedMessages, { ignoreAborts: true })
+  if (failedTurn) return `Error: The subagent stopped on an error: ${failedTurn}`
 
   if (newMessages.length === 0) {
     return "No new output since last check."
