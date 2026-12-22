@@ -53,6 +53,24 @@ describe("call_omo_agent reading a child's answer", () => {
     expect(result).not.toContain("Partial words")
   })
 
+  test("#given a full answer whose closing compaction failed #when its messages are read #then the answer is returned", async () => {
+    // given
+    const sessionID = "ses_compaction_failed"
+    const messages = [
+      { info: { id: `msg_${sessionID}_1`, role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "work" }] },
+      { info: { id: `msg_${sessionID}_2`, role: "assistant", sessionID, finish: "stop", time: { created: 2 } }, parts: [{ type: "text", text: "Full answer" }] },
+      { info: { id: `msg_${sessionID}_3`, role: "user", time: { created: 3 } }, parts: [{ type: "compaction" }] },
+      { info: { id: `msg_${sessionID}_4`, role: "assistant", sessionID, summary: true, error: { name: "UnknownError", data: { message: "summary rejected" } },
+        time: { created: 4 } }, parts: [] },
+    ]
+
+    // when
+    const result = await processMessages(sessionID, context(messages))
+
+    // then
+    expect(result).toBe("Full answer")
+  })
+
   test("#given the sync prompt reply carries the error #when it is read #then the error is returned", async () => {
     // given
     const sessionID = "ses_errored_reply"

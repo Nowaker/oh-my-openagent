@@ -69,6 +69,38 @@ describe("getStoppedSessionError", () => {
     expect(result).toEqual({ kind: "waiting", behind: { kind: "errored", error: "APIError: Rate limit reached for requests" } })
   })
 
+  test("#given a full answer whose closing compaction failed #when read #then the answer decides, not the failed summary", () => {
+    // given
+    const messages = [
+      { info: { role: "user" } },
+      { info: { role: "assistant", finish: "stop" } },
+      { info: { role: "user" }, parts: [{ type: "compaction" }] },
+      { info: { role: "assistant", summary: true, error: RATE_LIMIT_ERROR } },
+    ]
+
+    // when
+    const result = getStoppedSessionError(messages)
+
+    // then
+    expect(result).toBeUndefined()
+  })
+
+  test("#given a step refused as too large, then a failed compaction #when read #then the refused step's error decides", () => {
+    // given
+    const messages = [
+      { info: { role: "user" } },
+      { info: { role: "assistant", error: RATE_LIMIT_ERROR } },
+      { info: { role: "user" }, parts: [{ type: "compaction" }] },
+      { info: { role: "assistant", summary: true, error: { name: "UnknownError", data: { message: "summary failed" } } } },
+    ]
+
+    // when
+    const result = getStoppedSessionError(messages)
+
+    // then
+    expect(result).toBe("APIError: Rate limit reached for requests")
+  })
+
   test("#given the latest assistant turn has no error #when read #then the session is not stopped", () => {
     // given
     const messages = [{ info: { role: "user" } }, { info: { role: "assistant" } }]

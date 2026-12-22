@@ -233,6 +233,53 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
   })
 
+  test("#given a child that wrote its full answer and whose closing compaction then failed #when it stays idle #then it ends COMPLETED", async () => {
+    // given
+    const sessionID = "ses_compaction_failed"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [
+      ...childHistory(started, "partial", undefined),
+      { info: { id: "msg_3", role: "user", time: { created: started + 40 } }, parts: [{ type: "compaction" }] },
+      { info: { id: "msg_4", role: "assistant", parentID: "msg_3", summary: true, error: { name: "UnknownError", data: { message: "summary rejected" } },
+        time: { created: started + 50, completed: started + 60 } }, parts: [] },
+    ]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+
+    // when
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS + 2)
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+  })
+
+  test("#given a later step refused as too large and a failed compaction after it #when it stays idle #then it ends ERROR with the refused step's error", async () => {
+    // given
+    const sessionID = "ses_compaction_after_refusal"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const messages: Message[] = [
+      ...childHistory(started, "partial", error),
+      { info: { id: "msg_3", role: "user", time: { created: started + 40 } }, parts: [{ type: "compaction" }] },
+      { info: { id: "msg_4", role: "assistant", parentID: "msg_3", summary: true, error: { name: "UnknownError", data: { message: "summary rejected" } },
+        time: { created: started + 50, completed: started + 60 } }, parts: [] },
+    ]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+
+    // when
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS + 2)
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("error")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain(TOO_LARGE)
+  })
+
   test("#given a child whose output ends on an abort #when it is idle #then it still ends COMPLETED as before", async () => {
     // given
     const sessionID = "ses_aborted"
