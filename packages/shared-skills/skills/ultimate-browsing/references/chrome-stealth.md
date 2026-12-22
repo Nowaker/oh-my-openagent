@@ -12,7 +12,7 @@ Bot-scored pages (Cloudflare Turnstile, FingerprintJS, DataDome) are handled by 
 refuses to change identity silently, so the same site sees the same browser on every run.
 
 ```js
-const browser = await omowright.connectCloakProfile({ profileDir })
+const browser = await omowright.connectCloakProfile({ profileDir, browserArgs: ["--mute-audio"] })
 try {
   const page = await browser.newTab(url)
   console.log(await page.evaluate("navigator.webdriver"))     // must be false

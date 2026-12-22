@@ -10,7 +10,7 @@ const { mkdtempSync, rmSync } = await import("node:fs"), { tmpdir } = await impo
 const profile = mkdtempSync(join(tmpdir(), "omowright-"))
 const browser = await omowright.connectPipe({
   browserPath: omowright.detectBrowsers().find((b) => b.installed)?.binary,   // or omowright.findCloakBrowserPath(); never a guessed path
-  browserArgs: ["--headless", "--no-first-run", `--user-data-dir=${profile}`],
+  browserArgs: ["--headless", "--mute-audio", "--no-first-run", `--user-data-dir=${profile}`],
   storageRoot: profile,
   dialogPolicy: { accept: true },
 })
@@ -24,6 +24,10 @@ try {
   rmSync(profile, { recursive: true, force: true })                // paired: a leftover profile is a logged-in browser nobody watches
 }
 ```
+
+Keep `--mute-audio` in every launch. Without it even a headless browser plays through the machine's
+speakers; with it, `AudioContext` and media elements still run, silently. For `connectCloakProfile`,
+pass `browserArgs: ["--mute-audio"]`. Leave the flag out only when a test needs audible sound.
 
 `connectPipe` launches over `--remote-debugging-pipe`: no listening port, stdio drained, the
 process reaped on `close()`. `connect("http://127.0.0.1:<port>")` attaches to the DevTools endpoint

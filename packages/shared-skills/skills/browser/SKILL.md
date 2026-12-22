@@ -72,7 +72,7 @@ const { mkdtempSync, rmSync } = await import("node:fs"), { tmpdir } = await impo
 const profile = mkdtempSync(join(tmpdir(), "omowright-"))
 globalThis.browser = await omowright.connectPipe({
   browserPath: omowright.detectBrowsers().find((b) => b.installed)?.binary,   // bot-scored target: connectCloakProfile() instead
-  browserArgs: ["--headless", "--no-first-run", `--user-data-dir=${profile}`], storageRoot: profile,
+  browserArgs: ["--headless", "--mute-audio", "--no-first-run", `--user-data-dir=${profile}`], storageRoot: profile,
 })
 globalThis.page = await browser.newTab("http://localhost:3000/")
 await omowright.emulate(page, "iphone-14")                    // iphone-14 | pixel-7 | ipad-air | desktop-1440
@@ -82,6 +82,8 @@ await page.locator("e7").click(); await saved
 display(await page.screenshot())
 // the task's last cell, on success and failure: await browser.close(); rmSync(profile, { recursive: true, force: true })
 ```
+
+Keep `--mute-audio` (`connectCloakProfile({ browserArgs: ["--mute-audio"] })` too): headless browsers play through the user's speakers. Drop it only for a test of audible sound.
 
 Launch, network capture, frames, coordinates and CAPTCHA: [references/owned-engine/README.md](references/owned-engine/README.md).
 

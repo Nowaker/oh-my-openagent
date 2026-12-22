@@ -22,7 +22,7 @@ const { mkdtempSync, rmSync } = await import("node:fs")
 const profile = mkdtempSync(`${(await import("node:os")).tmpdir()}/visual-qa-`)
 const browser = await omowright.connectPipe({
   browserPath: omowright.detectBrowsers().find((b) => b.installed)?.binary,   // or omowright.findCloakBrowserPath(); never a guessed path
-  browserArgs: ["--headless", "--no-first-run", `--user-data-dir=${profile}`],
+  browserArgs: ["--headless", "--mute-audio", "--no-first-run", `--user-data-dir=${profile}`],
   storageRoot: profile,
 })
 const media = (page, sid, scheme, motion) => page.cdp.send("Emulation.setEmulatedMedia", {
