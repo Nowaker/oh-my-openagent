@@ -7,12 +7,36 @@ import { createChildResubmitter } from "./child-resubmission"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import type { BackgroundTask } from "./types"
 
-test("only the parent can retry, and a lost POST reply reuses the persisted operation after the park clears", async () => {
+async function inScratchHome(run: (home: string) => Promise<void>) {
   const home = mkdtempSync(join(tmpdir(), "omo-resubmit-"))
   const previous = { XDG_DATA_HOME: process.env.XDG_DATA_HOME, VIBETERM_MACHINE_ID: process.env.VIBETERM_MACHINE_ID }
   process.env.XDG_DATA_HOME = home
   process.env.VIBETERM_MACHINE_ID = "fixture-owner"
   try {
+    await run(home)
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+test("a task this owner no longer tracks, as after an owner restart, is found from its durable record", () => inScratchHome(async (home) => {
+  const store = new TaskRecoveryStore()
+  for (const [taskId, sessionId] of [["bg_task", "ses_child"], ["bg_other", "ses_other"]] as const)
+    await store.locked(sessionId, async () => store.write({
+      version: 1, sessionId, parentSessionId: "ses_parent", taskId, agent: "general", cwd: home, tools: {},
+      generation: crypto.randomUUID(), owner: { id: crypto.randomUUID(), hostname: "localhost", port: 1234 },
+    }))
+  const resubmit = createChildResubmitter(unsafeTestValue({}))
+  expect(resubmit.recorded("bg_task")).toEqual({ id: "bg_task", sessionId: "ses_child", parentSessionId: "ses_parent", cwd: home })
+  expect(resubmit.recorded("bg_missing")).toBeUndefined()
+}))
+
+test("only the parent can retry, and a lost POST reply reuses the persisted operation after the park clears", () => inScratchHome(async (home) => {
+  {
     const store = new TaskRecoveryStore()
     const child = "ses_child"
     const parent = "ses_parent"
@@ -115,11 +139,5 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect(posts[6]?.operationID).not.toBe(posts[5]?.operationID)
     expect(posts[6]?.messageID).toMatch(/^msg_[0-9a-f]{12}[A-Za-z0-9]{14}$/)
     expect((posts[6]?.messageID ?? "") > history[0]).toBe(true)
-  } finally {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
-    rmSync(home, { recursive: true, force: true })
   }
-})
+}))

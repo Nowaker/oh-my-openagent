@@ -142,12 +142,15 @@ export function createBackgroundOutput(
       try {
         const ctx = toolContext as ToolContextWithMetadata
         const task = await getTaskWithMissingRetry(manager, args.task_id)
-        if (!task) {
-          return formatTaskNotFoundMessage(args.task_id)
-        }
         if (args.resubmit) {
           if (args.block || args.full_session) return "Use resubmit separately from waiting or reading output."
-          return resubmit ? await resubmit(task, args.resubmit, ctx.sessionID) : "Exact child resubmission is unsupported."
+          if (!resubmit) return "Exact child resubmission is unsupported."
+          // An owner restart forgets its tasks; the child's durable record still names its task and parent.
+          const target = task ?? resubmit.recorded(args.task_id)
+          return target ? await resubmit(target, args.resubmit, ctx.sessionID) : formatTaskNotFoundMessage(args.task_id)
+        }
+        if (!task) {
+          return formatTaskNotFoundMessage(args.task_id)
         }
 
         const meta = {

@@ -37,9 +37,16 @@ const pauseRefusal = {
   other: "stale",
 } as const satisfies Record<PauseAction, keyof typeof refusalMessages | undefined>
 
+/** The task fields a resubmission needs: a tracked task, or one an owner restart left only in its durable record. */
+export type ResubmitTarget = Pick<BackgroundTask, "id" | "sessionId" | "parentSessionId" | "cwd">
+
 export function createChildResubmitter(client: OpencodeClient) {
   const store = new TaskRecoveryStore()
-  return async (task: BackgroundTask, input: ResubmitSelection, caller: string): Promise<string> => {
+  const recorded = (taskId: string): ResubmitTarget | undefined => {
+    const record = store.findByTask(taskId)
+    return record && { id: record.taskId, sessionId: record.sessionId, parentSessionId: record.parentSessionId, cwd: record.cwd }
+  }
+  const resubmit = async (task: ResubmitTarget, input: ResubmitSelection, caller: string): Promise<string> => {
     const child = task.sessionId
     if (!child || task.parentSessionId !== caller) return refused("unverified")
     const http = client["_client"]
@@ -70,7 +77,7 @@ export function createChildResubmitter(client: OpencodeClient) {
       if (closedSource && !sameSelection) return refused("source-changed")
       const replay = prior && (!prior.outcome || closedSource || unpausedAccepted)
       if (prior?.outcome === "accepted" && !newerPark && !closedSource && !unpausedAccepted) return refused("stale")
-      const blocked = pause ? pauseRefusal[pauseAction({ client: pause.source.client, evidenceKind: evidence?.kind, recovery: pause.recovery })] : "stale"
+      const blocked = pause ? pauseRefusal[pauseAction({ client: pause.source.client, evidenceKind: evidence?.kind, recovery: pause.recovery, carriesRefusal: pause.error !== undefined })] : "stale"
       if (!replay && blocked) return refused(blocked)
       if (!replay && (!current.success || !pause || pause.at !== current.data.paused.at ||
         JSON.stringify(pause.source) !== JSON.stringify(current.data.paused.source)))
@@ -135,4 +142,5 @@ export function createChildResubmitter(client: OpencodeClient) {
       return retried === retryConflict ? refused("conflict") : retried
     })
   }
+  return Object.assign(resubmit, { recorded })
 }
