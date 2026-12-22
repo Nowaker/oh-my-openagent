@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
 import { getDataDir } from "../../shared/data-path"
@@ -87,6 +87,24 @@ export class TaskRecoveryStore {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
       throw error
     }
+  }
+
+  /** The record of the child a task launched, for a caller that knows only the task ID. */
+  findByTask(taskId: string): TaskRecoveryRecord | undefined {
+    let names: string[]
+    try {
+      names = readdirSync(this.root)
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
+      throw error
+    }
+    for (const name of names) {
+      if (!/^[0-9a-f]{64}\.json$/.test(name)) continue
+      const path = join(this.root, name)
+      const record = TaskRecoverySchema.safeParse(JSON.parse(readFileSync(path, "utf8")))
+      if (record.success && record.data.taskId === taskId && this.path(record.data.sessionId) === path) return record.data
+    }
+    return undefined
   }
 
   write(record: TaskRecoveryRecord): void {

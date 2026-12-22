@@ -11,11 +11,21 @@ const resubmittableRecoveries: ReadonlySet<string | undefined> = new Set(["never
 /** What the parent can do about a child's pause. */
 export type PauseAction = "park" | "resubmit-recovery" | "relaunch-outcome-unknown" | "relaunch" | "other"
 
-export function pauseAction(pause: { readonly client?: string; readonly evidenceKind?: string; readonly recovery?: string }): PauseAction {
+/**
+ * `evidenceKind` is read from the stored pause; `session.status()` drops that engine-only evidence but keeps `recovery`
+ * and, on a recovery the engine can send again, the refusal record (`carriesRefusal`).
+ */
+export function pauseAction(pause: {
+  readonly client?: string
+  readonly evidenceKind?: string
+  readonly recovery?: string
+  readonly carriesRefusal: boolean
+}): PauseAction {
   if (pause.client === NO_ROUTABLE_ACCOUNT) return "park"
   if (pause.client !== RECOVERY) return "other"
-  if (resubmittableRecoveries.has(pause.evidenceKind)) return "resubmit-recovery"
-  return pause.recovery === "outcome-unknown" ? "relaunch-outcome-unknown" : "relaunch"
+  if (pause.recovery === "outcome-unknown") return "relaunch-outcome-unknown"
+  const kind = pause.evidenceKind ?? (pause.carriesRefusal ? pause.recovery : undefined)
+  return resubmittableRecoveries.has(kind) ? "resubmit-recovery" : "relaunch"
 }
 
 export const pauseSource = z.object({

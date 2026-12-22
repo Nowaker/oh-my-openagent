@@ -27,7 +27,7 @@ export function readChildPause(status: unknown): ChildPause | undefined {
   const model = isRecord(pause.error) && isRecord(pause.error.model) ? pause.error.model : undefined
   const route = model && text(model.providerID) && text(model.modelID) ? `${model.providerID}/${model.modelID}` : undefined
   const evidence = isRecord(pause.error) && isRecord(pause.error.resubmissionEvidence) ? pause.error.resubmissionEvidence : undefined
-  const action = pauseAction({ client, evidenceKind: text(evidence?.kind), recovery: text(pause.recovery) })
+  const action = pauseAction({ client, evidenceKind: text(evidence?.kind), recovery: text(pause.recovery), carriesRefusal: isRecord(pause.error) })
   const by = action === "park"
     ? `Meridian, which has no account that can serve ${route ?? "its model"}`
     : action !== "other"
@@ -65,7 +65,8 @@ function pausedEnding(pause: ChildPause): string {
     case "park":
       return `It unpauses on its own once that pool can route again. To move it to a different route now, ${RESUBMIT}`
     case "resubmit-recovery":
-      return `To continue it, ${RESUBMIT}`
+      // The engine refuses an exact resubmission on the route a never-dispatched recovery was already sent on.
+      return `To continue it for a route other than ${pause.route ?? "the one it was sent on"}, ${RESUBMIT}`
     case "relaunch-outcome-unknown":
       return `Its last step may already have run, so it cannot be resubmitted or unpaused; ${RELAUNCH}`
     case "relaunch":
