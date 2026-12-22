@@ -3,7 +3,7 @@ import { isAbortError } from "../../shared/is-abort-error"
 import { isRecord } from "../../shared/record-type-guard"
 
 type SessionMessage = {
-  info?: { role?: string; error?: unknown }
+  info?: { role?: string; error?: unknown; summary?: unknown }
   parts?: ReadonlyArray<{ type?: string; text?: string; ignored?: boolean }>
 }
 
@@ -42,7 +42,18 @@ function isNotice(message: SessionMessage): boolean {
     isTerminalNoReplyUserMessage({ info: message.info, parts })
 }
 
-/** Reads the last assistant turn past any notices after it; undefined for a session with no turn yet. */
+/**
+ * A compaction is not a turn: OpenCode's request for it is a user message with a compaction part, and its summary an
+ * assistant message marked `summary`. A failed summary after a full answer leaves the answer as the result; a step
+ * refused as too large carries its own error.
+ */
+function isCompaction(message: SessionMessage): boolean {
+  return message.info?.role === "assistant"
+    ? message.info.summary === true
+    : (message.parts ?? []).some((part) => part.type === "compaction")
+}
+
+/** Reads the last assistant turn past any notices and compactions after it; undefined for a session with no turn yet. */
 export function readLastTurn(
   messages: readonly SessionMessage[],
   options: { readonly ignoreAborts?: boolean } = {},
@@ -51,6 +62,7 @@ export function readLastTurn(
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
     const role = message?.info?.role
+    if (message && isCompaction(message)) continue
     if (role === "user") {
       if (!isNotice(message)) waiting = true
       continue
