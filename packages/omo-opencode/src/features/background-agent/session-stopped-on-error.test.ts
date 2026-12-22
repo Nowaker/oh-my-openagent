@@ -129,7 +129,7 @@ describe("getStoppedSessionError", () => {
     const result = readLastTurn(messages)
 
     // then
-    expect(result).toEqual({ kind: "waiting", behind: { kind: "answered" }, promptID: "msg_3" })
+    expect(result).toEqual({ kind: "waiting", behind: { kind: "answered" }, promptID: "msg_3", promptCreated: 3 })
   })
 
   test("#given an errored turn from before the current run #when read since the run started #then there is no turn yet", () => {

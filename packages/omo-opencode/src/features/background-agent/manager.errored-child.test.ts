@@ -627,6 +627,77 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices[0]).toContain(TOO_LARGE)
   })
 
+  /** Wraps confirmDirectChildTurn so a test can wait until a late answer has been taken up as its own run. */
+  function trackConfirmations(manager: BackgroundManager): () => Promise<void> {
+    const confirm = manager["confirmDirectChildTurn"].bind(manager)
+    const confirmed = Promise.withResolvers<void>()
+    manager["confirmDirectChildTurn"] = async (...args: Parameters<typeof confirm>) => {
+      await confirm(...args)
+      confirmed.resolve()
+    }
+    return () => awaitWithinTestBudget(confirmed.promise, "the late answer to be taken up as its own run")
+  }
+
+  test("#given a child the prompt wait ended #when that prompt is answered later #then the answer is its own run, reported once", async () => {
+    // given
+    const sessionID = "ses_late_answer"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [...childHistory(started, "partial", undefined), userAfter(started, [{ type: "text", text: "One more thing" }])]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await child.firstNotice()
+    const firstRun = child.task.runId
+    const confirmed = trackConfirmations(child.manager)
+
+    // when
+    const answer = { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop", time: { created: Date.now(), completed: Date.now() + 1 } }
+    messages.push({ info: answer, parts: [{ type: "text", text: "Done with the one more thing" }] })
+    child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...answer, sessionID } } })
+    await confirmed()
+    await poll(child.manager, 1)
+    await child.noticeCount(2)
+    await poll(child.manager, 2)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.runId).not.toBe(firstRun)
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(2)
+    expect(child.notices[1]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(calls.filter((call) => call !== "abort")).toEqual([])
+  })
+
+  test("#given a child that completed past a wake=later note #when the later wake's prompt is answered #then that answer is its own run, reported once", async () => {
+    // given
+    const sessionID = "ses_later_wake"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [...childHistory(started, "partial", undefined), noteAfter(started, "Look at this when you can")]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    const confirmed = trackConfirmations(child.manager)
+
+    // when
+    const now = Date.now() + 1_000
+    const wake = { id: "msg_5", role: "user", time: { created: now } }
+    const answer = { id: "msg_6", role: "assistant", parentID: "msg_5", finish: "stop", time: { created: now + 10, completed: now + 20 } }
+    messages.push({ info: wake, parts: [{ type: "text", text: "You have an unread note" }] })
+    child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...wake, sessionID } } })
+    messages.push({ info: answer, parts: [{ type: "text", text: "Read it: all fine" }] })
+    child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...answer, sessionID } } })
+    await confirmed()
+    await poll(child.manager, 1)
+    await child.noticeCount(2)
+    await poll(child.manager, 2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(2)
+    expect(child.notices[1]).toContain("[BACKGROUND TASK COMPLETED]")
+  })
+
   test("#given a trailing prompt held in Vibeterm's start queue #when it stays idle past the prompt wait #then the child keeps running", async () => {
     // given
     const sessionID = "ses_start_queue"
