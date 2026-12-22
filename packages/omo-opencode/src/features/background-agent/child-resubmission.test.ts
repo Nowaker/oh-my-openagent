@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
@@ -30,6 +30,7 @@ test("a task this owner no longer tracks, as after an owner restart, is found fr
       version: 1, sessionId, parentSessionId: "ses_parent", taskId, agent: "general", cwd: home, tools: {},
       generation: crypto.randomUUID(), owner: { id: crypto.randomUUID(), hostname: "localhost", port: 1234 },
     }))
+  writeFileSync(join(store.root, `${"f".repeat(64)}.json`), "{ torn write")
   const resubmit = createChildResubmitter(unsafeTestValue({}))
   expect(resubmit.recorded("bg_task")).toEqual({ id: "bg_task", sessionId: "ses_child", parentSessionId: "ses_parent", cwd: home })
   expect(resubmit.recorded("bg_missing")).toBeUndefined()
@@ -99,6 +100,8 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect(await resubmit(task, selection, parent)).toContain("accepted (claimed)")
     expect(posts).toHaveLength(3)
     expect(posts[2]).toEqual(posts[0])
+    expect(await resubmit(task, { ...selection, model: "other-model" }, parent)).toContain("Resubmission refused (stale)")
+    expect(posts).toHaveLength(3)
     const admitted = posts[0]
     if (!admitted) throw new Error("Expected an admitted request")
     parked = true

@@ -60,10 +60,13 @@ function header(task: BackgroundTask, title: string): string {
 const RESUBMIT = "call background_output with this task ID and resubmit: { provider, model, variant? }. This keeps the same agent, child and task."
 const RELAUNCH = "cancel it with background_cancel and relaunch it."
 
-function pausedEnding(pause: ChildPause): string {
+function pausedEnding(pause: ChildPause, afterResubmission: boolean): string {
   switch (pause.action) {
     case "park":
-      return `It unpauses on its own once that pool can route again. To move it to a different route now, ${RESUBMIT}`
+      // A linked turn refused again keeps its claimed handoff, which no unpause can send.
+      return afterResubmission
+        ? `Its resubmitted route refused it as well, and it does not unpause on its own. To continue it for a route other than ${pause.route ?? "the one that refused it"}, ${RESUBMIT} If that is refused, ${RELAUNCH}`
+        : `It unpauses on its own once that pool can route again. To move it to a different route now, ${RESUBMIT}`
     case "resubmit-recovery":
       // The engine refuses an exact resubmission on the route a never-dispatched recovery was already sent on.
       return `To continue it for a route other than ${pause.route ?? "the one it was sent on"}, ${RESUBMIT}`
@@ -80,8 +83,8 @@ function pausedEnding(pause: ChildPause): string {
   }
 }
 
-export function childPausedNotice(task: BackgroundTask, pause: ChildPause): string {
-  const ends = pausedEnding(pause)
+export function childPausedNotice(task: BackgroundTask, pause: ChildPause, afterResubmission = false): string {
+  const ends = pausedEnding(pause, afterResubmission)
   return `${header(task, "BACKGROUND TASK PAUSED")}
 - Paused by: ${pause.by}${pause.reason ? `\n- Reason: ${pause.reason}` : ""}${pause.route ? `\n- Refused route: \`${pause.route}\`` : ""}
 

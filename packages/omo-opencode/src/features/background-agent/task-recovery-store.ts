@@ -71,6 +71,15 @@ export class TaskRecoveryError extends Error {
   }
 }
 
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined
+    throw error
+  }
+}
+
 export class TaskRecoveryStore {
   readonly root = join(getDataDir(), "omo", "background-owners")
 
@@ -101,7 +110,15 @@ export class TaskRecoveryStore {
     for (const name of names) {
       if (!/^[0-9a-f]{64}\.json$/.test(name)) continue
       const path = join(this.root, name)
-      const record = TaskRecoverySchema.safeParse(JSON.parse(readFileSync(path, "utf8")))
+      let text: string
+      try {
+        text = readFileSync(path, "utf8")
+      } catch (error) {
+        // Removed since the listing, or unreadable: either way it is not a record this lookup can use.
+        if (error instanceof Error && "code" in error) continue
+        throw error
+      }
+      const record = TaskRecoverySchema.safeParse(parseJson(text))
       if (record.success && record.data.taskId === taskId && this.path(record.data.sessionId) === path) return record.data
     }
     return undefined
