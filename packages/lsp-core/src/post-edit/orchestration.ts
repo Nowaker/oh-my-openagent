@@ -1,5 +1,6 @@
 import { extname } from "node:path"
 
+import { UNCONFIRMED_DIAGNOSTICS_PREFIX } from "../lsp/unconfirmed.js"
 import type { PostEditFileLocation } from "./file-location.js"
 import { notInstalledGuidance, type PostEditNotInstalledOutcome } from "./not-installed-guidance.js"
 
@@ -195,7 +196,9 @@ function classifyDiagnostics(
     return { kind: "not_configured", extension: outcome.extension }
   }
   const diagnostics = outcome
-  if (diagnostics.length === 0 || diagnostics === CLEAN_DIAGNOSTICS_TEXT) return { kind: "clean" }
+  // An edit is not held for a server that found nothing, even when that does not prove the file clean.
+  const nothingFound = diagnostics === CLEAN_DIAGNOSTICS_TEXT || diagnostics.startsWith(UNCONFIRMED_DIAGNOSTICS_PREFIX)
+  if (diagnostics.length === 0 || nothingFound) return { kind: "clean" }
   return { kind: "block", diagnostics }
 }
 

@@ -21,21 +21,32 @@ import { LspRequestTimeoutError } from "./errors.js"
 import { WorkspaceDocumentState } from "./workspace-document-state.js"
 import type { TimerProvider } from "./timer-provider.js"
 import type { LspRenameResult, WorkspaceEditCommitIo } from "./workspace-edit-types.js"
+import { TSSERVER_REQUEST_COMMAND, tsserverDiagnostics } from "./tsserver-diagnostics.js"
+import { UNCONFIRMED_DIAGNOSTICS_PREFIX } from "./unconfirmed.js"
 import { WorkspaceMutationController } from "./workspace-mutation-controller.js"
 
 const DIAGNOSTICS_FRESHNESS_TIMEOUT_MS = 3_000
 const VERSIONLESS_PUBLISH_QUIESCENCE_MS = 250
+/** Below the daemon's 30 s request limit, so the caller gets this answer and not that timeout. */
+const PROJECT_LOADING_TIMEOUT_MS = 20_000
 
 export interface LspDiagnosticsResult {
   readonly items: Diagnostic[]
   readonly transientError?: {
-    readonly kind: "freshness_timeout"
+    readonly kind: "freshness_timeout" | "project_loading"
     readonly message: string
   }
+  /**
+   * The server only pushes diagnostics and pushed none for this file. Some servers (Marksman, #6131)
+   * do that for a clean file, so it is no error, but it is no proof of a clean file either.
+   */
+  readonly unanswered?: true
 }
 
 export interface LspClientOptions extends LspClientTimeoutOptions {
   readonly diagnosticsFreshnessTimeoutMs?: number
+  /** Replaces the freshness window for a check during which the server reported that it was loading. */
+  readonly projectLoadingTimeoutMs?: number
   readonly versionlessPublishQuiescenceMs?: number
   readonly timerProvider?: TimerProvider
 }
@@ -45,10 +56,12 @@ export class LspClient extends LspClientConnection {
   private readonly documents: WorkspaceDocumentState
   private readonly workspaceMutations: WorkspaceMutationController
   private readonly diagnosticsFreshnessTimeoutMs: number
+  private readonly projectLoadingTimeoutMs: number
 
   constructor(root: string, server: ResolvedServer, options: LspClientOptions = {}) {
     super(root, server, options)
     this.diagnosticsFreshnessTimeoutMs = options.diagnosticsFreshnessTimeoutMs ?? DIAGNOSTICS_FRESHNESS_TIMEOUT_MS
+    this.projectLoadingTimeoutMs = options.projectLoadingTimeoutMs ?? PROJECT_LOADING_TIMEOUT_MS
     this.documents = new WorkspaceDocumentState(
       (method, params) => this.sendNotification(method, params),
       (uri) => this.diagnosticsStore.delete(uri),
@@ -181,12 +194,30 @@ export class LspClient extends LspClientConnection {
       items: [],
       transientError: {
         kind: "freshness_timeout",
-        message: `Timed out waiting for fresh diagnostics for ${absPath} within ${this.diagnosticsFreshnessTimeoutMs}ms.`,
+        message: `${UNCONFIRMED_DIAGNOSTICS_PREFIX}timed out waiting for fresh diagnostics for ${absPath} within ${this.diagnosticsFreshnessTimeoutMs}ms.`,
       },
     }
   }
 
-  private parseDiagnosticPullReport(value: { items?: Diagnostic[]; kind?: string; resultId?: string }):
+  private publishesSyntaxCheckFirst(): boolean {
+    return this.serverId() === "typescript"
+  }
+
+  private projectLoadingTimeout(absPath: string): LspDiagnosticsResult {
+    const waited = `${Math.round(this.projectLoadingTimeoutMs / 1000)}s`
+    const why = this.serverProgress().active
+      ? `is still loading the project after ${waited}`
+      : `loaded the project but gave no answer within ${waited}`
+    return {
+      items: [],
+      transientError: {
+        kind: "project_loading",
+        message: `${UNCONFIRMED_DIAGNOSTICS_PREFIX}${this.serverId()} ${why}, so ${absPath} was not checked. Try again later, or run the project's own check.`,
+      },
+    }
+  }
+
+  private parseDiagnosticPullReport(value: { items?: Diagnostic[]; kind?: string; resultId?: string } | null):
     | {
         readonly type: "full"
         readonly diagnostics: readonly Diagnostic[]
@@ -196,15 +227,20 @@ export class LspClient extends LspClientConnection {
         readonly type: "unchanged"
         readonly resultId?: string
       } {
-    if (value.kind === "unchanged") {
+    if (value?.kind === "unchanged") {
       return {
         type: "unchanged",
         ...(value.resultId === undefined ? {} : { resultId: value.resultId }),
       }
     }
+    if (!Array.isArray(value?.items)) {
+      throw new Error(
+        `${UNCONFIRMED_DIAGNOSTICS_PREFIX}${this.serverId()} answered textDocument/diagnostic without a list of diagnostics.`,
+      )
+    }
     return {
       type: "full",
-      diagnostics: value.items ?? [],
+      diagnostics: value.items,
       ...(value.resultId === undefined ? {} : { resultId: value.resultId }),
     }
   }
@@ -214,29 +250,61 @@ export class LspClient extends LspClientConnection {
     const absPath = this.resolveWorkspacePath(filePath)
     const uri = pathToFileURL(absPath).href
     await this.openFile(absPath)
-    const deadlineAt = this.timerProvider.now() + this.diagnosticsFreshnessTimeoutMs
+    const startedAt = this.timerProvider.now()
+    const progressStarts = this.serverProgress().starts
+    let sawLoading = false
+    const remaining = (): number => {
+      const progress = this.serverProgress()
+      sawLoading ||= progress.active || progress.starts > progressStarts
+      const windowMs = sawLoading ? this.projectLoadingTimeoutMs : this.diagnosticsFreshnessTimeoutMs
+      return startedAt + windowMs - this.timerProvider.now()
+    }
+    const timedOut = (): LspDiagnosticsResult =>
+      sawLoading ? this.projectLoadingTimeout(absPath) : this.freshnessTimeout(absPath)
 
     for (;;) {
       signal?.throwIfAborted()
       const snapshot = this.documents.captureDiagnosticSnapshot(absPath)
       if (!snapshot) return this.freshnessTimeout(absPath)
       const push = this.documents.resolvePushDiagnostics(snapshot)
-      if (push.status === "ready") return { items: [...push.diagnostics] }
-
       let pushFallbackOnly = !this.isDiagnosticPullSupported()
+      // What a server that is asked through tsserver has published so far may be its syntax check alone.
+      const publishedInFull =
+        push.status === "ready" &&
+        !this.asksTsserver() &&
+        (push.diagnostics.length > 0 || !pushFallbackOnly || !this.publishesSyntaxCheckFirst())
+      if (publishedInFull) return { items: [...push.diagnostics] }
+
       if (!pushFallbackOnly) {
         const cached = this.documents.getPullCache(snapshot)
         try {
-          const remainingMs = deadlineAt - this.timerProvider.now()
-          if (remainingMs <= 0) return this.freshnessTimeout(absPath)
-          const result = await this.sendRequest<{ items?: Diagnostic[]; kind?: string; resultId?: string }>(
-            "textDocument/diagnostic",
-            {
-              textDocument: { uri },
-              ...(cached?.resultId === undefined ? {} : { previousResultId: cached.resultId }),
-            },
-            { timeoutMs: remainingMs, ...(signal === undefined ? {} : { signal }) },
-          )
+          const remainingMs = remaining()
+          if (remainingMs <= 0) return timedOut()
+          const requestOptions = (): { timeoutMs: number; signal?: AbortSignal } => ({
+            timeoutMs: Math.max(1, remaining()),
+            ...(signal === undefined ? {} : { signal }),
+          })
+          const result = this.asksTsserver()
+            ? {
+                items: await tsserverDiagnostics(
+                  (command, args) =>
+                    this.sendRequest(
+                      "workspace/executeCommand",
+                      { command: TSSERVER_REQUEST_COMMAND, arguments: [command, args] },
+                      requestOptions(),
+                    ),
+                  // The path the file was opened under: tsserver knows no other name for it.
+                  snapshot.path,
+                ),
+              }
+            : await this.sendRequest<{ items?: Diagnostic[]; kind?: string; resultId?: string } | null>(
+                "textDocument/diagnostic",
+                {
+                  textDocument: { uri },
+                  ...(cached?.resultId === undefined ? {} : { previousResultId: cached.resultId }),
+                },
+                requestOptions(),
+              )
           if (!this.documents.isCurrentSnapshot(snapshot)) continue
           const report = this.parseDiagnosticPullReport(result)
           if (report.type === "full") {
@@ -251,12 +319,14 @@ export class LspClient extends LspClientConnection {
             return { items: [...cached.diagnostics] }
           }
         } catch (error) {
-          if (this.isUnsupportedDiagnosticPullError(error)) {
+          if (!this.asksTsserver() && this.isUnsupportedDiagnosticPullError(error)) {
             this.setDiagnosticPullSupported(false)
             // A publish may have landed while the pull was in flight. Re-capture the
             // snapshot and re-resolve push state instead of deciding on the stale ones.
             continue
           } else if (error instanceof LspRequestTimeoutError) {
+            // The window grew because the server is loading the project: ask again with what is left of it.
+            if (remaining() > 0) continue
             pushFallbackOnly = true
           } else {
             this.diagnosticPullErrors.push(error instanceof Error ? error : new Error(String(error)))
@@ -267,20 +337,26 @@ export class LspClient extends LspClientConnection {
 
       if (!pushFallbackOnly) continue
 
-      const remainingMs = deadlineAt - this.timerProvider.now()
+      const remainingMs = remaining()
       if (remainingMs <= 0) {
+        const exited = this.exitError()
+        if (exited) throw exited
         // A server that never advertised pull diagnostics (or rejected the pull
-        // method) and has never published for this document stays silent for a
+        // method) and has never published for this document may stay silent for a
         // clean file (e.g. Marksman, #6131). Resolve with the version-current
-        // pull cache or explicit empty instead of a freshness timeout; a stale
+        // pull cache or as unanswered instead of a freshness timeout; a stale
         // pull cache from an older document version is never returned. Servers
         // that have published before keep timing out via publishGeneration > 0,
         // and a hung advertised pull keeps timing out because pull stays supported.
-        if (!this.isDiagnosticPullSupported() && snapshot.publishGeneration === 0) {
+        // One that was loading the project is not silent, it has not got to the file yet.
+        // A typescript-language-server that takes no tsserver requests stays silent, or publishes
+        // an empty syntax check, for a clean file and for one it is still checking alike.
+        const silent = snapshot.publishGeneration === 0 || this.publishesSyntaxCheckFirst()
+        if (!sawLoading && !this.isDiagnosticPullSupported() && silent) {
           const cached = this.documents.getPullCache(snapshot)
-          return { items: cached === null ? [] : [...cached.diagnostics] }
+          return cached === null ? { items: [], unanswered: true } : { items: [...cached.diagnostics] }
         }
-        return this.freshnessTimeout(absPath)
+        return timedOut()
       }
       const waitMs = push.status === "wait" ? Math.min(push.waitMs, remainingMs) : remainingMs
       await waitForDiagnosticsActivity(this.documents.waitForDiagnosticsActivity(snapshot, waitMs), signal)

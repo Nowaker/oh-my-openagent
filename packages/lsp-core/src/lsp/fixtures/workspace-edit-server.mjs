@@ -83,6 +83,14 @@ function applyPublishSteps(trigger, fallbackUri, fallbackVersion) {
 	for (const step of publishSteps(trigger)) schedulePublish(step, fallbackUri, fallbackVersion);
 }
 
+function applyProgressSteps(trigger) {
+	for (const step of scenario.progress ?? []) {
+		if (step.trigger !== trigger) continue;
+		send({ jsonrpc: "2.0", method: "$/progress", params: { token: "loading", value: { kind: step.kind, title: "Loading" } } });
+		sendPublishDeliveryBarrier();
+	}
+}
+
 function handleClientResponse(message) {
 	const context = pendingServerRequests.get(String(message.id));
 	if (!context) return;
@@ -153,7 +161,7 @@ function handleRequest(message) {
 				sendError(message.id, step.error.code, step.error.message);
 				return;
 			}
-			const result = step?.report ?? { items: scenario.diagnostics ?? [] };
+			const result = step?.report !== undefined ? step.report : { items: scenario.diagnostics ?? [] };
 			record({ type: "serverResponse", method: "textDocument/diagnostic", result });
 			sendResponse(message.id, result);
 		};
@@ -163,6 +171,17 @@ function handleRequest(message) {
 			const delay = Number(step?.delayMs ?? 0);
 			setTimeout(sendDiagnosticResponse, delay);
 		}
+		return;
+	}
+	if (message.method === "workspace/executeCommand" && scenario.tsserver) {
+		const [command, args] = message.params.arguments;
+		record({ type: "tsserverRequest", method: command, params: args });
+		if (command === scenario.tsserver.hang) return;
+		if (scenario.tsserver.onlyFile !== undefined && args.file !== scenario.tsserver.onlyFile) {
+			sendError(message.id, 1, "No Project. Method not supported for this file.");
+			return;
+		}
+		sendResponse(message.id, { type: "response", success: true, body: scenario.tsserver[command] ?? [] });
 		return;
 	}
 	if (message.method === "shutdown") {
@@ -181,6 +200,7 @@ function handleNotification(message) {
 		applyPublishSteps("initialized", undefined, undefined);
 	}
 	if (message.method === "textDocument/didOpen") {
+		applyProgressSteps("didOpen");
 		applyPublishSteps("didOpen", message.params.textDocument.uri, message.params.textDocument.version);
 		if (scenario.unscopedApplyEditOnDidOpen) {
 			sendApplyEdit(scenario.unscopedApplyEditOnDidOpen, { kind: "unscoped" });

@@ -10,6 +10,7 @@ import { LspInvalidPathError, LspServerLookupError } from "./errors.js"
 import { filterDiagnosticsBySeverity, formatDiagnostic } from "./formatters.js"
 import { getLspManager, type LspManager } from "./manager.js"
 import type { TimerProvider } from "./timer-provider.js"
+import { onlyLints, typesNotChecked, UNCONFIRMED_DIAGNOSTICS_PREFIX, unansweredText } from "./unconfirmed.js"
 import type { Diagnostic, ResolvedServer, SeverityFilter } from "./types.js"
 
 const SKIP_DIRECTORIES = new Set(["node_modules", ".git", "dist", "build", ".next", "out"])
@@ -29,6 +30,8 @@ export interface DirectoryDiagnosticsResult {
   readonly output: string
   readonly totalDiagnostics: number
   readonly fileFailures: readonly DirectoryDiagnosticsFileFailure[]
+  /** Nothing was found, but only a linter looked at TypeScript code. */
+  readonly unconfirmed?: true
 }
 
 export interface DirectoryDiagnosticsOptions {
@@ -147,6 +150,12 @@ export async function aggregateDiagnosticsForDirectory(
     checkFile: async (client, file) => {
       try {
         const result = await client.diagnostics(file, options.signal)
+        const unchecked =
+          result.transientError?.message ?? (result.unanswered ? unansweredText(client.serverId(), file) : null)
+        if (unchecked !== null) {
+          fileErrors.push({ file, error: unchecked })
+          return
+        }
         const filtered = filterDiagnosticsBySeverity(result.items, severity)
         allDiagnostics.push(...filtered.map((diagnostic) => ({ filePath: file, diagnostic })))
       } catch (e) {
@@ -158,11 +167,15 @@ export async function aggregateDiagnosticsForDirectory(
   const displayDiagnostics = allDiagnostics.slice(0, DEFAULT_MAX_DIAGNOSTICS)
   const wasDiagCapped = allDiagnostics.length > DEFAULT_MAX_DIAGNOSTICS
 
+  const linters = [...new Set(groups.served.map(({ server }) => server.id))].filter((id) => onlyLints(id, extension))
+  const unconfirmed = linters.length > 0 && allDiagnostics.length === 0 && fileErrors.length === 0
+
   const lines: string[] = [
+    ...(unconfirmed ? [`${UNCONFIRMED_DIAGNOSTICS_PREFIX}${typesNotChecked(linters.join(", "))}`, ""] : []),
     `Directory: ${absDir}`,
     `Extension: ${extension}`,
     `Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${maxFiles})` : ""}`,
-    `Files with errors: ${fileErrors.length}`,
+    ...(unconfirmed ? [] : [`Files with errors: ${fileErrors.length}`]),
     `Total diagnostics: ${allDiagnostics.length}`,
   ]
 
@@ -172,6 +185,8 @@ export async function aggregateDiagnosticsForDirectory(
       lines.push(`  ${file}: ${error}`)
     }
   }
+
+  if (linters.length > 0 && !unconfirmed) lines.push("", typesNotChecked(linters.join(", ")))
 
   if (displayDiagnostics.length > 0) {
     lines.push("")
@@ -183,5 +198,10 @@ export async function aggregateDiagnosticsForDirectory(
     }
   }
 
-  return { output: lines.join("\n"), totalDiagnostics: allDiagnostics.length, fileFailures: fileErrors }
+  return {
+    output: lines.join("\n"),
+    totalDiagnostics: allDiagnostics.length,
+    fileFailures: fileErrors,
+    ...(unconfirmed ? { unconfirmed } : {}),
+  }
 }

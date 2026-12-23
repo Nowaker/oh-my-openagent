@@ -93,7 +93,7 @@ function createFixture(scenario: Record<string, unknown>, tempDirectories: strin
   writeFileSync(scenarioPath, JSON.stringify(replacePlaceholderUris(scenario, uriByPlaceholder)), "utf-8")
   writeFileSync(events, "", "utf-8")
   const server: ResolvedServer = {
-    id: "workspace-edit-fixture",
+    id: typeof scenario["serverId"] === "string" ? scenario["serverId"] : "workspace-edit-fixture",
     command: [process.env["NODE_BINARY"] ?? "node", fixturePath, scenarioPath, events],
     extensions: [".ts"],
     priority: 0,

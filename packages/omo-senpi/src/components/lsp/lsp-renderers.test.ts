@@ -2,6 +2,8 @@ import { describe, expect, it } from "bun:test"
 
 import { FakeExtensionAPI } from "../../../test-support/fake-extension-api"
 import type { ComponentContext, ComponentLogger } from "../../extension/types"
+import type { LspDiagnosticsDetails } from "./adapter/descriptors"
+import { renderDiagnosticsResult } from "./adapter/renderers-diagnostics"
 import { createLspComponent } from "./index"
 
 const EXPECTED_TOOL_NAMES = [
@@ -45,5 +47,32 @@ describe("omo-senpi lsp TUI renderers", () => {
       expect(typeof tool["renderCall"]).toBe("function")
       expect(typeof tool["renderResult"]).toBe("function")
     }
+  })
+  it.each([
+    { given: "a clean file", details: {}, shown: "success:No diagnostics" },
+    { given: "an unconfirmed answer", details: { unconfirmed: true as const }, shown: "warning:the answer" },
+    {
+      given: "a directory with an unchecked file",
+      details: { mode: "directory" as const, fileFailures: [{ file: "a.ts", error: "still loading" }] },
+      shown: "warning:1 file could not be checked",
+    },
+  ])("#given $given #when its result renders #then only a checked file shows as clean", ({ details, shown }) => {
+    const base: LspDiagnosticsDetails = {
+      filePath: "a.ts",
+      severity: "all",
+      mode: "file",
+      diagnostics: [],
+      totalDiagnostics: 0,
+      truncated: false,
+    }
+    const theme = { fg: (color: string, text: string) => `${color}:${text}`, bold: (text: string) => text }
+
+    const rendered = renderDiagnosticsResult(
+      { content: [{ type: "text", text: "the answer" }], details: { ...base, ...details } },
+      { expanded: false, isPartial: false },
+      theme as never,
+    )
+
+    expect(rendered.text).toBe(shown)
   })
 })

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test"
 
+import { UNCONFIRMED_DIAGNOSTICS_PREFIX, unansweredText } from "../lsp/unconfirmed.js"
 import {
   collectPostEditDiagnostics,
   createPostEditNotConfiguredCache,
@@ -161,5 +162,17 @@ describe("collectPostEditDiagnostics", () => {
     ])
     expect(second.blocks).toEqual([{ filePath: "b.foo", diagnostics: "daemon unavailable", blocking: true }])
     expect([...cache.notConfiguredExtensions]).toEqual([])
+  })
+
+  it.each([
+    { given: "a server that found nothing without proving the file clean", text: unansweredText("marksman", "a.md") },
+    {
+      given: "a project that is still loading",
+      text: `${UNCONFIRMED_DIAGNOSTICS_PREFIX}typescript is still loading the project after 20s, so a.md was not checked.`,
+    },
+  ])("#given $given #when diagnostics run #then the edit is not blocked", async ({ text }) => {
+    const result = await collectPostEditDiagnostics({ filePaths: ["a.md"], runDiagnostics: async () => text })
+
+    expect(result).toEqual({ blocks: [], observations: [{ filePath: "a.md", kind: "clean" }] })
   })
 })
