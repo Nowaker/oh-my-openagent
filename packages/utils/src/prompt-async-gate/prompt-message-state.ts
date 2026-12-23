@@ -171,14 +171,17 @@ function partIsWaitingOnTool(part: unknown): boolean {
 }
 
 /**
- * The errors OpenCode stores on a tool call the user stopped, which ends the turn on purpose (session/processor.ts,
- * failToolCall). The text must match exactly: a rejection with feedback starts the same way, and there the turn goes on.
- * - PermissionV1.RejectedError, packages/core/src/v1/permission.ts
- * - QuestionV2.RejectedError, packages/core/src/question.ts
+ * The errors OpenCode stores on a tool call the user stopped, each of which ends the turn on purpose. The text must
+ * match exactly: a rejection with feedback starts the same way, and there the turn goes on.
+ * - PermissionV1.RejectedError, packages/core/src/v1/permission.ts, via session/processor.ts failToolCall
+ * - Question.RejectedError, packages/opencode/src/question/index.ts, via the same failToolCall
+ * - "Cancelled": ESC during a subtask command or subagent, session/prompt.ts handleSubtask's interrupt, which stores no
+ *   `interrupted` mark on engines and histories from before it set one
  */
 const USER_STOPPED_TOOL_ERRORS: ReadonlySet<unknown> = new Set([
   "The user rejected permission to use this specific tool call.",
   "The user dismissed this question",
+  "Cancelled",
 ])
 
 /** A call stopped with ESC is stored as an error marked `interrupted` (session/processor.ts, the abort of running calls). */
