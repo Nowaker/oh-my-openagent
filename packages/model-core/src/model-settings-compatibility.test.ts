@@ -395,7 +395,22 @@ describe("resolveCompatibleModelSettings", () => {
   })
 
   test("GitHub Copilot GPT-5 and GPT-6 high-tier variants downgrade to high", () => {
+    // Copilot's own catalog offers these levels, and its backend hangs on them
+    const variants = {
+      high: { reasoningEffort: "high" },
+      xhigh: { reasoningEffort: "xhigh" },
+      max: { reasoningEffort: "max" },
+    }
     for (const modelID of ["gpt-5.4", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra"]) {
+      const live = getModelCapabilities({ providerID: "github-copilot", modelID, runtimeModel: { variants } })
+      const liveResult = resolveCompatibleModelSettings({
+        providerID: "github-copilot",
+        modelID,
+        desired: { reasoningEffort: "xhigh" },
+        capabilities: live,
+      })
+      expect(liveResult.reasoningEffort).toBe("high")
+
       for (const requested of ["xhigh", "max"]) {
         const capabilities = getModelCapabilities({
           providerID: "github-copilot",

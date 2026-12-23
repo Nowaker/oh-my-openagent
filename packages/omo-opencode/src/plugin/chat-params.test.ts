@@ -335,8 +335,10 @@ describe("createChatParamsHandler", () => {
     {
       modelID: "claude-sonnet-5-6",
       thinking: { type: "enabled", budgetTokens: 32000 },
-      sent: { type: "adaptive" },
+      sent: { type: "adaptive", display: "summarized" },
     },
+    { modelID: "claude-sonnet-5-6", thinking: { type: "disabled" }, sent: undefined },
+    { modelID: "claude-sonnet-5", thinking: { type: "disabled" }, sent: { type: "disabled" } },
     { modelID: "claude-sonnet-5-6", thinking: { type: "adaptive" }, sent: { type: "adaptive" } },
     {
       modelID: "claude-sonnet-4-6",

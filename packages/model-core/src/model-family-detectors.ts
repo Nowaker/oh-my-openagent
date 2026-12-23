@@ -102,6 +102,21 @@ export function isClaudeAdaptiveThinkingOnlyModel(model: string): boolean {
   return major > 4 || (major === 4 && Number(version[2] ?? 0) >= 7)
 }
 
+/**
+ * Claude models that answer thinking.type "disabled" with a 400: every Fable and Mythos, and Claude 5
+ * except Opus 5, Sonnet 5 and Haiku 5.5. An id without a version counts as one of them.
+ * https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
+ */
+export function isClaudeAlwaysThinkingModel(model: string): boolean {
+  if (!isClaudeAdaptiveThinkingOnlyModel(model)) return false
+  const modelName = extractModelName(model).toLowerCase().replaceAll(".", "-")
+  const version = CLAUDE_VERSION_RE.exec(modelName)
+  if (!version || /claude-(?:fable|mythos)/.test(modelName)) return true
+  const major = Number(version[1])
+  const lastThatCanStop = modelName.includes("haiku") ? 5 : 0
+  return major > 5 || (major === 5 && Number(version[2] ?? 0) > lastThatCanStop)
+}
+
 export function isKimiK2Model(model: string): boolean {
   const modelName = extractModelName(model).toLowerCase()
   if (modelName.includes("kimi")) return true

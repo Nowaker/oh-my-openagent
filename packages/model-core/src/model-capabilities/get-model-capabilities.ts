@@ -232,7 +232,8 @@ export function getModelCapabilities(input: GetModelCapabilitiesInput): ModelCap
     variants: runtimeVariants ?? providerOverride?.variants ?? override?.variants ?? heuristicFamily?.variants,
     reasoningEfforts:
       providerOverride?.reasoningEfforts ?? override?.reasoningEfforts ?? heuristicFamily?.reasoningEfforts,
-    ...(offeredEfforts.length > 0 ? { offeredEfforts } : {}),
+    // A provider override caps what the live model offers.
+    ...(offeredEfforts.length > 0 && !providerOverride?.reasoningEfforts ? { offeredEfforts } : {}),
     reasoning: runtimeReasoning ?? snapshotEntry?.reasoning,
     supportsThinking:
       override?.supportsThinking ?? runtimeThinking ?? snapshotEntry?.reasoning ?? heuristicFamily?.supportsThinking,
