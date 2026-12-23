@@ -2352,6 +2352,33 @@ The fallback retry session is now created and can be inspected directly.
     }
   }
 
+  /**
+   * Whether a prompt remembered for this child is still stored with no answer in its history, so the engine may yet run
+   * it. Reads the history only when a prompt is remembered; one that cannot be read counts as waiting. Read-only: an
+   * answer seen here is still taken up by its own message event.
+   */
+  private async hasWaitingDirectPrompt(task: BackgroundTask, sessionID: string): Promise<boolean> {
+    const prompts = this.directPrompts.get(task)
+    if (!prompts || prompts.size === 0) return false
+    try {
+      const response = await messagesInDirectory(this.client, { path: { id: sessionID } }, this.directory)
+      if (isRecord(response) && response.error) return true
+      const messages = normalizeSDKResponse(response, [] as Array<{ info?: { id?: string; role?: string; parentID?: string } }>, {
+        preferResponseOnMissingData: true,
+      })
+      const stored = new Set<string>()
+      const answered = new Set<string>()
+      for (const { info } of messages) {
+        if (info?.role === "user" && info.id) stored.add(info.id)
+        if (info?.role === "assistant" && info.parentID) answered.add(info.parentID)
+      }
+      return [...prompts.keys()].some((id) => stored.has(id) && !answered.has(id))
+    } catch (error) {
+      log("[background-agent] Could not read whether a prompt still waits, leaving the session running:", { sessionID, error })
+      return true
+    }
+  }
+
   private async confirmDirectChildTurn(task: BackgroundTask, sessionID: string, candidate: DirectChildTurn): Promise<void> {
     using ownerWork = this.reserveOwnerWork?.()
     const { waited } = candidate.prompt
@@ -3675,7 +3702,9 @@ The task was re-queued on a fallback model after a retryable failure.
 
         // Awaited to prevent dangling promise during subagent teardown (Bun/WebKit SIGABRT)
         // An abort would also drop a run the engine has queued for a prompt that is still waiting.
-        if (!options.promptWaiting) await this.abortSessionWithLogging(sessionID, `task completion (${source})`)
+        if (!options.promptWaiting && !(await this.hasWaitingDirectPrompt(task, sessionID))) {
+          await this.abortSessionWithLogging(sessionID, `task completion (${source})`)
+        }
 
         // @allow Notify tmux to close the pane immediately. client.session.abort() does not
         // reliably emit session.deleted, so the polling fallback (60-min SESSION_TIMEOUT_MS)
@@ -4243,8 +4272,9 @@ The task was re-queued on a fallback model after a retryable failure.
       if (allStatuses === undefined) this.statusUnreadableSince ??= Date.now()
       else this.statusUnreadableSince = undefined
       // The inactivity timeouts below run before the loop that sees a child unpaused and restarts its activity clock, so
-      // they leave a child last seen paused to it. Two exceptions, which they end with their notice: a status unreadable
-      // for longer than the stale timeout, and a child this process no longer owns, which the loop never looks at.
+      // they leave a child last seen paused to it. Two exceptions, which they end: a status unreadable for longer than the
+      // stale timeout, with their notice, and a child this process no longer owns, which the loop never looks at. Its
+      // notice is left to the process that owns it.
       const unreadableSince = this.statusUnreadableSince
       const holdPaused = (task: BackgroundTask): boolean =>
         unreadableSince === undefined

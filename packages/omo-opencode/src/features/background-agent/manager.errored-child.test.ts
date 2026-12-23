@@ -858,7 +858,7 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices).toHaveLength(2)
   })
 
-  test("#given two waiting prompts the wait ended on #when each is answered later #then each answer is its own run, reported once", async () => {
+  test("#given two waiting prompts the wait ended on #when each is answered later #then each answer is its own run, reported once, and only the last run aborts", async () => {
     // given
     const sessionID = "ses_two_late_answers"
     const started = Date.now() - 60_000
@@ -882,6 +882,7 @@ describe("a background child whose run ended on an error", () => {
     await confirmed(1)
     await poll(child.manager, 1)
     await child.noticeCount(2)
+    const callsWhileSecondWaits = [...child.calls]
     store(child.manager, messages, sessionID, answer("msg_6", "msg_4", "Second extra done"))
     await confirmed(2)
     await poll(child.manager, 1)
@@ -893,6 +894,36 @@ describe("a background child whose run ended on an error", () => {
     // then
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(3)
+    expect(callsWhileSecondWaits).toEqual([])
+    expect(child.calls).toEqual(["abort"])
+  })
+
+  test("#given two waiting prompts the wait ended on #when the first answer's run ends on session.idle #then nothing is aborted while the second waits", async () => {
+    // given
+    const sessionID = "ses_two_late_answers_idle"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [
+      ...childHistory(started, "partial", undefined),
+      userAfter(started, [{ type: "text", text: "First extra" }]),
+      { info: { id: "msg_4", role: "user", time: { created: started + 50 } }, parts: [{ type: "text", text: "Second extra" }] },
+    ]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await child.firstNotice()
+    const confirmed = trackConfirmations(child.manager)
+    const now = Date.now()
+
+    // when
+    store(child.manager, messages, sessionID, { info: { id: "msg_5", role: "assistant", parentID: "msg_3", finish: "stop",
+      time: { created: now, completed: now + 1 } }, parts: [{ type: "text", text: "First extra done" }] })
+    await confirmed(1)
+    await idleAfter(child.manager, sessionID, [])
+    await child.noticeCount(2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("completed")
+    expect(child.calls).toEqual([])
   })
 
   test("#given a child the prompt wait ends #when its prompt is answered while the notice is being queued #then the answer is its own run and nothing was aborted", async () => {
