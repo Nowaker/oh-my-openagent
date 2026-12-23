@@ -91,6 +91,7 @@ import {
   type AssistantTurn,
   CHILD_HISTORY_WINDOW,
   isCompaction,
+  isOpenToolCall,
   isUnfinishedStep,
   type LastTurn,
   MIN_ERRORED_IDLE_POLLS,
@@ -397,6 +398,8 @@ export class BackgroundManager {
    * than an abort, or a user message came after it (a prompt still waiting, or a notice only a read can tell apart).
    */
   private unsettledTurnSessions: Set<string> = new Set()
+  /** The newest step of each child that events showed making a tool call: message.updated itself carries no parts. */
+  private readonly toolCallSteps = new Map<string, string>()
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -2252,6 +2255,7 @@ The fallback retry session is now created and can be inspected directly.
     this.observedOutputSessions.delete(sessionID)
     this.outputSeenSince.delete(sessionID)
     this.unsettledTurnSessions.delete(sessionID)
+    this.toolCallSteps.delete(sessionID)
   }
 
   private clearSessionTodoObservation(sessionID: string): void {
@@ -2513,7 +2517,8 @@ The fallback retry session is now created and can be inspected directly.
       // moment before it is busy, and its next step is stored before it has a finish.
       // A compaction summary ends with "stop" whatever the turn behind it did, so the mark ignores it, as readLastTurn does.
       const compactionSummary = role === "assistant" && info.summary === true
-      if (role === "assistant" && !compactionSummary && (info.error ? isAbortError(info.error) : !isUnfinishedStep(info))) {
+      const parts = info.id !== undefined && this.toolCallSteps.get(sessionID) === info.id ? [{ type: "tool" }] : []
+      if (role === "assistant" && !compactionSummary && (info.error ? isAbortError(info.error) : !isUnfinishedStep({ info, parts }))) {
         this.unsettledTurnSessions.delete(sessionID)
       } else if (!compactionSummary && !(role === "user" && info.noReply === true)) this.unsettledTurnSessions.add(sessionID)
       if (TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) {
@@ -2593,6 +2598,10 @@ The fallback retry session is now created and can be inspected directly.
         }
       }
       task.progress.lastUpdate = partInfo?.activityTime ?? new Date()
+
+      if (isRecord(props?.part) && typeof props.part.messageID === "string" && isOpenToolCall(props.part)) {
+        this.toolCallSteps.set(sessionID, props.part.messageID)
+      }
 
       if (partInfo?.type === "tool" || partInfo?.tool) {
         const copiedFromParent =

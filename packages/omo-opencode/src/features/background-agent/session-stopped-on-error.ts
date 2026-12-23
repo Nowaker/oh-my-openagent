@@ -16,7 +16,14 @@ type SessionMessage = {
     noReply?: unknown
     time?: { created?: number; completed?: number }
   }
-  parts?: ReadonlyArray<{ type?: string; text?: string; ignored?: boolean; synthetic?: boolean }>
+  parts?: ReadonlyArray<{
+    type?: string
+    text?: string
+    ignored?: boolean
+    synthetic?: boolean
+    metadata?: unknown
+    state?: unknown
+  }>
 }
 
 export type AssistantTurn = { readonly kind: "answered" } | { readonly kind: "errored"; readonly error: string }
@@ -25,18 +32,40 @@ export type AssistantTurn = { readonly kind: "answered" } | { readonly kind: "er
  * The finish reasons of a step after which the engine goes on with another: the turn is not over. A child paused there
  * and then unpaused is idle and unpaused for a moment before it turns busy again.
  */
-export const UNFINISHED_STEP_FINISH_REASONS: ReadonlySet<unknown> = new Set(["tool-calls", "unknown"])
+const UNFINISHED_STEP_FINISH_REASONS: ReadonlySet<unknown> = new Set(["tool-calls", "unknown"])
+const TOOL_CALL_PART_TYPES: ReadonlySet<unknown> = new Set(["tool", "tool_use", "tool-call"])
+
+type StepPart = { readonly type?: unknown; readonly metadata?: unknown; readonly state?: unknown }
+
+/**
+ * Whether a part is a tool call whose result still has to go back to the model, by the engine's own rule: any call, also
+ * one that has run, except one the provider ran itself and one an abort left behind.
+ */
+export function isOpenToolCall(part: StepPart): boolean {
+  if (!TOOL_CALL_PART_TYPES.has(part.type)) return false
+  if (isRecord(part.metadata) && part.metadata.providerExecuted === true) return false
+  const state = isRecord(part.state) ? part.state : undefined
+  return !(state?.status === "error" && isRecord(state.metadata) && state.metadata.interrupted === true)
+}
 
 /**
  * Whether an assistant message is a step the turn is not done with: one that ended with a finish reason the engine goes
- * on from, or one still running, which the engine stores with neither a finish nor a completed time. An errored step is
- * not; its error decides.
+ * on from, one that ended with any other but made tool calls (some providers report "stop" for those), or one still
+ * running, which the engine stores with neither a finish nor a completed time. An errored step is not; its error decides.
  */
 export function isUnfinishedStep(
-  info: { readonly error?: unknown; readonly finish?: unknown; readonly time?: unknown } | undefined,
+  step:
+    | {
+        readonly info?: { readonly error?: unknown; readonly finish?: unknown; readonly time?: unknown }
+        readonly parts?: readonly StepPart[]
+      }
+    | undefined,
 ): boolean {
+  const info = step?.info
   if (info === undefined || (info.error !== undefined && info.error !== null)) return false
-  if (info.finish !== undefined && info.finish !== null) return UNFINISHED_STEP_FINISH_REASONS.has(info.finish)
+  if (info.finish !== undefined && info.finish !== null) {
+    return UNFINISHED_STEP_FINISH_REASONS.has(info.finish) || (step?.parts ?? []).some(isOpenToolCall)
+  }
   const time = isRecord(info.time) ? info.time : undefined
   return time?.created !== undefined && (time.completed === undefined || time.completed === null)
 }
@@ -139,7 +168,7 @@ export function readLastTurn(
       ? { kind: "answered" }
       : { kind: "errored", error: describeSessionError(error) }
     if (prompts.length > 0) return { kind: "waiting", behind: turn, prompts }
-    const unfinished = isUnfinishedStep(message?.info)
+    const unfinished = isUnfinishedStep(message)
     return unfinished ? { kind: "unfinished", ...(message?.info?.id !== undefined && { id: message.info.id }) } : turn
   }
   return prompts.length > 0 ? { kind: "waiting", prompts } : undefined

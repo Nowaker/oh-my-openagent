@@ -1099,6 +1099,40 @@ describe("a background child whose run ended on an error", () => {
       expect(child.notices).toEqual([])
     })
 
+    test("#given a step that ended with stop but made a tool call #when session.idle and the next poll see it #then the child is held until its answer", async () => {
+      // given
+      const sessionID = "ses_event_stop_with_tool_call"
+      const started = Date.now() - 60_000
+      const call = { id: "prt_call", type: "tool", tool: "bash", state: { status: "completed", input: {}, output: "ok" } }
+      const step: Message = {
+        info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: started + 20, completed: started + 30 } },
+        parts: [{ type: "text", text: "Partial words" }, call],
+      }
+      const messages = [user(started), step]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+      // when
+      await idleAfter(child.manager, sessionID, [
+        { type: "message.part.updated", properties: { part: { ...call, sessionID, messageID: "msg_2" } } },
+        updated(sessionID, step),
+      ])
+      const afterIdle = { status: child.task.status, reads: child.reads.length }
+      await poll(child.manager, 1)
+      const afterPoll = { status: child.task.status, calls: [...child.calls] }
+      messages.push({
+        info: { id: "msg_3", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: started + 40, completed: started + 50 } },
+        parts: [{ type: "text", text: "Done" }],
+      })
+      await poll(child.manager, 1)
+      await child.firstNotice()
+      await child.manager.shutdown()
+
+      // then
+      expect(afterIdle).toEqual({ status: "running", reads: 0 })
+      expect(afterPoll).toEqual({ status: "running", calls: [] })
+      expect(child.task.status).toBe("completed")
+    })
+
     test("#given a tool-calls step and then a compaction summary #when session.idle arrives #then the summary does not let the child go", async () => {
       // given
       const sessionID = "ses_event_summary_after_tool_step"

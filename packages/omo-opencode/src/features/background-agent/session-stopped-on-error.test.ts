@@ -187,6 +187,24 @@ describe("getStoppedSessionError", () => {
   })
 })
 
+describe("a last step that ended with stop", () => {
+  test.each([
+    ["a tool call that ran", { type: "tool", state: { status: "completed" } }, "unfinished"],
+    ["a tool call still running", { type: "tool", state: { status: "running" } }, "unfinished"],
+    ["a call the provider ran itself", { type: "tool", metadata: { providerExecuted: true }, state: { status: "completed" } }, "answered"],
+    ["a call an abort left behind", { type: "tool", state: { status: "error", metadata: { interrupted: true } } }, "answered"],
+  ])("#given it made %s #when the last turn is read #then the engine's rule decides whether it goes on", (_name, part, kind) => {
+    // given
+    const messages = [
+      { info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "work" }] },
+      { info: { id: "msg_2", role: "assistant", finish: "stop", time: { created: 2, completed: 3 } }, parts: [{ type: "text", text: "Looking" }, part] },
+    ]
+
+    // when, then
+    expect(readLastTurn(messages)?.kind).toBe(kind)
+  })
+})
+
 describe("idleProgress", () => {
   const prompt = (id: string, created: number, noReply = false) => ({
     info: { id, role: "user", time: { created }, ...(noReply && { noReply }) },

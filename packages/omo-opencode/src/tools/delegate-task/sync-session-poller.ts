@@ -307,7 +307,7 @@ export async function pollSyncSession(
 
     // The fallback is for an engine that stores no finish: a completed message without one. A step still running has
     // neither, and the status read before the messages can still say idle for a child that has just resumed.
-    if (!lastAssistant?.info?.finish && !isUnfinishedStep(lastAssistant?.info) && hasAssistantText) {
+    if (!lastAssistant?.info?.finish && !isUnfinishedStep(lastAssistant) && hasAssistantText) {
       if (isAwaitingChildContinuation(lastAssistant?.info?.id)) {
         continue
       }

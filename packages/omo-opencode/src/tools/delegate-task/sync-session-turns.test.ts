@@ -32,4 +32,16 @@ describe("a foreground child's last turn", () => {
     expect(getTerminalSessionError(messages)).toBe("Input exceeds the context window")
     expect(isSessionComplete(messages)).toBe(false)
   })
+
+  test("#given a stop step whose only tool call the provider ran itself #when the turns are read #then the child is complete", () => {
+    // given
+    const search = { type: "tool", metadata: { providerExecuted: true }, state: { status: "completed" } }
+    const messages: SessionMessage[] = [
+      { info: { id: "msg_1", role: "user" }, parts: [{ type: "text", text: "work" }] },
+      { info: { id: "msg_2", role: "assistant", finish: "stop" }, parts: [search, { type: "text", text: "Full answer" }] },
+    ]
+
+    // when, then
+    expect(isSessionComplete(messages)).toBe(true)
+  })
 })
