@@ -262,6 +262,11 @@ export class TaskRecovery {
       readonly promptOrigin: PromptOrigin
       readonly isCurrent: () => boolean | Promise<boolean>
       readonly onDispatchStarted?: () => void
+      /**
+       * Read the history for an open tool call first (default). Off only for a child that has no turn of its own: a
+       * new one, or a fork whose history is the parent's copy.
+       */
+      readonly checkToolState?: boolean
     },
   ): Promise<void> {
     using ownerWork = this.options.reserveOwnerWork?.()
@@ -276,6 +281,7 @@ export class TaskRecovery {
         settleMs: 0,
         ...promptOriginDispatchOptions(options.promptOrigin),
         queueBehavior: "defer",
+        ...(options.checkToolState !== undefined && { checkToolState: options.checkToolState }),
         shouldDispatch: () => this.options.canDispatch() && this.owns(input.path.id, generation) && options.isCurrent(),
         reserveDispatch: this.options.reserveOwnerWork,
         onDispatchStarted: options.onDispatchStarted,
