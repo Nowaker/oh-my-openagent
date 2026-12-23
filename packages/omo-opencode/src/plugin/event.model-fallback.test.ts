@@ -217,7 +217,7 @@ describe("createEventHandler - model fallback", () => {
       providerID: "opencode-go",
       modelID: "kimi-k3.1-pro",
     })
-    expect(output.message["variant"]).toBeUndefined()
+    expect(output.message["variant"]).toBe("high")
   })
 
   test("#given model-fallback promptAsync may have been accepted before EOF #when the same assistant error repeats after the gate hold #then fallback continue is not duplicated", async () => {
@@ -680,7 +680,7 @@ describe("createEventHandler - model fallback", () => {
       providerID: "opencode-go",
       modelID: "kimi-k3.1-pro",
     })
-    expect(output.message["variant"]).toBeUndefined()
+    expect(output.message["variant"]).toBe("high")
   })
 
   test("does not spam abort/prompt when session.status retry countdown updates", async () => {
@@ -1279,7 +1279,7 @@ describe("createEventHandler - model fallback", () => {
       providerID: "opencode-go",
       modelID: "kimi-k3.1-pro",
     })
-    expect(output.message["variant"]).toBeUndefined()
+    expect(output.message["variant"]).toBe("high")
   })
 
   test("does not trigger model-fallback retry when modelFallback hook is not provided (disabled by default)", async () => {

@@ -134,7 +134,7 @@ describe("model fallback hook", () => {
       providerID: "opencode-go",
       modelID: "kimi-k3.1-pro",
     })
-    expect(secondOutput.message["variant"]).toBeUndefined()
+    expect(secondOutput.message["variant"]).toBe("high")
   })
 
   test("does not re-arm fallback when one is already pending", () => {

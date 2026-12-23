@@ -91,22 +91,19 @@ describe("CATEGORY_MODEL_REQUIREMENTS", () => {
       {
         providers: ["deepseek"],
         model: "deepseek-flash",
-        variant: "off",
+        variant: "low",
       },
       {
         providers: ["qwen-token-plan", "alibaba-token-plan", "bailian-coding-plan"],
         model: "qwen3.6-flash",
-        variant: "low",
       },
       {
         providers: ["opencode-go"],
         model: "minimax-m3",
-        variant: "max",
       },
       {
         providers: ["opencode-go"],
         model: "minimax-m2.7",
-        variant: "max",
       },
       {
         providers: ["xai"],
@@ -134,7 +131,7 @@ describe("CATEGORY_MODEL_REQUIREMENTS", () => {
       {
         providers: ["xiaomi", "opencode-go"],
         model: "mimo-v2.6-pro",
-        variant: "max",
+        variant: "high",
       },
       {
         providers: ["xai", "github-copilot", "opencode-go"],
@@ -179,7 +176,7 @@ describe("CATEGORY_MODEL_REQUIREMENTS", () => {
       {
         providers: ["xiaomi", "opencode-go"],
         model: "mimo-v2.5-pro",
-        variant: "max",
+        variant: "high",
       },
     ])
   })

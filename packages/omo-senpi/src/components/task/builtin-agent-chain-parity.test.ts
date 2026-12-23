@@ -8,8 +8,9 @@ import { AGENT_FALLBACK_CHAINS } from "@oh-my-opencode/senpi-task/agents-builtin
 // package) and its own pin test re-transcribes the same table, so the two tables drifted for weeks
 // without any test noticing (#8259). This package depends on both, so it holds the guard: every
 // curated agent chain must equal its model-core source rung for rung, except that senpi heads each
-// claude-* rung with its Claude subscription lane (#8051) and ranks `chatgpt-subscription` ahead of the
-// `openai` lane on GPT rungs (#8300, #8734; model-core lists `openai` first, OpenCode's single OpenAI id).
+// claude-* rung with its Claude subscription lane (#8051), ranks `chatgpt-subscription` ahead of the
+// `openai` lane on GPT rungs (#8300, #8734; model-core lists `openai` first, OpenCode's single OpenAI id),
+// and names no level on the plan-reviewer's glm-5.2 rung, which OpenCode runs at `high`.
 
 const CURATED_AGENT_MIRROR_SOURCES = {
   explore: "explore",
@@ -47,6 +48,13 @@ function withoutSenpiKimiLane(entry: DelegateFallbackEntry): DelegateFallbackEnt
   return { ...entry, providers: entry.providers.filter((provider) => provider !== SENPI_KIMI_LANE) }
 }
 
+function withoutMomusGlmLevel(modelCoreName: string, entry: DelegateFallbackEntry): DelegateFallbackEntry {
+  if (modelCoreName !== "momus" || entry.model !== "glm-5.2") return entry
+  const { variant, ...rung } = entry
+  expect(variant).toBe("high")
+  return rung
+}
+
 describe("builtin curated agent chain parity", () => {
   for (const [senpiName, modelCoreName] of Object.entries(CURATED_AGENT_MIRROR_SOURCES)) {
     test(`#given the senpi ${senpiName} chain #when compared with model-core ${modelCoreName} #then every rung matches modulo the ${SENPI_CLAUDE_LANE} head and the ${CHATGPT_SUBSCRIPTION_LANE}-before-${OPENAI_API_LANE} order`, () => {
@@ -56,7 +64,7 @@ describe("builtin curated agent chain parity", () => {
       expect(senpiChain).toBeDefined()
       expect(mirrorSource).toBeDefined()
       expect(senpiChain?.map(withoutSenpiClaudeLane).map(withoutSenpiKimiLane)).toEqual(
-        (mirrorSource ?? []).map(withSubscriptionLaneFirst),
+        (mirrorSource ?? []).map(withSubscriptionLaneFirst).map((entry) => withoutMomusGlmLevel(modelCoreName, entry)),
       )
     })
   }

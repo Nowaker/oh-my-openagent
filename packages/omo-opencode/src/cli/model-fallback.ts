@@ -59,7 +59,8 @@ function resolveCompatibleFallbackSettings(
     ...(compatibility.temperature !== undefined ? { temperature: compatibility.temperature } : {}),
     ...(compatibility.topP !== undefined ? { top_p: compatibility.topP } : {}),
     ...(compatibility.maxTokens !== undefined ? { maxTokens: compatibility.maxTokens } : {}),
-    ...(compatibility.thinking !== undefined
+    // A config file takes no adaptive thinking; the check at request time turns a budget into it.
+    ...(compatibility.thinking !== undefined && compatibility.thinking["type"] !== "adaptive"
       ? { thinking: compatibility.thinking as FallbackModelObject["thinking"] }
       : {}),
   }

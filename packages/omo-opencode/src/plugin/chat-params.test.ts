@@ -332,7 +332,11 @@ describe("createChatParamsHandler", () => {
     })
   })
   test.each([
-    { modelID: "claude-sonnet-5-6", thinking: { type: "enabled", budgetTokens: 32000 }, sent: undefined },
+    {
+      modelID: "claude-sonnet-5-6",
+      thinking: { type: "enabled", budgetTokens: 32000 },
+      sent: { type: "adaptive" },
+    },
     { modelID: "claude-sonnet-5-6", thinking: { type: "adaptive" }, sent: { type: "adaptive" } },
     {
       modelID: "claude-sonnet-4-6",

@@ -9,10 +9,10 @@ const LUNA_LOW = {
   variant: "low",
 } satisfies FallbackEntry
 
-const DEEPSEEK_OFF = {
+const DEEPSEEK_LOW = {
   providers: ["deepseek"],
   model: "deepseek-flash",
-  variant: "off",
+  variant: "low",
 } satisfies FallbackEntry
 
 const DEEPSEEK_MAX = {
@@ -28,14 +28,14 @@ const KIMI_HIGHSPEED_OFF = {
 } satisfies FallbackEntry
 
 describe("Luna and DeepSeek chain policy", () => {
-  test("quick leads with Luna low, Haiku 5.5 medium, then non-reasoning DeepSeek V4.1 Flash", () => {
+  test("quick leads with Luna low, Haiku 5.5 medium, then low-effort DeepSeek V4.1 Flash", () => {
     const quick = CATEGORY_MODEL_REQUIREMENTS["quick"].fallbackChain
 
     expect(quick.map((entry) => entry.model)).not.toContain("kimi-for-coding-highspeed")
     expect(quick.slice(0, 3)).toEqual([
       LUNA_LOW,
       { providers: ["anthropic", "anthropic-api", "github-copilot"], model: "claude-haiku-5-5", variant: "medium" },
-      DEEPSEEK_OFF,
+      DEEPSEEK_LOW,
     ])
   })
 

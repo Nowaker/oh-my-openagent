@@ -195,13 +195,15 @@ export function resolveCompatibleModelSettings(
     thinking = undefined
   }
   if (thinking?.["type"] === "enabled" && isClaudeAdaptiveThinkingOnlyModel(input.modelID)) {
+    // Not dropped: Opus 4.7 and 4.8 do not think unless a request asks for it.
+    const adaptive = { type: "adaptive" }
     changes.push({
       field: "thinking",
       from: JSON.stringify(thinking),
-      to: undefined,
+      to: JSON.stringify(adaptive),
       reason: "unsupported-by-model-family",
     })
-    thinking = undefined
+    thinking = adaptive
   }
 
   return {

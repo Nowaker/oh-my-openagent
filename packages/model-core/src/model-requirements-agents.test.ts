@@ -42,10 +42,12 @@ describe("AGENT_MODEL_REQUIREMENTS", () => {
     expect(second).toEqual({
       providers: ["opencode-go", "kimi-for-coding", "moonshotai", "moonshotai-cn"],
       model: "kimi-k3.1-pro",
+      variant: "high",
     })
     expect(kimiK3Fallback).toEqual({
       providers: ["opencode", "bailian-coding-plan", "firmware", "ollama-cloud", "aihubmix"],
       model: "kimi-k3",
+      variant: "high",
     })
     expect(solFallback).toEqual({
       providers: ["openai", "chatgpt-subscription", "github-copilot", "opencode"],

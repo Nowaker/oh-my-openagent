@@ -177,15 +177,15 @@ export function createChatParamsHandler(
     }
 
     if ("thinking" in compatibility) {
+      // An agent keeps the thinking config it was given when the session or a category moves it to another model.
+      const change = compatibility.changes.find(({ field }) => field === "thinking")
+      if (change) {
+        const model = `${normalizedInput.model.providerID}/${normalizedInput.model.modelID}`
+        log(`[plugin] ${model} does not take thinking ${change.from}; sending ${change.to ?? "none"}`)
+      }
       if (compatibility.thinking !== undefined) {
         output.options.thinking = compatibility.thinking
       } else {
-        // An agent keeps the thinking config of the model it was built for when the session or a category
-        // moves it to another one.
-        const dropped = compatibility.changes.find((change) => change.field === "thinking")
-        log(
-          `[plugin] thinking ${dropped?.from ?? ""} is not sent to ${normalizedInput.model.providerID}/${normalizedInput.model.modelID}, which does not take it`,
-        )
         delete output.options.thinking
       }
     }

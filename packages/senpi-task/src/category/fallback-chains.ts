@@ -7,9 +7,9 @@ import { LATEST_MODEL_BY_FAMILY } from "@oh-my-opencode/model-core/latest-models
 //   - kimi rungs carry BOTH provider ids ("kimi-coding" senpi registry id and the "kimi-for-coding"
 //     models.dev/opencode id); model-core carries "kimi-for-coding" only.
 //   - every rung names a thinking level senpi's model catalog accepts for that model (#9378). The
-//     quick lane's opencode-go minimax-m3 and minimax-m2.7 take no `max`, so they carry no variant and
-//     run at the model's default; unspecified-low's mimo-v2.6-pro, qwen3.8-max-preview and mimo-v2.5-pro
-//     stop at `high`. model-core keeps `max` on all five: OpenCode derives its own variants.
+//     quick lane's deepseek-flash runs at `off` and qwen3.6-flash at `low`; OpenCode offers neither, so
+//     model-core has `low` and no variant there. unspecified-low's qwen3.8-max-preview stops at `high`,
+//     where model-core has `max`.
 //   - glm rungs use engine ids "zai" and "zai-coding-cn". model-core carries OpenCode's
 //     "zai-coding-plan"; `omo setup` imports that key as "zai" (#8799, #8824).
 //   - every claude-* rung is headed by "anthropic-subscription", senpi's Claude subscription lane
