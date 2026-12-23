@@ -41,6 +41,8 @@ export class MonitorOutputInjector {
   private readonly refusedRetries = new Map<string, { readonly attempts: number; readonly notBefore: number }>()
   /** Direct prompts that timed out and may still be stored, by source. */
   private readonly unconfirmedPrompts = new Map<string, { readonly output: DispatchedMonitorOutput; readonly until: number }>()
+  /** Batches whose handover timed out or threw. The host may hold them already, so only the host is offered them again. */
+  private readonly unansweredHandovers = new Set<string>()
   private readonly cancelledMonitors = new Set<string>()
   private readonly inFlightOutputs = new Map<string, Set<MonitorDispatch>>()
   private readonly drainReceipts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
@@ -234,13 +236,20 @@ export class MonitorOutputInjector {
     this.resolveIfDrained(monitorId)
   }
 
-  /** Another flush is handing over an earlier batch, or this one was refused and waits for its retry: keep the order. */
+  /**
+   * Another flush is handing over an earlier batch, or this one waits for its retry: keep the order. A running turn takes
+   * a refused batch at once, but not one the host may hold already.
+   */
   private mustWait(monitorId: string, sessionIdle: boolean): boolean {
     if (this.inFlightOutputs.get(monitorId)?.size) {
       this.scheduleFlush(monitorId)
       return true
     }
-    const waitMs = sessionIdle ? (this.refusedRetries.get(monitorId)?.notBefore ?? 0) - this.now() : 0
+    const pending = this.pendingOutputs.get(monitorId)
+    const next = pending?.batches[0]
+    const hostOnly =
+      pending !== undefined && next !== undefined && this.unansweredHandovers.has(this.createSource(pending.record, next))
+    const waitMs = sessionIdle || hostOnly ? (this.refusedRetries.get(monitorId)?.notBefore ?? 0) - this.now() : 0
     if (waitMs <= 0) return false
     this.scheduleFlush(monitorId, waitMs)
     return true
@@ -268,7 +277,7 @@ export class MonitorOutputInjector {
     const content = formatMonitorBatch(record, batch, record.counters)
     // A batch that would start a turn goes through the host's queue, which may hold it; a running turn takes it now.
     const sink = (this.deps.hostNoticeSink ?? hostNoticeSink)()
-    if (sink && sessionIdle) {
+    if (sink && (sessionIdle || this.unansweredHandovers.has(source))) {
       const handed = await this.handToHost(sink, record, batch, { source, content, output })
       if (handed !== "direct") return handed
     }
@@ -438,6 +447,7 @@ export class MonitorOutputInjector {
           log("[monitor] Handed monitor output to the host's notice queue:", fields)
           return true
         case "direct":
+          this.unansweredHandovers.delete(source)
           return "direct"
         case "retry":
           this.retryRefusedLater(record.id)
@@ -455,6 +465,7 @@ export class MonitorOutputInjector {
           return result satisfies never
       }
     } catch (error) {
+      this.unansweredHandovers.add(source)
       this.retryRefusedLater(record.id)
       log("[monitor] Failed to hand monitor output to the host's notice queue:", { ...fields, error })
       return false
@@ -549,6 +560,7 @@ export class MonitorOutputInjector {
     this.settledSources.add(source)
     this.queuedAtBySource.delete(source)
     this.unconfirmedPrompts.delete(source)
+    this.unansweredHandovers.delete(source)
     this.refusedRetries.delete(monitorId)
   }
 

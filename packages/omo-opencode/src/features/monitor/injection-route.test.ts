@@ -530,6 +530,42 @@ describe("MonitorOutputInjector host notice route", () => {
       expect(harness.injector.getPendingBatches(record.id)).toEqual([])
     })
 
+    test.each(["never answers", "throws"])(
+      "#when a handover %s and the session is busy at the retry #then only the host is offered the batch, after the wait",
+      async (failure) => {
+        // given
+        const record = createRecord()
+        const offered: string[] = []
+        const harness = createHarness({
+          maxActiveDeferMs: 0,
+          hostNoticeTimeoutMs: 1,
+          hostNotice: async (input) => {
+            offered.push(input.key.split(":batch-")[1] ?? "")
+            if (offered.length > 1) return { kind: "accepted" }
+            if (failure === "throws") throw new Error("inbox store busy")
+            return new Promise<HostNoticeResult>(() => {})
+          },
+        })
+        harness.injector.queueBatch(record, createBatch(1))
+        await harness.injector.flushMonitor(record.id)
+        harness.setActive(true)
+
+        // when a flush comes before the wait is over
+        harness.setNow(1_010)
+        await harness.scheduledFlushes.at(-1)?.operation()
+
+        // then nobody gets the batch yet
+        expect(offered).toEqual(["1"])
+        expect(harness.calls).toEqual([])
+        expect(harness.scheduledFlushes.at(-1)?.delayMs).toBe(15)
+        harness.setNow(1_025)
+        await harness.scheduledFlushes.at(-1)?.operation()
+        expect(offered).toEqual(["1", "1"])
+        expect(harness.calls).toEqual([])
+        expect(harness.injector.getPendingBatches(record.id)).toEqual([])
+      },
+    )
+
     test("#when a batch must wait for its retry #then a flush reads no message history", async () => {
       // given
       const record = createRecord()
