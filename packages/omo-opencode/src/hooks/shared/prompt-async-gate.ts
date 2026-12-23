@@ -7,7 +7,7 @@ import { isSessionPaused } from "./session-paused"
 
 export * from "../../shared/prompt-async-gate"
 
-const CONTINUATION_SOURCES = new Set(["todo-continuation-enforcer", "atlas", "ralph-loop"])
+const CONTINUATION_SOURCES = new Set(["todo-continuation-enforcer", "atlas", "ralph-loop", "goal:idle-continuation"])
 
 export function dispatchInternalPrompt<TInput>(
   args: InternalPromptDispatchArgs<TInput>,

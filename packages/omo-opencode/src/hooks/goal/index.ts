@@ -1,5 +1,5 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { log, normalizeSDKResponse } from "../../shared"
+import { createInternalAgentContinuationTextPart, log, normalizeSDKResponse } from "../../shared"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../shared/prompt-async-gate"
 import { isLastAssistantMessageAborted } from "../todo-continuation-enforcer/abort-detection"
 import { createGoalController, type GoalController } from "./controller"
@@ -26,6 +26,8 @@ export type GoalHook = {
 const HOOK_NAME = "goal"
 /** The newest messages read to see whether the user stopped the last turn. */
 const LAST_TURN_WINDOW = 20
+/** How long the same goal prompt counts as a repeat, as for the todo and Atlas continuations. */
+const GOAL_REPEAT_HOLD_MS = 5_000
 
 function getSessionIDFromEvent(properties: unknown): string | undefined {
   if (typeof properties === "object" && properties !== null) {
@@ -80,6 +82,10 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
         source: `${HOOK_NAME}:idle-continuation`,
         settleMs: 150,
         queueBehavior: "defer",
+        // Continuation prompts share one dedupe key by default, so this one would swallow a todo continuation that
+        // follows it, and be swallowed by it, while reporting it as queued.
+        dedupeKey: `${HOOK_NAME}:${goal.id}`,
+        semanticDedupeHoldMs: GOAL_REPEAT_HOLD_MS,
         // A stop by the user always stops: an active goal goes on with the user's next message. ESC publishes
         // session.idle before the engine saves the abort, so this reads after the gate's settle and its own history
         // check; a turn still unsaved at that check is unfinished and holds the prompt there.
@@ -87,7 +93,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
         input: {
           path: { id: sessionID },
           body: {
-            parts: [{ type: "text", text: promptText }],
+            parts: [createInternalAgentContinuationTextPart(promptText)],
           },
         },
       })
