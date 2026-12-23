@@ -25,6 +25,8 @@ export type MonitorOutputInjectorDeps = {
   ) => Promise<InternalPromptDispatchResult>
   /** The host's notice sink for an idle session's batch (default: the one published on `globalThis`). */
   readonly hostNoticeSink?: () => HostNoticeSink | null
+  /** How long one handover to the host may take before it is offered again (default `HOST_NOTICE_TIMEOUT_MS`). */
+  readonly hostNoticeTimeoutMs?: number
   readonly now?: () => number
   readonly settleAfterSessionIdle?: () => Promise<void>
   readonly scheduleFlush?: (monitorId: string, delayMs: number, operation: () => Promise<void>) => void
