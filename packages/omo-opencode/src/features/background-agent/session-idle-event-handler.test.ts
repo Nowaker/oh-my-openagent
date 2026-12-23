@@ -240,7 +240,7 @@ describe("handleSessionIdleBackgroundEvent", () => {
 
       //#when
       handleSessionIdleBackgroundEvent({
-        properties: { sessionID: task.sessionId! },
+        properties: { sessionID: task.sessionId },
         findBySession: () => task,
         idleDeferralTimers: new Map(),
         completionHeldForPoll: () => Promise.resolve(true),
