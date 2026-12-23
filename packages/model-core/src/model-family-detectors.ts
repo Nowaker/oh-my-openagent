@@ -81,21 +81,25 @@ export function isClaudeFableOrMythosModel(model: string): boolean {
   return CLAUDE_FABLE_OR_MYTHOS_RE.test(modelName)
 }
 
-const CLAUDE_SONNET_OR_HAIKU_5_OR_LATER_RE = /claude-(?:sonnet|haiku)-(?:[5-9]|[1-9]\d)(?!\d)/
+/**
+ * The version in family-first (claude-opus-4-7) and version-first (claude-4-7-opus) ids. A minor has at
+ * most two digits, so the date in claude-opus-4-20250514 is not one.
+ */
+const CLAUDE_VERSION_RE = /claude-(?:[a-z]+-)?(\d+)(?!\d)(?:-(\d{1,2})(?!\d))?/
 
 /**
- * Claude models to use without an enabled-thinking budget: Opus 4.7+, every
- * Claude 5 or later model, and Mythos. All but Mythos Preview answer
- * thinking.type "enabled" with a 400, and all of them reject any temperature but 1.
+ * Claude models to use without an enabled-thinking budget: 4.7 and later, and any Claude id without a
+ * version in it, such as claude-sonnet-latest or Mythos Preview, the rule OpenCode core applies too. All
+ * but Mythos Preview answer thinking.type "enabled" with a 400, and all reject any temperature but 1.
  * https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
  */
 export function isClaudeAdaptiveThinkingOnlyModel(model: string): boolean {
   const modelName = extractModelName(model).toLowerCase().replaceAll(".", "-")
-  return (
-    isClaudeOpus47OrLaterModel(model) ||
-    isClaudeFableOrMythosModel(model) ||
-    CLAUDE_SONNET_OR_HAIKU_5_OR_LATER_RE.test(modelName)
-  )
+  if (!modelName.includes("claude-")) return false
+  const version = CLAUDE_VERSION_RE.exec(modelName)
+  if (!version) return true
+  const major = Number(version[1])
+  return major > 4 || (major === 4 && Number(version[2] ?? 0) >= 7)
 }
 
 export function isKimiK2Model(model: string): boolean {

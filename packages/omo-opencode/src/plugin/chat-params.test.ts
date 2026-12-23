@@ -331,4 +331,32 @@ describe("createChatParamsHandler", () => {
       options: { thinking: { type: "enabled", budgetTokens: 4096 } },
     })
   })
+  test.each([
+    { modelID: "claude-sonnet-5-6", thinking: { type: "enabled", budgetTokens: 32000 }, sent: undefined },
+    { modelID: "claude-sonnet-5-6", thinking: { type: "adaptive" }, sent: { type: "adaptive" } },
+    {
+      modelID: "claude-sonnet-4-6",
+      thinking: { type: "enabled", budgetTokens: 32000 },
+      sent: { type: "enabled", budgetTokens: 32000 },
+    },
+  ])(
+    "sends $modelID an agent's $thinking.type thinking only if the live model takes it",
+    async ({ modelID, thinking, sent }) => {
+      //#given an agent built for another model than the one the request goes to
+      const input = {
+        sessionID: "ses_chat_params",
+        agent: { name: "oracle" },
+        model: { providerID: "anthropic", id: modelID, capabilities: { temperature: false, reasoning: true } },
+        provider: { id: "anthropic" },
+        message: {},
+      }
+      const output: ChatParamsOutput = { options: { thinking } }
+
+      //#when
+      await createChatParamsHandler()(input, output)
+
+      //#then
+      expect(output.options.thinking).toEqual(sent)
+    },
+  )
 })

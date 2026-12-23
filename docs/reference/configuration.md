@@ -238,7 +238,7 @@ This table is the `[opencode].agents` surface only. Shared-base agents use the c
 
 #### Anthropic Extended Thinking
 
-Only for Claude 4.6 and earlier models. Claude Opus 4.7 and later and every Claude 5 model reject an enabled thinking budget with a 400; set only `reasoning` for them.
+Only for Claude 4.6 and earlier models. Claude Opus 4.7 and later and every Claude 5 model reject an enabled thinking budget, so OmO does not send them one; set only `reasoning` for them.
 
 ```json
 {

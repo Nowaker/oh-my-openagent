@@ -194,6 +194,15 @@ export function resolveCompatibleModelSettings(
     })
     thinking = undefined
   }
+  if (thinking?.["type"] === "enabled" && isClaudeAdaptiveThinkingOnlyModel(input.modelID)) {
+    changes.push({
+      field: "thinking",
+      from: JSON.stringify(thinking),
+      to: undefined,
+      reason: "unsupported-by-model-family",
+    })
+    thinking = undefined
+  }
 
   return {
     variant,

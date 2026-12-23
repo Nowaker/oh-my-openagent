@@ -274,6 +274,16 @@ describe("model family detectors", () => {
       "anthropic/claude-opus-4-7",
       "anthropic/claude-fable-5-2",
       "anthropic/claude-mythos-5",
+      "anthropic-restricted/claude-sonnet-5-6",
+      "anthropic-cybersec/claude-opus-5-5",
+      "google-vertex-anthropic/claude-sonnet-5-6@default",
+      "anthropic/claude-sonnet-5-5-fast",
+      "anthropic/claude-sonnet-5-6-20261201",
+      "anthropic/claude-opus-4-7[1m]",
+      "anthropic/claude-5-sonnet",
+      "anthropic/claude-4.7-opus",
+      "anthropic/claude-sonnet-latest",
+      "anthropic/claude-newfamily-6",
     ]) {
       expect(isClaudeAdaptiveThinkingOnlyModel(model)).toBe(true)
     }
@@ -281,7 +291,10 @@ describe("model family detectors", () => {
       "anthropic/claude-sonnet-4-6",
       "anthropic/claude-sonnet-4",
       "anthropic/claude-sonnet-4-20250514",
+      "anthropic/claude-opus-4-20250514",
       "anthropic/claude-3-5-sonnet-20241022",
+      "google/antigravity-claude-opus-4-5-thinking",
+      "google-vertex-anthropic/claude-sonnet-4-6@default",
       "anthropic/claude-haiku-4-5-20251001",
       "anthropic/claude-opus-4-6",
       "openai/gpt-5.5",
