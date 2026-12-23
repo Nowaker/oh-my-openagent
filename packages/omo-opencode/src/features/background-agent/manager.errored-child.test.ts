@@ -962,6 +962,40 @@ describe("a background child whose run ended on an error", () => {
     expect(child.calls).toEqual([])
   })
 
+  test("#given a prompt whose row is rewritten while its answer is confirmed #when its answer is reported again later #then it is reported once", async () => {
+    // given
+    const sessionID = "ses_prompt_row_rewritten"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [...childHistory(started, "partial", undefined)]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    const confirmed = trackConfirmations(child.manager)
+    const now = Date.now() + 1_000
+    const prompt: Message = { info: { id: "msg_5", role: "user", time: { created: now } }, parts: [{ type: "text", text: "Direct follow-up" }] }
+    const answer: Message = { info: { id: "msg_6", role: "assistant", parentID: "msg_5", finish: "stop", time: { created: now + 10, completed: now + 20 } },
+      parts: [{ type: "text", text: "Follow-up done" }] }
+    const begin = child.manager["beginDurableRun"].bind(child.manager)
+    child.manager["beginDurableRun"] = async (...args: Parameters<typeof begin>) => {
+      child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...prompt.info, sessionID } } })
+      return begin(...args)
+    }
+
+    // when
+    store(child.manager, messages, sessionID, prompt)
+    store(child.manager, messages, sessionID, answer)
+    await confirmed(1)
+    await poll(child.manager, 1)
+    await child.noticeCount(2)
+    child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...answer.info, sessionID } } })
+    await poll(child.manager, 2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(2)
+  })
+
   test("#given two waiting prompts #when one reply answers the newer one #then both count as answered and that run's end aborts", async () => {
     // given
     const sessionID = "ses_one_reply_two_prompts"

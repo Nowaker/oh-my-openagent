@@ -2433,6 +2433,8 @@ The fallback retry session is now created and can be inspected directly.
       this.completionTimers.delete(task.id)
     }
     this.beginTaskRun(task, { runId, status: "running", startedAt: candidate.startedAt })
+    // An event that rewrote the prompt's row while its answer was confirmed remembered it again; this run answers it.
+    this.forgetAnsweredPrompts(task, candidate.messageID)
     task.originalPrompt ??= task.prompt
     task.prompt = prompt
     task.progress = { toolCalls: 0, lastUpdate: new Date() }
