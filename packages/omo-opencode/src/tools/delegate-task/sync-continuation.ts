@@ -5,6 +5,7 @@ import { handedBackSyncSessions, updateSessionAgent } from "../../features/claud
 import { publishToolMetadata } from "../../features/tool-metadata-store"
 import { getTaskToastManager } from "../../features/task-toast-manager"
 import { getMessageDir, normalizeSDKResponse } from "../../shared"
+import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import { promptWithModelSuggestionRetry } from "../../shared/model-suggestion-retry"
 import { createPromptOrigin } from "../../shared/prompt-origin"
 import { resolveMessageContext } from "../../features/hook-message-injector"
@@ -216,7 +217,7 @@ export async function executeSyncContinuation(
           ...buildPromptGenerationParams(promptModel),
           system: systemContent,
           tools,
-          parts: [{ type: "text", text: effectivePrompt }],
+          parts: [createInternalAgentTextPart(effectivePrompt)],
         },
       },
       {

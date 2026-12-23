@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { vibetermDelivery } from "../../../../../test-support/vibeterm-delivery"
 import {
   _resetForTesting,
   setMainSession,
@@ -51,6 +52,41 @@ beforeEach(() => {
 afterEach(() => {
   hook.dispose()
   _resetForTesting()
+})
+
+describe("keywords in text a person did not type", () => {
+  test.each([
+    ["ultrawork", "ultrawork on this"],
+    ["ulw", "please ulw this"],
+    ["team mode", "use team mode here"],
+    ["hyperplan", "hyperplan the change"],
+  ])(
+    "#given another session's message with %s #when it arrives #then nothing is added and no model changes",
+    async (_, text) => {
+      const part = vibetermDelivery("vibeterm_prompt_session", text)
+      const output = { message: { id: "msg_machine" }, parts: [part] }
+      await hook["chat.message"]({ sessionID: "main-session", agent: "sisyphus" }, output)
+      expect(output.parts).toEqual([vibetermDelivery("vibeterm_prompt_session", text)])
+      expect(resolveUltraworkOverride(config, "sisyphus", output, "main-session")).toBeNull()
+    },
+  )
+
+  test("#given a person's prompt sent through Vibeterm #when it says ulw #then ultrawork starts", async () => {
+    const output = { message: { id: "msg_typed" }, parts: [vibetermDelivery("vibeterm_api_prompt", "ulw fix it")] }
+    await hook["chat.message"]({ sessionID: "main-session", agent: "sisyphus" }, output)
+    expect(output.parts[0].text).toContain("<ultrawork-mode>")
+    expect(resolveUltraworkOverride(config, "sisyphus", output, "main-session")?.modelID).toBe("ulw-model")
+  })
+
+  test.each(["what does ultrawork.variant do?", "rename `ulw`", "open hyperplan.md"])(
+    "#given a person typed a name in %p #when it arrives #then no mode starts",
+    async (text) => {
+      const output = userOutput(text)
+      await hook["chat.message"]({ sessionID: "main-session", agent: "sisyphus" }, output)
+      expect(output.parts).toEqual([expect.objectContaining({ text })])
+      expect(resolveUltraworkOverride(config, "sisyphus", output, "main-session")).toBeNull()
+    },
+  )
 })
 
 describe("explicit ULW session follow-ups", () => {

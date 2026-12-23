@@ -1,7 +1,8 @@
 import type { KeywordDetectorConfig } from "../../config/schema/keyword-detector"
 import type { TeamModeConfig } from "../../config/schema/team-mode"
 import { isRealUserMessage } from "../../shared/internal-initiator-marker"
-import { detectKeywordsWithType, extractPromptText } from "../keyword-detector/detector"
+import { typedPromptText } from "../../shared/typed-prompt-text"
+import { detectKeywordsWithType } from "../keyword-detector/detector"
 
 type TransformPart = {
   type: string
@@ -76,6 +77,7 @@ function hasInjectedTeamModeStatus(messages: MessageWithParts[]): boolean {
 function latestUserMessageRequestsTeamMode(
   messages: MessageWithParts[],
   userMessageIndex: number,
+  sessionID: string,
   keywordDetectorConfig?: KeywordDetectorConfig,
 ): boolean {
   const message = messages[userMessageIndex]
@@ -86,7 +88,7 @@ function latestUserMessageRequestsTeamMode(
     return false
   }
 
-  const promptText = extractPromptText(message.parts)
+  const promptText = typedPromptText(sessionID, message.parts)
   return detectKeywordsWithType(promptText, undefined, undefined, keywordDetectorConfig?.disabled_keywords).some(
     (keyword) => keyword.type === "team",
   )
@@ -132,7 +134,7 @@ export function createTeamModeStatusInjector(
       }
 
       const lastUserMessageIndex = findLastUserMessageIndex(output.messages)
-      if (!latestUserMessageRequestsTeamMode(output.messages, lastUserMessageIndex, keywordDetectorConfig)) {
+      if (!latestUserMessageRequestsTeamMode(output.messages, lastUserMessageIndex, sessionID, keywordDetectorConfig)) {
         return
       }
 

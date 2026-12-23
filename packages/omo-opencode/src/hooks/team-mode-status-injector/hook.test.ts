@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test"
 
+import { vibetermDelivery } from "../../../../../test-support/vibeterm-delivery"
 import { TeamModeConfigSchema } from "../../config/schema/team-mode"
 import { createTeamModeStatusInjector } from "./hook"
 
@@ -57,6 +58,16 @@ describe("createTeamModeStatusInjector", () => {
       ],
     })
     expect(output.messages[1]?.parts[0]?.text).toBe("team mode please")
+  })
+
+  it("ignores team mode in a message another session sent", async () => {
+    const hook = createTeamModeStatusInjector(TeamModeConfigSchema.parse({ enabled: true }))
+    const info = { role: "user", sessionID: "session-machine" }
+    const output = { messages: [{ info, parts: [vibetermDelivery("vibeterm_prompt_session", "team mode please")] }] }
+
+    await hook["experimental.chat.messages.transform"]?.({ sessionID: "session-machine" }, output)
+
+    expect(output.messages).toHaveLength(1)
   })
 
   it("does not inject again when the team mode status was already added", async () => {

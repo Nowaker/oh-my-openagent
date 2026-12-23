@@ -2,26 +2,17 @@ import type { OhMyOpenCodeConfig } from "../config"
 import type { AgentOverrides } from "../config/schema/agent-overrides"
 import { getSessionAgent } from "../features/claude-code-session-state"
 import { ULTRAWORK_PATTERN } from "../hooks/keyword-detector/constants"
+import { isUltraworkMessage } from "../hooks/keyword-detector/ultrawork-message"
 import { log } from "../shared"
 import { getAgentConfigKey } from "../shared/agent-display-names"
 import { ProviderPinRegistry } from "../shared/provider-pin-registry"
 import { setMessageVariant } from "../shared/message-variant"
+import { removeCodeAndDottedNames, typedPromptText } from "../shared/typed-prompt-text"
 import { scheduleDeferredModelOverride } from "./ultrawork-db-model-override"
 import { resolveValidUltraworkVariant } from "./ultrawork-variant-availability"
 
-const CODE_BLOCK = /```[\s\S]*?```/g
-const INLINE_CODE = /`[^`]+`/g
-
 export function detectUltrawork(text: string): boolean {
-  const clean = text.replace(CODE_BLOCK, "").replace(INLINE_CODE, "")
-  return ULTRAWORK_PATTERN.test(clean)
-}
-
-function extractPromptText(parts: Array<{ type: string; text?: string }>): string {
-  return parts
-    .filter((part) => part.type === "text")
-    .map((part) => part.text || "")
-    .join("")
+  return ULTRAWORK_PATTERN.test(removeCodeAndDottedNames(text))
 }
 
 type ToastFn = {
@@ -74,8 +65,7 @@ export function resolveUltraworkOverride(
   sessionID?: string,
 ): UltraworkOverrideResult | null {
   if (sessionID && ProviderPinRegistry.has(sessionID)) return null
-  const promptText = extractPromptText(output.parts)
-  if (!detectUltrawork(promptText)) return null
+  if (!isUltraworkMessage(output.message) && !detectUltrawork(typedPromptText(sessionID, output.parts))) return null
 
   const messageAgentName = typeof output.message["agent"] === "string" ? (output.message["agent"] as string) : undefined
   const sessionAgentName = sessionID ? getSessionAgent(sessionID) : undefined

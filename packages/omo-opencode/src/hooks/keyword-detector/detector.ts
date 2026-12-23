@@ -1,14 +1,11 @@
 import type { KeywordType } from "../../config/schema/keyword-detector"
 import { isRealUserTextPart } from "../../shared/internal-initiator-marker"
-import { CODE_BLOCK_PATTERN, INLINE_CODE_PATTERN, KEYWORD_DETECTORS } from "./constants"
+import { removeCodeAndDottedNames } from "../../shared/typed-prompt-text"
+import { KEYWORD_DETECTORS } from "./constants"
 
 export interface DetectedKeyword {
   type: KeywordType
   message: string
-}
-
-function removeCodeBlocks(text: string): string {
-  return text.replace(CODE_BLOCK_PATTERN, "").replace(INLINE_CODE_PATTERN, "")
 }
 
 const SLASH_COMMAND_LEAD_PATTERN = /^\s*\/[a-zA-Z][\w-]*(?:\s|$)/
@@ -44,7 +41,7 @@ export function detectKeywordsWithType(
   disabledKeywords?: ReadonlyArray<KeywordType>,
   enabledExpansions?: ReadonlyArray<KeywordType>,
 ): DetectedKeyword[] {
-  const textWithoutCode = removeCodeBlocks(text)
+  const textWithoutCode = removeCodeAndDottedNames(text)
   const disabled = new Set<KeywordType>(disabledKeywords ?? [])
   // Intersection rule: combo requires BOTH base keywords enabled
   if (disabled.has("ultrawork") || disabled.has("hyperplan")) {
