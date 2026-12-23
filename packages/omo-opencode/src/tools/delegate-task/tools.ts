@@ -25,7 +25,8 @@ import { createDelegateTaskPresentation } from "./tool-description"
 import type { AvailableSkill } from "../../agents/dynamic-agent-prompt-builder"
 import { mergeNativeSkillInfos, type NativeSkillEntry } from "../skill/native-skills"
 import type { SkillInfo } from "../skill/types"
-import type { DelegateTaskContext, DelegateTaskDefinition } from "./task-model-default"
+import type { CategoryResolutionResult } from "./category-resolution-result"
+import { unusedTaskModelDefaultNote, type DelegateTaskContext, type DelegateTaskDefinition } from "./task-model-default"
 
 async function loadNativeSkillEntries(
   nativeSkills: DelegateTaskToolOptions["nativeSkills"] | undefined,
@@ -227,6 +228,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
       let actualModel: string | undefined
       let isUnstableAgent = false
       let usedTaskModelDefault = false
+      let unusedTaskModelDefault: CategoryResolutionResult["unusedTaskModelDefault"]
       let fallbackChain: import("../../shared/model-requirements").FallbackEntry[] | undefined
       let maxPromptTokens: number | undefined
 
@@ -252,6 +254,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         actualModel = resolution.actualModel
         isUnstableAgent = resolution.isUnstableAgent
         usedTaskModelDefault = resolution.usedTaskModelDefault === true
+        unusedTaskModelDefault = resolution.unusedTaskModelDefault
         fallbackChain = resolution.fallbackChain
         maxPromptTokens = resolution.maxPromptTokens
 
@@ -318,8 +321,11 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         nativeSkillInfos,
       })
 
+      const noted = (result: string): string =>
+        unusedTaskModelDefault ? `${result}\n\n${unusedTaskModelDefaultNote(unusedTaskModelDefault, categoryModel)}` : result
+
       if (forceMonitoredBackground) {
-        return executeUnstableAgentTask(
+        return noted(await executeUnstableAgentTask(
           delegateTaskArgs,
           ctx,
           options,
@@ -328,11 +334,11 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
           categoryModel,
           systemContent,
           actualModel,
-        )
+        ))
       }
 
       if (delegateTaskArgs.items && delegateTaskArgs.items.length > 0) {
-        return executeFanOut(
+        return noted(await executeFanOut(
           delegateTaskArgs,
           ctx,
           options,
@@ -341,11 +347,11 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
           categoryModel,
           systemContent,
           fallbackChain,
-        )
+        ))
       }
 
       if (runInBackground) {
-        return executeBackgroundTask(
+        return noted(await executeBackgroundTask(
           delegateTaskArgs,
           ctx,
           options,
@@ -354,10 +360,10 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
           categoryModel,
           systemContent,
           fallbackChain,
-        )
+        ))
       }
 
-      return executeSyncTask(
+      return noted(await executeSyncTask(
         delegateTaskArgs,
         ctx,
         options,
@@ -367,7 +373,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         systemContent,
         modelInfo,
         fallbackChain,
-      )
+      ))
     },
   })
   const optedIn: DelegateTaskDefinition = { ...definition, taskModelDefault: 1 }

@@ -231,17 +231,30 @@ describe("task provider override", () => {
     })
 
     test.each([
-      { ...savedProfile, model: "openai/gpt-6.2" },
-      { ...savedProfile, variant: "low" },
-      { ...savedProfile, agent: "primary" },
-      { ...savedProfile, agent: "Prometheus" },
-    ])("#then an unavailable or ineligible tuple does not replace the Junior route (%j)", async (profile) => {
+      { profile: { ...savedProfile, model: "openai/gpt-6.2" }, note: "Saved subtask default openai/gpt-6.2 xhigh not used: openai/gpt-6.2 is not available" },
+      { profile: { ...savedProfile, variant: "low" }, note: 'Saved subtask default openai/gpt-6.2-sol low not used: openai/gpt-6.2-sol has no variant "low"' },
+      { profile: { ...savedProfile, agent: "primary" }, note: 'Saved subtask default primary openai/gpt-6.2-sol xhigh not used: agent "primary" cannot run this task' },
+      { profile: { ...savedProfile, agent: "Prometheus" }, note: 'Saved subtask default Prometheus openai/gpt-6.2-sol xhigh not used: agent "Prometheus" cannot run this task' },
+    ])("#then an unusable saved default leaves the Junior route and the result says why (%j)", async ({ profile, note }) => {
       const { tool, launches } = createHarness({ userCategories: { quick: {} } })
-      await run(tool, { category: "quick" }, { taskModelDefault: { version: 1, resolve: async () => profile } })
+      const result = await run(tool, { category: "quick" }, { taskModelDefault: { version: 1, resolve: async () => profile } })
 
       expect(launches).toHaveLength(1)
       expect(launches[0]?.agent).toBe("Sisyphus-Junior")
       expect(launches[0]?.model).toEqual({ providerID: "openai", modelID: "gpt-6.1-sol", variant: "low" })
+      expect(result.endsWith(`${note}; using openai/gpt-6.1-sol low.`)).toBe(true)
+    })
+
+    test("#then a default that could not be read is reported, and none saved is not", async () => {
+      const { tool, launches } = createHarness({ userCategories: { quick: {} } })
+      const failed = await run(tool, { category: "quick" }, {
+        taskModelDefault: { version: 1, resolve: async () => { throw new Error("database is locked") } },
+      })
+      const none = await run(tool, { category: "quick" }, { taskModelDefault: { version: 1, resolve: async () => undefined } })
+
+      expect(launches).toHaveLength(2)
+      expect(failed.endsWith("Saved subtask default could not be read: database is locked; using openai/gpt-6.1-sol low.")).toBe(true)
+      expect(none).not.toContain("Saved subtask default")
     })
 
     test("#then explicit routes, fork, continuation and hard-gated categories never ask for the saved route", async () => {
