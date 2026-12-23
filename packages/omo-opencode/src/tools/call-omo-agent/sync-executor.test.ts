@@ -329,15 +329,17 @@ describe("executeSync", () => {
     const executeSync = await importExecuteSync()
     const sessionID = "ses-sync-history-rejected"
     const answer = "The child found the matching files."
-    const recorder = createPromptAsyncRecorder(async () => ({
-      data: {
+    let replied = false
+    const recorder = createPromptAsyncRecorder(async () => {
+      replied = true
+      return { data: {
         info: { role: "assistant", sessionID, id: "msg-child-reply", time: { created: 1, completed: 2 } },
         parts: [{ type: "text", text: answer }],
-      },
-    }))
+      } }
+    })
     const baseContext = createContext(recorder.promptAsync, async () => ({ data: {} }))
     const ctx = {
-      client: { session: { ...baseContext.client.session, messages: async () => ({ error: { name: "BadRequest" } }) } },
+      client: { session: { ...baseContext.client.session, messages: async () => (replied ? { error: { name: "BadRequest" } } : { data: [] }) } },
     }
     const realNow = Date.now
     const now = realNow()
