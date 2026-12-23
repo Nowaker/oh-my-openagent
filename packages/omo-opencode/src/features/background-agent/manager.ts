@@ -89,6 +89,7 @@ import { taskOutputSince } from "./task-output-since"
 import { isAbortError } from "../../shared/is-abort-error"
 import {
   type AssistantTurn,
+  isCompaction,
   type LastTurn,
   MIN_ERRORED_IDLE_POLLS,
   readLastTurn,
@@ -3234,7 +3235,7 @@ The task was re-queued on a fallback model after a retryable failure.
    */
   /**
    * A child's newest messages, read once for everything a poll decides about it. The whole history is read when they
-   * hold no assistant turn, because the last turn and the prompts waiting behind it are read back to the newest one.
+   * hold no assistant turn (a compaction summary is none), because the last turn and the prompts waiting behind it are read back to the newest one.
    */
   private async readChildHistory(sessionID: string, options: { readonly whole?: boolean } = {}): Promise<ChildHistory | "unreadable"> {
     try {
@@ -3249,7 +3250,8 @@ The task was re-queued on a fallback model after a retryable failure.
       })
       if (!Array.isArray(messages)) return "unreadable"
       const complete = options.whole === true || messages.length < CHILD_HISTORY_WINDOW
-      if (!complete && !messages.some((message) => message.info?.role === "assistant")) {
+      // readLastTurn skips compaction summaries, so a window whose only assistant messages are summaries holds no turn.
+      if (!complete && !messages.some((message) => message.info?.role === "assistant" && !isCompaction(message))) {
         return this.readChildHistory(sessionID, { whole: true })
       }
       return { messages, complete }

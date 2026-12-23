@@ -332,6 +332,36 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices[0]).toContain(TOO_LARGE)
   })
 
+  test("#given an errored turn, then enough notices and a compaction to push the turn out of the newest messages #when it stays idle #then it ends ERROR with that turn's error", async () => {
+    // given
+    const sessionID = "ses_compaction_in_window"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const notes: Message[] = Array.from({ length: 25 }, (_, index) => ({
+      info: { id: `msg_n${String(index).padStart(2, "0")}`, role: "user", time: { created: started + 40 + index } },
+      parts: [{ type: "text", text: "Paused by the parent", ignored: true }],
+    }))
+    // The newest 20 messages hold the summary, the only assistant message among them, and not the errored turn.
+    const messages: Message[] = [
+      ...childHistory(started, "partial", error),
+      ...notes,
+      { info: { id: "msg_3", role: "user", time: { created: started + 100 } }, parts: [{ type: "compaction" }] },
+      { info: { id: "msg_4", role: "assistant", parentID: "msg_3", summary: true, finish: "stop",
+        time: { created: started + 110, completed: started + 120 } }, parts: [{ type: "text", text: "Summary of the work so far" }] },
+    ]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+
+    // when
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS + 2)
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("error")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain(TOO_LARGE)
+  })
+
   const OUTCOME_UNKNOWN_PAUSE = { at: 1_800_000_000_500, state: "paused", mode: "soft",
     source: { kind: "api", client: "parked-child-recovery" }, recovery: "outcome-unknown", reason: OUTCOME_UNKNOWN }
   const unreadable = {
