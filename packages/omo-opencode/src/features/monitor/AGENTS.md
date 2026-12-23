@@ -22,6 +22,7 @@ Backend for the `monitor` tool: spawn long-running watcher processes, decode the
 | `batcher.ts` | `MonitorBatcher` — flush on max lines / max bytes / interval, injectable scheduler |
 | `envelope.ts` | `formatMonitorBatch` — `[OMO MONITOR OUTPUT]` envelope with `stream_policy: untrusted_observation` warning |
 | `output-injector.ts` | `MonitorOutputInjector` — queues batches, dispatches via `prompt-async-gate`, defers around active user turns |
+| `host-notice.ts` | Reads the notice sink a host publishes on `globalThis`; the injector hands it an idle session's batch, one at a time per monitor, instead of prompting |
 | `output-injector-session-inspect.ts` | Session-message inspection: accepted-message detection, user-message-in-progress, blocking assistant turns |
 | `output-injector-types.ts` | Injector deps and session-message shapes |
 | `permission.ts` | `monitor` start gate: bash-equivalent permission ask when available, else fail closed to `monitor.allowed_commands` |

@@ -37,6 +37,7 @@ type Harness = {
   calls: DispatchCall[]
   scheduledFlushes: ScheduledFlush[]
   setActive(active: boolean): void
+  setNow(now: number): void
   setMessages(messages: FakeMessage[]): void
 }
 
@@ -90,10 +91,12 @@ function createHarness(
     dispatchFn?: (args: InternalPromptDispatchArgs<PromptAsyncInput>) => Promise<InternalPromptDispatchResult>
     maxActiveDeferMs?: number
     hostNotice?: (input: HostNoticeInput) => Promise<HostNoticeResult>
+    onResolvePromptContext?: () => void
   } = {},
 ): Harness {
   let active = opts.active ?? false
   let messages = opts.messages ?? []
+  let now = opts.now ?? 1_000
   const calls: DispatchCall[] = []
   const scheduledFlushes: ScheduledFlush[] = []
   const dispatchResults = [...(opts.dispatchResults ?? [])]
@@ -119,7 +122,11 @@ function createHarness(
     acceptedMessageSkewMs: 50,
     userMessageInProgressWindowMs: 500,
     postDispatchHoldMs: 250,
-    now: () => opts.now ?? 1_000,
+    now: () => now,
+    resolvePromptContext: async () => {
+      opts.onResolvePromptContext?.()
+      return {}
+    },
     ...(opts.maxActiveDeferMs === undefined ? {} : { maxActiveDeferMs: opts.maxActiveDeferMs }),
     hostNoticeSink: () => (hostNotice ? { deliver: hostNotice } : null),
     settleAfterSessionIdle: async () => {},
@@ -149,6 +156,9 @@ function createHarness(
     scheduledFlushes,
     setActive(nextActive: boolean): void {
       active = nextActive
+    },
+    setNow(nextNow: number): void {
+      now = nextNow
     },
     setMessages(nextMessages: FakeMessage[]): void {
       messages = nextMessages
@@ -361,12 +371,126 @@ describe("MonitorOutputInjector host notice route", () => {
       expect(harness.injector.getPendingBatches(record.id)).toEqual([batch])
       const retry = harness.scheduledFlushes.at(-1)
       expect(retry?.delayMs).toBe(25)
+      harness.setNow(1_025)
       await retry?.operation()
       expect(sink.notices.map((notice) => notice.key)).toEqual([
         "monitor-output:mon_route:batch-12",
         "monitor-output:mon_route:batch-12",
       ])
       expect(harness.calls).toEqual([])
+      expect(harness.injector.getPendingBatches(record.id)).toEqual([])
+    })
+
+    test("#when the host keeps asking for a retry #then the wait doubles and later batches stay behind the first", async () => {
+      // given
+      const record = createRecord()
+      const sink = recordingSink([
+        { kind: "retry", error: "history is changing" },
+        { kind: "retry", error: "history is changing" },
+      ])
+      const harness = createHarness({ maxActiveDeferMs: 0, hostNotice: sink.deliver })
+      const handed = () => sink.notices.map((notice) => notice.key.split(":batch-")[1])
+      harness.injector.queueBatch(record, createBatch(1))
+      await harness.injector.flushMonitor(record.id)
+
+      // when a later batch arrives before the wait is over
+      harness.injector.queueBatch(record, createBatch(2))
+      harness.setNow(1_010)
+      await harness.scheduledFlushes.at(-1)?.operation()
+
+      // then nothing is handed over until the wait ends
+      expect(handed()).toEqual(["1"])
+      expect(harness.scheduledFlushes.at(-1)?.delayMs).toBe(15)
+      harness.setNow(1_025)
+      await harness.scheduledFlushes.at(-1)?.operation()
+      expect(handed()).toEqual(["1", "1"])
+      expect(harness.scheduledFlushes.at(-1)?.delayMs).toBe(50)
+      harness.setNow(1_075)
+      await harness.scheduledFlushes.at(-1)?.operation()
+      expect(handed()).toEqual(["1", "1", "1", "2"])
+      expect(harness.calls).toEqual([])
+      expect(harness.injector.getPendingBatches(record.id)).toEqual([])
+    })
+
+    test("#when the host asks for retries for hours #then the wait stops growing at a minute", async () => {
+      // given
+      const record = createRecord()
+      const harness = createHarness({
+        maxActiveDeferMs: 0,
+        hostNotice: async () => ({ kind: "retry", error: "history is changing" }),
+      })
+      harness.injector.queueBatch(record, createBatch(1))
+
+      // when
+      let now = 1_000
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        harness.setNow(now)
+        await harness.scheduledFlushes.at(-1)?.operation()
+        now += harness.scheduledFlushes.at(-1)?.delayMs ?? 0
+      }
+
+      // then
+      expect(harness.scheduledFlushes.at(-1)?.delayMs).toBe(60_000)
+    })
+
+    test("#when the host drops a batch #then it is neither prompted nor retried, and the next batch still goes", async () => {
+      // given
+      const record = createRecord()
+      const dropped = createBatch(1)
+      const sink = recordingSink([{ kind: "drop", code: "session-archived", error: "the session is archived" }])
+      const harness = createHarness({ maxActiveDeferMs: 0, hostNotice: sink.deliver })
+      harness.injector.queueBatch(record, dropped)
+      harness.injector.queueBatch(record, createBatch(2))
+
+      // when
+      await harness.injector.flushMonitor(record.id)
+      harness.injector.queueBatch(record, dropped)
+      await harness.injector.flushMonitor(record.id)
+
+      // then
+      expect(sink.notices.map((notice) => notice.key)).toEqual([
+        "monitor-output:mon_route:batch-1",
+        "monitor-output:mon_route:batch-2",
+      ])
+      expect(harness.calls).toEqual([])
+      expect(harness.injector.getPendingBatches(record.id)).toEqual([])
+    })
+
+    test.each([
+      { when: "is queued while the first is being handed over", queuedTogether: false },
+      { when: "was queued together with the first", queuedTogether: true },
+    ])("#when a second flush runs and its batch $when #then the host still accepts them in order", async (scenario) => {
+      // given
+      const record = createRecord()
+      const accepted: string[] = []
+      const firstHanded = Promise.withResolvers<void>()
+      const firstAnswer = Promise.withResolvers<void>()
+      const harness = createHarness({
+        maxActiveDeferMs: 0,
+        hostNotice: async (input) => {
+          if (input.key.endsWith(":batch-1")) {
+            firstHanded.resolve()
+            await firstAnswer.promise
+          }
+          accepted.push(input.key)
+          return { kind: "accepted" }
+        },
+      })
+      harness.injector.queueBatch(record, createBatch(1))
+      if (scenario.queuedTogether) harness.injector.queueBatch(record, createBatch(2))
+
+      // when
+      const firstFlush = harness.injector.flushMonitor(record.id)
+      const earlyFlush = scenario.queuedTogether ? harness.injector.flushMonitor(record.id) : undefined
+      await firstHanded.promise
+      if (!scenario.queuedTogether) harness.injector.queueBatch(record, createBatch(2))
+      await (earlyFlush ?? harness.injector.flushMonitor(record.id))
+      firstAnswer.resolve()
+      await firstFlush
+      await harness.scheduledFlushes.at(-1)?.operation()
+
+      // then
+      expect(accepted).toEqual(["monitor-output:mon_route:batch-1", "monitor-output:mon_route:batch-2"])
       expect(harness.injector.getPendingBatches(record.id)).toEqual([])
     })
 
@@ -428,6 +552,27 @@ describe("MonitorOutputInjector host notice route", () => {
         checkStatus: false,
         checkToolState: false,
       })
+    })
+
+    test("#when the turn ends while the prompt is being prepared #then the batch goes to the host instead", async () => {
+      // given
+      const record = createRecord()
+      const sink = recordingSink()
+      const harness = createHarness({
+        active: true,
+        maxActiveDeferMs: 0,
+        hostNotice: sink.deliver,
+        onResolvePromptContext: () => harness.setActive(false),
+      })
+      harness.injector.queueBatch(record, createBatch(16))
+
+      // when
+      await harness.injector.flushMonitor(record.id)
+
+      // then
+      expect(harness.calls).toEqual([])
+      expect(sink.notices.map((notice) => notice.key)).toEqual(["monitor-output:mon_route:batch-16"])
+      expect(harness.injector.getPendingBatches(record.id)).toEqual([])
     })
   })
 })
