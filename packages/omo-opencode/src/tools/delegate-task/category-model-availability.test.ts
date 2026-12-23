@@ -16,7 +16,11 @@ import {
   registerDelegatedChildSessionBootstrap,
 } from "../../shared/delegated-child-session-bootstrap"
 import { getFallbackModelsForSession, getRawFallbackModels } from "../../hooks/runtime-fallback/fallback-models"
-import { createFallbackState, prepareFallback } from "../../hooks/runtime-fallback/fallback-state"
+import {
+  commitFallbackAttempt,
+  createFallbackState,
+  prepareFallback,
+} from "../../hooks/runtime-fallback/fallback-state"
 import type { ExecutorContext } from "./executor-types"
 import type { DelegateTaskArgs } from "./types"
 
@@ -195,9 +199,18 @@ describe("category canonical model availability", () => {
       notify_on_fallback: false,
       restore_primary_after_cooldown: false,
     }
-    expect(prepareFallback("distribution-reactive", state, chain, retryConfig).newModel).toBe("test-provider/c")
-    expect(prepareFallback("distribution-reactive", state, chain, retryConfig).newModel).toBe("test-provider/a")
-    expect(prepareFallback("distribution-reactive", state, chain, retryConfig).success).toBe(false)
+    // prepareFallback only picks the next model; the runtime commits it once the retry is accepted, as this does.
+    const fallBack = () => {
+      const failedModel = state.currentModel
+      const result = prepareFallback("distribution-reactive", state, chain, retryConfig)
+      if (result.success && result.newModel) {
+        commitFallbackAttempt(state, { failedModel, model: result.newModel, index: chain.indexOf(result.newModel) })
+      }
+      return result
+    }
+    expect(fallBack().newModel).toBe("test-provider/c")
+    expect(fallBack().newModel).toBe("test-provider/a")
+    expect(fallBack().success).toBe(false)
   })
 
   test("round robin allocates concurrent spawns once and wraps the fallback order", async () => {
