@@ -212,6 +212,20 @@ describe("createSisyphusJuniorAgentWithOverrides", () => {
       expect(result.reasoningEffort).toBeUndefined()
     })
 
+    test.each([
+      { given: "no override", override: undefined, variant: "high" },
+      { given: "its own variant", override: { variant: "low" }, variant: "low" },
+      { given: "its own reasoning", override: { reasoning: "low" as const }, variant: "low" },
+      { given: "its own model", override: { model: "openai/gpt-6.2-sol" }, variant: undefined },
+    ])(
+      "#given $given #when it inherits a model with a variant #then its variant is $variant",
+      ({ override, variant }) => {
+        const result = createSisyphusJuniorAgentWithOverrides(override, "anthropic/claude-opus-5-6", false, "high")
+
+        expect(result.variant).toBe(variant)
+      },
+    )
+
     test("#given the default Claude model #when agent is created #then leaves thinking to the model", () => {
       // given
       const override = { model: SISYPHUS_JUNIOR_DEFAULTS.model }

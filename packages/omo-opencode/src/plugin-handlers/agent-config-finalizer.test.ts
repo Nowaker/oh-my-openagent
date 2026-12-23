@@ -35,4 +35,30 @@ describe("finalizeAgentConfig", () => {
     expect(result).toEqual({})
     expect(isAgentRegistered("stale-agent")).toBe(false)
   })
+
+  test("#given provider settings written on one agent #when agents are finalized #then only that agent carries them in options", () => {
+    const thinking = { type: "enabled" as const, budgetTokens: 9000 }
+
+    const result = finalizeAgentConfig({
+      config: { agent: { oracle: { model: "a/b", thinking: { type: "enabled" } }, momus: { model: "a/b" } } },
+      pluginConfig: {
+        ...createPluginConfig(),
+        agents: {
+          oracle: { provider_options: { thinking }, providerOptions: { serviceTier: "flex" }, maxTokens: 7777 },
+          momus: { model: "a/b", temperature: 0.2 },
+          metis: { textVerbosity: "low" },
+        },
+      },
+      configuredDefaultAgent: undefined,
+    })
+
+    const optionsByAgent = Object.entries(result).map(([name, agent]) => [
+      name.split(" ")[0],
+      Reflect.get(Object(agent), "options"),
+    ])
+    expect(Object.fromEntries(optionsByAgent)).toEqual({
+      oracle: { thinking, serviceTier: "flex", maxTokens: 7777 },
+      Momus: undefined,
+    })
+  })
 })

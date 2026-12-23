@@ -228,7 +228,7 @@ This table is the `[opencode].agents` surface only. Shared-base agents use the c
 | `category`        | string                  | Inherit model from category                                     |
 | `skills`          | string[]                | Skill names to inject into the agent prompt                     |
 | `variant`         | string                  | Deprecated compatibility input; use `reasoning`                 |
-| `maxTokens`       | number                  | Max response tokens                                             |
+| `maxTokens`       | number                  | Max response tokens; not sent to OpenAI, where OpenCode sets no limit |
 | `thinking`        | object                  | Migrated legacy Anthropic form; use `reasoning` plus provider options |
 | `reasoningEffort` | string                  | Deprecated compatibility input; use `reasoning`                 |
 | `textVerbosity`   | string                  | Text verbosity: `low`, `medium`, `high`                         |
@@ -429,7 +429,7 @@ Capability data comes from provider runtime metadata first. OmO also ships bundl
 
 #### Agent Provider Chains
 
-The main agent has no chain of its own: it runs on your session model (Claude Opus 5.5 or GPT 5.6 Sol recommended). The four curated agents resolve through these chains. This is the Senpi (OmO Native) table (`packages/senpi-task/src/agents/builtin/fallback-chains.ts`). The OpenCode edition mirrors it without `anthropic-subscription`, and with `openai` ahead of `chatgpt-subscription`.
+The main agent has no chain of its own: it runs on your session model (Claude Opus 5.5 or GPT 5.6 Sol recommended). The four curated agents resolve through these chains. This is the Senpi (OmO Native) table (`packages/senpi-task/src/agents/builtin/fallback-chains.ts`). The OpenCode edition mirrors it without `anthropic-subscription`, and with `openai` ahead of `chatgpt-subscription`, and with `glm-5.2` at `high`.
 
 | Agent | Default Model | Provider Priority |
 | --- | --- | --- |
@@ -451,8 +451,8 @@ Each harness ships its own hardcoded chain per category. A rung reads `providers
 | `deep-low` | `openai\|chatgpt-subscription/gpt-6.2-sol (medium)` |
 | `deep-high` | `openai\|chatgpt-subscription\|opencode/gpt-6.2-astra (high)` |
 | `artistry` | `anthropic\|anthropic-api\|github-copilot\|opencode/claude-fable-5-2 (max)` → `anthropic\|anthropic-api\|github-copilot\|opencode/claude-fable-5-1 (max)` → `anthropic\|anthropic-api\|github-copilot\|opencode/claude-opus-5-5 (max)` → `kimi-for-coding\|moonshotai\|opencode-go/kimi-k3.1-pro (max)` → `opencode/kimi-k3 (max)` |
-| `quick` | `openai\|chatgpt-subscription/gpt-6-luna-fast (low)` → `anthropic\|anthropic-api\|github-copilot/claude-haiku-5-5 (medium)` → `deepseek/deepseek-flash (off)` → `qwen-token-plan\|alibaba-token-plan\|bailian-coding-plan/qwen3.6-flash (low)` → `opencode-go/minimax-m3 (max)` → `opencode-go/minimax-m2.7 (max)` → `xai/grok-4.20-0309-non-reasoning` → `zai-coding-plan/glm-5.3-flash (low)` → `xiaomi/mimo-v2.6-flash (low)` |
-| `unspecified-low` | `anthropic\|anthropic-api\|github-copilot\|opencode/claude-sonnet-5-5 (medium)` → `xiaomi\|opencode-go/mimo-v2.6-pro (max)` → `xai\|github-copilot\|opencode-go/grok-4.7 (xhigh)` → `zai-coding-plan\|opencode-go/glm-5.3 (high)` → `openai\|chatgpt-subscription/gpt-6.2-sol (medium)` → `openai\|chatgpt-subscription/gpt-6.1-sol (medium)` → `openai\|chatgpt-subscription\|github-copilot\|opencode/gpt-5.6-sol (medium)` → `anthropic\|anthropic-api\|github-copilot\|opencode/claude-sonnet-5 (low)` → `qwen-token-plan\|alibaba-token-plan\|qwen-token-plan-cn\|alibaba-token-plan-cn/qwen3.8-max-preview (max)` → `deepseek\|opencode-go/deepseek-v4-pro (max)` → `xiaomi\|opencode-go/mimo-v2.5-pro (max)` |
+| `quick` | `openai\|chatgpt-subscription/gpt-6-luna-fast (low)` → `anthropic\|anthropic-api\|github-copilot/claude-haiku-5-5 (medium)` → `deepseek/deepseek-flash (low)` → `qwen-token-plan\|alibaba-token-plan\|bailian-coding-plan/qwen3.6-flash` → `opencode-go/minimax-m3` → `opencode-go/minimax-m2.7` → `xai/grok-4.20-0309-non-reasoning` → `zai-coding-plan/glm-5.3-flash (low)` → `xiaomi/mimo-v2.6-flash (low)` |
+| `unspecified-low` | `anthropic\|anthropic-api\|github-copilot\|opencode/claude-sonnet-5-5 (medium)` → `xiaomi\|opencode-go/mimo-v2.6-pro (high)` → `xai\|github-copilot\|opencode-go/grok-4.7 (xhigh)` → `zai-coding-plan\|opencode-go/glm-5.3 (high)` → `openai\|chatgpt-subscription/gpt-6.2-sol (medium)` → `openai\|chatgpt-subscription/gpt-6.1-sol (medium)` → `openai\|chatgpt-subscription\|github-copilot\|opencode/gpt-5.6-sol (medium)` → `anthropic\|anthropic-api\|github-copilot\|opencode/claude-sonnet-5 (low)` → `qwen-token-plan\|alibaba-token-plan\|qwen-token-plan-cn\|alibaba-token-plan-cn/qwen3.8-max-preview (max)` → `deepseek\|opencode-go/deepseek-v4-pro (max)` → `xiaomi\|opencode-go/mimo-v2.5-pro (high)` |
 | `unspecified-high` | `anthropic\|anthropic-api\|github-copilot\|opencode/claude-opus-5-5 (medium)` → `zai-coding-plan\|opencode-go/glm-5.3 (max)` → `kimi-for-coding\|moonshotai\|opencode-go/kimi-k3.1-pro (max)` → `opencode/kimi-k3 (max)` |
 | `writing` | `google\|google-vertex\|opencode/gemini-4-argon (low)` → `anthropic\|anthropic-api\|github-copilot\|opencode/claude-opus-5-5 (low)` → `anthropic\|anthropic-api\|github-copilot\|opencode/claude-opus-4-6 (max)` |
 
@@ -477,7 +477,8 @@ The Senpi chains differ from the OpenCode ones in these ways:
 - Every GPT rung lists `chatgpt-subscription` before `openai`. OpenCode lists `openai` first, its single OpenAI provider id.
 - Kimi rungs also list `kimi-coding`, and there is no trailing `opencode/kimi-k3` rung.
 - GLM rungs use `zai` and `zai-coding-cn` where OpenCode uses `zai-coding-plan`.
-- Five rungs run at a lower level: `minimax-m3` and `minimax-m2.7` carry none, and `mimo-v2.6-pro`, `qwen3.8-max-preview` and `mimo-v2.5-pro` stop at `high`.
+- In `quick`, `deepseek-flash` runs with thinking off and `qwen3.6-flash` at `low`. OpenCode offers neither level for them, so there they run at `low` and at the model's default.
+- `qwen3.8-max-preview` stops at `high`.
 - `architect` exists only here.
 
 Run `bunx oh-my-openagent doctor --verbose` to see effective model resolution for your config.

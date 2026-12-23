@@ -36,6 +36,7 @@ export function createSisyphusJuniorAgentWithOverrides(
   override: AgentOverrideConfig | undefined,
   systemDefaultModel?: string,
   useTaskSystem = false,
+  systemDefaultVariant?: string,
 ): AgentConfig {
   if (override?.disable) {
     override = undefined
@@ -83,8 +84,11 @@ export function createSisyphusJuniorAgentWithOverrides(
     base.top_p = override.top_p
   }
 
-  if (override?.variant !== undefined) {
-    base.variant = override.variant
+  // The inherited variant belongs to the inherited model, so an override that names a model does not get it.
+  const variant =
+    override?.reasoning ?? override?.variant ?? (overrideModel === undefined ? systemDefaultVariant : undefined)
+  if (variant !== undefined) {
+    base.variant = variant
   }
 
   if (isGptModel(model)) {

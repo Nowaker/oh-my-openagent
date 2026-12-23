@@ -597,6 +597,13 @@
                 "high"
               ]
             },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
             "providerOptions": {
               "type": "object",
               "propertyNames": {
@@ -1155,6 +1162,13 @@
                 "medium",
                 "high"
               ]
+            },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
             },
             "providerOptions": {
               "type": "object",
@@ -1715,6 +1729,13 @@
                 "high"
               ]
             },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
             "providerOptions": {
               "type": "object",
               "propertyNames": {
@@ -2273,6 +2294,13 @@
                 "medium",
                 "high"
               ]
+            },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
             },
             "providerOptions": {
               "type": "object",
@@ -2836,6 +2864,13 @@
                 "high"
               ]
             },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
             "providerOptions": {
               "type": "object",
               "propertyNames": {
@@ -3394,6 +3429,13 @@
                 "medium",
                 "high"
               ]
+            },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
             },
             "providerOptions": {
               "type": "object",
@@ -3954,6 +3996,13 @@
                 "high"
               ]
             },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
             "providerOptions": {
               "type": "object",
               "propertyNames": {
@@ -4512,6 +4561,13 @@
                 "medium",
                 "high"
               ]
+            },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
             },
             "providerOptions": {
               "type": "object",
@@ -5072,6 +5128,13 @@
                 "high"
               ]
             },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
             "providerOptions": {
               "type": "object",
               "propertyNames": {
@@ -5630,6 +5693,13 @@
                 "medium",
                 "high"
               ]
+            },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
             },
             "providerOptions": {
               "type": "object",
@@ -6190,6 +6260,13 @@
                 "high"
               ]
             },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
             "providerOptions": {
               "type": "object",
               "propertyNames": {
@@ -6748,6 +6825,13 @@
                 "medium",
                 "high"
               ]
+            },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
             },
             "providerOptions": {
               "type": "object",
@@ -7308,6 +7392,13 @@
                 "high"
               ]
             },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
             "providerOptions": {
               "type": "object",
               "propertyNames": {
@@ -7866,6 +7957,13 @@
                 "medium",
                 "high"
               ]
+            },
+            "provider_options": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
             },
             "providerOptions": {
               "type": "object",
@@ -8426,6 +8524,13 @@
               "medium",
               "high"
             ]
+          },
+          "provider_options": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
           },
           "providerOptions": {
             "type": "object",

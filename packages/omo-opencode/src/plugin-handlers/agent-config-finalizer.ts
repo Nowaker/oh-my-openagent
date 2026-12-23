@@ -4,6 +4,7 @@ import { setDefaultAgentForSort } from "../shared/agent-sort-shim"
 import { remapAgentKeysToDisplayNames } from "./agent-key-remapper"
 import { reorderAgentsByPriority } from "./agent-priority-order"
 import type { ApplyAgentConfigParams } from "./agent-config-types"
+import { applyWrittenAgentOptions } from "./written-agent-options"
 
 export function finalizeAgentConfig(
   params: Pick<ApplyAgentConfigParams, "config" | "pluginConfig"> & {
@@ -12,7 +13,7 @@ export function finalizeAgentConfig(
 ): Record<string, unknown> {
   if (params.config.agent) {
     params.config.agent = remapAgentKeysToDisplayNames(
-      params.config.agent as Record<string, unknown>,
+      applyWrittenAgentOptions(params.config.agent as Record<string, unknown>, params.pluginConfig.agents),
       params.pluginConfig.agents as Record<string, { displayName?: string } | undefined> | undefined,
     )
     params.config.agent = reorderAgentsByPriority(

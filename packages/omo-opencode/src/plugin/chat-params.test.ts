@@ -332,7 +332,11 @@ describe("createChatParamsHandler", () => {
     })
   })
   test.each([
-    { modelID: "claude-sonnet-5-6", thinking: { type: "enabled", budgetTokens: 32000 }, sent: undefined },
+    {
+      modelID: "claude-sonnet-5-6",
+      thinking: { type: "enabled", budgetTokens: 32000 },
+      sent: { type: "adaptive" },
+    },
     { modelID: "claude-sonnet-5-6", thinking: { type: "adaptive" }, sent: { type: "adaptive" } },
     {
       modelID: "claude-sonnet-4-6",
@@ -359,4 +363,31 @@ describe("createChatParamsHandler", () => {
       expect(output.options.thinking).toEqual(sent)
     },
   )
+
+  test("sends the output limit a user wrote on an agent, up to the model's own", async () => {
+    //#given the limit in the agent's options, where OpenCode would hand it to the provider
+    const request = async (maxTokens: number, maxOutputTokens?: number) => {
+      const input = {
+        sessionID: "ses_chat_params",
+        agent: { name: "oracle" },
+        model: {
+          providerID: "anthropic",
+          id: "claude-sonnet-4-6",
+          capabilities: { temperature: false, reasoning: true },
+          limit: { output: 64_000 },
+        },
+        provider: { id: "anthropic" },
+        message: {},
+      }
+      const output: ChatParamsOutput = { maxOutputTokens, options: { maxTokens, serviceTier: "flex" } }
+      await createChatParamsHandler()(input, output)
+      return output
+    }
+
+    //#then
+    expect(await request(7_777, 32_000)).toEqual({ maxOutputTokens: 7_777, options: { serviceTier: "flex" } })
+    expect(await request(90_000, 32_000)).toEqual({ maxOutputTokens: 64_000, options: { serviceTier: "flex" } })
+    // OpenCode asked for no limit
+    expect(await request(7_777)).toEqual({ options: { serviceTier: "flex" } })
+  })
 })

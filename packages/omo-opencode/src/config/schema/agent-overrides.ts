@@ -46,6 +46,8 @@ export const AgentOverrideConfigSchema = z.object({
   reasoningEffort: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
   /** Text verbosity level. */
   textVerbosity: z.enum(["low", "medium", "high"]).optional(),
+  /** Provider-specific options, as the config migration writes them. */
+  provider_options: z.record(z.string(), z.unknown()).optional(),
   /** Provider-specific options. Passed directly to OpenCode SDK. */
   providerOptions: z.record(z.string(), z.unknown()).optional(),
   /** Per-message ultrawork override model/reasoning when ultrawork keyword is detected. */

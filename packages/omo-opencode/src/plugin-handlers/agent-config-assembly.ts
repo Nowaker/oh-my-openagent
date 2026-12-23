@@ -104,10 +104,12 @@ async function createCoreAgentConfig(params: AssembleAgentConfigParams): Promise
     agentConfig.atlas = builtinAgents.atlas
   }
 
+  const atlas = builtinAgents.atlas as { model?: string; variant?: string } | undefined
   agentConfig["sisyphus-junior"] = createSisyphusJuniorAgentWithOverrides(
     pluginConfig.agents?.["sisyphus-junior"],
-    (builtinAgents.atlas as { model?: string } | undefined)?.model,
+    atlas?.model,
     useTaskSystem,
+    atlas?.variant,
   )
 
   return agentConfig

@@ -12,10 +12,12 @@ export const AGENT_MODEL_REQUIREMENTS: Record<string, ModelRequirement> = {
       {
         providers: ["opencode-go", "kimi-for-coding", "moonshotai", "moonshotai-cn"],
         model: LATEST_MODEL_BY_FAMILY.kimi,
+        variant: "high",
       },
       {
         providers: ["opencode", "bailian-coding-plan", "firmware", "ollama-cloud", "aihubmix"],
         model: LATEST_MODEL_BY_FAMILY.kimiK3,
+        variant: "high",
       },
       {
         providers: ["openai", "chatgpt-subscription", "github-copilot", "opencode"],
@@ -62,7 +64,7 @@ export const AGENT_MODEL_REQUIREMENTS: Record<string, ModelRequirement> = {
         model: LATEST_MODEL_BY_FAMILY.claudeOpus,
         variant: "max",
       },
-      { providers: ["opencode-go"], model: "glm-5.2" },
+      { providers: ["opencode-go"], model: "glm-5.2", variant: "high" },
     ],
   },
   librarian: {
@@ -169,7 +171,7 @@ export const AGENT_MODEL_REQUIREMENTS: Record<string, ModelRequirement> = {
         model: "gemini-3.1-pro",
         variant: "high",
       },
-      { providers: ["opencode-go"], model: "glm-5.2" },
+      { providers: ["opencode-go"], model: "glm-5.2", variant: "high" },
     ],
   },
   atlas: {

@@ -94,14 +94,13 @@ export const CATEGORY_MODEL_REQUIREMENTS: Record<string, ModelRequirement> = {
         model: LATEST_MODEL_BY_FAMILY.claudeHaiku,
         variant: "medium",
       },
-      { providers: ["deepseek"], model: "deepseek-flash", variant: "off" },
+      { providers: ["deepseek"], model: "deepseek-flash", variant: "low" },
       {
         providers: ["qwen-token-plan", "alibaba-token-plan", "bailian-coding-plan"],
         model: "qwen3.6-flash",
-        variant: "low",
       },
-      { providers: ["opencode-go"], model: "minimax-m3", variant: "max" },
-      { providers: ["opencode-go"], model: "minimax-m2.7", variant: "max" },
+      { providers: ["opencode-go"], model: "minimax-m3" },
+      { providers: ["opencode-go"], model: "minimax-m2.7" },
       { providers: ["xai"], model: "grok-4.20-0309-non-reasoning" },
       // Trailing: only a Z.ai-only or Xiaomi-only machine reaches these (#9202).
       { providers: ["zai-coding-plan"], model: LATEST_MODEL_BY_FAMILY.glmFlash, variant: "low" },
@@ -115,7 +114,7 @@ export const CATEGORY_MODEL_REQUIREMENTS: Record<string, ModelRequirement> = {
         model: LATEST_MODEL_BY_FAMILY.claudeSonnet,
         variant: "medium",
       },
-      { providers: ["xiaomi", "opencode-go"], model: "mimo-v2.6-pro", variant: "max" },
+      { providers: ["xiaomi", "opencode-go"], model: "mimo-v2.6-pro", variant: "high" },
       { providers: ["xai", "github-copilot", "opencode-go"], model: "grok-4.7", variant: "xhigh" },
       // GLM 5.3 sits ahead of the GPT rungs so a Claude + Z.ai user does not fall from Sonnet to GPT (#10306).
       { providers: ["zai-coding-plan", "opencode-go"], model: LATEST_MODEL_BY_FAMILY.glm, variant: "high" },
@@ -139,7 +138,7 @@ export const CATEGORY_MODEL_REQUIREMENTS: Record<string, ModelRequirement> = {
         variant: "max",
       },
       { providers: ["deepseek", "opencode-go"], model: "deepseek-v4-pro", variant: "max" },
-      { providers: ["xiaomi", "opencode-go"], model: "mimo-v2.5-pro", variant: "max" },
+      { providers: ["xiaomi", "opencode-go"], model: "mimo-v2.5-pro", variant: "high" },
     ],
   },
   "unspecified-high": {
