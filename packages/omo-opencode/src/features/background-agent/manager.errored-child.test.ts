@@ -627,15 +627,28 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices[0]).toContain(TOO_LARGE)
   })
 
-  /** Wraps confirmDirectChildTurn so a test can wait until a late answer has been taken up as its own run. */
-  function trackConfirmations(manager: BackgroundManager): () => Promise<void> {
+  /** Wraps confirmDirectChildTurn so a test can wait until the nth answer has been taken up as its own run. */
+  function trackConfirmations(manager: BackgroundManager): (count?: number) => Promise<void> {
     const confirm = manager["confirmDirectChildTurn"].bind(manager)
-    const confirmed = Promise.withResolvers<void>()
+    let confirmations = 0
+    const waiters: Array<{ count: number; resolve: () => void }> = []
     manager["confirmDirectChildTurn"] = async (...args: Parameters<typeof confirm>) => {
       await confirm(...args)
-      confirmed.resolve()
+      confirmations++
+      for (const waiter of waiters) if (confirmations >= waiter.count) waiter.resolve()
     }
-    return () => awaitWithinTestBudget(confirmed.promise, "the late answer to be taken up as its own run")
+    return (count = 1) => {
+      if (confirmations >= count) return Promise.resolve()
+      const reached = Promise.withResolvers<void>()
+      waiters.push({ count, resolve: reached.resolve })
+      return awaitWithinTestBudget(reached.promise, `answer ${count} to be taken up as its own run`)
+    }
+  }
+
+  /** Stores a message and sends its message.updated event, as OpenCode does. */
+  function store(manager: BackgroundManager, messages: Message[], sessionID: string, message: Message): void {
+    messages.push(message)
+    manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...message.info, sessionID } } })
   }
 
   test("#given a child the prompt wait ended #when that prompt is answered later #then the answer is its own run, reported once", async () => {
@@ -666,6 +679,105 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices).toHaveLength(2)
     expect(child.notices[1]).toContain("[BACKGROUND TASK COMPLETED]")
     expect(calls.filter((call) => call !== "abort")).toEqual([])
+  })
+
+  test("#given a child that already had a direct turn #when that run ends on the prompt wait and the prompt is answered #then the answer is a third run, reported once", async () => {
+    // given
+    const sessionID = "ses_late_answer_after_direct_turn"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [...childHistory(started, "partial", undefined)]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    const confirmed = trackConfirmations(child.manager)
+    const now = Date.now() + 1_000
+    store(child.manager, messages, sessionID, { info: { id: "msg_5", role: "user", time: { created: now } }, parts: [{ type: "text", text: "Direct follow-up" }] })
+    messages.push({ info: { id: "msg_7", role: "user", time: { created: now + 30 } }, parts: [{ type: "text", text: "And one more" }] })
+    messages.splice(messages.length - 1, 0, { info: { id: "msg_6", role: "assistant", parentID: "msg_5", finish: "stop",
+      time: { created: now + 10, completed: now + 20 } }, parts: [{ type: "text", text: "Follow-up done" }] })
+    child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...messages.at(-2)!.info, sessionID } } })
+    await confirmed(1)
+    const secondRun = child.task.runId
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await child.noticeCount(2)
+
+    // when
+    store(child.manager, messages, sessionID, { info: { id: "msg_8", role: "assistant", parentID: "msg_7", finish: "stop",
+      time: { created: now + 40, completed: now + 50 } }, parts: [{ type: "text", text: "The one more, done" }] })
+    await confirmed(2)
+    await poll(child.manager, 1)
+    await child.noticeCount(3)
+    await poll(child.manager, 2)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.runId).not.toBe(secondRun)
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(3)
+    expect(child.notices[2]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(calls.filter((call) => call !== "abort")).toEqual([])
+  })
+
+  test("#given an errored child the prompt wait ended as ERROR #when that prompt is answered later #then the answer is its own run, reported once", async () => {
+    // given
+    const sessionID = "ses_late_answer_after_error"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const messages: Message[] = [...childHistory(started, "partial", error), userAfter(started, [{ type: "text", text: "Retry, smaller" }])]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await child.firstNotice()
+    const firstNotice = child.notices[0]
+    const confirmed = trackConfirmations(child.manager)
+
+    // when
+    const now = Date.now() + 1_000
+    store(child.manager, messages, sessionID, { info: { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop",
+      time: { created: now, completed: now + 1 } }, parts: [{ type: "text", text: "Smaller, done" }] })
+    await confirmed()
+    await poll(child.manager, 1)
+    await child.noticeCount(2)
+    await poll(child.manager, 2)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(firstNotice).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(2)
+    expect(child.notices[1]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(calls.filter((call) => call !== "abort")).toEqual([])
+  })
+
+  test("#given a child that ended ERROR after the error wait #when a direct prompt's new run errors before any busy poll #then it still gets the full error wait", async () => {
+    // given
+    const sessionID = "ses_new_run_error_wait"
+    const started = Date.now() - 60_000
+    const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+    const messages: Message[] = [...childHistory(started, "partial", error)]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS)
+    await child.firstNotice()
+    const confirmed = trackConfirmations(child.manager)
+    const now = Date.now() + 1_000
+    store(child.manager, messages, sessionID, { info: { id: "msg_5", role: "user", time: { created: now } }, parts: [{ type: "text", text: "Try again" }] })
+    store(child.manager, messages, sessionID, { info: { id: "msg_6", role: "assistant", parentID: "msg_5", error,
+      time: { created: now + 10, completed: now + 20 } }, parts: [{ type: "text", text: "Partial again" }] })
+    await confirmed()
+
+    // when
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS - 1)
+    const beforeWait = { status: child.task.status, notices: child.notices.length }
+    await poll(child.manager, 1)
+    await child.noticeCount(2)
+    await child.manager.shutdown()
+
+    // then
+    expect(beforeWait).toEqual({ status: "running", notices: 1 })
+    expect(child.task.status).toBe("error")
+    expect(child.notices).toHaveLength(2)
+    expect(child.notices[1]).toContain("[BACKGROUND TASK ERROR]")
   })
 
   test("#given a child that completed past a wake=later note #when the later wake's prompt is answered #then that answer is its own run, reported once", async () => {

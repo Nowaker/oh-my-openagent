@@ -1714,6 +1714,8 @@ The fallback retry session is now created and can be inspected directly.
     task.attemptCount = 0
     task.retryNotification = undefined
     task.currentAttemptID = undefined
+    // A new run waits on its own errors and prompts, not on the counts the previous run ended with.
+    resetTurnWaits(task)
     ensureCurrentAttempt(task)
   }
 
@@ -2320,7 +2322,9 @@ The fallback retry session is now created and can be inspected directly.
    */
   private awaitLateAnswer(task: BackgroundTask, sessionID: string, lastTurn: LastTurn | undefined | "unreadable"): void {
     if (lastTurn === "unreadable" || lastTurn?.kind !== "waiting" || lastTurn.promptID === undefined) return
-    if (!this.canObserveDirectChildTurn(task, sessionID) || this.directChildTurns.has(task)) return
+    if (!this.canObserveDirectChildTurn(task, sessionID)) return
+    // Only a direct turn already seen for the run that just ended wins; an older run's candidate is spent.
+    if (this.directChildTurns.get(task)?.previousRunId === task.runId) return
     this.directChildTurns.set(task, {
       messageID: lastTurn.promptID,
       startedAt: new Date(lastTurn.promptCreated ?? Date.now()),
@@ -3279,8 +3283,6 @@ The task was re-queued on a fallback model after a retryable failure.
       return "unreadable"
     }
   }
-
-
 
   private clearNotificationsForTask(taskId: string): void {
     for (const [sessionID, tasks] of this.notifications.entries()) {
