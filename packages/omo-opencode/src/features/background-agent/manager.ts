@@ -2081,7 +2081,6 @@ The fallback retry session is now created and can be inspected directly.
       source: "background-agent-resume",
       settleMs: 0,
       ...promptOriginDispatchOptions(createPromptOrigin("subagent")),
-      queueBehavior: "defer",
       checkToolState: !recovered,
       shouldDispatch: ready,
       input: {
@@ -2204,7 +2203,7 @@ The fallback retry session is now created and can be inspected directly.
 
   private async dispatchResumedPrompt<TInput>(args: InternalPromptDispatchArgs<TInput>): Promise<PromptAsyncGateResult> {
     using ownerWork = this.reserveOwnerWork?.()
-    return await dispatchInternalPrompt({ ...args, reserveDispatch: this.reserveOwnerWork })
+    return await dispatchInternalPrompt({ ...args, queueBehavior: "defer", reserveDispatch: this.reserveOwnerWork })
   }
 
   private async checkSessionTodos(sessionID: string): Promise<boolean> {

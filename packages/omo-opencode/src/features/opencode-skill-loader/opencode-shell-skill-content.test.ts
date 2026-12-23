@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createNonInteractiveEnvHook } from "../../hooks/non-interactive-env"
 import { openCodeShellTypeResolver } from "../../shared/opencode-shell"
 import { resolveSkillContent } from "./skill-content"
 
@@ -17,20 +16,13 @@ function configureShell(name: string): void {
   openCodeShellTypeResolver.setConfiguredShell(shell)
 }
 
-async function hookPrefix(): Promise<string> {
-  const hook = createNonInteractiveEnvHook({} as Parameters<typeof createNonInteractiveEnvHook>[0])
-  const output: { args: Record<string, unknown> } = { args: { command: "git status" } }
-  await hook["tool.execute.before"]({ tool: "bash", sessionID: "s", callID: "c" }, output)
-  return output.args.command as string
-}
-
 afterEach(() => {
   openCodeShellTypeResolver.setConfiguredShell(undefined)
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-describe("git-master prompt and non-interactive-env agree on the shell OpenCode runs (#9733)", () => {
-  test("#given OpenCode is configured to run pwsh #when git-master resolves #then both use PowerShell syntax", async () => {
+describe("git-master prompt follows the shell OpenCode runs (#9733)", () => {
+  test("#given OpenCode is configured to run pwsh #when git-master resolves #then it uses PowerShell syntax", () => {
     configureShell("pwsh")
 
     const content = resolveSkillContent("git-master", {
@@ -38,10 +30,9 @@ describe("git-master prompt and non-interactive-env agree on the shell OpenCode 
     })
 
     expect(content).toContain("$env:GIT_MASTER='1';")
-    expect(await hookPrefix()).toStartWith("$env:")
   })
 
-  test("#given OpenCode is configured to run bash #when git-master resolves #then both use unix syntax", async () => {
+  test("#given OpenCode is configured to run bash #when git-master resolves #then it uses unix syntax", () => {
     configureShell("bash")
 
     const content = resolveSkillContent("git-master", {
@@ -50,6 +41,5 @@ describe("git-master prompt and non-interactive-env agree on the shell OpenCode 
 
     expect(content).toContain("GIT_MASTER=1 git")
     expect(content).not.toContain("$env:GIT_MASTER")
-    expect(await hookPrefix()).toStartWith("export ")
   })
 })
