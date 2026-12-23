@@ -89,6 +89,7 @@ import { taskOutputSince } from "./task-output-since"
 import { isAbortError } from "../../shared/is-abort-error"
 import {
   type AssistantTurn,
+  CHILD_HISTORY_WINDOW,
   isCompaction,
   isUnfinishedStep,
   type LastTurn,
@@ -190,9 +191,6 @@ type ResumeTaskSnapshot = {
   concurrencyKey?: string
   concurrencyGroup?: string
 }
-
-/** The newest messages a poll reads of a child's history; readChildHistory says when it reads all of it. */
-const CHILD_HISTORY_WINDOW = 20
 
 type ChildHistoryMessage = Parameters<typeof readLastTurn>[0][number] & {
   readonly info?: { readonly parentID?: string; readonly finish?: string; readonly time?: { readonly completed?: number } }

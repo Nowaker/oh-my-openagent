@@ -145,6 +145,33 @@ export function readLastTurn(
   return prompts.length > 0 ? { kind: "waiting", prompts } : undefined
 }
 
+/**
+ * How many of a child's newest messages a poll reads: enough for its last turn and the prompts behind it. The background
+ * manager's readChildHistory says when it reads all of it.
+ */
+export const CHILD_HISTORY_WINDOW = 20
+
+/**
+ * How long an idle, unpaused child may stay on the same unfinished step before a foreground wait takes it as done. A child
+ * that really stopped there (a rejected permission, ESC between steps) is not resumed, and its partial answer is all
+ * there is.
+ */
+export const UNFINISHED_STEP_IDLE_MS = 60_000
+
+/**
+ * How far an idle child has got, for a caller that waits until it stops changing between polls. `mark` changes with a new
+ * message and with the newest assistant step going from running to finished; `unfinished` says the turn is not over,
+ * because that step is still running or is one the engine goes on from.
+ */
+export function idleProgress(messages: readonly SessionMessage[]): { readonly mark: string; readonly unfinished: boolean } {
+  const turn = readLastTurn(messages)
+  const newest = `${messages.length}:${messages.at(-1)?.info?.id ?? ""}`
+  if (turn?.kind !== "unfinished") return { mark: `${newest}:`, unfinished: false }
+  const stepID = turn.id
+  const step = messages.find((message) => message.info?.id === stepID)
+  return { mark: `${newest}:${step?.info?.finish ?? "running"}`, unfinished: true }
+}
+
 /** The error the session's last assistant turn ended on, past any notices; with `ignoreAborts`, none for an abort. */
 export function getStoppedSessionError(
   messages: readonly SessionMessage[],

@@ -1,0 +1,127 @@
+/// <reference types="bun-types" />
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
+import { __resetTimingConfig, __setTimingConfig } from "./timing"
+import type { DelegateTaskArgs } from "./types"
+import { executeUnstableAgentTask } from "./unstable-agent-task"
+
+const args: DelegateTaskArgs = {
+  description: "paused task",
+  prompt: "do it",
+  category: "quick",
+  load_skills: [],
+  run_in_background: false,
+}
+
+const PAUSE = { at: 1, state: "paused", mode: "soft", source: { kind: "tui" } }
+const USER = { info: { id: "msg_1", role: "user", time: { created: 10 } }, parts: [{ type: "text", text: "Review the diff" }] }
+const TOOL_STEP = {
+  info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", time: { created: 20, completed: 30 } },
+  parts: [{ type: "text", text: "Reading the first file" }],
+}
+
+/** A child paused after a tool step, then running its next step, then done: by poll number, starting at 1. */
+function pausedThenDone(poll: number) {
+  const history: unknown[] = [USER, TOOL_STEP]
+  if (poll === 5) history.push({ info: { id: "msg_3", role: "assistant", parentID: "msg_1", time: { created: 40 } }, parts: [] })
+  if (poll >= 6) {
+    history.push({
+      info: { id: "msg_3", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 40, completed: 50 } },
+      parts: [{ type: "text", text: "The diff looks right" }],
+    })
+  }
+  return { status: poll <= 4 ? { type: "idle", paused: PAUSE } : { type: "idle" }, history }
+}
+
+function monitor(input: {
+  readonly status: () => unknown
+  readonly messages: (limit: unknown) => unknown[]
+  readonly syncPollTimeoutMs?: number
+}) {
+  const task = { id: "bg_paused", sessionId: "ses_paused", description: "paused task", agent: "sisyphus-junior", status: "running" }
+  return executeUnstableAgentTask(
+    args,
+    { sessionID: "ses_parent", messageID: "msg_parent", agent: "sisyphus", abort: new AbortController().signal },
+    unsafeTestValue({
+      manager: { launch: async () => task, getTask: () => task },
+      client: {
+        session: {
+          status: async () => ({ data: { ses_paused: input.status() } }),
+          messages: async (request?: { query?: { limit?: unknown } }) => ({ data: input.messages(request?.query?.limit) }),
+        },
+      },
+      ...(input.syncPollTimeoutMs !== undefined && { syncPollTimeoutMs: input.syncPollTimeoutMs }),
+    }),
+    { sessionID: "ses_parent", messageID: "msg_parent", agent: "sisyphus" },
+    "sisyphus-junior",
+    undefined,
+    undefined,
+    "test-model",
+  )
+}
+
+describe("executeUnstableAgentTask with a child that is paused or stopped mid-turn", () => {
+  beforeEach(() => {
+    __setTimingConfig({ POLL_INTERVAL_MS: 1, MIN_STABILITY_TIME_MS: 0, STABILITY_POLLS_REQUIRED: 1 })
+  })
+
+  afterEach(() => {
+    __resetTimingConfig()
+  })
+
+  test("#given a child paused after a tool step, then running its next step #when it is monitored #then it completes with its answer, read with a limit while it is polled", async () => {
+    // given
+    let polls = 0
+    const limits: unknown[] = []
+
+    // when
+    const output = await monitor({
+      status: () => pausedThenDone(++polls).status,
+      messages: (limit) => {
+        limits.push(limit)
+        return pausedThenDone(polls).history
+      },
+    })
+
+    // then
+    expect(output).toContain("SUPERVISED TASK COMPLETED")
+    expect(output).toContain("The diff looks right")
+    expect(polls).toBe(7)
+    const polled = limits.slice(0, -1)
+    expect(polled).toHaveLength(3)
+    expect(polled.every((limit) => typeof limit === "number" && limit > 0)).toBe(true)
+  })
+
+  test.each([
+    ["the default limit", undefined],
+    ["a limit of 0", 0],
+  ] as const)("#given a child that stays idle on a tool-calls step, with %s #when it is monitored #then it completes with its partial text once that step has stayed the same for the bound, not before", async (_name, syncPollTimeoutMs) => {
+    // given
+    const originalDateNow = Date.now
+    let currentTime = 0
+    Date.now = () => (currentTime += 1_000)
+    const polledAt: number[] = []
+
+    try {
+      // when
+      const output = await monitor({
+        status: () => ({ type: "idle" }),
+        messages: (limit) => {
+          if (limit !== undefined) polledAt.push(currentTime)
+          return [USER, TOOL_STEP]
+        },
+        ...(syncPollTimeoutMs !== undefined && { syncPollTimeoutMs }),
+      })
+
+      // then
+      expect(output).toContain("SUPERVISED TASK COMPLETED")
+      expect(output).toContain("Reading the first file")
+      const waited = (polledAt.at(-1) ?? 0) - (polledAt[0] ?? 0)
+      expect(waited).toBeGreaterThanOrEqual(UNFINISHED_STEP_IDLE_MS)
+      expect(waited).toBeLessThan(UNFINISHED_STEP_IDLE_MS + 10_000)
+    } finally {
+      Date.now = originalDateNow
+    }
+  })
+})

@@ -1,6 +1,12 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { log } from "../../shared"
 import { normalizeSDKResponse } from "../../shared"
+import { readChildPause } from "../../features/background-agent/child-pause"
+import {
+  CHILD_HISTORY_WINDOW,
+  idleProgress,
+  UNFINISHED_STEP_IDLE_MS,
+} from "../../features/background-agent/session-stopped-on-error"
 import type { SyncReply } from "./message-processor"
 
 /** How long a foreground call_omo_agent waits in total when `background_task.syncPollTimeoutMs` is unset. */
@@ -27,7 +33,8 @@ export async function waitForCompletion(
   const MAX_POLL_TIME_MS = timeoutMs === 0 ? Number.POSITIVE_INFINITY : timeoutMs
   const PROMPT_ACCEPTANCE_TIMEOUT_MS = 30 * 1000
   const pollStart = Date.now()
-  let lastMsgCount = 0
+  let lastMark: string | undefined
+  let markSince = 0
   let stablePolls = 0
   const STABILITY_REQUIRED = 3
   let sawActiveStatus = false
@@ -48,14 +55,15 @@ export async function waitForCompletion(
     const allStatuses = normalizeSDKResponse(statusResult, {} as Record<string, { type: string }>)
     const sessionStatus = allStatuses[sessionID]
 
-    if (sessionStatus && sessionStatus.type !== "idle") {
+    // A paused child is not done, though its status says idle: it goes on when the pause ends.
+    if (sessionStatus && (sessionStatus.type !== "idle" || readChildPause(sessionStatus) !== undefined)) {
       sawActiveStatus = true
       stablePolls = 0
-      lastMsgCount = 0
+      lastMark = undefined
       continue
     }
 
-    const messagesCheck = await ctx.client.session.messages({ path: { id: sessionID } })
+    const messagesCheck = await ctx.client.session.messages({ path: { id: sessionID }, query: { limit: CHILD_HISTORY_WINDOW } })
     if (messagesCheck.error) {
       if (syncReply) {
         log(`[call_omo_agent] History read failed; using the completed sync prompt reply`, { sessionID })
@@ -63,29 +71,34 @@ export async function waitForCompletion(
       }
       throw new Error(`Failed to read OpenCode history for session ${sessionID}.`, { cause: messagesCheck.error })
     }
-    const msgs = normalizeSDKResponse(messagesCheck, [] as Array<unknown>, {
+    const msgs = normalizeSDKResponse(messagesCheck, [] as Parameters<typeof idleProgress>[0], {
       preferResponseOnMissingData: true,
     })
-    const currentMsgCount = msgs.length
 
-    if (currentMsgCount === 0) {
+    if (msgs.length === 0) {
       stablePolls = 0
-      lastMsgCount = 0
+      lastMark = undefined
       if (!sawActiveStatus && Date.now() - pollStart >= PROMPT_ACCEPTANCE_TIMEOUT_MS) {
         throw new Error(`Prompt was not durably accepted by OpenCode for session ${sessionID}.`)
       }
       continue
     }
 
-    if (currentMsgCount > 0 && currentMsgCount === lastMsgCount) {
+    // The newest messages, not their count, show progress: a limited read stops counting at its limit.
+    const progress = idleProgress(msgs)
+    if (progress.mark !== lastMark) {
+      stablePolls = 0
+      lastMark = progress.mark
+      markSince = Date.now()
+    } else if (!progress.unfinished) {
       stablePolls++
       if (stablePolls >= STABILITY_REQUIRED) {
-        log(`[call_omo_agent] Session complete, ${currentMsgCount} messages`)
+        log(`[call_omo_agent] Session complete, ${msgs.length} newest messages read`)
         break
       }
-    } else {
-      stablePolls = 0
-      lastMsgCount = currentMsgCount
+    } else if (Date.now() - markSince >= UNFINISHED_STEP_IDLE_MS) {
+      log(`[call_omo_agent] The child stayed idle on an unfinished step, so it counts as done`, { sessionID })
+      break
     }
   }
 

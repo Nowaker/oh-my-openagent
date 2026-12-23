@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test"
 
+import { UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
 import { waitForCompletion } from "./completion-poller"
 
 function createToolContext(): Parameters<typeof waitForCompletion>[1] {
@@ -26,7 +27,101 @@ function createContext(args: {
   } as never
 }
 
+const PAUSE = { at: 1, state: "paused", mode: "soft", source: { kind: "tui" } }
+const USER = { info: { id: "msg_1", role: "user", time: { created: 10 } }, parts: [{ type: "text", text: "Review the diff" }] }
+const TOOL_STEP = {
+  info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", time: { created: 20, completed: 30 } },
+  parts: [{ type: "text", text: "Reading the first file" }],
+}
+
+/** A child paused after a tool step, then running its next step, then done: by poll number, starting at 1. */
+function pausedThenDone(poll: number) {
+  const history: unknown[] = [USER, TOOL_STEP]
+  if (poll === 5) history.push({ info: { id: "msg_3", role: "assistant", parentID: "msg_1", time: { created: 40 } }, parts: [] })
+  if (poll >= 6) {
+    history.push({
+      info: { id: "msg_3", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 40, completed: 50 } },
+      parts: [{ type: "text", text: "The diff looks right" }],
+    })
+  }
+  return { status: poll <= 4 ? { type: "idle", paused: PAUSE } : { type: "idle" }, history }
+}
+
+/** Runs `run` with a clock that moves `stepMs` on every read and timers that fire at once; returns the clock. */
+async function withFakeClock<T>(stepMs: number, run: (now: () => number) => Promise<T>): Promise<T> {
+  const originalDateNow = Date.now
+  const originalSetTimeout = globalThis.setTimeout
+  let currentTime = 0
+  Date.now = () => {
+    currentTime += stepMs
+    return currentTime
+  }
+  globalThis.setTimeout = ((handler: TimerHandler) => {
+    if (typeof handler === "function") {
+      handler()
+    }
+    return originalSetTimeout(() => {}, 0)
+  }) as typeof globalThis.setTimeout
+  try {
+    return await run(() => currentTime)
+  } finally {
+    Date.now = originalDateNow
+    globalThis.setTimeout = originalSetTimeout
+  }
+}
+
 describe("waitForCompletion", () => {
+  test("#given a child paused after a tool step, then running its next step #when it is polled #then it is done only after its answer stays the same, read with a limit", async () => {
+    // given
+    let polls = 0
+    const limits: unknown[] = []
+    const status = mock(async () => {
+      polls++
+      return { data: { "ses-paused": pausedThenDone(polls).status } }
+    })
+    const messages = mock(async (request?: { query?: { limit?: unknown } }) => {
+      limits.push(request?.query?.limit)
+      return { data: pausedThenDone(polls).history }
+    })
+
+    // when
+    const result = await withFakeClock(100, () =>
+      waitForCompletion("ses-paused", createToolContext(), createContext({ status, messages })),
+    )
+
+    // then
+    expect(result).toBe("completed")
+    expect(polls).toBe(9)
+    expect(limits).toHaveLength(5)
+    expect(limits.every((limit) => typeof limit === "number" && limit > 0)).toBe(true)
+  })
+
+  test.each([
+    ["the default limit", undefined],
+    ["a limit of 0", 0],
+  ] as const)("#given a child that stays idle on a tool-calls step, with %s #when it is polled #then it is done once that step has stayed the same for the bound, not before", async (_name, timeoutMs) => {
+    // given
+    const reads: number[] = []
+    let now = () => 0
+    const status = mock(async () => ({ data: { "ses-stopped": { type: "idle" } } }))
+    const messages = mock(async () => {
+      reads.push(now())
+      return { data: [USER, TOOL_STEP] }
+    })
+
+    // when
+    const result = await withFakeClock(1_000, (clock) => {
+      now = clock
+      return waitForCompletion("ses-stopped", createToolContext(), createContext({ status, messages }), timeoutMs)
+    })
+
+    // then
+    expect(result).toBe("completed")
+    const waited = (reads.at(-1) ?? 0) - (reads[0] ?? 0)
+    expect(waited).toBeGreaterThanOrEqual(UNFINISHED_STEP_IDLE_MS)
+    expect(waited).toBeLessThan(UNFINISHED_STEP_IDLE_MS + 10_000)
+  })
+
   test("#given promptAsync returned before OpenCode saved a user message #when the child session stays idle with zero messages #then it fails as a prompt acceptance error", async () => {
     // given
     const originalDateNow = Date.now

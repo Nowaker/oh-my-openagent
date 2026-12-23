@@ -8,6 +8,12 @@ import { formatDuration } from "./time-formatter"
 import { formatDetailedError } from "./error-formatting"
 import { getSessionTools } from "../../shared/session-tools-store"
 import { normalizeSDKResponse } from "../../shared"
+import { readChildPause } from "../../features/background-agent/child-pause"
+import {
+  CHILD_HISTORY_WINDOW,
+  idleProgress,
+  UNFINISHED_STEP_IDLE_MS,
+} from "../../features/background-agent/session-stopped-on-error"
 import { QUESTION_DENIED_SESSION_PERMISSION } from "../../shared/question-denied-session-permission"
 import { resolveMetadataModel } from "./resolve-metadata-model"
 import { buildTaskMetadataBlock } from "../../features/tool-metadata-store/task-metadata-contract"
@@ -104,7 +110,8 @@ export async function executeUnstableAgentTask(
     const startTime = new Date()
     const timingCfg = getTimingConfig()
     const pollStart = Date.now()
-    let lastMsgCount = 0
+    let lastMark: string | undefined
+    let markSince = 0
     let stablePolls = 0
     let terminalStatus: { status: string; error?: string } | undefined
     let completedDuringMonitoring = false
@@ -138,29 +145,36 @@ export async function executeUnstableAgentTask(
       const allStatuses = normalizeSDKResponse(statusResult, {} as Record<string, { type: string }>)
       const sessionStatus = allStatuses[sessionID]
 
-      if (sessionStatus && sessionStatus.type !== "idle") {
+      // A paused child is not done, though its status says idle: it goes on when the pause ends.
+      if (sessionStatus && (sessionStatus.type !== "idle" || readChildPause(sessionStatus) !== undefined)) {
         stablePolls = 0
-        lastMsgCount = 0
+        lastMark = undefined
         continue
       }
 
       if (Date.now() - pollStart < timingCfg.MIN_STABILITY_TIME_MS) continue
 
-      const messagesCheck = await client.session.messages({ path: { id: sessionID } })
-      const msgs = normalizeSDKResponse(messagesCheck, [] as Array<unknown>, {
+      const messagesCheck = await client.session.messages({ path: { id: sessionID }, query: { limit: CHILD_HISTORY_WINDOW } })
+      const msgs = normalizeSDKResponse(messagesCheck, [] as Parameters<typeof idleProgress>[0], {
         preferResponseOnMissingData: true,
       })
-      const currentMsgCount = msgs.length
+      // The newest messages, not their count, show progress: a limited read stops counting at its limit.
+      const progress = idleProgress(msgs)
 
-      if (currentMsgCount === lastMsgCount) {
+      if (progress.mark !== lastMark) {
+        stablePolls = 0
+        lastMark = progress.mark
+        markSince = Date.now()
+      } else if (!progress.unfinished) {
         stablePolls++
         if (stablePolls >= timingCfg.STABILITY_POLLS_REQUIRED) {
           completedDuringMonitoring = true
           break
         }
-      } else {
-        stablePolls = 0
-        lastMsgCount = currentMsgCount
+      } else if (Date.now() - markSince >= UNFINISHED_STEP_IDLE_MS) {
+        // A child that stays idle on an unfinished step stopped there; its partial answer is the result.
+        completedDuringMonitoring = true
+        break
       }
     }
 
