@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
+import { createInternalAgentContinuationTextPart } from "../../shared/internal-initiator-marker"
 import { createGoalHook } from "./index"
 
 function makePluginInput(): PluginInput {
@@ -62,13 +63,17 @@ const FINISHED_TURN = {
 }
 
 /** A goal hook whose history reads return `historyAt(n)` for the n-th read; records each continuation sent. */
-function goalHookWithReads(historyAt: (read: number, hook: ReturnType<typeof createGoalHook>) => unknown[]) {
+function goalHookWithReads(
+  historyAt: (read: number, hook: ReturnType<typeof createGoalHook>) => unknown[],
+  options: { readonly status?: () => unknown } = {},
+) {
   const prompts: string[] = []
   let reads = 0
   const ctx = {
     directory: mkdtempSync(join(tmpdir(), "goal-hook-")),
     client: {
       session: {
+        ...(options.status && { status: async () => ({ data: { s1: options.status?.() } }) }),
         messages: async () => ({ data: historyAt(reads++, hook) }),
         promptAsync: async (input: { path: { id: string } }) => {
           prompts.push(input.path.id)
@@ -233,6 +238,107 @@ describe("createGoalHook", () => {
       expect(prompts).toEqual([])
     },
   )
+
+  describe("an abort reported by session.error", () => {
+    const abort = {
+      type: "session.error",
+      properties: { sessionID: "s1", error: { name: "MessageAbortedError", data: { message: "aborted" } } },
+    }
+    const idle = { type: "session.idle", properties: { sessionID: "s1" } }
+    /** A user message as the engine reports it: message.updated without parts, then one event per part. */
+    const stored = (parts: readonly Record<string, unknown>[], extra: Record<string, unknown> = {}) => [
+      {
+        type: "message.updated",
+        properties: {
+          sessionID: "s1",
+          info: { id: "msg_9", sessionID: "s1", role: "user", time: { created: Date.now() + 1 }, ...extra },
+        },
+      },
+      ...parts.map((part) => ({
+        type: "message.part.updated",
+        properties: { sessionID: "s1", part: { id: "prt_9", sessionID: "s1", messageID: "msg_9", ...part } },
+      })),
+    ]
+    const written = { type: "text", text: "Carry on" }
+
+    test("#given session.error reported the user's abort and the history does not show it yet #when the session goes idle #then no continuation is sent", async () => {
+      // given
+      const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN])
+      hook.setGoal("s1", "Ship it")
+      await hook.event({ event: abort })
+
+      // when
+      await hook.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+      // then
+      expect(prompts).toEqual([])
+    })
+
+    test.each([
+      ["text", written],
+      ["only an image", { type: "file", mime: "image/png", url: "data:image/png;base64,AA==" }],
+    ])(
+      "#given an abort and then a message the user wrote with %s #when the session goes idle #then the continuation is sent",
+      async (_name, part) => {
+        // given
+        const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN])
+        hook.setGoal("s1", "Ship it")
+        await hook.event({ event: abort })
+        for (const event of stored([part])) await hook.event({ event })
+
+        // when
+        await hook.event({ event: idle })
+
+        // then
+        expect(prompts).toEqual(["s1"])
+      },
+    )
+
+    test.each([
+      ["a message whose parts have not arrived", stored([])],
+      ["a prompt OMO sent", stored([createInternalAgentContinuationTextPart("Continue working toward the goal")])],
+      ["a compaction request", stored([{ type: "compaction", auto: true }])],
+      ["a noReply note", stored([written], { noReply: true })],
+      ["a message stored before it", stored([written], { time: { created: 1 } })],
+    ])(
+      "#given an abort and then %s #when the session goes idle #then no continuation is sent",
+      async (_name, events) => {
+        // given
+        const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN])
+        hook.setGoal("s1", "Ship it")
+        await hook.event({ event: abort })
+        for (const event of events) await hook.event({ event })
+
+        // when
+        await hook.event({ event: idle })
+
+        // then
+        expect(prompts).toEqual([])
+      },
+    )
+
+    test("#given an abort in a session that is then paused and unpaused #when it goes idle #then the goal still waits for the user's message", async () => {
+      // given
+      let paused: unknown = { at: 1, mode: "soft", state: "paused", source: { kind: "tui" } }
+      const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN], {
+        status: () => ({ type: "idle", paused }),
+      })
+      hook.setGoal("s1", "Ship it")
+      await hook.event({ event: abort })
+      await hook.event({ event: idle })
+
+      // when
+      paused = null
+      await hook.event({ event: idle })
+      const afterUnpause = [...prompts]
+      for (const event of stored([written])) await hook.event({ event })
+      await hook.event({ event: idle })
+
+      // then
+      expect(afterUnpause).toEqual([])
+      expect(prompts).toEqual(["s1"])
+    })
+  })
 
   test("#given the last turn finished #when the session goes idle with an active goal #then the continuation is sent", async () => {
     // given

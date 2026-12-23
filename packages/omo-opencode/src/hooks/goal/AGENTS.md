@@ -14,7 +14,7 @@ Opt-in: requires `goal.enabled: true` (config) AND the `goal` hook enabled. Wire
 
 | File | Purpose |
 |------|---------|
-| `index.ts` | `createGoalHook(ctx, options) -> GoalHook`. `event` handler for `session.idle` (continuation) and `session.deleted` (clear). Re-entry guarded by `inFlightContinuations` Set |
+| `index.ts` | `createGoalHook(ctx, options) -> GoalHook`. `event` handler for `session.idle` (continuation), `session.error` + `message.updated` + `message.part.updated` (the user's stop) and `session.deleted` (clear). Re-entry guarded by `inFlightContinuations` Set |
 | `controller.ts` | `createGoalController({projectDir})`. CRUD: set/get/pause/resume/clear/markComplete + `accountUsage` (token/time accrual, controller-only) + `updateTui`. Writes TUI mirror |
 | `store.ts` | File persistence. Atomic write (tmp + rename). `readGoal` returns null on ENOENT or parse/schema failure. `STORE_VERSION = 1` |
 | `types.ts` | Zod schemas: `GoalSchema`, `GoalStatusSchema` (`active|paused|complete`), `GoalFileSchema` (v1), tool snapshot/response schemas |
@@ -39,13 +39,15 @@ interface GoalHook {
   resumeGoal(sessionID): Goal | null
   clearGoal(sessionID): boolean
   markComplete(sessionID): Goal | null
-  event(input): Promise<void>   // session.idle + session.deleted
+  event(input): Promise<void>   // session.idle, session.error, message.updated, message.part.updated, session.deleted
 }
 ```
 
 ## CONTINUATION DISPATCH
 
 `session.idle` -> `buildContinuationPrompt(goal)` -> `dispatchInternalPrompt` (async gate, `settleMs: 150`, `queueBehavior: "defer"`, source `goal:idle-continuation`). Dispatch failures log via `console.warn` only; the prompt may still be accepted by another route. `inFlightContinuations` prevents re-entrant dispatches per session.
+
+A stop by the user (ESC) holds the goal, from the stored turn or from `session.error` with an abort, until the user writes again. `message.updated` has no parts, so a message counts as the user's only once one of its `message.part.updated` events shows text a person wrote, a file, an agent or a subtask; an OMO prompt, a compaction request or a `noReply` note does not release the goal, and neither does an unpause.
 
 ## NOTES
 

@@ -1,5 +1,7 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { createInternalAgentContinuationTextPart, log, normalizeSDKResponse } from "../../shared"
+import { createInternalAgentContinuationTextPart, isRecord, log, normalizeSDKResponse } from "../../shared"
+import { resolveMessageEventSessionID, resolveSessionEventID } from "../../shared/event-session-id"
+import { isRealUserTextPart } from "../../shared/internal-initiator-marker"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../shared/prompt-async-gate"
 import { isLastAssistantMessageAborted } from "../todo-continuation-enforcer/abort-detection"
 import { createGoalController, type GoalController } from "./controller"
@@ -24,6 +26,8 @@ export type GoalHook = {
 }
 
 const HOOK_NAME = "goal"
+/** The errors session.error carries when the user stops a turn, as the todo enforcer reads them. */
+const ABORT_ERROR_NAMES: ReadonlySet<unknown> = new Set(["MessageAbortedError", "AbortError"])
 /** The newest messages read to see whether the user stopped the last turn. */
 const LAST_TURN_WINDOW = 20
 /** How long the same goal prompt counts as a repeat, as for the todo and Atlas continuations. */
@@ -39,9 +43,24 @@ function getSessionIDFromEvent(properties: unknown): string | undefined {
   return undefined
 }
 
+/**
+ * Whether a stored part shows that a person wrote its message. OMO's own prompts are marked or synthetic text, and a
+ * compaction request has a part of its own.
+ */
+function isWrittenByUser(part: Record<string, unknown>): boolean {
+  if (part.type === "file" || part.type === "agent" || part.type === "subtask") return true
+  if (part.type !== "text" || typeof part.text !== "string" || part.ignored === true) return false
+  return isRealUserTextPart({ type: "text", text: part.text, synthetic: part.synthetic === true })
+}
+
 export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): GoalHook {
   const controller: GoalController = createGoalController({ projectDir: options.projectDir })
   const inFlightContinuations = new Set<string>()
+  /**
+   * When session.error last reported the user's stop, and the user messages stored since then. The stored turn can show
+   * the stop later than the event, or not at all on a stalled database, so the goal waits until the user writes again.
+   */
+  const stops = new Map<string, { readonly at: number; readonly messageIDs: Set<string> }>()
 
   /** Whether the user stopped the last turn (ESC), or the history cannot be read: the goal then waits for them. */
   async function lastTurnStopped(sessionID: string): Promise<boolean> {
@@ -65,12 +84,44 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
   }
 
   function stillActive(sessionID: string): boolean {
-    return controller.getGoal(sessionID)?.status === "active"
+    return controller.getGoal(sessionID)?.status === "active" && !stops.has(sessionID)
+  }
+
+  function noteError(properties: unknown): void {
+    const sessionID = resolveSessionEventID(properties)
+    const error = isRecord(properties) && isRecord(properties.error) ? properties.error : undefined
+    if (sessionID !== undefined && ABORT_ERROR_NAMES.has(error?.name)) {
+      stops.set(sessionID, { at: Date.now(), messageIDs: new Set() })
+    }
+  }
+
+  /**
+   * Remembers a user message stored after the stop, unless it is a noReply note. message.updated has no parts, so it does
+   * not tell the user's message from an OMO prompt; the message's own message.part.updated events, which follow, do.
+   */
+  function noteUserMessage(properties: unknown): void {
+    const sessionID = resolveMessageEventSessionID(properties)
+    const stop = sessionID === undefined ? undefined : stops.get(sessionID)
+    if (stop === undefined || !isRecord(properties) || !isRecord(properties.info)) return
+    const { info } = properties
+    const created = isRecord(info.time) ? info.time.created : undefined
+    if (info.role !== "user" || info.noReply === true || typeof info.id !== "string") return
+    if (typeof created === "number" && created >= stop.at) stop.messageIDs.add(info.id)
+  }
+
+  /** A message the user wrote after the stop lets the goal go on. */
+  function notePart(properties: unknown): void {
+    const sessionID = resolveMessageEventSessionID(properties)
+    const stop = sessionID === undefined ? undefined : stops.get(sessionID)
+    if (sessionID === undefined || stop === undefined || !isRecord(properties) || !isRecord(properties.part)) return
+    const { part } = properties
+    if (typeof part.messageID !== "string" || !stop.messageIDs.has(part.messageID)) return
+    if (isWrittenByUser(part)) stops.delete(sessionID)
   }
 
   async function handleSessionIdle(sessionID: string): Promise<void> {
     const goal = controller.getGoal(sessionID)
-    if (goal === null || goal.status !== "active") {
+    if (goal === null || !stillActive(sessionID)) {
       return
     }
     if (inFlightContinuations.has(sessionID)) {
@@ -114,6 +165,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
   }
 
   async function handleSessionDeleted(sessionID: string): Promise<void> {
+    stops.delete(sessionID)
     controller.clearGoal(sessionID)
   }
 
@@ -127,6 +179,9 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
 
     event: async (input) => {
       const { event } = input
+      if (event.type === "session.error") return noteError(event.properties)
+      if (event.type === "message.updated") return noteUserMessage(event.properties)
+      if (event.type === "message.part.updated") return notePart(event.properties)
       const sessionID = getSessionIDFromEvent(event.properties)
       if (sessionID === undefined) {
         return
