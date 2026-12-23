@@ -39,13 +39,18 @@ async function launch(input: { readonly messages: () => Promise<unknown>; readon
       abort: async () => ({}),
     },
   }
-  const manager = new BackgroundManager({ pluginContext: unsafeTestValue<PluginInput>({ client, directory: tmpdir() }) })
+  const manager = new BackgroundManager({
+    pluginContext: unsafeTestValue<PluginInput>({ client, directory: tmpdir() }),
+  })
   const recovery = manager["taskRecovery"]
   const dispatch = recovery.dispatch.bind(recovery)
   const settled = Promise.withResolvers<unknown>()
   recovery.dispatch = (...args: Parameters<typeof dispatch>) => {
     const result = dispatch(...args)
-    result.then(() => settled.resolve(undefined), (error: unknown) => settled.resolve(error))
+    result.then(
+      () => settled.resolve(undefined),
+      (error: unknown) => settled.resolve(error),
+    )
     return result
   }
 
