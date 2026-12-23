@@ -6,7 +6,7 @@ import { isUltraworkMessage } from "../hooks/keyword-detector/ultrawork-message"
 import { log } from "../shared"
 import { getAgentConfigKey } from "../shared/agent-display-names"
 import { ProviderPinRegistry } from "../shared/provider-pin-registry"
-import { setMessageVariant } from "../shared/message-variant"
+import { getMessageModel, setMessageVariant } from "../shared/message-variant"
 import { removeCodeAndDottedNames, typedPromptText } from "../shared/typed-prompt-text"
 import { scheduleDeferredModelOverride } from "./ultrawork-db-model-override"
 import { resolveValidUltraworkVariant } from "./ultrawork-variant-availability"
@@ -44,15 +44,6 @@ export function isSameModel(current: unknown, target: ModelDescriptor): boolean 
   if (typeof current !== "object" || current === null) return false
   const currentRecord = current as Record<string, unknown>
   return currentRecord["providerID"] === target.providerID && currentRecord["modelID"] === target.modelID
-}
-
-function getMessageModel(current: unknown): ModelDescriptor | undefined {
-  if (typeof current !== "object" || current === null) return undefined
-  const currentRecord = current as Record<string, unknown>
-  const providerID = currentRecord["providerID"]
-  const modelID = currentRecord["modelID"]
-  if (typeof providerID !== "string" || typeof modelID !== "string") return undefined
-  return { providerID, modelID }
 }
 
 export function resolveUltraworkOverride(
@@ -146,7 +137,7 @@ export function applyUltraworkModelOverrideOnMessage(
   const override = resolveUltraworkOverride(pluginConfig, inputAgentName, output, sessionID)
   if (!override) return
 
-  const currentModel = getMessageModel(output.message.model)
+  const currentModel = getMessageModel(output.message)
   const variantTargetModel =
     override.providerID && override.modelID
       ? { providerID: override.providerID, modelID: override.modelID }
