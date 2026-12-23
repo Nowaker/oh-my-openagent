@@ -4408,9 +4408,12 @@ The task was re-queued on a fallback model after a retryable failure.
           // One read of the newest messages serves every decision below.
           const history = await this.readChildHistory(sessionID)
           if (!isCurrent()) continue
-          if (history === "unreadable") this.unsettledTurnSessions.add(sessionID)
-          const hasValidOutput =
-            history !== "unreadable" && (await this.validateSessionHasOutput(sessionID, taskOutputSince(task), history))
+          // Nothing is decided on a history that cannot be read: not output, not a crash, not an error. The next poll reads it again.
+          if (history === "unreadable") {
+            this.unsettledTurnSessions.add(sessionID)
+            continue
+          }
+          const hasValidOutput = await this.validateSessionHasOutput(sessionID, taskOutputSince(task), history)
           if (!isCurrent()) continue
           if (!hasValidOutput) {
             if (sessionGoneThresholdReached) {
@@ -4428,8 +4431,8 @@ The task was re-queued on a fallback model after a retryable failure.
               task.consecutiveMissedPolls = 0
             }
             // Only this run's turns count: an error the child had stopped on before it was resumed is not this run's.
-            const lastTurn = history === "unreadable" ? history : readLastTurn(history.messages, { since: taskOutputSince(task) })
-            const settled = lastTurn === "unreadable" ? "wait" : settleLastTurn(task, lastTurn)
+            const lastTurn = readLastTurn(history.messages, { since: taskOutputSince(task) })
+            const settled = settleLastTurn(task, lastTurn)
             if (settled !== "wait" && settled?.kind === "errored") {
               log(
                 "[background-agent] Session stopped on an error with no output and was not resumed, marking task as error:",
@@ -4439,7 +4442,7 @@ The task was re-queued on a fallback model after a retryable failure.
                   error: settled.error.slice(0, 200),
                 },
               )
-              if (lastTurn !== "unreadable") this.rememberWaitingPrompts(task, lastTurn)
+              this.rememberWaitingPrompts(task, lastTurn)
               await this.failCrashedTask(task, `Subagent session stopped on an error without producing output: ${settled.error}`)
               continue
             }
@@ -4448,7 +4451,7 @@ The task was re-queued on a fallback model after a retryable failure.
           }
 
           // Output written before an error is not a result: only an answered last turn completes, once its waits
-          // (settleLastTurn) are over. Messages that could not be read leave the child for the next poll.
+          // (settleLastTurn) are over.
           const lastTurn = readLastTurn(history.messages, { ignoreAborts: true })
           const turn = settleLastTurn(task, lastTurn)
           if (turn === "wait") continue

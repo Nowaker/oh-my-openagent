@@ -7,6 +7,7 @@ import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline
 import { BackgroundManager } from "./manager"
 import { DEFAULT_STALE_TIMEOUT_MS } from "./constants"
 import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
+import { MIN_SESSION_GONE_POLLS } from "./session-existence"
 import { MIN_ERRORED_IDLE_POLLS, UNANSWERED_PROMPT_IDLE_POLLS } from "./session-stopped-on-error"
 import type { BackgroundTask } from "./types"
 
@@ -1114,6 +1115,40 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices).toHaveLength(2)
     expect(child.notices[1]).toContain("[BACKGROUND TASK ERROR]")
     expect(child.notices[1]).toContain("aborted")
+  })
+
+  test("#given a child with output, gone from the status map past the threshold #when its history and session.get fail once #then it stays running and completes on the next readable poll", async () => {
+    // given
+    const sessionID = "ses_unreadable_once"
+    const child = setUp({ sessionID, status: async () => ({ data: {} }), resumed: false,
+      messages: childHistory(Date.now() - 60_000, "partial", undefined) })
+    child.task.consecutiveMissedPolls = MIN_SESSION_GONE_POLLS
+    const session = (child.manager["client"] as unknown as { session: Record<string, (...args: unknown[]) => Promise<unknown>> }).session
+    const failOnce = (name: string) => {
+      const real = session[name]
+      if (!real) throw new Error(`the fixture has no session.${name}`)
+      let failed = false
+      session[name] = async (...args: unknown[]) => {
+        if (failed) return real.apply(session, args)
+        failed = true
+        throw new Error("Unable to connect. Is the computer able to access the url?")
+      }
+    }
+    failOnce("messages")
+    failOnce("get")
+
+    // when
+    await poll(child.manager, 1)
+    const afterUnreadable = { status: child.task.status, notices: child.notices.length }
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(afterUnreadable).toEqual({ status: "running", notices: 0 })
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
   })
 
   describe("history reads", () => {
