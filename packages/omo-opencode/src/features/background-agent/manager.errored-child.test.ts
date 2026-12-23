@@ -1067,6 +1067,63 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices).toHaveLength(2)
   })
 
+  describe("steps reported by message.updated, with output already seen", () => {
+    const user = (started: number): Message => ({ info: { id: "msg_1", role: "user", time: { created: started + 10 } }, parts: [{ type: "text", text: "work" }] })
+    const toolStep = (started: number): Message => ({
+      info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", time: { created: started + 20, completed: started + 30 } },
+      parts: [{ type: "text", text: "Partial words" }, { type: "tool", tool: "bash", state: { status: "completed", input: {}, output: "ok" } }],
+    })
+    const runningStep = (started: number): Message => ({ info: { id: "msg_3", role: "assistant", parentID: "msg_1", time: { created: started + 40 } }, parts: [] })
+    const updated = (sessionID: string, message: Message) => ({ type: "message.updated", properties: { sessionID, info: { ...message.info, sessionID } } })
+    const output = (sessionID: string) => ({ type: "message.part.updated", properties: { sessionID, type: "text" } })
+
+    test.each([
+      ["a tool-calls step", false],
+      ["a tool-calls step and then a new step that is still running", true],
+    ] as const)("#given %s #when session.idle arrives #then the child is held for the poll, decided from the events alone", async (_name, withRunningStep) => {
+      // given
+      const sessionID = `ses_event_steps_${withRunningStep}`
+      const started = Date.now() - 60_000
+      const messages = [user(started), toolStep(started), ...(withRunningStep ? [runningStep(started)] : [])]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+      // when
+      await idleAfter(child.manager, sessionID, [output(sessionID), ...messages.slice(1).map((message) => updated(sessionID, message))])
+      const reads = child.reads.length
+      const held = { status: child.task.status, calls: [...child.calls] }
+      await child.manager.shutdown()
+
+      // then
+      expect(reads).toBe(0)
+      expect(held).toEqual({ status: "running", calls: [] })
+      expect(child.notices).toEqual([])
+    })
+  })
+
+  test.each([["a first run", false], ["a resumed child", true]] as const)("#given %s whose last step never finished, as a process that died in the middle of a step leaves it #when the prompt wait is over #then it completes, not before", async (_name, resumed) => {
+    // given
+    const sessionID = `ses_step_never_finished_${resumed}`
+    const started = Date.now() - 60_000
+    const messages: Message[] = [
+      { info: { id: "msg_1", role: "user", time: { created: started + 10 } }, parts: [{ type: "text", text: "work" }] },
+      { info: { id: "msg_2", role: "assistant", parentID: "msg_1", time: { created: started + 20 } }, parts: [{ type: "text", text: "Partial words" }] },
+    ]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed, messages })
+
+    // when
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+    const before = { status: child.task.status, calls: [...child.calls] }
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(before).toEqual({ status: "running", calls: [] })
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+  })
+
   test.each([["a first run", false], ["a resumed child", true]] as const)("#given %s that stays idle after a tool-calls step #when the prompt wait is over #then it completes, not before", async (_name, resumed) => {
     // given
     const sessionID = `ses_tool_calls_stop_${resumed}`

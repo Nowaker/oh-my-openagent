@@ -90,11 +90,11 @@ import { isAbortError } from "../../shared/is-abort-error"
 import {
   type AssistantTurn,
   isCompaction,
+  isUnfinishedStep,
   type LastTurn,
   MIN_ERRORED_IDLE_POLLS,
   readLastTurn,
   UNANSWERED_PROMPT_IDLE_POLLS,
-  UNFINISHED_STEP_FINISH_REASONS,
 } from "./session-stopped-on-error"
 import { handleSessionIdleBackgroundEvent } from "./session-idle-event-handler"
 import {
@@ -2512,8 +2512,9 @@ The fallback retry session is now created and can be inspected directly.
       const { task } = resolved
       // session.idle reads this when it completes on output seen in events, without fetching the messages.
       // An event carries no parts, so a user message holds the child until a read tells a notice from a prompt.
-      // A step the engine goes on from (tool-calls) holds it too: an unpaused child is idle for a moment before it is busy.
-      if (role === "assistant" && (info.error ? isAbortError(info.error) : !UNFINISHED_STEP_FINISH_REASONS.has(info.finish))) {
+      // A step still running, or one the engine goes on from (tool-calls), holds it too: an unpaused child is idle for a
+      // moment before it is busy, and its next step is stored before it has a finish.
+      if (role === "assistant" && (info.error ? isAbortError(info.error) : !isUnfinishedStep(info))) {
         this.unsettledTurnSessions.delete(sessionID)
       } else if (!(role === "user" && info.noReply === true)) this.unsettledTurnSessions.add(sessionID)
       if (TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) {

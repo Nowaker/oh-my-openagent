@@ -14,7 +14,7 @@ type SessionMessage = {
     finish?: string
     summary?: unknown
     noReply?: unknown
-    time?: { created?: number }
+    time?: { created?: number; completed?: number }
   }
   parts?: ReadonlyArray<{ type?: string; text?: string; ignored?: boolean; synthetic?: boolean }>
 }
@@ -27,12 +27,26 @@ export type AssistantTurn = { readonly kind: "answered" } | { readonly kind: "er
  */
 export const UNFINISHED_STEP_FINISH_REASONS: ReadonlySet<unknown> = new Set(["tool-calls", "unknown"])
 
+/**
+ * Whether an assistant message is a step the turn is not done with: one that ended with a finish reason the engine goes
+ * on from, or one still running, which the engine stores with neither a finish nor a completed time. An errored step is
+ * not; its error decides.
+ */
+export function isUnfinishedStep(
+  info: { readonly error?: unknown; readonly finish?: unknown; readonly time?: unknown } | undefined,
+): boolean {
+  if (info === undefined || (info.error !== undefined && info.error !== null)) return false
+  if (info.finish !== undefined && info.finish !== null) return UNFINISHED_STEP_FINISH_REASONS.has(info.finish)
+  const time = isRecord(info.time) ? info.time : undefined
+  return time?.created !== undefined && (time.completed === undefined || time.completed === null)
+}
+
 /** A stored prompt the engine has not started. `text` is left out for one OMO or OpenCode wrote itself, such as a retry. */
 export type WaitingPrompt = { readonly id?: string; readonly created?: number; readonly text?: string }
 
 /**
- * How a session's last turn stands: answered, ended on an error, stopped after a step the engine goes on from
- * (`unfinished`, with that step's message id), or a prompt after it still waits for its answer. A waiting turn carries
+ * How a session's last turn stands: answered, ended on an error, on a step that is still running or that the engine
+ * goes on from (`unfinished`, with that step's message id), or a prompt after it still waits for its answer. A waiting turn carries
  * the assistant turn behind the prompts, if there is one, and those prompts, newest first.
  */
 export type LastTurn =
@@ -125,7 +139,7 @@ export function readLastTurn(
       ? { kind: "answered" }
       : { kind: "errored", error: describeSessionError(error) }
     if (prompts.length > 0) return { kind: "waiting", behind: turn, prompts }
-    const unfinished = (error === undefined || error === null) && UNFINISHED_STEP_FINISH_REASONS.has(message?.info?.finish)
+    const unfinished = isUnfinishedStep(message?.info)
     return unfinished ? { kind: "unfinished", ...(message?.info?.id !== undefined && { id: message.info.id }) } : turn
   }
   return prompts.length > 0 ? { kind: "waiting", prompts } : undefined

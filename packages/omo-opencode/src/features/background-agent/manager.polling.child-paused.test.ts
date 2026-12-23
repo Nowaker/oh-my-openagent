@@ -30,7 +30,7 @@ function createPluginContext(client: object): PluginInput {
 type Wake = { readonly notification: string; readonly shouldReply: boolean }
 
 function createManager(
-  state: { status: Record<string, unknown>; storedPause?: () => unknown; messages?: unknown[] },
+  state: { status: Record<string, unknown>; storedPause?: () => unknown; messages?: unknown[] | (() => unknown[]) },
   sessionID: string,
   config?: object,
 ) {
@@ -46,7 +46,7 @@ function createManager(
         return {}
       },
       todo: async () => ({ data: [] }),
-      messages: async () => ({ data: state.messages ?? [] }),
+      messages: async () => ({ data: typeof state.messages === "function" ? state.messages() : (state.messages ?? []) }),
     },
   }
   const manager = new BackgroundManager({
@@ -366,5 +366,49 @@ describe("a child unpaused mid-turn, before it turns busy", () => {
     expect(inGap).toEqual({ status: "running", aborted: [] })
     expect(completedInGap).toBe(0)
     expect(finalStatus).toBe("completed")
+  })
+})
+
+describe("a child that turns busy between the poll's status read and its history read", () => {
+  test.each([["a first run", false], ["a resumed child", true]] as const)("#given %s idle after a tool step #when its next step is stored after the poll read the idle status #then it is not reported COMPLETED or aborted", async (_name, resumed) => {
+    // given
+    const sessionID = `ses-busy-after-status-${resumed}`
+    const started = Date.now() - 60_000
+    const messages: unknown[] = [
+      { info: { id: "msg_1", role: "user", time: { created: started + 10 } }, parts: [{ type: "text", text: "Review the diff" }] },
+      {
+        info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", time: { created: started + 20, completed: started + 30 } },
+        parts: [
+          { type: "text", text: "Reading the first file" },
+          { type: "tool", tool: "read", state: { status: "completed", input: {}, output: "file contents" } },
+        ],
+      },
+    ]
+    const runningStep = { info: { id: "msg_3", role: "assistant", parentID: "msg_1", time: { created: started + 40 } }, parts: [] }
+    const state = {
+      status: { type: "idle" },
+      messages: () => {
+        if (!messages.includes(runningStep)) messages.push(runningStep)
+        return messages
+      },
+    }
+    const { manager, wakes, aborted } = createManager(state, sessionID)
+    const task = createRunningTask(sessionID, {
+      startedAt: new Date(started),
+      progress: { toolCalls: 1, lastUpdate: new Date(started + 30) },
+      ...(resumed && { runOutputSince: started }),
+    })
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await poll(manager, 1)
+    const status = task.status
+    const abortedBeforeShutdown = [...aborted]
+    await manager.shutdown()
+
+    // then
+    expect(status).toBe("running")
+    expect(abortedBeforeShutdown).toEqual([])
+    expect(wakes.map((wake) => wake.notification).filter((text) => text.includes("[BACKGROUND TASK COMPLETED]"))).toEqual([])
   })
 })
