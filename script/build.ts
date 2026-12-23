@@ -18,18 +18,13 @@ const keepsProcessGroup = process.env.OMO_BUILD_KEEP_PROCESS_GROUP === "1"
 // abort. A plain child.kill() only signals the immediate child, so grandchildren survive and a
 // failed build would otherwise wait out a slow sibling. On Windows there is no process group;
 // killTree computes a creation-time-checked tree and names each PID explicitly. Steps kept in the
-// build's own group share it with the build, so killTree walks their descendants instead.
+// build's own group share it with the build, so killKeptSteps finds their processes instead.
 function killTree(child: ReturnType<typeof spawn>): void {
   const pid = child.pid
   if (pid === undefined) return
   if (isWindows) {
     const args = windowsTreeKillArgs(pid)
     if (args.length > 0) spawnSync("taskkill", args, { stdio: "ignore", windowsHide: true })
-    return
-  }
-  if (keepsProcessGroup) {
-    // An exited child is reaped, so its pid may already be another process's.
-    if (child.exitCode === null && child.signalCode === null) killDescendants(pid)
     return
   }
   try {
@@ -42,30 +37,59 @@ function killTree(child: ReturnType<typeof spawn>): void {
   }
 }
 
-// Stops each process before listing its children: a stopped process starts no new ones and stays
-// their parent, so the walk ends with the whole tree in hand.
-function killDescendants(root: number): void {
-  const tree = new Set<number>()
-  let found = [root]
-  while (found.length > 0) {
-    for (const pid of found) {
-      tree.add(pid)
-      signalIfAlive(pid, "SIGSTOP")
-    }
-    const listing = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid="], { encoding: "utf8" }).stdout ?? ""
-    found = listing.split("\n").flatMap((line) => {
-      const [pid, parent] = line.trim().split(/\s+/u).map(Number)
-      return pid !== undefined && parent !== undefined && tree.has(parent) && !tree.has(pid) ? [pid] : []
-    })
-  }
-  for (const pid of tree) signalIfAlive(pid, "SIGKILL")
+type ProcessRow = { pid: number; parent: number; group: number }
+
+function listProcesses(): ProcessRow[] {
+  const ps = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="], { encoding: "utf8" })
+  if (ps.status !== 0) throw ps.error ?? new Error(`ps failed: ${ps.stderr.trim() || `exit code ${ps.status}`}`)
+  return ps.stdout.split("\n").flatMap((line) => {
+    const [pid, parent, group] = line.trim().split(/\s+/u).map(Number)
+    return pid !== undefined && parent !== undefined && group !== undefined ? [{ pid, parent, group }] : []
+  })
 }
 
-function signalIfAlive(pid: number, signal: NodeJS.Signals): void {
+// Who shared the build's group before its first step: whoever started the build, and what they
+// piped it into. Read up front, so a host without a working ps fails before anything is built.
+const atStart = keepsProcessGroup && !isWindows ? listProcesses() : []
+const ownGroup = atStart.find((row) => row.pid === process.pid)?.group
+const groupAtStart = new Set(atStart.filter((row) => row.group === ownGroup).map((row) => row.pid))
+
+// Kills the steps kept in the build's group with everything they started: their descendants, and
+// every newcomer to the group whose parent is no longer in it, since a process that lost its parent
+// can still write to dist/ or hold a step's output open. Each is stopped before the next listing,
+// so nothing found can start another. False when the processes could not be listed to the end.
+function killKeptSteps(children: Iterable<ReturnType<typeof spawn>>): boolean {
+  const tree = new Set<number>()
+  // An exited child is reaped, so its pid may already be another process's.
+  let found = [...children].flatMap((child) =>
+    child.pid !== undefined && child.exitCode === null && child.signalCode === null ? [child.pid] : [],
+  )
+  try {
+    do {
+      for (const pid of found) {
+        tree.add(pid)
+        trySignal(pid, "SIGSTOP")
+      }
+      const rows = listProcesses()
+      const group = new Set(rows.filter((row) => row.group === ownGroup).map((row) => row.pid))
+      const orphaned = (row: ProcessRow) => group.has(row.pid) && !groupAtStart.has(row.pid) && !group.has(row.parent)
+      found = rows.filter((row) => !tree.has(row.pid) && (tree.has(row.parent) || orphaned(row))).map((row) => row.pid)
+    } while (found.length > 0)
+    return true
+  } catch (error) {
+    process.stdout.write(`build: could not list the steps' processes to kill them: ${String(error)}\n`)
+    return false
+  } finally {
+    for (const pid of tree) trySignal(pid, "SIGKILL")
+  }
+}
+
+function trySignal(pid: number, signal: NodeJS.Signals): void {
   try {
     process.kill(pid, signal)
   } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return
+    process.stdout.write(`build: could not send ${signal} to ${pid}: ${String(error)}\n`)
   }
 }
 
@@ -127,11 +151,14 @@ async function runGraph(graph: BuildNode[], env: NodeJS.ProcessEnv) {
       await Promise.race(running.values())
     }
   } catch (error) {
-    // First failure aborts the build; SIGKILL each still-running step's whole process group
+    // First failure aborts the build; SIGKILL each still-running step with everything below it
     // so it (and its grandchildren) stops immediately instead of holding the build open until
     // a slow sibling finishes.
-    for (const child of liveChildren) {
-      killTree(child)
+    if (keepsProcessGroup && !isWindows) {
+      // A survivor could hold a step's output open for as long as it runs, so do not wait for one.
+      if (!killKeptSteps(liveChildren)) throw error
+    } else {
+      for (const child of liveChildren) killTree(child)
     }
     await Promise.allSettled(running.values())
     throw error
