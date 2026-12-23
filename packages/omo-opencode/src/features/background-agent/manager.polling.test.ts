@@ -105,12 +105,12 @@ function createManagerWithClient(clientOverrides: Record<string, unknown> = {}):
       messages: async () => ({
         data: [
           {
-            info: { role: "assistant", finish: "end_turn", id: "msg-2" },
-            parts: [{ type: "text", text: "done" }],
-          },
-          {
             info: { role: "user", id: "msg-1" },
             parts: [{ type: "text", text: "go" }],
+          },
+          {
+            info: { role: "assistant", finish: "end_turn", id: "msg-2" },
+            parts: [{ type: "text", text: "done" }],
           },
         ],
       }),
@@ -411,13 +411,13 @@ describe("BackgroundManager pollRunningTasks", () => {
       expect(task.status).toBe("completed")
     })
 
-    test("#when output was already observed from events #then it completes without fetching messages", async () => {
+    test("#when output was already observed from events #then it completes on one limited read of the newest messages, which tells how the last turn ended", async () => {
       //#given
-      let messagesCallCount = 0
+      const limits: unknown[] = []
       const manager = createManagerWithClient({
         status: async () => ({ data: { "ses-idle-cached": { type: "idle" } } }),
-        messages: async () => {
-          messagesCallCount += 1
+        messages: async (request?: { query?: { limit?: unknown } }) => {
+          limits.push(request?.query?.limit)
           return {
             data: [
               {
@@ -443,7 +443,8 @@ describe("BackgroundManager pollRunningTasks", () => {
 
       //#then
       expect(task.status).toBe("completed")
-      expect(messagesCallCount).toBe(0)
+      expect(limits).toHaveLength(1)
+      expect(limits[0]).toBeGreaterThan(0)
     })
 
     test("#when todo state was already observed from events #then it completes without fetching todos", async () => {
