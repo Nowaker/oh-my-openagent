@@ -89,7 +89,12 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
         // A stop by the user always stops: an active goal goes on with the user's next message. ESC publishes
         // session.idle before the engine saves the abort, so this reads after the gate's settle and its own history
         // check; a turn still unsaved at that check is unfinished and holds the prompt there.
-        shouldDispatch: async () => !(await lastTurnStopped(sessionID)),
+        shouldDispatch: async () => {
+          if (await lastTurnStopped(sessionID)) return false
+          // The checks take a while, and the goal can be cleared, replaced or paused meanwhile.
+          const current = controller.getGoal(sessionID)
+          return current?.id === goal.id && current.status === "active"
+        },
         input: {
           path: { id: sessionID },
           body: {

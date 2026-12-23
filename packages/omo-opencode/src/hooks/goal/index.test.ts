@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
-import { createGoalHook } from "./index"
+import { createGoalHook, type GoalHook } from "./index"
 
 function makePluginInput(): PluginInput {
   return {
@@ -53,6 +53,11 @@ const ABORTED_TURN = {
       },
     },
   ],
+}
+
+const FINISHED_TURN = {
+  info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 2, completed: 3 } },
+  parts: [{ type: "text", text: "Done with step one" }],
 }
 
 /** A goal hook whose history reads return `historyAt(n)` for the n-th read; records each continuation sent. */
@@ -245,6 +250,31 @@ describe("createGoalHook", () => {
     // then
     expect(prompts).toEqual(["s1"])
   })
+
+  test.each([
+    { change: "cleared", apply: (hook: GoalHook) => void hook.clearGoal("s1") },
+    { change: "replaced", apply: (hook: GoalHook) => void hook.setGoal("s1", "Something else") },
+    { change: "paused", apply: (hook: GoalHook) => void hook.pauseGoal("s1") },
+    { change: "completed", apply: (hook: GoalHook) => void hook.markComplete("s1") },
+  ])(
+    "#given a goal $change while its continuation is being checked #when the check ends #then nothing is sent",
+    async ({ apply }) => {
+      // given
+      let hook: GoalHook | undefined
+      const goal = goalHookWithReads(() => {
+        if (hook) apply(hook)
+        return [USER_TURN, FINISHED_TURN]
+      })
+      hook = goal.hook
+      hook.setGoal("s1", "Ship it")
+
+      // when
+      await hook.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+      // then
+      expect(goal.prompts).toEqual([])
+    },
+  )
 
   test("event without sessionID is ignored", async () => {
     const ctx = makePluginInput()
