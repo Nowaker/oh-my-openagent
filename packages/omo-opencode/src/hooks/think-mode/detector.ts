@@ -1,4 +1,4 @@
-const ENGLISH_PATTERNS = [/\bultrathink\b/i, /\bthink\b/i]
+import { removeCodeAndDottedNames } from "../../shared/typed-prompt-text"
 
 const MULTILINGUAL_KEYWORDS = [
   "생각",
@@ -86,23 +86,16 @@ const MULTILINGUAL_KEYWORDS = [
   "berfikir",
 ]
 
-const COMBINED_THINK_PATTERN = new RegExp(`\\b(?:ultrathink|think)\\b|${MULTILINGUAL_KEYWORDS.join("|")}`, "i")
-
-const CODE_BLOCK_PATTERN = /```[\s\S]*?```/g
-const INLINE_CODE_PATTERN = /`[^`]+`/g
-
-function removeCodeBlocks(text: string): string {
-  return text.replace(CODE_BLOCK_PATTERN, "").replace(INLINE_CODE_PATTERN, "")
-}
+// Whole words where a script separates words, or "expense" would count as "pense". The other scripts write without spaces
+// or attach endings, so there the keyword counts anywhere.
+const SPACED_SCRIPT = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\s]+$/u
+const WORDS = ["ultrathink", "think", ...MULTILINGUAL_KEYWORDS.filter((keyword) => SPACED_SCRIPT.test(keyword))]
+const FRAGMENTS = MULTILINGUAL_KEYWORDS.filter((keyword) => !SPACED_SCRIPT.test(keyword))
+const THINK_PATTERN = new RegExp(
+  `(?<![\\p{L}\\p{N}_])(?:${WORDS.join("|")})(?![\\p{L}\\p{N}_])|${FRAGMENTS.join("|")}`,
+  "iu",
+)
 
 export function detectThinkKeyword(text: string): boolean {
-  const textWithoutCode = removeCodeBlocks(text)
-  return COMBINED_THINK_PATTERN.test(textWithoutCode)
-}
-
-export function extractPromptText(parts: Array<{ type: string; text?: string }>): string {
-  return parts
-    .filter((p) => p.type === "text")
-    .map((p) => p.text || "")
-    .join("")
+  return THINK_PATTERN.test(removeCodeAndDottedNames(text))
 }

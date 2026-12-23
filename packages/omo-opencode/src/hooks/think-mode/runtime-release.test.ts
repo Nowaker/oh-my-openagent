@@ -23,7 +23,8 @@ describe("session runtime memory release", () => {
       try {
         for (const sessionID of ["memory-retired", "memory-sibling"]) {
           if (owner === "think-mode") {
-            await think["chat.message"]({ sessionID }, { message: {}, parts: [] })
+            const message = { id: "msg_1", model: { providerID: "anthropic", modelID: "claude-opus-5-5" } }
+            await think["chat.message"]({ sessionID }, { message, parts: [{ type: "text", text: "ultrathink" }] })
           } else {
             await compaction.event({ event: { type: "session.idle", properties: { sessionID } } })
           }

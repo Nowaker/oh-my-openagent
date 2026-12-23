@@ -5,8 +5,7 @@ import { getHighVariant, isAlreadyHighVariant } from "./switcher"
  * DEPRECATION NOTICE:
  *
  * getHighVariant() is no longer used by the think-mode hook.
- * The hook now only sets output.message.variant = "high" and lets
- * OpenCode's native variant system handle the transformation.
+ * The hook sends the options of the model's own "high" variant.
  *
  * This function is kept for:
  * - Potential future validation use
