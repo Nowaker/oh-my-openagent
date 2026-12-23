@@ -14,8 +14,12 @@ function partsOf(message: HistoryMessage): readonly unknown[] {
   return Array.isArray(message.parts) ? message.parts : []
 }
 
+function isCompactionPart(part: unknown): part is Record<string, unknown> {
+  return isRecord(part) && part["type"] === "compaction"
+}
+
 function isMarkerPart(part: unknown): boolean {
-  return isRecord(part) && part["type"] === "compaction" && isRecord(part["background"])
+  return isCompactionPart(part) && isRecord(part["background"])
 }
 
 /** The summary's text names its job, so a page that holds only the summary is enough to recognize it. */
@@ -27,8 +31,8 @@ function isSummaryPart(part: unknown): boolean {
 
 /**
  * The same array when there is no background compaction in it. An OpenCode without `background` in its schema strips it
- * from some replies, so a marker also counts by its summary, which names it as its parent. `markers` carries those
- * names to a page read after this one: the summary is the newer of the two.
+ * from some replies, so a compaction also counts as a marker when a summary names it as its parent; a prompt never does.
+ * `markers` carries those names to a page read after this one: the summary is the newer of the two.
  */
 export function withoutBackgroundCompactions<T>(messages: readonly T[], markers = new Set<unknown>()): readonly T[] {
   for (const message of messages) {
@@ -38,7 +42,7 @@ export function withoutBackgroundCompactions<T>(messages: readonly T[], markers 
   const inPair = (message: T): boolean =>
     isRecord(message) &&
     (partsOf(message).some((part) => isMarkerPart(part) || isSummaryPart(part)) ||
-      (isRecord(message["info"]) && markers.has(message["info"]["id"])))
+      (isRecord(message["info"]) && markers.has(message["info"]["id"]) && partsOf(message).some(isCompactionPart)))
   return messages.some(inPair) ? messages.filter((message) => !inPair(message)) : messages
 }
 

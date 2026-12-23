@@ -130,6 +130,13 @@ describe("a limited page that held a background compaction", () => {
     expect(edge.asked).toHaveLength(3)
   })
 
+  test("keeps an ordinary prompt that a summary names, also when it comes with the refill", async () => {
+    const [, answer] = pair("p") as [Row, Row]
+    const history = [a, b, { ...answer, info: { ...answer.info, parentID: b.info.id } }, c]
+    expect((await engine(history).read()).ids).toEqual(["a", "b", "c"])
+    expect((await engine(history).read({ limit: 2 })).ids).toEqual(["b", "c"])
+  })
+
   test("costs no request when nothing was left out, or without a limit", async () => {
     const without = engine([a, ...pair("p"), b, c])
     expect((await without.read({ limit: 2 })).ids).toEqual(["b", "c"])
