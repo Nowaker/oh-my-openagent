@@ -2,6 +2,7 @@ import { isRecord } from "@oh-my-opencode/utils"
 import { log } from "../../shared/logger"
 import { pauseAction, pauseHolder, type PauseAction, type PauseHolder } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
+import { isActiveSessionStatus } from "./session-status-classifier"
 import type { BackgroundTask } from "./types"
 
 /** The `source.client` of a start Vibeterm queued for a working-session slot. */
@@ -65,6 +66,51 @@ export function readChildPause(status: unknown, parentSessionID?: string): Child
     ...(reason ? { reason } : {}),
     ...(route ? { route } : {}),
   }
+}
+
+/** Whether nothing ends a pause: its input may already have run, or can no longer be sent as it was. */
+export function isFinalPause(pause: ChildPause): boolean {
+  return pause.action === "relaunch-outcome-unknown" || pause.action === "relaunch"
+}
+
+/** The pause that holds a child now; none for one that is still finishing the step it will pause after. */
+export function readHoldingPause(status: unknown, parentSessionID?: string): ChildPause | undefined {
+  const pause = readChildPause(status, parentSessionID)
+  if (pause?.state !== "pending") return pause
+  return isRecord(status) && typeof status.type === "string" && isActiveSessionStatus(status.type) ? undefined : pause
+}
+
+/**
+ * The clock of a foreground wait on a child. It stands still while the child is in a pause that can still end, so a long
+ * pause leaves the wait its time. A final pause does not stop it, or the wait would never end.
+ */
+export function startChildWaitClock() {
+  const startedAt = Date.now()
+  let pausedMs = 0
+  let pausedSince: number | undefined
+  let pause: ChildPause | undefined
+  return {
+    /** Takes the pause each poll read, or none. */
+    observe(seen: ChildPause | undefined): void {
+      if (pausedSince !== undefined || seen !== undefined) {
+        const now = Date.now()
+        if (pausedSince !== undefined) pausedMs += now - pausedSince
+        pausedSince = seen && !isFinalPause(seen) ? now : undefined
+      }
+      pause = seen
+    },
+    elapsedMs(): number {
+      const now = Date.now()
+      return (pausedSince ?? now) - startedAt - pausedMs
+    },
+    /** The pause the last poll read. */
+    pause: (): ChildPause | undefined => pause,
+  }
+}
+
+/** What a foreground wait that ran out of time adds when the child was paused then; empty when it was not. */
+export function pausedAtTimeout(sessionID: string, pause: ChildPause | undefined): string {
+  return pause ? ` The child ${sessionID} is paused. Paused by: ${pause.by}.${pause.reason ? ` Reason: ${pause.reason}` : ""}` : ""
 }
 
 /**

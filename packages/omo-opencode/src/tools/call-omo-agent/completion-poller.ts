@@ -1,7 +1,7 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { log } from "../../shared"
 import { normalizeSDKResponse } from "../../shared"
-import { readChildPause } from "../../features/background-agent/child-pause"
+import { pausedAtTimeout, readHoldingPause, startChildWaitClock } from "../../features/background-agent/child-pause"
 import {
   CHILD_HISTORY_WINDOW,
   type EarlierMessages,
@@ -36,14 +36,14 @@ export async function waitForCompletion(
   const POLL_INTERVAL_MS = 500
   const MAX_POLL_TIME_MS = timeoutMs === 0 ? Number.POSITIVE_INFINITY : timeoutMs
   const PROMPT_ACCEPTANCE_TIMEOUT_MS = 30 * 1000
-  const pollStart = Date.now()
+  const clock = startChildWaitClock()
   let lastMark: string | undefined
   let markSince = 0
   let stablePolls = 0
   const STABILITY_REQUIRED = 3
   let sawActiveStatus = false
 
-  while (Date.now() - pollStart < MAX_POLL_TIME_MS) {
+  while (clock.elapsedMs() < MAX_POLL_TIME_MS) {
     if (toolContext.abort?.aborted) {
       log(`[call_omo_agent] Aborted by user`)
       throw new Error("Task aborted.")
@@ -60,7 +60,9 @@ export async function waitForCompletion(
     const sessionStatus = allStatuses[sessionID]
 
     // A paused child is not done, though its status says idle: it goes on when the pause ends.
-    if (sessionStatus && (sessionStatus.type !== "idle" || readChildPause(sessionStatus) !== undefined)) {
+    const pause = readHoldingPause(sessionStatus, toolContext.sessionID)
+    clock.observe(pause)
+    if (sessionStatus && (sessionStatus.type !== "idle" || pause !== undefined)) {
       sawActiveStatus = true
       stablePolls = 0
       lastMark = undefined
@@ -83,7 +85,7 @@ export async function waitForCompletion(
     if (msgs.length === 0) {
       stablePolls = 0
       lastMark = undefined
-      if (!sawActiveStatus && Date.now() - pollStart >= PROMPT_ACCEPTANCE_TIMEOUT_MS) {
+      if (!sawActiveStatus && clock.elapsedMs() >= PROMPT_ACCEPTANCE_TIMEOUT_MS) {
         throw new Error(`Prompt was not durably accepted by OpenCode for session ${sessionID}.`)
       }
       continue
@@ -111,10 +113,10 @@ export async function waitForCompletion(
     }
   }
 
-  if (Date.now() - pollStart >= MAX_POLL_TIME_MS) {
+  if (clock.elapsedMs() >= MAX_POLL_TIME_MS) {
     log(`[call_omo_agent] Timeout reached`)
     throw new Error(
-      `Agent task timed out after ${Math.round(MAX_POLL_TIME_MS / 60000)} minutes (background_task.syncPollTimeoutMs).`,
+      `Agent task timed out after ${Math.round(MAX_POLL_TIME_MS / 60000)} minutes (background_task.syncPollTimeoutMs). Session ID: ${sessionID}.${pausedAtTimeout(sessionID, clock.pause())}`,
     )
   }
   return "completed"

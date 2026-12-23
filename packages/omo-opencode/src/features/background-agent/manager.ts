@@ -61,7 +61,7 @@ import { ConcurrencyManager } from "./concurrency"
 import { DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
-import { childPausedNotice, childResumedNotice, OUTCOME_UNKNOWN_ERROR, parkIsResubmittable, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
+import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, parkIsResubmittable, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -4393,7 +4393,7 @@ The task was re-queued on a fallback model after a retryable failure.
           const pause = readChildPause(sessionStatus, task.parentSessionId)
           if (pause && (pause.state === "paused" || !(sessionStatus && isActiveSessionStatus(sessionStatus.type)))) {
             resetTurnWaits(task)
-            if (pause.action === "relaunch-outcome-unknown" || pause.action === "relaunch") {
+            if (isFinalPause(pause)) {
               // A recovery pause with no resubmission evidence is final: nothing lifts it, because its input may already have
               // run or can no longer be sent as it was. The run ends here, as its only notice.
               const fallback = pause.action === "relaunch" ? UNSENDABLE_ERROR : OUTCOME_UNKNOWN_ERROR

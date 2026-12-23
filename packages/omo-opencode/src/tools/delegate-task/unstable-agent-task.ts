@@ -8,7 +8,7 @@ import { formatDuration } from "./time-formatter"
 import { formatDetailedError } from "./error-formatting"
 import { getSessionTools } from "../../shared/session-tools-store"
 import { normalizeSDKResponse } from "../../shared"
-import { readChildPause } from "../../features/background-agent/child-pause"
+import { pausedAtTimeout, readHoldingPause, startChildWaitClock } from "../../features/background-agent/child-pause"
 import {
   CHILD_HISTORY_WINDOW,
   endedEarlyNote,
@@ -110,7 +110,7 @@ export async function executeUnstableAgentTask(
 
     const startTime = new Date()
     const timingCfg = getTimingConfig()
-    const pollStart = Date.now()
+    const clock = startChildWaitClock()
     let lastMark: string | undefined
     let markSince = 0
     let stablePolls = 0
@@ -119,7 +119,7 @@ export async function executeUnstableAgentTask(
     let stoppedMidTurn = false
 
     const timeoutBudgetMs = resolveSyncPollBudgetMs(syncPollTimeoutMs, DEFAULT_SYNC_POLL_TIMEOUT_MS)
-    while (Date.now() - pollStart < timeoutBudgetMs) {
+    while (clock.elapsedMs() < timeoutBudgetMs) {
       if (ctx.abort?.aborted) {
         cleanupReason = "Parent aborted while monitoring unstable background task"
         return `Task aborted (was running in background mode).\n\nSession ID: ${sessionID}`
@@ -138,7 +138,7 @@ export async function executeUnstableAgentTask(
         break
       }
 
-      const remainingBudgetMs = timeoutBudgetMs - (Date.now() - pollStart)
+      const remainingBudgetMs = timeoutBudgetMs - clock.elapsedMs()
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(timingCfg.POLL_INTERVAL_MS, Math.max(1, remainingBudgetMs))),
       )
@@ -148,13 +148,15 @@ export async function executeUnstableAgentTask(
       const sessionStatus = allStatuses[sessionID]
 
       // A paused child is not done, though its status says idle: it goes on when the pause ends.
-      if (sessionStatus && (sessionStatus.type !== "idle" || readChildPause(sessionStatus) !== undefined)) {
+      const pause = readHoldingPause(sessionStatus, parentContext.sessionID)
+      clock.observe(pause)
+      if (sessionStatus && (sessionStatus.type !== "idle" || pause !== undefined)) {
         stablePolls = 0
         lastMark = undefined
         continue
       }
 
-      if (Date.now() - pollStart < timingCfg.MIN_STABILITY_TIME_MS) continue
+      if (clock.elapsedMs() < timingCfg.MIN_STABILITY_TIME_MS) continue
 
       const messagesCheck = await client.session.messages({ path: { id: sessionID }, query: { limit: CHILD_HISTORY_WINDOW } })
       const msgs = normalizeSDKResponse(messagesCheck, [] as Parameters<typeof idleProgress>[0], {
@@ -202,7 +204,7 @@ ${taskMetadataBlock}`
       const duration = formatDuration(startTime)
       return `SUPERVISED TASK TIMED OUT
 
-Task did not reach a stable completion signal within the monitored timeout budget.
+Task did not reach a stable completion signal within the monitored timeout budget.${pausedAtTimeout(sessionID, clock.pause())}
 Timeout budget: ${timeoutBudgetMs}ms
 
 Duration: ${duration}

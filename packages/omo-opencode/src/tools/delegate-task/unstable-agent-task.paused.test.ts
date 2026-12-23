@@ -1,6 +1,7 @@
 /// <reference types="bun-types" />
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { readChildPause } from "../../features/background-agent/child-pause"
 import { UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
 import { __resetTimingConfig, __setTimingConfig } from "./timing"
 import type { DelegateTaskArgs } from "./types"
@@ -91,6 +92,32 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
     const polled = limits.slice(0, -1)
     expect(polled).toHaveLength(3)
     expect(polled.every((limit) => typeof limit === "number" && limit > 0)).toBe(true)
+  })
+
+  test.each([
+    ["a pause a person lifts later", PAUSE, "COMPLETED"],
+    ["a pause nothing ends", { at: 1, state: "paused", mode: "soft", source: { kind: "api", client: "parked-child-recovery" }, recovery: "outcome-unknown" }, "TIMED OUT"],
+  ])("#given a child in %s for longer than the limit #when it is monitored #then only a final pause uses the limit up, and the timeout says who paused it", async (_name, paused, outcome) => {
+    // given
+    const originalDateNow = Date.now
+    let currentTime = 0
+    Date.now = () => (currentTime += 60_000)
+    let polls = 0
+    const status = { type: "idle", paused }
+
+    try {
+      // when
+      const output = await monitor({
+        status: () => (++polls <= 40 ? status : { type: "idle" }),
+        messages: () => [USER, { ...TOOL_STEP, info: { ...TOOL_STEP.info, finish: "stop" } }],
+      })
+
+      // then
+      expect(output).toContain(`SUPERVISED TASK ${outcome}`)
+      expect(output.includes(readChildPause(status)?.by ?? "no pause was read")).toBe(outcome === "TIMED OUT")
+    } finally {
+      Date.now = originalDateNow
+    }
   })
 
   test("#given a child unpaused with an unanswered prompt after an earlier answer #when it is monitored #then it completes with the answer to that prompt", async () => {
