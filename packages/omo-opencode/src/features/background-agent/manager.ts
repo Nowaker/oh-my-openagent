@@ -2334,10 +2334,8 @@ The fallback retry session is now created and can be inspected directly.
 
     // One answer at a time: the run it starts also reports an answer that arrives while it is being confirmed.
     if (info.role !== "assistant" || typeof info.parentID !== "string" || this.directChildTurns.has(task)) return
-    const prompts = this.directPrompts.get(task)
-    const prompt = prompts?.get(info.parentID)
+    const prompt = this.forgetAnsweredPrompts(task, info.parentID)
     if (!prompt) return
-    prompts?.delete(info.parentID)
     const candidate = { messageID: info.parentID, startedAt: new Date(prompt.created), previousRunId: task.runId, prompt }
     this.directChildTurns.set(task, candidate)
     void this.confirmDirectChildTurn(task, sessionID, candidate)
@@ -2347,6 +2345,18 @@ The fallback retry session is now created and can be inspected directly.
       .finally(() => {
         if (this.directChildTurns.get(task) === candidate) this.directChildTurns.delete(task)
       })
+  }
+
+  /**
+   * The engine's rule: a reply answers its own prompt and every prompt stored before it. Forgets them all and returns the
+   * replied prompt, or undefined when it was not remembered.
+   */
+  private forgetAnsweredPrompts(task: BackgroundTask, parentID: string): DirectPrompt | undefined {
+    const prompts = this.directPrompts.get(task)
+    const replied = prompts?.get(parentID)
+    if (!prompts || !replied) return replied
+    for (const [id, prompt] of prompts) if (prompt.created <= replied.created) prompts.delete(id)
+    return replied
   }
 
   private rememberDirectPrompt(task: BackgroundTask, messageID: string, prompt: DirectPrompt): void {
@@ -2378,14 +2388,19 @@ The fallback retry session is now created and can be inspected directly.
     if (!prompts || prompts.size === 0) return false
     const history = await this.readChildHistory(sessionID)
     if (history === "unreadable") return true
-    const stored = new Set<string>()
-    const answered = new Set<string>()
+    const stored = new Map<string, number>()
     for (const { info } of history.messages) {
-      if (info?.role === "user" && info.id) stored.add(info.id)
-      if (info?.role === "assistant" && info.parentID) answered.add(info.parentID)
+      if (info?.role === "user" && info.id) stored.set(info.id, info.time?.created ?? 0)
+    }
+    // A reply answers its own prompt and every prompt stored before it, as the engine counts them.
+    let newestReplied = -Infinity
+    for (const { info } of history.messages) {
+      const repliedAt = info?.role === "assistant" && info.parentID ? stored.get(info.parentID) : undefined
+      if (repliedAt !== undefined) newestReplied = Math.max(newestReplied, repliedAt)
     }
     // A prompt missing from the newest messages may be older than them, not gone.
-    return [...prompts.keys()].some((id) => !answered.has(id) && (stored.has(id) || !history.complete))
+    return [...prompts].some(([id, prompt]) =>
+      prompt.created > newestReplied && (stored.has(id) || !history.complete))
   }
 
   private async confirmDirectChildTurn(task: BackgroundTask, sessionID: string, candidate: DirectChildTurn): Promise<void> {
@@ -2500,7 +2515,7 @@ The fallback retry session is now created and can be inspected directly.
       if (role !== "assistant") return
       if (task.status !== "running") return
       // The run in progress reports this answer; a later event for it must not start another run.
-      if (typeof info.parentID === "string") this.directPrompts.get(task)?.delete(info.parentID)
+      if (typeof info.parentID === "string") this.forgetAnsweredPrompts(task, info.parentID)
       const created = isRecord(info.time) ? info.time.created : undefined
       const outputSince = taskOutputSince(task)
       if (outputSince !== undefined && typeof created === "number" && created < outputSince) return
