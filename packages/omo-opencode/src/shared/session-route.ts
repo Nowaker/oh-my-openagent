@@ -27,7 +27,7 @@ export function routePromptRetry(args: PromptRetryArgs, directory: string): Prom
 function routeSessionMessages(args: SessionMessagesArgs, directory: string): SessionMessagesArgs {
   return {
     ...args,
-    query: { directory },
+    query: { ...args.query, directory },
   }
 }
 

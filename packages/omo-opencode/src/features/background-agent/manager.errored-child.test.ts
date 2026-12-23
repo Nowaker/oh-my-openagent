@@ -58,16 +58,23 @@ function setUp(input: {
   storedPause?: unknown
   messages: Message[]
   resumed: boolean
+  todos?: unknown[]
 }) {
   const calls: string[] = []
+  /** The `limit` of each history read, undefined for a read of the whole history. */
+  const reads: Array<number | undefined> = []
   const status = input.status
   const session = {
     ...(status !== null && {
       status: typeof status === "function" ? status : async () => ({ data: { [input.sessionID]: status } }),
     }),
     get: async () => ({ data: { id: input.sessionID, metadata: input.storedPause ? { pause: input.storedPause } : {} } }),
-    messages: async () => ({ data: input.messages }),
-    todo: async () => ({ data: [] }),
+    messages: async (request?: { query?: { limit?: number } }) => {
+      const limit = request?.query?.limit
+      reads.push(limit)
+      return { data: limit ? input.messages.slice(-limit) : input.messages }
+    },
+    todo: async () => ({ data: input.todos ?? [] }),
     prompt: async () => { calls.push("prompt"); return {} },
     promptAsync: async () => { calls.push("promptAsync"); return {} },
     create: async () => { calls.push("create"); return { data: { id: "ses_new" } } },
@@ -124,7 +131,7 @@ function setUp(input: {
     waiting = { count, resolve: reached.resolve }
     return awaitWithinTestBudget(reached.promise, `notice ${count} to the parent`)
   }
-  return { manager, task, notices, calls, releases: () => releases, firstNotice, noticeCount }
+  return { manager, task, notices, calls, reads, releases: () => releases, firstNotice, noticeCount }
 }
 
 /** Sends session.error then session.idle, and waits until the idle handler has held the child, completed it, or found no output. */
@@ -1012,6 +1019,70 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices).toHaveLength(2)
     expect(child.notices[1]).toContain("[BACKGROUND TASK ERROR]")
     expect(child.notices[1]).toContain("aborted")
+  })
+
+  describe("history reads", () => {
+    const OPEN_TODO = { id: "todo_1", content: "Finish the review", status: "in_progress", priority: "high" }
+    const polls = 20
+
+    test.each([["a first run", false], ["a resumed child", true]] as const)("#given %s idle with open todos #when it is polled 20 times #then each poll reads at most the newest messages once", async (_name, resumed) => {
+      // given
+      const sessionID = `ses_reads_todos_${resumed}`
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed, todos: [OPEN_TODO],
+        messages: childHistory(Date.now() - 60_000, "partial", undefined) })
+
+      // when
+      await poll(child.manager, polls)
+      await child.manager.shutdown()
+
+      // then
+      expect(child.task.status).toBe("running")
+      expect(child.reads.length).toBeLessThanOrEqual(polls)
+      expect(child.reads.every((limit) => limit !== undefined && limit <= 20)).toBe(true)
+    })
+
+    test.each([["a first run", false], ["a resumed child", true]] as const)("#given %s that finished and then got a prompt #when the prompt wait runs #then each poll reads at most the newest messages once", async (_name, resumed) => {
+      // given
+      const sessionID = `ses_reads_prompt_${resumed}`
+      const started = Date.now() - 60_000
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed,
+        messages: [...childHistory(started, "partial", undefined), userAfter(started, [{ type: "text", text: "One more thing" }])] })
+
+      // when
+      await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
+      await child.firstNotice()
+      const reads = [...child.reads]
+      await child.manager.shutdown()
+
+      // then
+      expect(child.task.status).toBe("completed")
+      expect(reads.filter((limit) => limit === undefined)).toEqual([])
+      // One read per poll, then the completion's check that the prompt still waits, and the notice's own read.
+      expect(reads.length).toBeLessThanOrEqual(UNANSWERED_PROMPT_IDLE_POLLS + 2)
+    })
+
+    test("#given a long child whose newest messages are all notices #when it is polled #then the whole history is read to find its answer", async () => {
+      // given
+      const sessionID = "ses_reads_widen"
+      const started = Date.now() - 60_000
+      const notes: Message[] = Array.from({ length: 25 }, (_, index) => ({
+        info: { id: `msg_n${String(index).padStart(2, "0")}`, role: "user", time: { created: started + 100 + index } },
+        parts: [{ type: "text", text: "Paused by the parent", ignored: true }],
+      }))
+      const answered: Message = { info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop",
+        time: { created: started + 20, completed: started + 30 } }, parts: [{ type: "text", text: "The answer" }] }
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: true,
+        messages: [{ info: { id: "msg_1", role: "user", time: { created: started + 10 } }, parts: [{ type: "text", text: "work" }] }, answered, ...notes] })
+
+      // when
+      await poll(child.manager, 1)
+      await child.firstNotice()
+      await child.manager.shutdown()
+
+      // then
+      expect(child.task.status).toBe("completed")
+      expect(child.reads).toContain(undefined)
+    })
   })
 
   test("#given a child that completed past a wake=later note #when the later wake's prompt is answered #then that answer is its own run, reported once", async () => {

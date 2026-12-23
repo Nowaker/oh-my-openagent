@@ -189,6 +189,19 @@ type ResumeTaskSnapshot = {
   concurrencyGroup?: string
 }
 
+/** The newest messages a poll reads of a child's history; readChildHistory says when it reads all of it. */
+const CHILD_HISTORY_WINDOW = 20
+
+type ChildHistoryMessage = Parameters<typeof readLastTurn>[0][number] & {
+  readonly info?: { readonly parentID?: string; readonly finish?: string; readonly time?: { readonly completed?: number } }
+}
+
+type ChildHistory = {
+  readonly messages: readonly ChildHistoryMessage[]
+  /** False when older messages may have been left out. */
+  readonly complete: boolean
+}
+
 /** A last turn that ended on an error, or a prompt after it still waiting: the child is not finished. */
 function isUnsettled(turn: LastTurn | undefined): boolean {
   return turn?.kind === "errored" || turn?.kind === "waiting"
@@ -375,6 +388,8 @@ export class BackgroundManager {
   private readonly parentWakeNotifier: ParentWakeNotifier
   private parentWakeTextDeltaBuffers: Map<string, string> = new Map()
   private observedOutputSessions: Set<string> = new Set()
+  /** The run start (taskOutputSince) a resumed or forked child was last seen to have output since. */
+  private readonly outputSeenSince = new Map<string, number>()
   /**
    * Children that may not be finished, as their messages or events last showed: the last turn ended on an error other
    * than an abort, or a user message came after it (a prompt still waiting, or a notice only a read can tell apart).
@@ -2234,6 +2249,7 @@ The fallback retry session is now created and can be inspected directly.
 
   private clearSessionOutputObserved(sessionID: string): void {
     this.observedOutputSessions.delete(sessionID)
+    this.outputSeenSince.delete(sessionID)
     this.unsettledTurnSessions.delete(sessionID)
   }
 
@@ -2354,29 +2370,22 @@ The fallback retry session is now created and can be inspected directly.
 
   /**
    * Whether a prompt remembered for this child is still stored with no answer in its history, so the engine may yet run
-   * it. Reads the history only when a prompt is remembered; one that cannot be read counts as waiting. Read-only: an
+   * it. Reads the newest messages only when a prompt is remembered; a history that cannot be read counts as waiting. Read-only: an
    * answer seen here is still taken up by its own message event.
    */
   private async hasWaitingDirectPrompt(task: BackgroundTask, sessionID: string): Promise<boolean> {
     const prompts = this.directPrompts.get(task)
     if (!prompts || prompts.size === 0) return false
-    try {
-      const response = await messagesInDirectory(this.client, { path: { id: sessionID } }, this.directory)
-      if (isRecord(response) && response.error) return true
-      const messages = normalizeSDKResponse(response, [] as Array<{ info?: { id?: string; role?: string; parentID?: string } }>, {
-        preferResponseOnMissingData: true,
-      })
-      const stored = new Set<string>()
-      const answered = new Set<string>()
-      for (const { info } of messages) {
-        if (info?.role === "user" && info.id) stored.add(info.id)
-        if (info?.role === "assistant" && info.parentID) answered.add(info.parentID)
-      }
-      return [...prompts.keys()].some((id) => stored.has(id) && !answered.has(id))
-    } catch (error) {
-      log("[background-agent] Could not read whether a prompt still waits, leaving the session running:", { sessionID, error })
-      return true
+    const history = await this.readChildHistory(sessionID)
+    if (history === "unreadable") return true
+    const stored = new Set<string>()
+    const answered = new Set<string>()
+    for (const { info } of history.messages) {
+      if (info?.role === "user" && info.id) stored.add(info.id)
+      if (info?.role === "assistant" && info.parentID) answered.add(info.parentID)
     }
+    // A prompt missing from the newest messages may be older than them, not gone.
+    return [...prompts.keys()].some((id) => !answered.has(id) && (stored.has(id) || !history.complete))
   }
 
   private async confirmDirectChildTurn(task: BackgroundTask, sessionID: string, candidate: DirectChildTurn): Promise<void> {
@@ -3206,97 +3215,119 @@ The task was re-queued on a fallback model after a retryable failure.
    * its parent's copied output and a resumed child's holds its earlier run, so `outputSince` (`taskOutputSince`)
    * counts only messages created from then on.
    */
-  private async validateSessionHasOutput(sessionID: string, outputSince?: number): Promise<boolean> {
+  /**
+   * A child's newest messages, read once for everything a poll decides about it. The whole history is read when they
+   * hold no assistant turn, because the last turn and the prompts waiting behind it are read back to the newest one.
+   */
+  private async readChildHistory(sessionID: string, options: { readonly whole?: boolean } = {}): Promise<ChildHistory | "unreadable"> {
+    try {
+      const response = await messagesInDirectory(
+        this.client,
+        { path: { id: sessionID }, ...(!options.whole && { query: { limit: CHILD_HISTORY_WINDOW } }) },
+        this.directory,
+      )
+      if (isRecord(response) && response.error) return "unreadable"
+      const messages = normalizeSDKResponse(response, [] as ChildHistoryMessage[], {
+        preferResponseOnMissingData: true,
+      })
+      if (!Array.isArray(messages)) return "unreadable"
+      const complete = options.whole === true || messages.length < CHILD_HISTORY_WINDOW
+      if (!complete && !messages.some((message) => message.info?.role === "assistant")) {
+        return this.readChildHistory(sessionID, { whole: true })
+      }
+      return { messages, complete }
+    } catch (error) {
+      log("[background-agent] Could not read a child's history:", { sessionID, error })
+      return "unreadable"
+    }
+  }
+
+  private async validateSessionHasOutput(sessionID: string, outputSince?: number, read?: ChildHistory): Promise<boolean> {
     // The replayed copy of a fork's parent and a resumed child's earlier run fill this cache too, so both read their own messages.
     if (outputSince === undefined && this.observedOutputSessions.has(sessionID)) {
       return true
     }
 
-    try {
-      const response = await messagesInDirectory(
-        this.client,
-        {
-          path: { id: sessionID },
-        },
-        this.directory,
-      )
-
-      const all = normalizeSDKResponse(
-        response,
-        [] as Array<{
-          info?: { role?: string; finish?: string; error?: unknown; time?: { created?: number; completed?: number } }
-        }>,
-        { preferResponseOnMissingData: true },
-      )
-      if (isUnsettled(readLastTurn(all, { ignoreAborts: true }))) this.unsettledTurnSessions.add(sessionID)
-      else this.unsettledTurnSessions.delete(sessionID)
-      const messages =
-        outputSince === undefined
-          ? all
-          : all.filter((message) => (message.info?.time?.created ?? 0) >= outputSince)
-
-      // Check for at least one assistant or tool message
-      const hasAssistantOrToolMessage = messages.some(
-        (m: { info?: { role?: string } }) => m.info?.role === "assistant" || m.info?.role === "tool",
-      )
-
-      if (!hasAssistantOrToolMessage) {
-        log("[background-agent] No assistant/tool messages found in session:", sessionID)
-        return false
-      }
-
-      // A fork's or resumed run's own turn that finished counts even without text: its notice then reports that it has no
-      // answer. One that was aborted did not finish; without content it is left to end on the abort.
-      if (
-        outputSince !== undefined &&
-        messages.some(
-          (m) =>
-            m.info?.role === "assistant" &&
-            !isAbortError(m.info.error) &&
-            (m.info.finish !== undefined || m.info.time?.completed !== undefined),
-        )
-      ) {
-        return true
-      }
-
-      // OpenCode API uses different part types than Anthropic's API:
-      // - "reasoning" with .text property (thinking/reasoning content)
-      // - "tool" with .state.output property (tool call results)
-      // - "text" with .text property (final text output)
-      // - "step-start"/"step-finish" (metadata, no content)
-      type SessionPart = { type?: string; text?: string; content?: string | unknown[] }
-      type SessionMessage = { info?: { role?: string }; parts?: SessionPart[] }
-      const hasContent = messages.some((m: SessionMessage) => {
-        if (m.info?.role !== "assistant" && m.info?.role !== "tool") return false
-        const parts = m.parts ?? []
-        return parts.some(
-          (p: SessionPart) =>
-            // Text content (final output)
-            (p.type === "text" && p.text && p.text.trim().length > 0) ||
-            // Reasoning content (thinking blocks)
-            (p.type === "reasoning" && p.text && p.text.trim().length > 0) ||
-            // Tool calls (indicates work was done)
-            p.type === "tool" ||
-            // Tool results (output from executed tools) - important for tool-only tasks
-            (p.type === "tool_result" &&
-              p.content &&
-              (typeof p.content === "string" ? p.content.trim().length > 0 : p.content.length > 0)),
-        )
-      })
-
-      if (!hasContent) {
-        log("[background-agent] Messages exist but no content found in session:", sessionID)
-        return false
-      }
-
-      this.markSessionOutputObserved(sessionID)
-      return true
-    } catch (error) {
-      log("[background-agent] Error validating session output:", error)
+    const history = read ?? (await this.readChildHistory(sessionID))
+    if (history === "unreadable") {
       // The poll goes on to read the last turn, which waits for a readable history; session.idle leaves it to the poll.
       this.unsettledTurnSessions.add(sessionID)
       return true
     }
+    if (isUnsettled(readLastTurn(history.messages, { ignoreAborts: true }))) this.unsettledTurnSessions.add(sessionID)
+    else this.unsettledTurnSessions.delete(sessionID)
+    if (outputSince !== undefined && this.outputSeenSince.get(sessionID) === outputSince) return true
+    if (this.historyShowsOutput(sessionID, history.messages, outputSince)) return true
+    // The output may be older than the newest messages, if they all are empty or errored turns of the same run.
+    const reachesRunStart =
+      outputSince !== undefined && history.messages.some((message) => (message.info?.time?.created ?? Infinity) < outputSince)
+    if (history.complete || reachesRunStart) return false
+    const whole = await this.readChildHistory(sessionID, { whole: true })
+    return whole === "unreadable" || this.historyShowsOutput(sessionID, whole.messages, outputSince)
+  }
+
+  /** Whether the messages show output: of the run since `outputSince`, or of the session without it. */
+  private historyShowsOutput(sessionID: string, all: ChildHistory["messages"], outputSince: number | undefined): boolean {
+    const messages =
+      outputSince === undefined
+        ? all
+        : all.filter((message) => (message.info?.time?.created ?? 0) >= outputSince)
+
+    // Check for at least one assistant or tool message
+    const hasAssistantOrToolMessage = messages.some(
+      (m: { info?: { role?: string } }) => m.info?.role === "assistant" || m.info?.role === "tool",
+    )
+
+    if (!hasAssistantOrToolMessage) {
+      log("[background-agent] No assistant/tool messages found in session:", sessionID)
+      return false
+    }
+
+    // A fork's or resumed run's own turn that finished counts even without text: its notice then reports that it has no
+    // answer. One that was aborted did not finish; without content it is left to end on the abort.
+    if (
+      outputSince !== undefined &&
+      messages.some(
+        (m) =>
+          m.info?.role === "assistant" &&
+          !isAbortError(m.info.error) &&
+          (m.info.finish !== undefined || m.info.time?.completed !== undefined),
+      )
+    ) {
+      return true
+    }
+
+    // OpenCode API uses different part types than Anthropic's API:
+    // - "reasoning" with .text property (thinking/reasoning content)
+    // - "tool" with .state.output property (tool call results)
+    // - "text" with .text property (final text output)
+    // - "step-start"/"step-finish" (metadata, no content)
+    const hasContent = messages.some((m) => {
+      if (m.info?.role !== "assistant" && m.info?.role !== "tool") return false
+      const parts = m.parts ?? []
+      return parts.some(
+        (p: { readonly type?: string; readonly text?: string; readonly content?: string | unknown[] }) =>
+          // Text content (final output)
+          (p.type === "text" && p.text && p.text.trim().length > 0) ||
+          // Reasoning content (thinking blocks)
+          (p.type === "reasoning" && p.text && p.text.trim().length > 0) ||
+          // Tool calls (indicates work was done)
+          p.type === "tool" ||
+          // Tool results (output from executed tools) - important for tool-only tasks
+          (p.type === "tool_result" &&
+            p.content &&
+            (typeof p.content === "string" ? p.content.trim().length > 0 : p.content.length > 0)),
+      )
+    })
+
+    if (!hasContent) {
+      log("[background-agent] Messages exist but no content found in session:", sessionID)
+      return false
+    }
+
+    this.markSessionOutputObserved(sessionID)
+    if (outputSince !== undefined) this.outputSeenSince.set(sessionID, outputSince)
+    return true
   }
 
   /**
@@ -3322,23 +3353,6 @@ The task was re-queued on a fallback model after a retryable failure.
     }
   }
 
-  /** The child's last turn, or "unreadable" when its messages could not be read. */
-  private async readLastTurn(
-    sessionID: string,
-    options: Parameters<typeof readLastTurn>[1] = { ignoreAborts: true },
-  ): Promise<LastTurn | undefined | "unreadable"> {
-    try {
-      const response = await messagesInDirectory(this.client, { path: { id: sessionID } }, this.directory)
-      if (isRecord(response) && response.error) return "unreadable"
-      const messages = normalizeSDKResponse(response, [] as Parameters<typeof readLastTurn>[0], {
-        preferResponseOnMissingData: true,
-      })
-      return readLastTurn(messages, options)
-    } catch (error) {
-      log("[background-agent] Could not read a child's last turn:", { sessionID, error })
-      return "unreadable"
-    }
-  }
 
   private clearNotificationsForTask(taskId: string): void {
     for (const [sessionID, tasks] of this.notifications.entries()) {
@@ -4371,7 +4385,12 @@ The task was re-queued on a fallback model after a retryable failure.
             sessionGoneFromStatus && (task.consecutiveMissedPolls ?? 0) >= MIN_SESSION_GONE_POLLS
           const completionSource =
             sessionStatus?.type === "idle" ? "polling (idle status)" : "polling (session gone from status)"
-          const hasValidOutput = await this.validateSessionHasOutput(sessionID, taskOutputSince(task))
+          // One read of the newest messages serves every decision below.
+          const history = await this.readChildHistory(sessionID)
+          if (!isCurrent()) continue
+          if (history === "unreadable") this.unsettledTurnSessions.add(sessionID)
+          const hasValidOutput =
+            history !== "unreadable" && (await this.validateSessionHasOutput(sessionID, taskOutputSince(task), history))
           if (!isCurrent()) continue
           if (!hasValidOutput) {
             if (sessionGoneThresholdReached) {
@@ -4389,8 +4408,7 @@ The task was re-queued on a fallback model after a retryable failure.
               task.consecutiveMissedPolls = 0
             }
             // Only this run's turns count: an error the child had stopped on before it was resumed is not this run's.
-            const lastTurn = await this.readLastTurn(sessionID, { since: taskOutputSince(task) })
-            if (!isCurrent()) continue
+            const lastTurn = history === "unreadable" ? history : readLastTurn(history.messages, { since: taskOutputSince(task) })
             const settled = lastTurn === "unreadable" ? "wait" : settleLastTurn(task, lastTurn)
             if (settled !== "wait" && settled?.kind === "errored") {
               log(
@@ -4411,9 +4429,7 @@ The task was re-queued on a fallback model after a retryable failure.
 
           // Output written before an error is not a result: only an answered last turn completes, once its waits
           // (settleLastTurn) are over. Messages that could not be read leave the child for the next poll.
-          const lastTurn = await this.readLastTurn(sessionID)
-          if (!isCurrent()) continue
-          if (lastTurn === "unreadable") continue
+          const lastTurn = readLastTurn(history.messages, { ignoreAborts: true })
           const turn = settleLastTurn(task, lastTurn)
           if (turn === "wait") continue
           if (turn?.kind === "errored") {
