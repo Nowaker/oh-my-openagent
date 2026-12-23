@@ -115,6 +115,8 @@ export async function run(options: RunOptions): Promise<number> {
         source: "cli-run",
         settleMs: 0,
         queueBehavior: "defer",
+        // resolveSession just created this session: it has no turn of its own a prompt could cut into.
+        ...(!options.sessionId && { checkToolState: false }),
         input: {
           path: { id: sessionID },
           body: {
