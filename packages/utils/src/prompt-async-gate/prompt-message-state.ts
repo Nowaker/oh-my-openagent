@@ -170,6 +170,10 @@ function partIsWaitingOnTool(part: unknown): boolean {
   return state.status === "pending" || state.status === "running"
 }
 
+/**
+ * A tool call with no result yet. One that failed is finished: OpenCode sends its error to the model like any result and
+ * counts only pending and running calls as outstanding. A state that cannot be read counts as unresolved.
+ */
 function partIsUnresolvedTool(part: unknown): boolean {
   if (!isRecord(part) || !partIsToolCall(part)) {
     return false
@@ -178,7 +182,7 @@ function partIsUnresolvedTool(part: unknown): boolean {
   if (!isRecord(state)) {
     return true
   }
-  return state.status !== "completed"
+  return state.status !== "completed" && state.status !== "error"
 }
 
 function partHasSubstantiveAssistantOutput(part: unknown): boolean {
