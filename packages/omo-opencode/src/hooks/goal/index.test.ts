@@ -70,13 +70,20 @@ function goalHookWithReads(
   const prompts: string[] = []
   /** The retries the hook scheduled, in order; a test runs each one itself. */
   const retries: Array<{ readonly delayMs: number; readonly run: () => Promise<void> }> = []
+  /** The limits the hook read the last turn with; the gate reads without one. */
+  const limits: number[] = []
   let reads = 0
   const ctx = {
     directory: mkdtempSync(join(tmpdir(), "goal-hook-")),
     client: {
       session: {
         ...(options.status && { status: async () => ({ data: { s1: options.status?.() } }) }),
-        messages: async () => ({ data: historyAt(reads++, hook) }),
+        messages: async (request: { query?: { limit?: number } }) => {
+          const limit = request.query?.limit
+          if (limit !== undefined) limits.push(limit)
+          const history = historyAt(reads++, hook)
+          return { data: limit === undefined ? history : history.slice(-limit) }
+        },
         promptAsync: async (input: { path: { id: string } }) => {
           prompts.push(input.path.id)
           return options.send ? options.send() : {}
@@ -91,7 +98,7 @@ function goalHookWithReads(
       return () => {}
     },
   })
-  return { hook, prompts, retries, reads: () => reads }
+  return { hook, prompts, retries, limits, reads: () => reads }
 }
 
 describe("createGoalHook", () => {
@@ -430,6 +437,33 @@ describe("createGoalHook", () => {
       expect(prompts).toEqual(["s1"])
       expect(retries).toEqual([])
     })
+  })
+
+  describe("a last turn behind more notes than the first read holds", () => {
+    const notes = Array.from({ length: 20 }, (_, index) => ({
+      info: { id: `msg_n${index}`, role: "user", noReply: true, time: { created: 10 + index } },
+      parts: [{ type: "text", text: "A background task finished" }],
+    }))
+
+    test.each([
+      ["the user stopped", [USER_TURN, ABORTED_TURN, ...notes], [], [20, 100]],
+      ["finished", [USER_TURN, FINISHED_TURN, ...notes], ["s1"], [20, 100]],
+      ["finished with room to spare in the first read", [USER_TURN, FINISHED_TURN, ...notes.slice(2)], ["s1"], [20]],
+    ])(
+      "#given a last turn that %s #when the session goes idle #then it decides on that turn, never with an unlimited read",
+      async (_name, history, sent, expectedLimits) => {
+        // given
+        const { hook, prompts, limits } = goalHookWithReads(() => history)
+        hook.setGoal("s1", "Ship it")
+
+        // when
+        await hook.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+        // then
+        expect(prompts).toEqual(sent)
+        expect(limits).toEqual(expectedLimits)
+      },
+    )
   })
 
   test("#given the last turn finished #when the session goes idle with an active goal #then the continuation is sent", async () => {

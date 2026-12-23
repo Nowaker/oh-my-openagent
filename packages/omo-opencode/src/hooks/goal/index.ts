@@ -32,8 +32,8 @@ const HOOK_NAME = "goal"
 const ABORT_ERROR_NAMES: ReadonlySet<unknown> = new Set(["MessageAbortedError", "AbortError"])
 /** When to read again after a history read failed, as a stalled or locked database makes it do. */
 const HISTORY_RETRY_DELAYS_MS = [1_000, 5_000, 15_000] as const
-/** The newest messages read to see whether the user stopped the last turn. */
-const LAST_TURN_WINDOW = 20
+/** How many of the newest messages are read to see whether the user stopped the last turn: more when the first hold no turn. */
+const LAST_TURN_WINDOWS = [20, 100] as const
 /** How long the same goal prompt counts as a repeat, as for the todo and Atlas continuations. */
 const GOAL_REPEAT_HOLD_MS = 5_000
 
@@ -103,16 +103,21 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
   /** Whether the user stopped the last turn (ESC): the goal then waits for them. */
   async function lastTurnStopped(sessionID: string): Promise<boolean | "unreadable"> {
     try {
-      const response = await ctx.client.session.messages({
-        path: { id: sessionID },
-        query: { directory: ctx.directory, limit: LAST_TURN_WINDOW },
-      })
-      if (typeof response === "object" && response !== null && "error" in response && response.error)
-        return "unreadable"
-      const messages = normalizeSDKResponse(response, [] as Parameters<typeof isLastAssistantMessageAborted>[0], {
-        preferResponseOnMissingData: true,
-      })
-      return Array.isArray(messages) ? isLastAssistantMessageAborted(messages) : "unreadable"
+      for (const limit of LAST_TURN_WINDOWS) {
+        const response = await ctx.client.session.messages({
+          path: { id: sessionID },
+          query: { directory: ctx.directory, limit },
+        })
+        if (typeof response === "object" && response !== null && "error" in response && response.error)
+          return "unreadable"
+        const messages = normalizeSDKResponse(response, [] as Parameters<typeof isLastAssistantMessageAborted>[0], {
+          preferResponseOnMissingData: true,
+        })
+        if (!Array.isArray(messages)) return "unreadable"
+        if (messages.length < limit || messages.some((message) => message.info?.role === "assistant"))
+          return isLastAssistantMessageAborted(messages)
+      }
+      return false
     } catch (error) {
       log(`[${HOOK_NAME}] Could not read the last turn, skipping the idle continuation`, {
         sessionID,
