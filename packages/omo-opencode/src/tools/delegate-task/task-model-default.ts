@@ -57,7 +57,8 @@ export async function resolveTaskModelDefault(
       if (!variants) return unused(`the variants of ${profile.model} are not known`)
       if (!Object.hasOwn(variants, profile.variant)) return unused(`${profile.model} has no variant "${profile.variant}"`)
     }
-    const model = { providerID, modelID, variant: profile.variant ?? undefined }
+    // OpenCode gives a prompt without a variant its agent's own, so the model's default is asked for by name.
+    const model = { providerID, modelID, variant: profile.variant ?? "default" }
     if (profile.agent === null) return { kind: "used", agent: SISYPHUS_JUNIOR_AGENT, model }
 
     const options = { allowSisyphusJuniorDirect: true }

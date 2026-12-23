@@ -67,6 +67,12 @@ describe("sync resume configuration", () => {
       model: { providerID: "anthropic", modelID: "claude-sonnet-4" },
       variant: "low",
     },
+    {
+      name: "the child runs at its model's default",
+      observed: { providerID: "openai", modelID: "gpt-5.4", variant: "default" },
+      model: { providerID: "openai", modelID: "gpt-5.4" },
+      variant: "default",
+    },
   ]
   test.each([
     ...observedCases.map((row) => ({ ...row, source: "sync" })),

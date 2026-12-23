@@ -227,7 +227,7 @@ describe("task provider override", () => {
 
       expect(launches).toHaveLength(1)
       expect(launches[0]?.agent).toBe("explore")
-      expect(launches[0]?.model).toEqual({ providerID: "openai", modelID: "gpt-6.2-sol", variant: undefined })
+      expect(launches[0]?.model).toEqual({ providerID: "openai", modelID: "gpt-6.2-sol", variant: "default" })
     })
 
     test.each([
