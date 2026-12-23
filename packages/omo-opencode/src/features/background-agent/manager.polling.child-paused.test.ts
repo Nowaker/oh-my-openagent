@@ -147,6 +147,43 @@ describe("BackgroundManager polling a child session that is paused", () => {
     }
   })
 
+  test.each([
+    ["its answer was finished", { finish: "stop" }, 0, true],
+    ["a tool step was finished", { finish: "tool-calls" }, 0, false],
+    ["its answer was finished, but only that of an earlier run", { finish: "stop" }, 60_000, false],
+  ])("#given a child paused just as %s #when polled #then only its own finished answer is offered in the PAUSED notice, and the task keeps running", async (_name, end, earlierBy, ready) => {
+    // given
+    const started = Date.now() - 60_000
+    const paused = { at: started + 50, state: "paused", mode: "soft", source: { kind: "tui" } }
+    let reads = 0
+    const messages = () => {
+      reads++
+      return [
+        { info: { id: "msg_1", role: "user", time: { created: started - earlierBy + 10 } }, parts: [{ type: "text", text: "Review the diff" }] },
+        {
+          info: { id: "msg_2", role: "assistant", parentID: "msg_1", ...end, time: { created: started - earlierBy + 20, completed: started - earlierBy + 30 } },
+          parts: [{ type: "text", text: "The diff looks right" }],
+        },
+      ]
+    }
+    const { manager, wakes, aborted } = createManager({ status: { type: "idle", paused }, messages }, "ses-answer-then-pause")
+    const task = createRunningTask("ses-answer-then-pause", { startedAt: new Date(started), runOutputSince: started })
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await poll(manager)
+    const readsForNotice = reads
+    await poll(manager, 2)
+    const state = { status: task.status, aborted: [...aborted], reads }
+    await manager.shutdown()
+
+    // then
+    expect(state).toEqual({ status: "running", aborted: [], reads: readsForNotice })
+    expect(wakes).toHaveLength(1)
+    expect(wakes[0]?.notification).toContain("[BACKGROUND TASK PAUSED]")
+    expect(wakes[0]?.notification.includes(`background_output(task_id="${task.id}"`)).toBe(ready)
+  })
+
   test("#given a parked child with no progress for hours #when polled #then the inactivity timeout leaves it alone", async () => {
     // given
     const longAgo = new Date(Date.now() - 3 * 3_600_000)

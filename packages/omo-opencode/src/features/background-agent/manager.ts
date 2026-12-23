@@ -3275,6 +3275,14 @@ The task was re-queued on a fallback model after a retryable failure.
     return { messages, complete }
   }
 
+  /** Whether a child's current run has its whole answer, which a pause keeps the parent from hearing about. */
+  private async hasFinishedAnswer(task: BackgroundTask, sessionID: string): Promise<boolean> {
+    const history = await this.readChildHistory(sessionID)
+    if (history === "unreadable") return false
+    const turn = readLastTurn(history.messages, { since: taskOutputSince(task), apart: this.directPrompts.get(task) })
+    return turn?.kind === "answered" && !turn.ended
+  }
+
   /** Reads a child's whole history once, then again only when its newest messages are others or an event changes one. */
   private async readWholeChildHistory(sessionID: string, newestMessages: ChildHistory["messages"]): Promise<ChildHistory | "unreadable"> {
     const task = this.findBySession(sessionID)
@@ -4402,10 +4410,11 @@ The task was re-queued on a fallback model after a retryable failure.
             }
             if (task.pausedAt !== pause.at) {
               const resubmittable = pause.action === "park" && (await parkIsResubmittable(this.client, task, pause))
+              const answerReady = await this.hasFinishedAnswer(task, sessionID)
               // Recorded only once it is announced: a resume handoff released mid-read leaves it for the next poll.
               if (!isCurrent()) continue
               task.pausedAt = pause.at
-              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, resubmittable), task.wake !== "none")
+              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, { resubmittable, answerReady }), task.wake !== "none")
             }
             continue
           }

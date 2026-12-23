@@ -169,13 +169,20 @@ function pausedEnding(pause: ChildPause, resubmittable: boolean): string {
 
 // Both notices name the time of their pause: a busy parent's queue drops a notice whose text it already holds, so without
 // it a second pause would leave the parent with RESUMED as the last word.
-export function childPausedNotice(task: BackgroundTask, pause: ChildPause, resubmittable = false): string {
+export function childPausedNotice(
+  task: BackgroundTask,
+  pause: ChildPause,
+  { resubmittable = false, answerReady = false }: { readonly resubmittable?: boolean; readonly answerReady?: boolean } = {},
+): string {
   const ends = pausedEnding(pause, resubmittable)
+  const answer = answerReady
+    ? `It had finished its answer when it was paused. You can read it now with \`background_output(task_id="${task.id}", full_session=true, from_end=true, message_limit=5)\`; the task reports it as its result once the pause ends.\n\n`
+    : ""
   return `${header(task, "BACKGROUND TASK PAUSED")}
 - Paused at: ${new Date(pause.at).toISOString()}
 - Paused by: ${pause.by}${pause.reason ? `\n- Reason: ${pause.reason}` : ""}${pause.route ? `\n- Refused route: \`${pause.route}\`` : ""}
 
-${ends} The task is still running and is not cancelled for inactivity while paused; you get [BACKGROUND TASK RESUMED] when it continues.
+${answer}${ends} The task is still running and is not cancelled for inactivity while paused; you get [BACKGROUND TASK RESUMED] when it continues.
 </system-reminder>`
 }
 
