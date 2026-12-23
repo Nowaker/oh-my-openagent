@@ -71,6 +71,85 @@ describe("createGoalHook", () => {
     expect(hook.getGoal("s1")?.status).toBe("paused")
   })
 
+  test("#given the user stopped the last turn with ESC #when the session goes idle with an active goal #then no continuation is sent", async () => {
+    // given
+    const prompts: string[] = []
+    const ctx = {
+      directory: mkdtempSync(join(tmpdir(), "goal-hook-")),
+      client: {
+        session: {
+          messages: async () => ({
+            data: [
+              { info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "Ship it" }] },
+              {
+                info: {
+                  id: "msg_2",
+                  role: "assistant",
+                  parentID: "msg_1",
+                  time: { created: 2, completed: 3 },
+                  error: { name: "MessageAbortedError", data: { message: "The operation was aborted." } },
+                },
+                parts: [{ type: "text", text: "Half an answer" }],
+              },
+            ],
+          }),
+          promptAsync: async (input: { path: { id: string } }) => {
+            prompts.push(input.path.id)
+            return {}
+          },
+        },
+      },
+    } as unknown as PluginInput
+    const hook = createGoalHook(ctx, { projectDir: ctx.directory })
+    hook.setGoal("s1", "Ship it")
+
+    // when
+    await hook.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+    // then
+    expect(prompts).toEqual([])
+    expect(hook.getGoal("s1")?.status).toBe("active")
+  })
+
+  test("#given the last turn finished #when the session goes idle with an active goal #then the continuation is sent", async () => {
+    // given
+    const prompts: string[] = []
+    const ctx = {
+      directory: mkdtempSync(join(tmpdir(), "goal-hook-")),
+      client: {
+        session: {
+          messages: async () => ({
+            data: [
+              { info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "Ship it" }] },
+              {
+                info: {
+                  id: "msg_2",
+                  role: "assistant",
+                  parentID: "msg_1",
+                  finish: "stop",
+                  time: { created: 2, completed: 3 },
+                },
+                parts: [{ type: "text", text: "Done with step one" }],
+              },
+            ],
+          }),
+          promptAsync: async (input: { path: { id: string } }) => {
+            prompts.push(input.path.id)
+            return {}
+          },
+        },
+      },
+    } as unknown as PluginInput
+    const hook = createGoalHook(ctx, { projectDir: ctx.directory })
+    hook.setGoal("s1", "Ship it")
+
+    // when
+    await hook.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+    // then
+    expect(prompts).toEqual(["s1"])
+  })
+
   test("event without sessionID is ignored", async () => {
     const ctx = makePluginInput()
     const hook = createGoalHook(ctx, { projectDir: ctx.directory })

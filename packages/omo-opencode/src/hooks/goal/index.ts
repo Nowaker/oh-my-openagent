@@ -1,5 +1,7 @@
 import type { PluginInput } from "@opencode-ai/plugin"
+import { log, normalizeSDKResponse } from "../../shared"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../shared/prompt-async-gate"
+import { isLastAssistantMessageAborted } from "../todo-continuation-enforcer/abort-detection"
 import { createGoalController, type GoalController } from "./controller"
 import { buildContinuationPrompt } from "./prompt"
 import type { Goal } from "./types"
@@ -22,6 +24,8 @@ export type GoalHook = {
 }
 
 const HOOK_NAME = "goal"
+/** The newest messages read to see whether the user stopped the last turn. */
+const LAST_TURN_WINDOW = 20
 
 function getSessionIDFromEvent(properties: unknown): string | undefined {
   if (typeof properties === "object" && properties !== null) {
@@ -37,6 +41,27 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
   const controller: GoalController = createGoalController({ projectDir: options.projectDir })
   const inFlightContinuations = new Set<string>()
 
+  /** Whether the user stopped the last turn (ESC), or the history cannot be read: the goal then waits for them. */
+  async function lastTurnStopped(sessionID: string): Promise<boolean> {
+    try {
+      const response = await ctx.client.session.messages({
+        path: { id: sessionID },
+        query: { directory: ctx.directory, limit: LAST_TURN_WINDOW },
+      })
+      if (typeof response === "object" && response !== null && "error" in response && response.error) return true
+      const messages = normalizeSDKResponse(response, [] as Parameters<typeof isLastAssistantMessageAborted>[0], {
+        preferResponseOnMissingData: true,
+      })
+      return !Array.isArray(messages) || isLastAssistantMessageAborted(messages)
+    } catch (error) {
+      log(`[${HOOK_NAME}] Could not read the last turn, skipping the idle continuation`, {
+        sessionID,
+        error: String(error),
+      })
+      return true
+    }
+  }
+
   async function handleSessionIdle(sessionID: string): Promise<void> {
     const goal = controller.getGoal(sessionID)
     if (goal === null || goal.status !== "active") {
@@ -47,6 +72,8 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
     }
     inFlightContinuations.add(sessionID)
     try {
+      // A stop by the user always stops: an active goal goes on with the user's next message.
+      if (await lastTurnStopped(sessionID)) return
       const promptText = buildContinuationPrompt(goal)
       const promptResult = await dispatchInternalPrompt({
         mode: "async",
