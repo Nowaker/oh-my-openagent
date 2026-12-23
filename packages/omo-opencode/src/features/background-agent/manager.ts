@@ -3218,11 +3218,15 @@ The task was re-queued on a fallback model after a retryable failure.
         return false
       }
 
-      // A fork's or resumed run's own turn that finished counts even without text: its notice then reports that it has no answer.
+      // A fork's or resumed run's own turn that finished counts even without text: its notice then reports that it has no
+      // answer. One that was aborted did not finish; without content it is left to end on the abort.
       if (
         outputSince !== undefined &&
         messages.some(
-          (m) => m.info?.role === "assistant" && (m.info.finish !== undefined || m.info.time?.completed !== undefined),
+          (m) =>
+            m.info?.role === "assistant" &&
+            !isAbortError(m.info.error) &&
+            (m.info.finish !== undefined || m.info.time?.completed !== undefined),
         )
       ) {
         return true

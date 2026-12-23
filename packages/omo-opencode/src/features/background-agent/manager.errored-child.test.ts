@@ -928,6 +928,32 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices).toHaveLength(2)
   })
 
+  test("#given a late run aborted before it wrote anything #when it ends #then the parent hears it was aborted, not a second COMPLETED", async () => {
+    // given
+    const sessionID = "ses_late_run_aborted"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [...childHistory(started, "partial", undefined), userAfter(started, [{ type: "text", text: "One more thing" }])]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await child.firstNotice()
+    const confirmed = trackConfirmations(child.manager)
+
+    // when
+    const now = Date.now() + 1_000
+    store(child.manager, messages, sessionID, { info: { id: "msg_4", role: "assistant", parentID: "msg_3", time: { created: now, completed: now + 1 },
+      error: { name: "MessageAbortedError", data: { message: "The operation was aborted." } } }, parts: [] })
+    await confirmed()
+    await poll(child.manager, MIN_ERRORED_IDLE_POLLS)
+    await child.noticeCount(2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("error")
+    expect(child.notices).toHaveLength(2)
+    expect(child.notices[1]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[1]).toContain("aborted")
+  })
+
   test("#given a child that completed past a wake=later note #when the later wake's prompt is answered #then that answer is its own run, reported once", async () => {
     // given
     const sessionID = "ses_later_wake"
