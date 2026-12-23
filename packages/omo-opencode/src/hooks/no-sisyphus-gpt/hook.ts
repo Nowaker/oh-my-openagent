@@ -9,6 +9,7 @@ import {
 import { AGENT_MODEL_REQUIREMENTS, log } from "../../shared"
 import { getAgentConfigKey } from "../../shared/agent-display-names"
 import { getMessageModel, getMessageVariant, setMessageVariant } from "../../shared/message-variant"
+import { isThinkMessage } from "../think-mode/hook"
 
 const TOAST_TITLE = "NEVER Use Sisyphus with GPT"
 const TOAST_MESSAGE = [
@@ -89,7 +90,8 @@ export function createNoSisyphusGptHook(ctx: PluginInput, options: NoSisyphusGpt
         output?.message &&
         model &&
         (isGptNativeSisyphusModel(model.modelID) || isGpt6Model(model.modelID)) &&
-        getMessageVariant(output.message) === undefined
+        getMessageVariant(output.message) === undefined &&
+        !isThinkMessage(output.message)
       ) {
         const variant = getNativeSisyphusGptVariant(model)
         if (variant !== undefined) {

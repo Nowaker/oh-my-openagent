@@ -4,6 +4,7 @@ import { describe, expect, spyOn, test } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { _resetForTesting, registerAgentName, updateSessionAgent } from "../../features/claude-code-session-state"
 import { getAgentDisplayName } from "../../shared/agent-display-names"
+import { createThinkModeHook } from "../think-mode"
 import { createNoSisyphusGptHook } from "./index"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 
@@ -199,6 +200,22 @@ describe("no-sisyphus-gpt hook", () => {
     )
 
     expect(output.message.model.variant).toBe(variant)
+  })
+
+  test("gives no default effort to a message that asked for more thinking", async () => {
+    const model = { providerID: "openai", modelID: "gpt-5.5" }
+    const output = {
+      message: { id: "msg_1", agent: SISYPHUS_DISPLAY, model: { ...model } },
+      parts: [{ type: "text", text: "ultrathink about this" }],
+    }
+
+    await createThinkModeHook()["chat.message"]({ sessionID: "ses_think" }, output)
+    await createNoSisyphusGptHook(createHookContext(async () => ({})))["chat.message"](
+      { sessionID: "ses_think", agent: SISYPHUS_DISPLAY, model },
+      output,
+    )
+
+    expect(output.message.model).toEqual(model)
   })
 
   test("does not show toast for non-gpt model", async () => {

@@ -87,6 +87,7 @@ export function createPluginInterface(args: {
       ) {
         applyAgentVariant(pluginConfig, agentName, chatParamsInput.message, { providerID, modelID })
       }
+      if (!readEffectiveAutoSwitchRoute(input)) await hooks.thinkMode?.["chat.params"](input, output)
       const handler = createChatParamsHandler({
         client: ctx.client,
       })
