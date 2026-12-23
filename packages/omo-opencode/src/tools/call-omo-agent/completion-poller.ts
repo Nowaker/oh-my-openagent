@@ -4,7 +4,9 @@ import { normalizeSDKResponse } from "../../shared"
 import { readChildPause } from "../../features/background-agent/child-pause"
 import {
   CHILD_HISTORY_WINDOW,
+  type EarlierMessages,
   idleProgress,
+  messagesOfRun,
   UNFINISHED_STEP_IDLE_MS,
 } from "../../features/background-agent/session-stopped-on-error"
 import type { SyncReply } from "./message-processor"
@@ -26,6 +28,8 @@ export async function waitForCompletion(
   /** Aborts when the child is to be handed to the background: the wait returns "handed-off" and leaves it running. */
   handoffSignal?: AbortSignal,
   syncReply?: SyncReply,
+  /** What a child used again held before this call's prompt: its earlier answers are not this call's. */
+  earlier?: EarlierMessages,
 ): Promise<"completed" | "stopped-mid-turn" | "handed-off" | { readonly reply: SyncReply }> {
   log(`[call_omo_agent] Polling for completion...`)
 
@@ -71,9 +75,10 @@ export async function waitForCompletion(
       }
       throw new Error(`Failed to read OpenCode history for session ${sessionID}.`, { cause: messagesCheck.error })
     }
-    const msgs = normalizeSDKResponse(messagesCheck, [] as Parameters<typeof idleProgress>[0], {
+    const newest = normalizeSDKResponse(messagesCheck, [] as Parameters<typeof idleProgress>[0], {
       preferResponseOnMissingData: true,
     })
+    const msgs = earlier ? messagesOfRun(newest, earlier) : newest
 
     if (msgs.length === 0) {
       stablePolls = 0

@@ -2,6 +2,7 @@ import type { ModelProvider } from "../../config/schema/provider-models"
 import type { FallbackEntry } from "../../shared/model-requirements"
 import type { DelegatedModelConfig } from "../../shared/model-resolution-types"
 import type { SessionPermissionRule } from "../../shared/question-denied-session-permission"
+import type { EarlierMessages } from "./session-stopped-on-error"
 
 export type BackgroundTaskWake = "each" | "none"
 
@@ -85,6 +86,8 @@ export interface BackgroundTask {
   ownMessagesSince?: number
   /** A resumed task: when its current run started. Output written before then is an earlier run's, not this one's. */
   runOutputSince?: number
+  /** What a resumed task's session held before its current run was prompted; that run's messages are the others. */
+  earlierMessages?: EarlierMessages
   /** Marks if the task was launched from an unstable agent/category */
   isUnstableAgent?: boolean
   /** Category used for this task (e.g., 'quick', 'visual-engineering') */

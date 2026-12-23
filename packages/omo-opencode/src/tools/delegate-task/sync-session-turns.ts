@@ -1,7 +1,7 @@
 import type { SessionMessage } from "./executor-types"
 import { isTerminalNoReplyUserMessage } from "../../shared"
 import { extractErrorMessage } from "../../features/background-agent/error-classifier"
-import { endedEarly, isCompaction, isUnfinishedStep } from "../../features/background-agent/session-stopped-on-error"
+import { endedEarly, isCompaction, isUnfinishedStep, readLastTurn } from "../../features/background-agent/session-stopped-on-error"
 
 const ALL_BACKGROUND_TASKS_COMPLETE_MARKER = "[ALL BACKGROUND TASKS COMPLETE]"
 
@@ -43,7 +43,9 @@ export function isSessionComplete(messages: readonly SessionMessage[]): boolean 
 
   if (!lastAssistant?.info?.finish && !endedEarly(lastAssistant?.info)) return false
   if (isUnfinishedStep(lastAssistant)) return false
-  if (!lastRelevantUser?.info?.id || !lastAssistant?.info?.id) return false
+  if (!lastAssistant?.info?.id) return false
+  if (lastAssistant.info.parentID !== undefined) return readLastTurn(messages)?.kind !== "waiting"
+  if (!lastRelevantUser?.info?.id) return false
   return lastRelevantUser.info.id < lastAssistant.info.id
 }
 

@@ -1099,6 +1099,37 @@ describe("a background child whose run ended on an error", () => {
       expect(child.notices).toEqual([])
     })
 
+    test("#given a prompt stored while an earlier turn runs on #when that turn's answer arrives, then session.idle and a poll #then the child is held for the prompt", async () => {
+      // given
+      const sessionID = "ses_event_prompt_held_for_turn_end"
+      const started = Date.now() - 60_000
+      const held: Message = { info: { id: "msg_2", role: "user", time: { created: started + 15 } }, parts: [{ type: "text", text: "Also the docs" }] }
+      const answer: Message = {
+        info: { id: "msg_3", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: started + 20, completed: started + 30 } },
+        parts: [{ type: "text", text: "The first answer" }],
+      }
+      const messages = [user(started), held, answer]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+      // when
+      await idleAfter(child.manager, sessionID, [output(sessionID), ...messages.map((message) => updated(sessionID, message))])
+      const afterIdle = child.task.status
+      await poll(child.manager, 1)
+      const afterPoll = { status: child.task.status, calls: [...child.calls] }
+      messages.push({
+        info: { id: "msg_4", role: "assistant", parentID: "msg_2", finish: "stop", time: { created: started + 40, completed: started + 50 } },
+        parts: [{ type: "text", text: "The docs are fine" }],
+      })
+      await poll(child.manager, 1)
+      const afterSecondAnswer = child.task.status
+      await child.manager.shutdown()
+
+      // then
+      expect(afterIdle).toBe("running")
+      expect(afterPoll).toEqual({ status: "running", calls: [] })
+      expect(afterSecondAnswer).toBe("completed")
+    })
+
     test.each([
       ["reject", "session.idle"],
       ["reject", "the poll"],

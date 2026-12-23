@@ -426,6 +426,42 @@ describe("executeSync", () => {
     expect(result).toContain("history-unknown")
   })
 
+  test("#given a child used again after a restart, with an old answer #when the call returns #then it carries the new answer, not the old one", async () => {
+    // given
+    const executeSync = await importExecuteSync()
+    const sessionID = "ses-sync-reused-after-restart"
+    const turn = (index: number, prompt: string, answer: string) => [
+      { info: { id: `msg_${index}`, role: "user", sessionID, time: { created: index } }, parts: [{ type: "text", text: prompt }] },
+      {
+        info: { id: `msg_${index + 1}`, role: "assistant", sessionID, parentID: `msg_${index}`, finish: "stop", time: { created: index + 1, completed: index + 1 } },
+        parts: [{ type: "text", text: answer }],
+      },
+    ]
+    const history: unknown[] = turn(1, "First question", "The old answer")
+    const recorder = createPromptAsyncRecorder(async () => {
+      history.push(...turn(3, "Second question", "The new answer"))
+      return { data: {} }
+    })
+    const baseContext = createContext(recorder.promptAsync, async () => ({ data: {} }))
+    const ctx = { client: { session: { ...baseContext.client.session, messages: async () => ({ data: [...history] }) } } }
+
+    // when
+    const result = await executeSync(
+      { subagent_type: "explore", description: "lookup", prompt: "Second question", run_in_background: false },
+      createToolContext(),
+      unsafeTestValue(ctx),
+      {
+        ...createDependencies({ createOrGetSession: mock(async () => ({ sessionID, isNew: false })) }),
+        waitForCompletion: async () => "completed",
+        processMessages: (await import("./message-processor")).processMessages,
+      },
+    )
+
+    // then
+    expect(result).toContain("The new answer")
+    expect(result).not.toContain("The old answer")
+  })
+
   test("forwards delegated model tuning params in the sync prompt body", async () => {
     //#given
     const executeSync = await importExecuteSync()

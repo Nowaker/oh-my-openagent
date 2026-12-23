@@ -40,6 +40,7 @@ export interface ParentContext {
 export interface SessionMessage {
   info?: {
     id?: string
+    parentID?: string
     role?: string
     time?: { created?: number }
     finish?: string

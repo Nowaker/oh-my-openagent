@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test"
 
-import { UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
+import { earlierMessages, UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
 import { waitForCompletion } from "./completion-poller"
 
 function createToolContext(): Parameters<typeof waitForCompletion>[1] {
@@ -121,6 +121,31 @@ describe("waitForCompletion", () => {
     // when
     const result = await withFakeClock(100, () =>
       waitForCompletion("ses-waiting", createToolContext(), createContext({ status, messages })),
+    )
+
+    // then
+    expect(result).toBe("completed")
+    expect(polls).toBe(9)
+  })
+
+  test("#given a child used again that still holds only its old answer #when it is polled #then it is not done until this call's prompt is answered", async () => {
+    // given
+    let polls = 0
+    const status = mock(async () => {
+      polls++
+      return { data: { "ses-reused": { type: "idle" } } }
+    })
+    const messages = mock(async () => ({
+      data: polls <= 5 ? [USER, ANSWER] : [USER, ANSWER, NEXT_PROMPT, {
+        info: { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop", time: { created: 50, completed: 60 } },
+        parts: [{ type: "text", text: "The tests pass" }],
+      }],
+    }))
+
+    // when
+    const result = await withFakeClock(100, () =>
+      waitForCompletion("ses-reused", createToolContext(), createContext({ status, messages }), undefined, undefined, undefined,
+        earlierMessages([USER, ANSWER], true)),
     )
 
     // then

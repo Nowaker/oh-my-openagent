@@ -9,6 +9,7 @@ import { isRecord } from "../../shared/record-type-guard"
 type SessionMessage = {
   info?: {
     id?: string
+    parentID?: string
     role?: string
     error?: unknown
     finish?: string
@@ -164,34 +165,72 @@ function waitingPrompt(message: SessionMessage): WaitingPrompt {
 }
 
 /**
- * Reads the last assistant turn past any notices and compactions after it; undefined for a session with no turn yet.
- * With `since`, an assistant turn created before it belongs to an earlier run and counts as no turn.
+ * Reads the last assistant turn past any notices and compactions; undefined for a session with no turn yet. A prompt is
+ * answered once a reply names it, or a prompt after it, as its parent, which is the engine's own rule; a prompt stored
+ * while a turn runs on still waits, although that turn's answer comes after it. A reply without a parent answers what was
+ * stored before it, and one whose parent is not among the messages answers none of them.
+ *
+ * With `since`, an assistant turn created before it belongs to an earlier run and counts as no turn. Prompts in `apart`
+ * are runs of their own and hold nothing back.
  */
 export function readLastTurn(
   messages: readonly SessionMessage[],
-  options: { readonly ignoreAborts?: boolean; readonly since?: number } = {},
+  options: {
+    readonly ignoreAborts?: boolean
+    readonly since?: number
+    readonly apart?: { has(messageID: string): boolean }
+  } = {},
 ): LastTurn | undefined {
-  const prompts: WaitingPrompt[] = []
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]
-    const role = message?.info?.role
-    if (message && isCompaction(message)) continue
-    if (role === "user") {
-      if (message && !isNotice(message)) prompts.push(waitingPrompt(message))
-      continue
-    }
-    if (role !== "assistant") continue
-    if (options.since !== undefined && (message?.info?.time?.created ?? 0) < options.since) break
-    const error = message?.info?.error
-    const ended = endedEarly(message?.info)
-    const turn: AssistantTurn = error === undefined || error === null || (options.ignoreAborts && isAbortError(error))
-      ? { kind: "answered", ...(ended && { ended }) }
-      : { kind: "errored", error: describeSessionError(error) }
-    if (prompts.length > 0) return { kind: "waiting", behind: turn, prompts }
-    const unfinished = isUnfinishedStep(message)
-    return unfinished ? { kind: "unfinished", ...(message?.info?.id !== undefined && { id: message.info.id }) } : turn
+  const { since, apart } = options
+  const isReply = (message: SessionMessage) => message.info?.role === "assistant" && !isCompaction(message)
+  const run = since === undefined
+    ? messages
+    : messages.slice(messages.findLastIndex((message) => isReply(message) && (message.info?.time?.created ?? 0) < since) + 1)
+  const positions = new Map(run.map((message, index) => [message.info?.id, index]))
+  let last: SessionMessage | undefined
+  let answeredUpTo = -1
+  for (const [index, message] of run.entries()) {
+    if (!isReply(message)) continue
+    last = message
+    const parentID = message.info?.parentID
+    answeredUpTo = Math.max(answeredUpTo, parentID === undefined ? index : (positions.get(parentID) ?? -1))
   }
-  return prompts.length > 0 ? { kind: "waiting", prompts } : undefined
+  const prompts = run
+    .slice(answeredUpTo + 1)
+    .filter((message) => message.info?.role === "user" && !isCompaction(message) && !isNotice(message) &&
+      !(message.info.id !== undefined && apart?.has(message.info.id)))
+    .map(waitingPrompt)
+    .reverse()
+  if (!last) return prompts.length > 0 ? { kind: "waiting", prompts } : undefined
+  const error = last.info?.error
+  const ended = endedEarly(last.info)
+  const turn: AssistantTurn = error === undefined || error === null || (options.ignoreAborts && isAbortError(error))
+    ? { kind: "answered", ...(ended && { ended }) }
+    : { kind: "errored", error: describeSessionError(error) }
+  if (prompts.length > 0) return { kind: "waiting", behind: turn, prompts }
+  return isUnfinishedStep(last) ? { kind: "unfinished", ...(last.info?.id !== undefined && { id: last.info.id }) } : turn
+}
+
+/**
+ * What a session held before a run was started in it, from its newest messages. By id, because the clock those messages
+ * were dated by can be ahead of the one the run is dated by, which sorts the run's own messages before them.
+ */
+export type EarlierMessages = {
+  readonly ids: ReadonlySet<string>
+  /** False when the session may hold older messages than these. */
+  readonly complete: boolean
+}
+
+export function earlierMessages(newest: readonly SessionMessage[], complete: boolean): EarlierMessages {
+  return { ids: new Set(newest.flatMap(({ info }) => (info?.id !== undefined ? [info.id] : []))), complete }
+}
+
+/** The messages a run added to its session: not an earlier one, nor a reply to an earlier prompt. */
+export function messagesOfRun<T extends SessionMessage>(messages: readonly T[], { ids, complete }: EarlierMessages): readonly T[] {
+  const isEarlier = (id: string | undefined) => id !== undefined && ids.has(id)
+  // What comes before the oldest message known from then is older still.
+  const oldest = complete ? -1 : messages.findIndex(({ info }) => isEarlier(info?.id))
+  return messages.filter(({ info }, index) => index > oldest && !isEarlier(info?.id) && !isEarlier(info?.parentID))
 }
 
 /**
