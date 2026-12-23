@@ -90,8 +90,9 @@ describe("createChatMessageHandler runtime fallback model override", () => {
           providerID: "openai",
           modelID: "gpt-5.4",
         },
+        variant: "low",
       },
-      { message: { variant: "low" } },
+      { message: {} },
     )
 
     // then
@@ -145,10 +146,9 @@ describe("createChatMessageHandler runtime fallback model override", () => {
     const handler = createChatMessageHandler(deps)
     const output: {
       message: {
-        model?: { providerID: string; modelID: string }
-        variant?: string
+        model?: { providerID: string; modelID: string; variant?: string }
       }
-    } = { message: { variant: "high" } }
+    } = { message: {} }
 
     // when
     await handler(
@@ -158,6 +158,7 @@ describe("createChatMessageHandler runtime fallback model override", () => {
           providerID: "openai",
           modelID: "gpt-5.4",
         },
+        variant: "high",
       },
       output,
     )
@@ -167,8 +168,8 @@ describe("createChatMessageHandler runtime fallback model override", () => {
       model: {
         providerID: "openai",
         modelID: "gpt-5.4",
+        variant: "high",
       },
-      variant: "high",
     })
   })
 
@@ -309,10 +310,9 @@ describe("createChatMessageHandler runtime fallback model override", () => {
     const handler = createChatMessageHandler(deps)
     const output: {
       message: {
-        model?: { providerID: string; modelID: string }
-        variant?: string
+        model?: { providerID: string; modelID: string; variant?: string }
       }
-    } = { message: { variant: "high" } }
+    } = { message: {} }
 
     // when
     await handler(
@@ -322,6 +322,7 @@ describe("createChatMessageHandler runtime fallback model override", () => {
           providerID: "anthropic",
           modelID: "claude-opus-4-7",
         },
+        variant: "high",
       },
       output,
     )
@@ -354,10 +355,9 @@ describe("createChatMessageHandler runtime fallback model override", () => {
     const handler = createChatMessageHandler(deps)
     const output: {
       message: {
-        model?: { providerID: string; modelID: string }
-        variant?: string
+        model?: { providerID: string; modelID: string; variant?: string }
       }
-    } = { message: { variant: "high" } }
+    } = { message: {} }
 
     // when
     await handler(
@@ -368,6 +368,7 @@ describe("createChatMessageHandler runtime fallback model override", () => {
           providerID: "anthropic",
           modelID: "claude-opus-4-7",
         },
+        variant: "high",
       },
       output,
     )
@@ -377,8 +378,8 @@ describe("createChatMessageHandler runtime fallback model override", () => {
       model: {
         providerID: "openai",
         modelID: "gpt-5.4",
+        variant: "high",
       },
-      variant: "high",
     })
   })
 

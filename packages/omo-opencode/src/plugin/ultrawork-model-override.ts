@@ -5,6 +5,7 @@ import { ULTRAWORK_PATTERN } from "../hooks/keyword-detector/constants"
 import { log } from "../shared"
 import { getAgentConfigKey } from "../shared/agent-display-names"
 import { ProviderPinRegistry } from "../shared/provider-pin-registry"
+import { setMessageVariant } from "../shared/message-variant"
 import { scheduleDeferredModelOverride } from "./ultrawork-db-model-override"
 import { resolveValidUltraworkVariant } from "./ultrawork-variant-availability"
 
@@ -48,7 +49,7 @@ type ModelDescriptor = {
   modelID: string
 }
 
-function isSameModel(current: unknown, target: ModelDescriptor): boolean {
+export function isSameModel(current: unknown, target: ModelDescriptor): boolean {
   if (typeof current !== "object" || current === null) return false
   const currentRecord = current as Record<string, unknown>
   return currentRecord["providerID"] === target.providerID && currentRecord["modelID"] === target.modelID
@@ -108,27 +109,22 @@ function applyResolvedUltraworkOverride(args: {
   tui: unknown
 }): void {
   const { override, validatedVariant, output, inputAgentName, tui } = args
-  if (validatedVariant) {
-    output.message["variant"] = validatedVariant
-    output.message["thinking"] = validatedVariant
-  }
 
-  if (!override.providerID || !override.modelID) return
+  if (!override.providerID || !override.modelID) {
+    if (validatedVariant) setMessageVariant(output.message, validatedVariant)
+    return
+  }
 
   const targetModel = { providerID: override.providerID, modelID: override.modelID }
   const messageId = output.message["id"] as string | undefined
   if (isSameModel(output.message.model, targetModel)) {
-    if (validatedVariant && messageId) {
-      scheduleDeferredModelOverride(messageId, targetModel, validatedVariant)
-      log(`[ultrawork-model-override] Persist validated variant for active model: ${override.modelID}`)
-      return
-    }
+    if (validatedVariant) setMessageVariant(output.message, validatedVariant)
     log(`[ultrawork-model-override] Skip override; target model already active: ${override.modelID}`)
     return
   }
   if (!messageId) {
     log("[ultrawork-model-override] No message ID found, falling back to direct mutation")
-    output.message.model = targetModel
+    output.message.model = { ...targetModel, ...(validatedVariant ? { variant: validatedVariant } : {}) }
     return
   }
 

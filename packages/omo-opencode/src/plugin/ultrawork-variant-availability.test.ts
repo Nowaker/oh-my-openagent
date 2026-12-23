@@ -126,8 +126,6 @@ describe("applyUltraworkModelOverrideOnMessage variant guard", () => {
     )
 
     // then
-    expect(output.message["variant"]).toBeUndefined()
-    expect(output.message["thinking"]).toBeUndefined()
     expect(dbOverrideSpy).toHaveBeenCalledWith(
       "msg_123",
       { providerID: "anthropic", modelID: "claude-opus-4-7" },
@@ -177,8 +175,6 @@ describe("applyUltraworkModelOverrideOnMessage variant guard", () => {
     )
 
     // then
-    expect(output.message["variant"]).toBeUndefined()
-    expect(output.message["thinking"]).toBeUndefined()
     expect(dbOverrideSpy).not.toHaveBeenCalled()
     expect(output.message.model).toEqual({ providerID: "anthropic", modelID: "claude-sonnet-4-6" })
     dbOverrideSpy.mockRestore()

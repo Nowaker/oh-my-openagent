@@ -52,8 +52,7 @@ describe("model fallback hook", () => {
 
     const output = {
       message: {
-        model: { providerID: "anthropic", modelID: "claude-opus-4-8-thinking" },
-        variant: "max",
+        model: { providerID: "anthropic", modelID: "claude-opus-4-8-thinking", variant: "max" },
       },
       parts: [{ type: "text", text: "continue" }],
     }
@@ -63,6 +62,7 @@ describe("model fallback hook", () => {
     expect(output.message["model"]).toEqual({
       providerID: "anthropic",
       modelID: "claude-opus-5-5",
+      variant: "max",
     })
   })
 
@@ -105,8 +105,7 @@ describe("model fallback hook", () => {
 
     const firstOutput = {
       message: {
-        model: { providerID: "anthropic", modelID: "claude-opus-4-8-thinking" },
-        variant: "max",
+        model: { providerID: "anthropic", modelID: "claude-opus-4-8-thinking", variant: "max" },
       },
       parts: [{ type: "text", text: "continue" }],
     }
@@ -116,6 +115,7 @@ describe("model fallback hook", () => {
     expect(firstOutput.message["model"]).toEqual({
       providerID: "anthropic",
       modelID: "claude-opus-5-5",
+      variant: "max",
     })
 
     expect(
@@ -133,8 +133,8 @@ describe("model fallback hook", () => {
     expect(secondOutput.message["model"]).toEqual({
       providerID: "opencode-go",
       modelID: "kimi-k3.1-pro",
+      variant: "high",
     })
-    expect(secondOutput.message["variant"]).toBe("high")
   })
 
   test("does not re-arm fallback when one is already pending", () => {
@@ -233,8 +233,7 @@ describe("model fallback hook", () => {
 
     const output = {
       message: {
-        model: { providerID: "quotio", modelID: "claude-opus-4-7" },
-        variant: "max",
+        model: { providerID: "quotio", modelID: "claude-opus-4-7", variant: "max" },
       },
       parts: [{ type: "text", text: "continue" }],
     }
@@ -245,7 +244,6 @@ describe("model fallback hook", () => {
       providerID: "quotio",
       modelID: "gpt-5.5",
     })
-    expect(output.message["variant"]).toBeUndefined()
     clearPendingModelFallback(modelFallback, sessionID)
   })
 
@@ -329,8 +327,7 @@ describe("model fallback hook", () => {
 
     const output = {
       message: {
-        model: { providerID: "anthropic", modelID: "claude-opus-4-7-thinking" },
-        variant: "max",
+        model: { providerID: "anthropic", modelID: "claude-opus-4-7-thinking", variant: "max" },
       },
       parts: [{ type: "text", text: "continue" }],
     }

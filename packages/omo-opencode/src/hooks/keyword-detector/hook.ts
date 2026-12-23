@@ -6,6 +6,7 @@ import type { ContextCollector } from "../../features/context-injector"
 import { generatePartId } from "../../features/hook-message-injector"
 import { isRealUserTextPart, isSyntheticOrInternalOnlyTextParts, log } from "../../shared"
 import { resolveSessionEventID } from "../../shared/event-session-id"
+import { getMessageVariant } from "../../shared/message-variant"
 import { isSystemDirective, removeSystemReminders } from "../../shared/system-directive"
 import { isNonOmoAgent, isPlannerAgent } from "./constants"
 import type { DetectedKeyword } from "./detector"
@@ -60,11 +61,7 @@ export function createKeywordDetectorHook(
   const enabledExpansions = config?.enabled_expansions
   const explicitUltraworkSessions = new Map<string, ExplicitUltraworkSession>()
   function getRuntimeVariant(input: { variant?: string }, message: Record<string, unknown>): string | undefined {
-    if (typeof message.variant === "string") {
-      return message.variant
-    }
-
-    return typeof input.variant === "string" ? input.variant : undefined
+    return getMessageVariant(message) ?? (typeof input.variant === "string" ? input.variant : undefined)
   }
 
   return {
