@@ -11,13 +11,17 @@ const SISYPHUS_DISPLAY = getAgentDisplayName("sisyphus")
 const HEPHAESTUS_DISPLAY = getAgentDisplayName("hephaestus")
 
 type HookOutput = {
-  message: { agent?: string; variant?: string; [key: string]: unknown }
+  message: {
+    agent?: string
+    model: { providerID?: string; modelID?: string; variant?: string }
+    [key: string]: unknown
+  }
   parts: unknown[]
 }
 
-function createOutput(): HookOutput {
+function createOutput(model: HookOutput["message"]["model"] = {}): HookOutput {
   return {
-    message: {},
+    message: { model },
     parts: [],
   }
 }
@@ -118,7 +122,7 @@ describe("no-sisyphus-gpt hook", () => {
     // given Sisyphus uses the automatic GPT-5.6 Sol fallback
     const showToast = spyOn({ fn: async () => ({}) }, "fn")
     const hook = createNoSisyphusGptHook(createHookContext(showToast))
-    const output = createOutput()
+    const output = createOutput({ providerID: "openai", modelID: "gpt-5.6-sol" })
 
     // when chat.message applies the compatibility guard
     await hook["chat.message"]?.(
@@ -133,7 +137,7 @@ describe("no-sisyphus-gpt hook", () => {
     // then Sisyphus remains selected with its configured Sol effort
     expect(showToast).toHaveBeenCalledTimes(0)
     expect(output.message.agent).toBeUndefined()
-    expect(output.message.variant).toBe("medium")
+    expect(output.message.model.variant).toBe("medium")
   })
 
   test("sets medium variant for gpt-5.5 model when native Sisyphus support is used", async () => {
@@ -141,7 +145,7 @@ describe("no-sisyphus-gpt hook", () => {
     const showToast = spyOn({ fn: async () => ({}) }, "fn")
     const hook = createNoSisyphusGptHook(createHookContext(showToast))
 
-    const output = createOutput()
+    const output = createOutput({ providerID: "openai", modelID: "gpt-5.5" })
 
     // when - chat.message runs with gpt-5.5
     await hook["chat.message"]?.(
@@ -156,7 +160,7 @@ describe("no-sisyphus-gpt hook", () => {
     // then - Sisyphus stays active and receives its configured GPT-5.5 variant
     expect(showToast).toHaveBeenCalledTimes(0)
     expect(output.message.agent).toBeUndefined()
-    expect(output.message.variant).toBe("medium")
+    expect(output.message.model.variant).toBe("medium")
   })
 
   test("preserves selected variant for gpt-5.5 model when native Sisyphus support is used", async () => {
@@ -164,7 +168,7 @@ describe("no-sisyphus-gpt hook", () => {
     const showToast = spyOn({ fn: async () => ({}) }, "fn")
     const hook = createNoSisyphusGptHook(createHookContext(showToast))
 
-    const output: HookOutput = { message: { variant: "high" }, parts: [] }
+    const output = createOutput({ providerID: "openai", modelID: "gpt-5.5", variant: "high" })
 
     // when - chat.message runs with gpt-5.5
     await hook["chat.message"]?.(
@@ -179,7 +183,22 @@ describe("no-sisyphus-gpt hook", () => {
     // then - user-selected variant is not overwritten
     expect(showToast).toHaveBeenCalledTimes(0)
     expect(output.message.agent).toBeUndefined()
-    expect(output.message.variant).toBe("high")
+    expect(output.message.model.variant).toBe("high")
+  })
+
+  test.each([
+    ["moved to Claude", "gpt-6.2-sol", { providerID: "anthropic", modelID: "claude-opus-5-5" }, undefined],
+    ["moved to GPT", "claude-opus-5-5", { providerID: "openai", modelID: "gpt-6.2-sol" }, "high"],
+  ])("takes the effort from the model a fallback %s", async (_name, asked, model, variant) => {
+    const hook = createNoSisyphusGptHook(createHookContext(async () => ({})))
+    const output = createOutput({ ...model })
+
+    await hook["chat.message"](
+      { sessionID: "ses_fallback", agent: SISYPHUS_DISPLAY, model: { providerID: "any", modelID: asked } },
+      output,
+    )
+
+    expect(output.message.model.variant).toBe(variant)
   })
 
   test("does not show toast for non-gpt model", async () => {

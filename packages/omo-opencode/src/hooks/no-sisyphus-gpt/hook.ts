@@ -8,6 +8,7 @@ import {
 } from "../../features/claude-code-session-state"
 import { AGENT_MODEL_REQUIREMENTS, log } from "../../shared"
 import { getAgentConfigKey } from "../../shared/agent-display-names"
+import { getMessageModel, getMessageVariant, setMessageVariant } from "../../shared/message-variant"
 
 const TOAST_TITLE = "NEVER Use Sisyphus with GPT"
 const TOAST_MESSAGE = [
@@ -70,27 +71,29 @@ export function createNoSisyphusGptHook(ctx: PluginInput, options: NoSisyphusGpt
         model?: { providerID: string; modelID: string }
       },
       output?: {
-        message?: { agent?: string; [key: string]: unknown }
+        message?: { agent?: string; model?: unknown; [key: string]: unknown }
       },
     ): Promise<void> => {
       const rawAgent = input.agent ?? getSessionAgent(input.sessionID) ?? ""
       const agentKey = getAgentConfigKey(rawAgent)
       const modelID = input.model?.modelID
       const native = !!modelID && (isGptNativeSisyphusModel(modelID) || isGpt6Model(modelID))
-      const redirect = agentKey === "sisyphus" && !!modelID && isGptModel(modelID) && (!native || options.gptToHephaestus === true)
+      const redirect =
+        agentKey === "sisyphus" && !!modelID && isGptModel(modelID) && (!native || options.gptToHephaestus === true)
 
+      // The model the message runs on: a fallback hook may have replaced the one asked for.
+      const model = output?.message && getMessageModel(output.message)
       if (
         !redirect &&
         agentKey === "sisyphus" &&
-        input.model &&
-        modelID &&
-        (isGptNativeSisyphusModel(modelID) || isGpt6Model(modelID)) &&
         output?.message &&
-        output.message.variant === undefined
+        model &&
+        (isGptNativeSisyphusModel(model.modelID) || isGpt6Model(model.modelID)) &&
+        getMessageVariant(output.message) === undefined
       ) {
-        const variant = getNativeSisyphusGptVariant(input.model)
+        const variant = getNativeSisyphusGptVariant(model)
         if (variant !== undefined) {
-          output.message.variant = variant
+          setMessageVariant(output.message, variant)
         }
       }
 

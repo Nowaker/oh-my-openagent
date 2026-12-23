@@ -15,7 +15,9 @@ function run(options: { gptToHephaestus?: boolean }, modelID: string, hephaestus
   const showToast = spyOn({ fn: async () => ({}) }, "fn")
   const hook = createNoSisyphusGptHook(unsafeTestValue<PluginInput>({ client: { tui: { showToast } } }), options)
   const input = { sessionID: "ses_1", agent: SISYPHUS_DISPLAY, model: { providerID: "openai", modelID } }
-  const output: { message: { agent?: string; variant?: string } } = { message: {} }
+  const output: { message: { agent?: string; model: { modelID: string; variant?: string } } } = {
+    message: { model: { ...input.model } },
+  }
   return hook["chat.message"](input, output).then(() => ({ input, output, showToast }))
 }
 
@@ -26,7 +28,7 @@ describe("no-sisyphus-gpt hook with gptToHephaestus", () => {
       const { input, output, showToast } = await run({ gptToHephaestus: true }, modelID)
       expect(output.message.agent).toBe("hephaestus")
       expect(input.agent).toBe("hephaestus")
-      expect(output.message.variant).toBeUndefined()
+      expect(output.message.model.variant).toBeUndefined()
       expect(showToast).toHaveBeenCalledTimes(1)
     },
   )
@@ -34,7 +36,7 @@ describe("no-sisyphus-gpt hook with gptToHephaestus", () => {
   test("keeps Sisyphus on a GPT-native model when the option is off", async () => {
     const { output, showToast } = await run({}, "gpt-6.2-sol")
     expect(output.message.agent).toBeUndefined()
-    expect(output.message.variant).toBe("high")
+    expect(output.message.model.variant).toBe("high")
     expect(showToast).not.toHaveBeenCalled()
   })
 
