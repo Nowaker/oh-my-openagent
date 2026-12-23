@@ -2514,9 +2514,11 @@ The fallback retry session is now created and can be inspected directly.
       // An event carries no parts, so a user message holds the child until a read tells a notice from a prompt.
       // A step still running, or one the engine goes on from (tool-calls), holds it too: an unpaused child is idle for a
       // moment before it is busy, and its next step is stored before it has a finish.
-      if (role === "assistant" && (info.error ? isAbortError(info.error) : !isUnfinishedStep(info))) {
+      // A compaction summary ends with "stop" whatever the turn behind it did, so the mark ignores it, as readLastTurn does.
+      const compactionSummary = role === "assistant" && info.summary === true
+      if (role === "assistant" && !compactionSummary && (info.error ? isAbortError(info.error) : !isUnfinishedStep(info))) {
         this.unsettledTurnSessions.delete(sessionID)
-      } else if (!(role === "user" && info.noReply === true)) this.unsettledTurnSessions.add(sessionID)
+      } else if (!compactionSummary && !(role === "user" && info.noReply === true)) this.unsettledTurnSessions.add(sessionID)
       if (TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) {
         this.observeDirectChildMessage(task, sessionID, info)
         return

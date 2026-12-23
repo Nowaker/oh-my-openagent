@@ -141,6 +141,41 @@ describe("syncPollTimeoutMs threading", () => {
         })
       })
 
+      test("#then an idle child whose newest step is still running is not taken as done from an earlier step's text", async () => {
+        const { pollSyncSession } = require("./sync-session-poller")
+        const messages = [
+          { info: { id: "msg_001", role: "user", time: { created: 1000 } } },
+          {
+            info: { id: "msg_002", role: "assistant", time: { created: 2000, completed: 2500 }, finish: "tool-calls" },
+            parts: [{ type: "text", text: "Reading the first file" }],
+          },
+          { info: { id: "msg_003", role: "assistant", time: { created: 3000 } }, parts: [] },
+        ]
+        const mockClient = {
+          session: {
+            abort: async () => {},
+            messages: async () => ({ data: messages }),
+            status: async () => ({ data: { ses_running_step: { type: "idle" } } }),
+          },
+        }
+
+        await withMockedDateNow(1_000, async () => {
+          const result = await pollSyncSession(
+            createMockCtx(),
+            mockClient,
+            {
+              sessionID: "ses_running_step",
+              agentToUse: "oracle",
+              toastManager: null,
+              taskId: undefined,
+            },
+            20_000,
+          )
+
+          expect(result).toContain("Poll inactivity timeout reached")
+        })
+      })
+
       test("#then a busy session whose messages already look complete is not cut short until it goes idle", async () => {
         const { pollSyncSession } = require("./sync-session-poller")
         let statusCallCount = 0

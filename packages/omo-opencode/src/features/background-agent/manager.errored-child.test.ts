@@ -1098,6 +1098,29 @@ describe("a background child whose run ended on an error", () => {
       expect(held).toEqual({ status: "running", calls: [] })
       expect(child.notices).toEqual([])
     })
+
+    test("#given a tool-calls step and then a compaction summary #when session.idle arrives #then the summary does not let the child go", async () => {
+      // given
+      const sessionID = "ses_event_summary_after_tool_step"
+      const started = Date.now() - 60_000
+      const summary: Message = {
+        info: { id: "msg_4", role: "assistant", parentID: "msg_1", summary: true, finish: "stop", time: { created: started + 50, completed: started + 60 } },
+        parts: [{ type: "text", text: "Summary of the work so far" }],
+      }
+      const messages = [user(started), toolStep(started), summary]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+      // when
+      await idleAfter(child.manager, sessionID, [output(sessionID), updated(sessionID, toolStep(started)), updated(sessionID, summary)])
+      const reads = child.reads.length
+      const held = { status: child.task.status, calls: [...child.calls] }
+      await child.manager.shutdown()
+
+      // then
+      expect(reads).toBe(0)
+      expect(held).toEqual({ status: "running", calls: [] })
+      expect(child.notices).toEqual([])
+    })
   })
 
   test.each([["a first run", false], ["a resumed child", true]] as const)("#given %s whose last step never finished, as a process that died in the middle of a step leaves it #when the prompt wait is over #then it completes, not before", async (_name, resumed) => {

@@ -5,6 +5,7 @@ import { getTerminalSessionError, isSessionComplete } from "./sync-session-turns
 import { log } from "../../shared/logger"
 import { normalizeSDKResponse } from "../../shared"
 import { MIN_SESSION_GONE_POLLS } from "../../features/background-agent/session-existence"
+import { isUnfinishedStep } from "../../features/background-agent/session-stopped-on-error"
 import { formatDeletedSyncSessionError, isSyncSessionDeleted } from "./sync-session-existence"
 import { SYNC_POLL_HANDED_OFF } from "./sync-foreground-handoff"
 
@@ -304,7 +305,9 @@ export async function pollSyncSession(
       })
     })
 
-    if (!lastAssistant?.info?.finish && hasAssistantText) {
+    // The fallback is for an engine that stores no finish: a completed message without one. A step still running has
+    // neither, and the status read before the messages can still say idle for a child that has just resumed.
+    if (!lastAssistant?.info?.finish && !isUnfinishedStep(lastAssistant?.info) && hasAssistantText) {
       if (isAwaitingChildContinuation(lastAssistant?.info?.id)) {
         continue
       }
