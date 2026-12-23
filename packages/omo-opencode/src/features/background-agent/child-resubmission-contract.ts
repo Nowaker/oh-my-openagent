@@ -28,6 +28,26 @@ export function pauseAction(pause: {
   return resubmittableRecoveries.has(kind) ? "resubmit-recovery" : "relaunch"
 }
 
+/** The `source.client` Portal writes when a person pauses a session there. */
+const PORTAL = "portal"
+
+/**
+ * Who holds a pause that is neither a park nor a recovery: a person, the child's parent through its own pause tool, or
+ * someone the record does not name. The pause tool sets no client; a transfer or restart that a call of the parent
+ * started carries the parent's session id and a client of its own, so it is not the parent's pause.
+ */
+export type PauseHolder = "person" | "parent" | "unrecorded"
+
+export function pauseHolder(
+  pause: { readonly root?: string; readonly source: { readonly kind?: string; readonly sessionID?: string; readonly client?: string } },
+  parentSessionID: string | undefined,
+): PauseHolder {
+  const { source } = pause
+  if (source.kind === "tui" || (source.kind === "api" && source.client === PORTAL)) return "person"
+  const parents = pause.root === undefined && source.kind === "tool" && source.client === undefined
+  return parents && parentSessionID !== undefined && source.sessionID === parentSessionID ? "parent" : "unrecorded"
+}
+
 export const pauseSource = z.object({
   kind: z.enum(["tui", "tool", "api"]),
   sessionID: z.string().optional(),
@@ -70,6 +90,13 @@ export const refusalMessages = {
   expired: "The engine’s admission deadline passed. Inspect the task before retrying.",
   unverified: "The engine could not verify this child’s local owner or resubmission record.",
   unsupported: "This OpenCode owner does not support exact child resubmission.",
+} as const
+
+/** Refusals OMO gives on its own, before asking the engine, which never sends these codes. */
+export const localRefusalMessages = {
+  "user-paused": "A person paused this child, or a session above it. Its parent cannot resubmit it under a person's pause, and nothing was sent. It goes on when that person unpauses it.",
+  "parent-paused": "Your session paused this child with a tool. A resubmission cannot lift that pause, and nothing was sent. Unpausing it lets it carry on from where it stopped on its current route; there is then no park left to resubmit.",
+  held: "This child is held by a pause on it or on a session above it that is not recorded as a person's or as your session's own. A resubmission cannot lift that pause, and nothing was sent.",
 } as const
 
 export const resubmissionReply = z.discriminatedUnion("kind", [

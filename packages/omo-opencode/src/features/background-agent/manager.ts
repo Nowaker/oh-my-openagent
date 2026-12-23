@@ -4341,7 +4341,7 @@ The task was re-queued on a fallback model after a retryable failure.
           // Without statuses nothing below can be decided: a pause, a resume or an idle child all look alike.
           if (allStatuses === undefined) continue
           const sessionStatus = allStatuses[sessionID]
-          const pause = readChildPause(sessionStatus)
+          const pause = readChildPause(sessionStatus, task.parentSessionId)
           if (pause && (pause.state === "paused" || !(sessionStatus && isActiveSessionStatus(sessionStatus.type)))) {
             resetTurnWaits(task)
             if (pause.action === "relaunch-outcome-unknown" || pause.action === "relaunch") {
@@ -4352,9 +4352,10 @@ The task was re-queued on a fallback model after a retryable failure.
               continue
             }
             if (task.pausedAt !== pause.at) {
-              task.pausedAt = pause.at
               const resubmittable = pause.action === "park" && (await parkIsResubmittable(this.client, task, pause))
+              // Recorded only once it is announced: a resume handoff released mid-read leaves it for the next poll.
               if (!isCurrent()) continue
+              task.pausedAt = pause.at
               await this.queueChildPauseNotice(task, childPausedNotice(task, pause, resubmittable), task.wake !== "none")
             }
             continue

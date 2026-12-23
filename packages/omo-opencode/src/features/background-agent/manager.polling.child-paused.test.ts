@@ -168,6 +168,35 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(wakes).toHaveLength(1)
   })
 
+  test("#given a resume handoff that starts while a pause is read and is released without taking over #when polled again #then the pause is announced once", async () => {
+    // given
+    const handoff = Promise.withResolvers<void>()
+    let startHandoff = true
+    const state = {
+      status: { type: "idle", paused: PARK } as Record<string, unknown>,
+      storedPause: () => {
+        if (startHandoff) manager["resumeHandoffs"].set("ses-handoff", handoff.promise)
+        return PARK
+      },
+    }
+    const { manager, wakes } = createManager(state, "ses-handoff")
+    manager["tasks"].set("bg_handoff", createRunningTask("ses-handoff", { id: "bg_handoff" }))
+
+    // when the handoff is in progress during the first poll, then released
+    await poll(manager)
+    const duringHandoff = wakes.length
+    startHandoff = false
+    manager["resumeHandoffs"].delete("ses-handoff")
+    handoff.resolve()
+    await Promise.all([poll(manager), poll(manager)])
+    await poll(manager)
+    await manager.shutdown()
+
+    // then
+    expect(duringHandoff).toBe(0)
+    expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK PAUSED]"])
+  })
+
   test("#given a park #when polled #then a resubmit is offered only while its stored pause carries the evidence for one", async () => {
     // given
     const evidence = { retryUserID: "msg_retry", refusedAssistantID: "msg_refused" }
@@ -259,9 +288,9 @@ async function idle(manager: BackgroundManager, sessionID: string): Promise<void
 
 describe("a child paused by a person, a tool or its parent", () => {
   const sources = [
-    ["a tool", { kind: "tool", sessionID: "ses_coordinator", tool: "vibeterm_pause_turn" }, "session ses_coordinator (vibeterm_pause_turn)"],
-    ["the user", { kind: "tui" }, "the user"],
-    ["its parent", { kind: "tool", sessionID: "parent-session", tool: "vibeterm_pause_turn" }, "session parent-session (vibeterm_pause_turn)"],
+    ["a tool", { kind: "tool", sessionID: "ses_coordinator", tool: "vibeterm_pause_turn" }, "the vibeterm_pause_turn tool, called from session ses_coordinator"],
+    ["the user", { kind: "tui" }, "a person"],
+    ["its parent", { kind: "tool", sessionID: "parent-session", tool: "vibeterm_pause_turn" }, "your session (vibeterm_pause_turn)"],
   ] as const
   const cases = sources.flatMap(([name, source, by]) => (["pending", "paused"] as const).map((state) => [name, state, source, by] as const))
 

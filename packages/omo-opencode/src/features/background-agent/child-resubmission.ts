@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { ascendingResubmissionMessageId } from "./resubmission-message-id"
-import { pauseAction, pauseSource, refusalMessages, resubmissionReply, type PauseAction, type ResubmitSelection } from "./child-resubmission-contract"
+import { localRefusalMessages, pauseAction, pauseHolder, pauseSource, refusalMessages, resubmissionReply, type PauseAction, type ResubmitSelection } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import type { BackgroundTask } from "./types"
@@ -14,6 +14,7 @@ const ownerSession = z.object({
     pause: z.object({
       at: z.number().int().nonnegative(),
       source: pauseSource,
+      root: z.string().optional(),
       recovery: z.string().optional(),
       error: z.object({
         resubmissionEvidence: z.object({ kind: z.string().optional(), retryUserID: z.string().min(1), refusedAssistantID: z.string().min(1) }).optional(),
@@ -28,14 +29,16 @@ const storedUser = z.object({ info: z.object({ id: z.string(), role: z.literal("
 const timeout = () => AbortSignal.timeout(5000)
 const deadline = () => Date.now() + 20_000
 const uncertain = "Resubmission outcome is uncertain. Retry background_output with the same resubmit selection to reuse the saved operation. Do not cancel or relaunch the child."
-const refused = (code: keyof typeof refusalMessages) => `Resubmission refused (${code}): ${refusalMessages[code]}`
+const messages = { ...refusalMessages, ...localRefusalMessages }
+const refused = (code: keyof typeof messages) => `Resubmission refused (${code}): ${messages[code]}`
 const pauseRefusal = {
   park: undefined,
   "resubmit-recovery": undefined,
   "relaunch-outcome-unknown": "outcome-unknown",
   relaunch: "not-resubmittable",
-  other: "stale",
-} as const satisfies Record<PauseAction, keyof typeof refusalMessages | undefined>
+} as const satisfies Record<Exclude<PauseAction, "other">, keyof typeof refusalMessages | undefined>
+
+const holderRefusal = { person: "user-paused", parent: "parent-paused", unrecorded: "held" } as const
 
 /** The task fields a resubmission needs: a tracked task, or one an owner restart left only in its durable record. */
 export type ResubmitTarget = Pick<BackgroundTask, "id" | "sessionId" | "parentSessionId" | "cwd">
@@ -78,7 +81,8 @@ export function createChildResubmitter(client: OpencodeClient) {
       if (closedSource && !sameSelection) return refused("source-changed")
       const replay = prior && (!prior.outcome || closedSource || unpausedAccepted)
       if (prior?.outcome === "accepted" && !newerPark && !closedSource && !unpausedAccepted) return refused("stale")
-      const blocked = pause ? pauseRefusal[pauseAction({ client: pause.source.client, evidenceKind: evidence?.kind, recovery: pause.recovery, carriesRefusal: pause.error !== undefined })] : "stale"
+      const action = pause && pauseAction({ client: pause.source.client, evidenceKind: evidence?.kind, recovery: pause.recovery, carriesRefusal: pause.error !== undefined })
+      const blocked = !pause || !action ? "stale" : action === "other" ? holderRefusal[pauseHolder(pause, caller)] : pauseRefusal[action]
       if (!replay && blocked) return refused(blocked)
       if (!replay && (!current.success || !pause || pause.at !== current.data.paused.at ||
         JSON.stringify(pause.source) !== JSON.stringify(current.data.paused.source)))
