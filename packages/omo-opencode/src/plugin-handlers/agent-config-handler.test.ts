@@ -449,6 +449,22 @@ describe("applyAgentConfig builtin override protection", () => {
     expect(createSisyphusJuniorAgentSpy).toHaveBeenCalledWith(undefined, "openai/gpt-5.4", false, undefined)
   })
 
+  test("passes the variant of Atlas to Sisyphus-Junior together with its model", async () => {
+    createBuiltinAgentsSpy.mockResolvedValue({
+      sisyphus: builtinSisyphusConfig,
+      atlas: { ...builtinAtlasConfig, variant: "high" },
+    })
+
+    await applyAgentConfig({
+      config: createBaseConfig(),
+      pluginConfig: createPluginConfig(),
+      ctx: { directory: "/tmp" },
+      pluginComponents: createPluginComponents(),
+    })
+
+    expect(createSisyphusJuniorAgentSpy).toHaveBeenCalledWith(undefined, "openai/gpt-5.4", false, "high")
+  })
+
   test("defaults mode to subagent for configAgent entries missing mode", async () => {
     // given
     const config = createBaseConfig()

@@ -3,6 +3,7 @@ import {
   DEVIN_SWE2_SERVED_LANES,
   isUnservedDevinSWE2Selector,
   isClaudeAdaptiveThinkingOnlyModel,
+  isClaudeAlwaysThinkingModel,
   isClaudeFable5Model,
   isClaudeOpus46Model,
   isClaudeOpus47Model,
@@ -300,6 +301,34 @@ describe("model family detectors", () => {
       "openai/gpt-5.5",
     ]) {
       expect(isClaudeAdaptiveThinkingOnlyModel(model)).toBe(false)
+    }
+  })
+
+  test("#given Claude model ids #then detects the ones whose thinking cannot be turned off", () => {
+    for (const model of [
+      "anthropic/claude-opus-5-5",
+      "anthropic-restricted/claude-opus-5-6",
+      "github-copilot/claude-sonnet-5.5",
+      "anthropic/claude-sonnet-5-6-20261201",
+      "anthropic/claude-fable-5",
+      "anthropic/claude-mythos-5-2",
+      "anthropic/claude-mythos-preview",
+      "anthropic/claude-sonnet-latest",
+    ]) {
+      expect([model, isClaudeAlwaysThinkingModel(model)]).toEqual([model, true])
+    }
+    for (const model of [
+      "anthropic/claude-opus-5",
+      "anthropic/claude-opus-5-20260801",
+      "anthropic/claude-opus-5[1m]",
+      "anthropic/claude-sonnet-5",
+      "anthropic/claude-sonnet-5@default",
+      "anthropic/claude-haiku-5-5",
+      "anthropic/claude-opus-4-8",
+      "anthropic/claude-sonnet-4-6",
+      "openai/gpt-6.2-sol",
+    ]) {
+      expect([model, isClaudeAlwaysThinkingModel(model)]).toEqual([model, false])
     }
   })
 

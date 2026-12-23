@@ -238,18 +238,20 @@ This table is the `[opencode].agents` surface only. Shared-base agents use the c
 
 #### Anthropic Extended Thinking
 
-Only for Claude 4.6 and earlier models. Claude Opus 4.7 and later and every Claude 5 model reject an enabled thinking budget, so OmO does not send them one; set only `reasoning` for them.
+Only for Claude 4.6 and earlier models. Claude Opus 4.7 and later and every Claude 5 model reject an enabled thinking budget, so OmO asks them for adaptive thinking instead; set only `reasoning` for them. `reasoning` and `variant` win over a written budget, so leave them out here. The budget has to be smaller than the model's output limit.
 
 ```json
 {
   "agents": {
     "plan-consultant": {
-      "reasoning": "high",
-      "providerOptions": { "thinking": { "type": "enabled", "budgetTokens": 200000 } }
+      "model": "anthropic/claude-sonnet-4-6",
+      "providerOptions": { "thinking": { "type": "enabled", "budgetTokens": 16000 } }
     }
   }
 }
 ```
+
+In OpenCode, `providerOptions`, `thinking`, `reasoningEffort` and `textVerbosity` written on an agent are sent only to the provider of the model the agent is configured with; all `anthropic-*` providers count as one. When the agent runs on another provider, such as a fallback, they are left out. `maxTokens` applies everywhere, unless the category or fallback in use sets its own.
 
 #### Agent Permissions
 

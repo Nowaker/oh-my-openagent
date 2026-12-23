@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "@oh-my-opencode/utils"
+import type { WrittenAgentOptions } from "../plugin-handlers/written-agent-options"
 import { getSessionPromptParams } from "../shared/session-prompt-params-state"
 import { getModelCapabilities, log, resolveCompatibleModelSettings } from "../shared"
 import { readEffectiveAutoSwitchRoute } from "./auto-switch"
@@ -78,6 +80,31 @@ function isChatParamsOutput(raw: unknown): raw is ChatParamsOutput {
   return isRecord(raw.options)
 }
 
+/** Every `anthropic-*` provider serves the same Claude models, and an agent moves between them. */
+function providerFamily(providerID: string): string {
+  return providerID.startsWith("anthropic-") ? "anthropic" : providerID
+}
+
+/**
+ * Takes out what a user wrote for the provider of the agent's configured model when the request goes to
+ * another one, which may refuse it. The output limit means the same everywhere and stays, and so does a
+ * value that a variant has put in place of the written one.
+ */
+function dropOptionsWrittenForAnotherProvider(
+  output: ChatParamsOutput,
+  written: WrittenAgentOptions | undefined,
+  providerID: string,
+): void {
+  if (!written || providerFamily(written.providerID) === providerFamily(providerID)) return
+  const foreign = Object.entries(written.options).filter(
+    ([key, value]) => key !== "maxTokens" && isDeepStrictEqual(output.options[key], value),
+  )
+  if (foreign.length === 0) return
+  const names = foreign.map(([key]) => key)
+  output.options = Object.fromEntries(Object.entries(output.options).filter(([key]) => !names.includes(key)))
+  log(`[plugin] ${names.join(", ")} written for ${written.providerID} not sent to ${providerID}`)
+}
+
 /** OpenCode has no agent setting for the output limit, so a written one travels in the agent's options (see written-agent-options.ts). */
 function moveMaxTokensOutOfOptions(output: ChatParamsOutput): void {
   const { maxTokens, ...options } = output.options
@@ -88,14 +115,21 @@ function moveMaxTokensOutOfOptions(output: ChatParamsOutput): void {
 }
 
 export function createChatParamsHandler(
-  _args: {
+  args: {
     client?: unknown
+    writtenOptions?: (agentName: string) => WrittenAgentOptions | undefined
   } = {},
 ): (input: unknown, output: unknown) => Promise<void> {
   return async (input, output): Promise<void> => {
     const normalizedInput = buildChatParamsInput(input)
     if (!normalizedInput) return
     if (!isChatParamsOutput(output)) return
+
+    const { name: agentName } = normalizedInput.agent
+    const written = agentName === undefined ? undefined : args.writtenOptions?.(agentName)
+    dropOptionsWrittenForAnotherProvider(output, written, normalizedInput.model.providerID)
+    // Before the settings of a category or fallback, which win over the agent's.
+    moveMaxTokensOutOfOptions(output)
 
     const effective = readEffectiveAutoSwitchRoute(input)
     const storedPromptParams = effective ? undefined : getSessionPromptParams(normalizedInput.sessionID)
@@ -116,8 +150,6 @@ export function createChatParamsHandler(
         }
       }
     }
-
-    moveMaxTokensOutOfOptions(output)
 
     const capabilities = getModelCapabilities({
       providerID: normalizedInput.model.providerID,

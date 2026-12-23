@@ -6,6 +6,7 @@ import {
 } from "../features/claude-code-session-state"
 import type { OhMyOpenCodeConfig } from "../config"
 import { finalizeAgentConfig } from "./agent-config-finalizer"
+import { writtenAgentOptions } from "./written-agent-options"
 
 function createPluginConfig(): OhMyOpenCodeConfig {
   return {
@@ -39,16 +40,24 @@ describe("finalizeAgentConfig", () => {
   test("#given provider settings written on one agent #when agents are finalized #then only that agent carries them in options", () => {
     const thinking = { type: "enabled" as const, budgetTokens: 9000 }
 
+    const pluginConfig: OhMyOpenCodeConfig = {
+      ...createPluginConfig(),
+      agents: {
+        oracle: { provider_options: { thinking }, providerOptions: { serviceTier: "flex" }, maxTokens: 7777 },
+        momus: { model: "a/b", temperature: 0.2 },
+        hephaestus: { displayName: "Smith", reasoningEffort: "high" },
+        metis: { textVerbosity: "low" },
+      },
+    }
     const result = finalizeAgentConfig({
-      config: { agent: { oracle: { model: "a/b", thinking: { type: "enabled" } }, momus: { model: "a/b" } } },
-      pluginConfig: {
-        ...createPluginConfig(),
-        agents: {
-          oracle: { provider_options: { thinking }, providerOptions: { serviceTier: "flex" }, maxTokens: 7777 },
-          momus: { model: "a/b", temperature: 0.2 },
-          metis: { textVerbosity: "low" },
+      config: {
+        agent: {
+          oracle: { model: "a/b", thinking: { type: "enabled" } },
+          momus: { model: "a/b" },
+          hephaestus: { model: "openai/gpt" },
         },
       },
+      pluginConfig,
       configuredDefaultAgent: undefined,
     })
 
@@ -59,6 +68,12 @@ describe("finalizeAgentConfig", () => {
     expect(Object.fromEntries(optionsByAgent)).toEqual({
       oracle: { thinking, serviceTier: "flex", maxTokens: 7777 },
       Momus: undefined,
+      Smith: { reasoningEffort: "high" },
     })
+    expect(["oracle", "Smith", "momus"].map((name) => writtenAgentOptions(pluginConfig, name)?.providerID)).toEqual([
+      "a",
+      "openai",
+      undefined,
+    ])
   })
 })

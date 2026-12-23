@@ -3,6 +3,7 @@ import type { OhMyOpenCodeConfig } from "./config"
 
 import { applyAgentVariant } from "./shared/agent-variant"
 import { createChatParamsHandler } from "./plugin/chat-params"
+import { writtenAgentOptions } from "./plugin-handlers/written-agent-options"
 import { createAutoSwitchPolicy, readEffectiveAutoSwitchRoute } from "./plugin/auto-switch"
 import { createChatHeadersHandler } from "./plugin/chat-headers"
 import { createChatMessageHandler } from "./plugin/chat-message"
@@ -87,6 +88,7 @@ export function createPluginInterface(args: {
       }
       const handler = createChatParamsHandler({
         client: ctx.client,
+        writtenOptions: (name) => writtenAgentOptions(pluginConfig, name),
       })
       await handler(input, output)
     },

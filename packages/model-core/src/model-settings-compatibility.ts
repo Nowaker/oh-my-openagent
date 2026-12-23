@@ -1,5 +1,5 @@
 import { detectHeuristicModelFamily } from "./model-capability-heuristics"
-import { isClaudeAdaptiveThinkingOnlyModel } from "./model-family-detectors"
+import { isClaudeAdaptiveThinkingOnlyModel, isClaudeAlwaysThinkingModel } from "./model-family-detectors"
 import { clampReasoningLevel } from "./reasoning-level"
 
 type CompatibilityField = "variant" | "reasoningEffort" | "temperature" | "topP" | "maxTokens" | "thinking"
@@ -197,8 +197,9 @@ export function resolveCompatibleModelSettings(
     thinking = undefined
   }
   if (thinking?.["type"] === "enabled" && isClaudeAdaptiveThinkingOnlyModel(input.modelID)) {
-    // Not dropped: Opus 4.7 and 4.8 do not think unless a request asks for it.
-    const adaptive = { type: "adaptive" }
+    // Not dropped: Opus 4.7 and 4.8 do not think unless a request asks for it. These models leave the
+    // thinking text out unless a request asks for that too.
+    const adaptive = { type: "adaptive", display: thinking["display"] ?? "summarized" }
     changes.push({
       field: "thinking",
       from: JSON.stringify(thinking),
@@ -206,6 +207,15 @@ export function resolveCompatibleModelSettings(
       reason: "unsupported-by-model-family",
     })
     thinking = adaptive
+  }
+  if (thinking?.["type"] === "disabled" && isClaudeAlwaysThinkingModel(input.modelID)) {
+    changes.push({
+      field: "thinking",
+      from: JSON.stringify(thinking),
+      to: undefined,
+      reason: "unsupported-by-model-family",
+    })
+    thinking = undefined
   }
 
   return {

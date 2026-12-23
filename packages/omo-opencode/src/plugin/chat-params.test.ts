@@ -335,8 +335,10 @@ describe("createChatParamsHandler", () => {
     {
       modelID: "claude-sonnet-5-6",
       thinking: { type: "enabled", budgetTokens: 32000 },
-      sent: { type: "adaptive" },
+      sent: { type: "adaptive", display: "summarized" },
     },
+    { modelID: "claude-sonnet-5-6", thinking: { type: "disabled" }, sent: undefined },
+    { modelID: "claude-sonnet-5", thinking: { type: "disabled" }, sent: { type: "disabled" } },
     { modelID: "claude-sonnet-5-6", thinking: { type: "adaptive" }, sent: { type: "adaptive" } },
     {
       modelID: "claude-sonnet-4-6",
@@ -413,5 +415,65 @@ describe("createChatParamsHandler", () => {
     await createChatParamsHandler()(input, output)
 
     expect(output.options.reasoningEffort).toBe(sent)
+  })
+
+  test("a category's output limit wins over the one written on the agent", async () => {
+    setSessionPromptParams("ses_chat_params", { maxOutputTokens: 8_000 })
+    const input = {
+      sessionID: "ses_chat_params",
+      agent: { name: "sisyphus-junior" },
+      model: { providerID: "anthropic", id: "claude-sonnet-4-6", capabilities: { reasoning: true } },
+      provider: { id: "anthropic" },
+      message: {},
+    }
+    const output: ChatParamsOutput = { maxOutputTokens: 32_000, options: { maxTokens: 64_000 } }
+
+    await createChatParamsHandler()(input, output)
+
+    expect(output).toEqual({ maxOutputTokens: 8_000, options: {} })
+  })
+
+  test.each([
+    { providerID: "openai", kept: true },
+    { providerID: "xai", kept: false },
+  ])("written options of an openai agent on $providerID: kept $kept", async ({ providerID, kept }) => {
+    const input = {
+      sessionID: "ses_chat_params",
+      agent: { name: "oracle" },
+      model: { providerID, id: "some-model", capabilities: { reasoning: true } },
+      provider: { id: providerID },
+      message: {},
+    }
+    const written = { serviceTier: "flex", textVerbosity: "high", maxTokens: 7_777 }
+    // OpenCode's own options, and a value a variant put over the written one, are not the user's
+    const output: ChatParamsOutput = {
+      maxOutputTokens: 32_000,
+      options: { ...written, textVerbosity: "low", store: false },
+    }
+
+    await createChatParamsHandler({
+      writtenOptions: () => ({ providerID: "openai", options: written }),
+    })(input, output)
+
+    expect(output).toEqual({
+      maxOutputTokens: 7_777,
+      options: { textVerbosity: "low", store: false, ...(kept ? { serviceTier: "flex" } : {}) },
+    })
+  })
+
+  test("written options stay on every anthropic provider", async () => {
+    const input = {
+      sessionID: "ses_chat_params",
+      agent: { name: "oracle" },
+      model: { providerID: "anthropic-restricted", id: "claude-sonnet-4-6", capabilities: { reasoning: true } },
+      provider: { id: "anthropic-restricted" },
+      message: {},
+    }
+    const options = { thinking: { type: "enabled", budgetTokens: 9_000 } }
+    const output: ChatParamsOutput = { options: { ...options } }
+
+    await createChatParamsHandler({ writtenOptions: () => ({ providerID: "anthropic", options }) })(input, output)
+
+    expect(output.options).toEqual(options)
   })
 })
