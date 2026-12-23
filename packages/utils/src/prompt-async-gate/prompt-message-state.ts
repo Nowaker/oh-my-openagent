@@ -175,14 +175,20 @@ function partIsWaitingOnTool(part: unknown): boolean {
  * match exactly: a rejection with feedback starts the same way, and there the turn goes on.
  * - PermissionV1.RejectedError, packages/core/src/v1/permission.ts, via session/processor.ts failToolCall
  * - Question.RejectedError, packages/opencode/src/question/index.ts, via the same failToolCall
- * - "Cancelled": ESC during a subtask command or subagent, session/prompt.ts handleSubtask's interrupt, which stores no
- *   `interrupted` mark on engines and histories from before it set one
  */
 const USER_STOPPED_TOOL_ERRORS: ReadonlySet<unknown> = new Set([
   "The user rejected permission to use this specific tool call.",
   "The user dismissed this question",
-  "Cancelled",
 ])
+
+/**
+ * ESC during a subtask command or subagent: session/prompt.ts handleSubtask's interrupt stores the `task` tool as an
+ * error with exactly this text. The engine sets no `interrupted` mark there on purpose, because it would change what
+ * `opencode run` shows, so this text is the only signal. Only the `task` tool counts: an MCP server or plugin tool can
+ * fail with the same word, and that is an ordinary failure.
+ */
+const STOPPED_SUBTASK_ERROR = "Cancelled"
+const SUBTASK_TOOL = "task"
 
 /** A call stopped with ESC is stored as an error marked `interrupted` (session/processor.ts, the abort of running calls). */
 function toolStateWasStoppedByUser(state: Record<string, unknown>): boolean {
@@ -202,7 +208,11 @@ function partIsUnresolvedTool(part: unknown): boolean {
   if (!isRecord(state)) {
     return true
   }
-  if (state.status === "error") return toolStateWasStoppedByUser(state)
+  if (state.status === "error") {
+    return (
+      toolStateWasStoppedByUser(state) || (partToolName(part) === SUBTASK_TOOL && state.error === STOPPED_SUBTASK_ERROR)
+    )
+  }
   return state.status !== "completed"
 }
 
