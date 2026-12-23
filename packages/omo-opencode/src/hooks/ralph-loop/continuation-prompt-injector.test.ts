@@ -149,6 +149,36 @@ describe("ralph-loop continuation prompt injector", () => {
     expect(promptCalls).toBe(0)
   })
 
+  test("#given a reset iteration's new session whose history cannot be read #when its continuation is injected #then the prompt is sent", async () => {
+    // given
+    const sent: string[] = []
+    const ctx = {
+      client: {
+        session: {
+          messages: async (input: { path: { id: string } }) =>
+            input.path.id === "ses_ralph_previous" ? { data: [] } : { error: { name: "BadRequest" } },
+          promptAsync: async (input: { path: { id: string } }) => {
+            sent.push(input.path.id)
+            return {}
+          },
+        },
+      },
+    }
+
+    // when
+    const result = await injectContinuationPrompt(ctx as never, {
+      sessionID: "ses_ralph_new",
+      inheritFromSessionID: "ses_ralph_previous",
+      prompt: "continue",
+      directory: "/tmp/test",
+      apiTimeoutMs: 50,
+    })
+
+    // then
+    expect(result).toEqual({ status: "dispatched" })
+    expect(sent).toEqual(["ses_ralph_new"])
+  })
+
   test("#given inherited message agent has ZWSP prefix #when injecting continuation prompt #then promptAsync receives registered display agent", async () => {
     // given
     let promptBody: { agent?: string; noReply?: boolean } | undefined

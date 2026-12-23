@@ -150,6 +150,8 @@ export async function injectContinuationPrompt(
       source: "ralph-loop",
       settleMs: options.idleSettleMs,
       queueBehavior: "defer",
+      // A reset iteration's session was just created: it has no turn of its own a prompt could cut into.
+      ...(options.inheritFromSessionID !== undefined && { checkToolState: false }),
       shouldDispatch: options.shouldDispatch,
       input: {
         path: { id: options.sessionID },
