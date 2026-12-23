@@ -8,17 +8,28 @@ import { windowsTreeKillArgs } from "../packages/memory-core/src/concurrency/win
 const repoRoot = fileURLToPath(new URL("..", import.meta.url))
 const isWindows = process.platform === "win32"
 
+// A caller that stops a build through its process group (Vibeterm's fork builds) sets
+// OMO_BUILD_KEEP_PROCESS_GROUP=1: every step then stays in the build's own group, so a signal to
+// that group reaches the whole build, and the group is empty once nothing of the build is left.
+const keepsProcessGroup = process.env.OMO_BUILD_KEEP_PROCESS_GROUP === "1"
+
 // Detach each child on POSIX so it leads its own process group, letting us SIGKILL the whole
 // group (child + any grandchildren it spawned, e.g. `npm ci` / `bun build` sub-processes) on
 // abort. A plain child.kill() only signals the immediate child, so grandchildren survive and a
 // failed build would otherwise wait out a slow sibling. On Windows there is no process group;
-// killTree computes a creation-time-checked tree and names each PID explicitly.
+// killTree computes a creation-time-checked tree and names each PID explicitly. Steps kept in the
+// build's own group share it with the build, so killTree walks their descendants instead.
 function killTree(child: ReturnType<typeof spawn>): void {
   const pid = child.pid
   if (pid === undefined) return
   if (isWindows) {
     const args = windowsTreeKillArgs(pid)
     if (args.length > 0) spawnSync("taskkill", args, { stdio: "ignore", windowsHide: true })
+    return
+  }
+  if (keepsProcessGroup) {
+    // An exited child is reaped, so its pid may already be another process's.
+    if (child.exitCode === null && child.signalCode === null) killDescendants(pid)
     return
   }
   try {
@@ -28,6 +39,33 @@ function killTree(child: ReturnType<typeof spawn>): void {
     // other failure (e.g. the child never became a group leader) falls back to a direct kill.
     if (error instanceof Error && "code" in error && error.code === "ESRCH") return
     child.kill("SIGKILL")
+  }
+}
+
+// Stops each process before listing its children: a stopped process starts no new ones and stays
+// their parent, so the walk ends with the whole tree in hand.
+function killDescendants(root: number): void {
+  const tree = new Set<number>()
+  let found = [root]
+  while (found.length > 0) {
+    for (const pid of found) {
+      tree.add(pid)
+      signalIfAlive(pid, "SIGSTOP")
+    }
+    const listing = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid="], { encoding: "utf8" }).stdout ?? ""
+    found = listing.split("\n").flatMap((line) => {
+      const [pid, parent] = line.trim().split(/\s+/u).map(Number)
+      return pid !== undefined && parent !== undefined && tree.has(parent) && !tree.has(pid) ? [pid] : []
+    })
+  }
+  for (const pid of tree) signalIfAlive(pid, "SIGKILL")
+}
+
+function signalIfAlive(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(pid, signal)
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error
   }
 }
 
@@ -112,9 +150,10 @@ function runNode(node: BuildNode, env: NodeJS.ProcessEnv, liveChildren?: Set<Ret
       cwd: repoRoot,
       env,
       shell: isWindows,
-      // POSIX: lead a new process group so killTree can SIGKILL the whole subtree on abort.
+      // POSIX: lead a new process group so killTree can SIGKILL the whole subtree on abort,
+      // unless the caller asked to keep the steps in the build's group.
       // Windows has no process groups; killTree checks the process table there.
-      detached: !isWindows,
+      detached: !isWindows && !keepsProcessGroup,
       stdio: ["ignore", "pipe", "pipe"],
     })
     liveChildren?.add(child)
