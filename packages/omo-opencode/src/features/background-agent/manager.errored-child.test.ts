@@ -1459,6 +1459,33 @@ describe("a background child whose run ended on an error", () => {
       expect(reads.length).toBeLessThanOrEqual(UNANSWERED_PROMPT_IDLE_POLLS + 2)
     })
 
+    test("#given an idle child with 25 notices after its last turn #when it is polled #then its whole history is read again only after a new message or a change", async () => {
+      // given
+      const sessionID = "ses_reads_widen_once"
+      const started = Date.now() - 60_000
+      const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+      const notice = (index: number) => noteAfter(started, "Paused by the parent", `msg_n${index}`, 100 + index)
+      const messages = [...childHistory(started, "partial", error), ...Array.from({ length: 25 }, (_, index) => notice(index + 10))]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+      const wholeReads = () => child.reads.filter((limit) => limit === undefined).length
+
+      // when
+      await poll(child.manager, 5)
+      const unchanged = wholeReads()
+      messages.push(notice(50))
+      await poll(child.manager, 2)
+      const afterMessage = wholeReads()
+      child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...messages[0]?.info, sessionID } } })
+      await poll(child.manager, 2)
+      const afterChange = wholeReads()
+      const status = child.task.status
+      await child.manager.shutdown()
+
+      // then
+      expect([unchanged, afterMessage, afterChange]).toEqual([1, 2, 3])
+      expect(status).toBe("running")
+    })
+
     test("#given a long child whose newest messages are all notices #when it is polled #then the whole history is read to find its answer", async () => {
       // given
       const sessionID = "ses_reads_widen"

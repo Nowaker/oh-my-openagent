@@ -404,6 +404,8 @@ export class BackgroundManager {
   private readonly toolCallSteps = new Map<string, string>()
   /** The newest user message of each child that events showed; a reply to an older one may leave it unanswered. */
   private readonly newestPrompts = new Map<string, string>()
+  /** The whole history of a child whose newest messages decided nothing, by the ids of those newest messages. */
+  private readonly wholeHistories = new WeakMap<BackgroundTask, { newest: string; history: Promise<ChildHistory | "unreadable"> }>()
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -1743,6 +1745,7 @@ The fallback retry session is now created and can be inspected directly.
     task.startedAt = run.startedAt
     task.runOutputSince = run.startedAt?.getTime() ?? Date.now()
     task.earlierMessages = undefined
+    this.wholeHistories.delete(task)
     task.completedAt = undefined
     task.error = undefined
     task.result = undefined
@@ -2520,6 +2523,7 @@ The fallback retry session is now created and can be inspected directly.
       if (!resolved?.isCurrent) return
 
       const { task } = resolved
+      this.wholeHistories.delete(task)
       // session.idle reads this when it completes on output seen in events, without fetching the messages.
       // An event carries no parts, so a user message holds the child until a read tells a notice from a prompt.
       // A step still running, or one the engine goes on from (tool-calls), holds it too: an unpaused child is idle for a
@@ -3266,9 +3270,22 @@ The task was re-queued on a fallback model after a retryable failure.
     const complete = options.whole === true || all.length < CHILD_HISTORY_WINDOW || messages.length < all.length
     // readLastTurn skips compaction summaries, so a window whose only assistant messages are summaries holds no turn.
     if (!complete && !messages.some((message) => message.info?.role === "assistant" && !isCompaction(message))) {
-      return this.readChildHistory(sessionID, { whole: true })
+      return this.readWholeChildHistory(sessionID, messages)
     }
     return { messages, complete }
+  }
+
+  /** Reads a child's whole history once, then again only when its newest messages are others or an event changes one. */
+  private async readWholeChildHistory(sessionID: string, newestMessages: ChildHistory["messages"]): Promise<ChildHistory | "unreadable"> {
+    const task = this.findBySession(sessionID)
+    const newest = newestMessages.map((message) => message.info?.id).join()
+    const known = task && this.wholeHistories.get(task)
+    if (known?.newest === newest) return known.history
+    const read = { newest, history: this.readChildHistory(sessionID, { whole: true }) }
+    if (task) this.wholeHistories.set(task, read)
+    const history = await read.history
+    if (task && history === "unreadable" && this.wholeHistories.get(task) === read) this.wholeHistories.delete(task)
+    return history
   }
 
   /** The newest `limit` messages of a child's session, or all of them. */
@@ -3318,7 +3335,7 @@ The task was re-queued on a fallback model after a retryable failure.
     const reachesRunStart =
       outputSince !== undefined && history.messages.some((message) => (message.info?.time?.created ?? Infinity) < outputSince)
     if (history.complete || reachesRunStart) return false
-    const whole = await this.readChildHistory(sessionID, { whole: true })
+    const whole = await this.readWholeChildHistory(sessionID, history.messages)
     return whole === "unreadable" || this.historyShowsOutput(sessionID, whole.messages, outputSince)
   }
 
