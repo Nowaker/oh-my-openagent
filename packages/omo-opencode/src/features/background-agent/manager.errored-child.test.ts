@@ -207,6 +207,46 @@ describe("a background child whose run ended on an error", () => {
     expect(calls.filter((call) => call !== "abort")).toEqual([])
   })
 
+  test("#given a final recovery pause that answered two stranded prompts with error replies #when it ends and their events arrive #then the parent gets one ERROR and no run starts", async () => {
+    // given
+    const sessionID = "ses_stranded_replies"
+    const error = { name: "UnknownError", data: { message: UNSENDABLE } }
+    const pause = { at: Date.now(), state: "paused", mode: "soft", source: { kind: "api", client: "parked-child-recovery" },
+      recovery: "source-changed", reason: UNSENDABLE }
+    const started = Date.now() - 60_000
+    const reply = (id: string, parentID: string, at: number): Message => ({
+      info: { id, role: "assistant", parentID, finish: "error", error, time: { created: started + at, completed: started + at + 1 } },
+      parts: [],
+    })
+    const messages: Message[] = [
+      ...childHistory(started, "partial", error),
+      { info: { id: "msg_3", role: "user", time: { created: started + 40 } }, parts: [{ type: "text", text: "Also check the tests" }] },
+      { info: { id: "msg_4", role: "user", time: { created: started + 50 } }, parts: [{ type: "text", text: "And the docs" }] },
+      reply("msg_5", "msg_3", 60),
+      reply("msg_6", "msg_4", 70),
+    ]
+    const child = setUp({ sessionID, status: { type: "idle", paused: pause }, storedPause: pause, resumed: false, messages })
+
+    // when
+    await errorThenIdle(child.manager, sessionID, error)
+    await poll(child.manager, 3)
+    await child.firstNotice()
+    for (const message of messages.slice(-2)) {
+      child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...message.info, sessionID } } })
+    }
+    await poll(child.manager, 2)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[0]).toContain(UNSENDABLE)
+    expect(child.task.status).toBe("error")
+    expect(child.releases()).toBe(1)
+    expect(calls.filter((call) => call !== "abort")).toEqual([])
+  })
+
   test.each(cases)("#given an outcome-unknown recovery pause on %s #when it ends #then the parent gets one ERROR with the engine's text and nothing is sent", async (_name, resumed, output) => {
     // given
     const sessionID = `ses_unknown_${resumed}_${output}`
