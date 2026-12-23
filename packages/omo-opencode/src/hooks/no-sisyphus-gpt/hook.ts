@@ -8,6 +8,7 @@ import {
 } from "../../features/claude-code-session-state"
 import { AGENT_MODEL_REQUIREMENTS, log } from "../../shared"
 import { getAgentConfigKey } from "../../shared/agent-display-names"
+import { getMessageVariant, setMessageVariant } from "../../shared/message-variant"
 
 const TOAST_TITLE = "NEVER Use Sisyphus with GPT"
 const TOAST_MESSAGE = [
@@ -77,7 +78,8 @@ export function createNoSisyphusGptHook(ctx: PluginInput, options: NoSisyphusGpt
       const agentKey = getAgentConfigKey(rawAgent)
       const modelID = input.model?.modelID
       const native = !!modelID && (isGptNativeSisyphusModel(modelID) || isGpt6Model(modelID))
-      const redirect = agentKey === "sisyphus" && !!modelID && isGptModel(modelID) && (!native || options.gptToHephaestus === true)
+      const redirect =
+        agentKey === "sisyphus" && !!modelID && isGptModel(modelID) && (!native || options.gptToHephaestus === true)
 
       if (
         !redirect &&
@@ -86,11 +88,11 @@ export function createNoSisyphusGptHook(ctx: PluginInput, options: NoSisyphusGpt
         modelID &&
         (isGptNativeSisyphusModel(modelID) || isGpt6Model(modelID)) &&
         output?.message &&
-        output.message.variant === undefined
+        getMessageVariant(output.message) === undefined
       ) {
         const variant = getNativeSisyphusGptVariant(input.model)
         if (variant !== undefined) {
-          output.message.variant = variant
+          setMessageVariant(output.message, variant)
         }
       }
 

@@ -11,13 +11,13 @@ const SISYPHUS_DISPLAY = getAgentDisplayName("sisyphus")
 const HEPHAESTUS_DISPLAY = getAgentDisplayName("hephaestus")
 
 type HookOutput = {
-  message: { agent?: string; variant?: string; [key: string]: unknown }
+  message: { agent?: string; model: { variant?: string }; [key: string]: unknown }
   parts: unknown[]
 }
 
 function createOutput(): HookOutput {
   return {
-    message: {},
+    message: { model: {} },
     parts: [],
   }
 }
@@ -133,7 +133,7 @@ describe("no-sisyphus-gpt hook", () => {
     // then Sisyphus remains selected with its configured Sol effort
     expect(showToast).toHaveBeenCalledTimes(0)
     expect(output.message.agent).toBeUndefined()
-    expect(output.message.variant).toBe("medium")
+    expect(output.message.model.variant).toBe("medium")
   })
 
   test("sets medium variant for gpt-5.5 model when native Sisyphus support is used", async () => {
@@ -156,7 +156,7 @@ describe("no-sisyphus-gpt hook", () => {
     // then - Sisyphus stays active and receives its configured GPT-5.5 variant
     expect(showToast).toHaveBeenCalledTimes(0)
     expect(output.message.agent).toBeUndefined()
-    expect(output.message.variant).toBe("medium")
+    expect(output.message.model.variant).toBe("medium")
   })
 
   test("preserves selected variant for gpt-5.5 model when native Sisyphus support is used", async () => {
@@ -164,7 +164,7 @@ describe("no-sisyphus-gpt hook", () => {
     const showToast = spyOn({ fn: async () => ({}) }, "fn")
     const hook = createNoSisyphusGptHook(createHookContext(showToast))
 
-    const output: HookOutput = { message: { variant: "high" }, parts: [] }
+    const output: HookOutput = { message: { model: { variant: "high" } }, parts: [] }
 
     // when - chat.message runs with gpt-5.5
     await hook["chat.message"]?.(
@@ -179,7 +179,7 @@ describe("no-sisyphus-gpt hook", () => {
     // then - user-selected variant is not overwritten
     expect(showToast).toHaveBeenCalledTimes(0)
     expect(output.message.agent).toBeUndefined()
-    expect(output.message.variant).toBe("high")
+    expect(output.message.model.variant).toBe("high")
   })
 
   test("does not show toast for non-gpt model", async () => {
