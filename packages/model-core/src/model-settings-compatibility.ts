@@ -16,6 +16,7 @@ type DesiredModelSettings = {
 type CompatibilityCapabilities = {
   variants?: string[]
   reasoningEfforts?: string[]
+  offeredEfforts?: string[]
   supportsTemperature?: boolean
   supportsTopP?: boolean
   maxOutputTokens?: number
@@ -123,7 +124,8 @@ export function resolveCompatibleModelSettings(
   }
 
   let reasoningEffort = input.desired.reasoningEffort
-  if (reasoningEffort !== undefined) {
+  const offered = input.capabilities?.offeredEfforts?.includes(reasoningEffort?.toLowerCase() ?? "")
+  if (reasoningEffort !== undefined && !offered) {
     const normalized = reasoningEffort.toLowerCase()
     const resolved = resolveField(
       normalized,

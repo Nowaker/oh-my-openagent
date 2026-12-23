@@ -7,6 +7,7 @@ import {
   readRuntimeModel,
   readRuntimeModelLimitOutput,
   readRuntimeModelModalities,
+  readRuntimeModelOfferedEfforts,
   readRuntimeModelReasoningSupport,
   readRuntimeModelTemperatureSupport,
   readRuntimeModelThinkingSupport,
@@ -147,6 +148,7 @@ export function getModelCapabilities(input: GetModelCapabilitiesInput): ModelCap
   const heuristicFamily = detectHeuristicModelFamily(canonicalization.canonicalModelID)
 
   const runtimeVariants = readRuntimeModelVariants(runtimeModel)
+  const offeredEfforts = readRuntimeModelOfferedEfforts(runtimeModel)
   const runtimeReasoning = readRuntimeModelReasoningSupport(runtimeModel)
   const runtimeThinking = readRuntimeModelThinkingSupport(runtimeModel)
   const runtimeTemperature = readRuntimeModelTemperatureSupport(runtimeModel)
@@ -230,6 +232,7 @@ export function getModelCapabilities(input: GetModelCapabilitiesInput): ModelCap
     variants: runtimeVariants ?? providerOverride?.variants ?? override?.variants ?? heuristicFamily?.variants,
     reasoningEfforts:
       providerOverride?.reasoningEfforts ?? override?.reasoningEfforts ?? heuristicFamily?.reasoningEfforts,
+    ...(offeredEfforts.length > 0 ? { offeredEfforts } : {}),
     reasoning: runtimeReasoning ?? snapshotEntry?.reasoning,
     supportsThinking:
       override?.supportsThinking ?? runtimeThinking ?? snapshotEntry?.reasoning ?? heuristicFamily?.supportsThinking,
