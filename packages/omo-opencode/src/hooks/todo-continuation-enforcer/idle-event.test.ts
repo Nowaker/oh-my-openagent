@@ -189,6 +189,48 @@ describe("handleSessionIdle", () => {
     }
   })
 
+  it("#given the user rejected a permission and the turn ended on it #when the session goes idle with open todos #then no continuation is started", async () => {
+    // given
+    const sessionID = "ses_rejected_permission"
+    const { store, trackCalls, state } = createStateStore()
+    const ctx = {
+      client: {
+        session: {
+          messages: async () => ({
+            data: [
+              { info: { role: "user" }, parts: [{ type: "text", text: "Clean up the build directory" }] },
+              {
+                info: { role: "assistant", finish: "tool-calls", time: { completed: Date.now() } },
+                parts: [
+                  {
+                    type: "tool",
+                    tool: "bash",
+                    state: { status: "error", error: "The user rejected permission to use this specific tool call." },
+                  },
+                ],
+              },
+            ],
+          }),
+          todo: async () => ({
+            data: [{ id: "todo-1", content: "Clean up the build directory", status: "in_progress", priority: "high" }],
+          }),
+        },
+      },
+      directory: "/tmp/test",
+    }
+
+    try {
+      // when
+      await handleSessionIdle({ ctx: ctx as never, sessionID, sessionStateStore: store })
+
+      // then
+      expect(trackCalls).toEqual([])
+      expect(state.countdownStartedAt).toBeUndefined()
+    } finally {
+      store.cancelCountdown(sessionID)
+    }
+  })
+
   it("skips todo continuation when session messages cannot be inspected", async () => {
     // given
     const sessionID = "ses_messages_fetch_fails"

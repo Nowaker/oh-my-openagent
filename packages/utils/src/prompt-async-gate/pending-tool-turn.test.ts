@@ -432,4 +432,41 @@ describe("latestAssistantTurnBlocksInternalPrompt", () => {
     // then
     expect(blocks).toBe(true)
   })
+
+  describe("a tool call the user stopped", () => {
+    const REJECTED = "The user rejected permission to use this specific tool call."
+    const turnEndingOn = (state: Record<string, unknown>, tool = "bash") => [
+      {
+        info: { role: "assistant", finish: "tool-calls", time: { created: 2000, completed: 3000 } },
+        parts: [{ type: "tool", tool, state: { status: "error", ...state } }],
+      },
+    ]
+
+    test("#given a turn that ended on a rejected permission #when checking prompt safety #then internal prompts stay blocked", () => {
+      expect(latestAssistantTurnBlocksInternalPrompt(turnEndingOn({ error: REJECTED }))).toBe(true)
+    })
+
+    test("#given a turn that ended on a tool call stopped with ESC #when checking prompt safety #then internal prompts stay blocked", () => {
+      const messages = turnEndingOn({ error: "Tool execution aborted", metadata: { interrupted: true } })
+      expect(latestAssistantTurnBlocksInternalPrompt(messages)).toBe(true)
+    })
+
+    test("#given a turn that ended on a question the user dismissed inside another tool #when checking prompt safety #then internal prompts stay blocked", () => {
+      const messages = turnEndingOn({ error: "The user dismissed this question" }, "plan_exit")
+      expect(latestAssistantTurnBlocksInternalPrompt(messages)).toBe(true)
+    })
+
+    test("#given a permission rejected with feedback #when checking prompt safety #then internal prompts are not blocked", () => {
+      const messages = turnEndingOn({ error: `${REJECTED.slice(0, -1)} with the following feedback: use rg instead` })
+      expect(latestAssistantTurnBlocksInternalPrompt(messages)).toBe(false)
+    })
+
+    test("#given a real user message after a rejected permission #when checking prompt safety #then internal prompts are not blocked", () => {
+      const messages = [
+        ...turnEndingOn({ error: REJECTED }),
+        { info: { role: "user", time: { created: 4000 } }, parts: [{ type: "text", text: "Carry on without it" }] },
+      ]
+      expect(latestAssistantTurnBlocksInternalPrompt(messages)).toBe(false)
+    })
+  })
 })

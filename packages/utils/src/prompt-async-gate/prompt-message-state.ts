@@ -171,8 +171,25 @@ function partIsWaitingOnTool(part: unknown): boolean {
 }
 
 /**
+ * The errors OpenCode stores on a tool call the user stopped, which ends the turn on purpose (session/processor.ts,
+ * failToolCall). The text must match exactly: a rejection with feedback starts the same way, and there the turn goes on.
+ * - PermissionV1.RejectedError, packages/core/src/v1/permission.ts
+ * - QuestionV2.RejectedError, packages/core/src/question.ts
+ */
+const USER_STOPPED_TOOL_ERRORS: ReadonlySet<unknown> = new Set([
+  "The user rejected permission to use this specific tool call.",
+  "The user dismissed this question",
+])
+
+/** A call stopped with ESC is stored as an error marked `interrupted` (session/processor.ts, the abort of running calls). */
+function toolStateWasStoppedByUser(state: Record<string, unknown>): boolean {
+  return (isRecord(state.metadata) && state.metadata.interrupted === true) || USER_STOPPED_TOOL_ERRORS.has(state.error)
+}
+
+/**
  * A tool call with no result yet. One that failed is finished: OpenCode sends its error to the model like any result and
- * counts only pending and running calls as outstanding. A state that cannot be read counts as unresolved.
+ * counts only pending and running calls as outstanding. One the user stopped is not, so nothing restarts the turn on its
+ * own; a real user message after it ends the scan first. A state that cannot be read counts as unresolved.
  */
 function partIsUnresolvedTool(part: unknown): boolean {
   if (!isRecord(part) || !partIsToolCall(part)) {
@@ -182,7 +199,8 @@ function partIsUnresolvedTool(part: unknown): boolean {
   if (!isRecord(state)) {
     return true
   }
-  return state.status !== "completed" && state.status !== "error"
+  if (state.status === "error") return toolStateWasStoppedByUser(state)
+  return state.status !== "completed"
 }
 
 function partHasSubstantiveAssistantOutput(part: unknown): boolean {
