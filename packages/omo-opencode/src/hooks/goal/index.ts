@@ -72,8 +72,6 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
     }
     inFlightContinuations.add(sessionID)
     try {
-      // A stop by the user always stops: an active goal goes on with the user's next message.
-      if (await lastTurnStopped(sessionID)) return
       const promptText = buildContinuationPrompt(goal)
       const promptResult = await dispatchInternalPrompt({
         mode: "async",
@@ -82,6 +80,10 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
         source: `${HOOK_NAME}:idle-continuation`,
         settleMs: 150,
         queueBehavior: "defer",
+        // A stop by the user always stops: an active goal goes on with the user's next message. ESC publishes
+        // session.idle before the engine saves the abort, so this reads after the gate's settle and its own history
+        // check; a turn still unsaved at that check is unfinished and holds the prompt there.
+        shouldDispatch: async () => !(await lastTurnStopped(sessionID)),
         input: {
           path: { id: sessionID },
           body: {
