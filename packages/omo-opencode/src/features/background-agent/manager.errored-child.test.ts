@@ -6,6 +6,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { BackgroundManager } from "./manager"
 import { DEFAULT_STALE_TIMEOUT_MS } from "./constants"
+import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import { MIN_ERRORED_IDLE_POLLS, UNANSWERED_PROMPT_IDLE_POLLS } from "./session-stopped-on-error"
 import type { BackgroundTask } from "./types"
 
@@ -829,6 +830,102 @@ describe("a background child whose run ended on an error", () => {
     expect(child.task.status).toBe("error")
     expect(child.notices).toHaveLength(2)
     expect(child.notices[1]).toContain("[BACKGROUND TASK ERROR]")
+  })
+
+  test("#given OMO's own retry prompt that the wait ended on #when it is answered later #then the answer is its own run and the task keeps its prompt", async () => {
+    // given
+    const sessionID = "ses_late_internal_prompt"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [...childHistory(started, "partial", undefined), userAfter(started, [createInternalAgentTextPart("continue")])]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    const prompt = child.task.prompt
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await child.firstNotice()
+    const confirmed = trackConfirmations(child.manager)
+
+    // when
+    const now = Date.now() + 1_000
+    store(child.manager, messages, sessionID, { info: { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop",
+      time: { created: now, completed: now + 1 } }, parts: [{ type: "text", text: "Continued, done" }] })
+    await confirmed()
+    await poll(child.manager, 1)
+    await child.noticeCount(2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("completed")
+    expect(child.task.prompt).toBe(prompt)
+    expect(child.notices).toHaveLength(2)
+  })
+
+  test("#given two waiting prompts the wait ended on #when each is answered later #then each answer is its own run, reported once", async () => {
+    // given
+    const sessionID = "ses_two_late_answers"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [
+      ...childHistory(started, "partial", undefined),
+      userAfter(started, [{ type: "text", text: "First extra" }]),
+      { info: { id: "msg_4", role: "user", time: { created: started + 50 } }, parts: [{ type: "text", text: "Second extra" }] },
+    ]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await child.firstNotice()
+    const confirmed = trackConfirmations(child.manager)
+    const answer = (id: string, parentID: string, text: string): Message => {
+      const now = Date.now()
+      return { info: { id, role: "assistant", parentID, finish: "stop", time: { created: now, completed: now + 1 } }, parts: [{ type: "text", text }] }
+    }
+
+    // when
+    const first = answer("msg_5", "msg_3", "First extra done")
+    store(child.manager, messages, sessionID, first)
+    await confirmed(1)
+    await poll(child.manager, 1)
+    await child.noticeCount(2)
+    store(child.manager, messages, sessionID, answer("msg_6", "msg_4", "Second extra done"))
+    await confirmed(2)
+    await poll(child.manager, 1)
+    await child.noticeCount(3)
+    child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...first.info, sessionID } } })
+    await poll(child.manager, 2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(3)
+  })
+
+  test("#given a child the prompt wait ends #when its prompt is answered while the notice is being queued #then the answer is its own run and nothing was aborted", async () => {
+    // given
+    const sessionID = "ses_answer_during_notice"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [...childHistory(started, "partial", undefined), userAfter(started, [{ type: "text", text: "One more thing" }])]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    const confirmed = trackConfirmations(child.manager)
+    const enqueue = child.manager["enqueueTaskNotice"].bind(child.manager)
+    let answered = false
+    child.manager["enqueueTaskNotice"] = async (...args: Parameters<typeof enqueue>) => {
+      if (!answered) {
+        answered = true
+        const now = Date.now() + 1_000
+        store(child.manager, messages, sessionID, { info: { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop",
+          time: { created: now, completed: now + 1 } }, parts: [{ type: "text", text: "The one more thing, done" }] })
+      }
+      return enqueue(...args)
+    }
+
+    // when
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    const callsAtFirstEnd = [...child.calls]
+    await confirmed()
+    await poll(child.manager, 1)
+    await child.noticeCount(2)
+    await child.manager.shutdown()
+
+    // then
+    expect(callsAtFirstEnd).toEqual([])
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(2)
   })
 
   test("#given a child that completed past a wake=later note #when the later wake's prompt is answered #then that answer is its own run, reported once", async () => {

@@ -66,7 +66,7 @@ describe("getStoppedSessionError", () => {
     const result = readLastTurn(messages)
 
     // then
-    expect(result).toEqual({ kind: "waiting", behind: { kind: "errored", error: "APIError: Rate limit reached for requests" } })
+    expect(result).toMatchObject({ kind: "waiting", behind: { kind: "errored", error: "APIError: Rate limit reached for requests" } })
   })
 
   test("#given a full answer whose closing compaction failed #when read #then the answer decides, not the failed summary", () => {
@@ -116,7 +116,7 @@ describe("getStoppedSessionError", () => {
     expect(result).toBe("APIError: Rate limit reached for requests")
   })
 
-  test("#given prompts after the last turn #when read #then it is waiting on the newest one", () => {
+  test("#given prompts after the last turn #when read #then it is waiting on them, newest first", () => {
     // given
     const messages = [
       { info: { id: "msg_1", role: "assistant", time: { created: 1 } } },
@@ -129,7 +129,14 @@ describe("getStoppedSessionError", () => {
     const result = readLastTurn(messages)
 
     // then
-    expect(result).toEqual({ kind: "waiting", behind: { kind: "answered" }, promptID: "msg_3", promptCreated: 3 })
+    expect(result).toEqual({
+      kind: "waiting",
+      behind: { kind: "answered" },
+      prompts: [
+        { id: "msg_3", created: 3, text: "second" },
+        { id: "msg_2", created: 2, text: "first" },
+      ],
+    })
   })
 
   test("#given an errored turn from before the current run #when read since the run started #then there is no turn yet", () => {

@@ -1,21 +1,28 @@
-import { isTerminalNoReplyUserMessage } from "../../shared/internal-initiator-marker"
+import {
+  isSyntheticOrInternalUserMessage,
+  isTerminalNoReplyUserMessage,
+  stripInternalInitiatorMarkers,
+} from "../../shared/internal-initiator-marker"
 import { isAbortError } from "../../shared/is-abort-error"
 import { isRecord } from "../../shared/record-type-guard"
 
 type SessionMessage = {
   info?: { id?: string; role?: string; error?: unknown; summary?: unknown; noReply?: unknown; time?: { created?: number } }
-  parts?: ReadonlyArray<{ type?: string; text?: string; ignored?: boolean }>
+  parts?: ReadonlyArray<{ type?: string; text?: string; ignored?: boolean; synthetic?: boolean }>
 }
 
 export type AssistantTurn = { readonly kind: "answered" } | { readonly kind: "errored"; readonly error: string }
 
+/** A stored prompt the engine has not started. `text` is left out for one OMO or OpenCode wrote itself, such as a retry. */
+export type WaitingPrompt = { readonly id?: string; readonly created?: number; readonly text?: string }
+
 /**
  * How a session's last turn stands: answered, ended on an error, or a prompt after it still waits for its answer.
- * A waiting turn carries the assistant turn behind the prompt, if there is one, and the newest waiting prompt's ID.
+ * A waiting turn carries the assistant turn behind the prompts, if there is one, and those prompts, newest first.
  */
 export type LastTurn =
   | AssistantTurn
-  | { readonly kind: "waiting"; readonly behind?: AssistantTurn; readonly promptID?: string; readonly promptCreated?: number }
+  | { readonly kind: "waiting"; readonly behind?: AssistantTurn; readonly prompts: readonly WaitingPrompt[] }
 
 // A session.error whose session then goes idle with no output is only transient if something
 // (runtime-fallback, context-window recovery) re-prompts it. This many consecutive idle polls
@@ -65,6 +72,19 @@ export function isCompaction(message: {
     : (message.parts ?? []).some((part) => part.type === "compaction")
 }
 
+function waitingPrompt(message: SessionMessage): WaitingPrompt {
+  const id = message.info?.id
+  const created = message.info?.time?.created
+  const text = (message.parts ?? [])
+    .flatMap((part) => (part.type === "text" && !part.synthetic && !part.ignored && part.text ? [part.text] : []))
+    .join("\n\n")
+  return {
+    ...(id !== undefined && { id }),
+    ...(created !== undefined && { created }),
+    ...(!isSyntheticOrInternalUserMessage(message) && { text: stripInternalInitiatorMarkers(text) }),
+  }
+}
+
 /**
  * Reads the last assistant turn past any notices and compactions after it; undefined for a session with no turn yet.
  * With `since`, an assistant turn created before it belongs to an earlier run and counts as no turn.
@@ -73,17 +93,13 @@ export function readLastTurn(
   messages: readonly SessionMessage[],
   options: { readonly ignoreAborts?: boolean; readonly since?: number } = {},
 ): LastTurn | undefined {
-  let waiting: { readonly kind: "waiting"; readonly promptID?: string; readonly promptCreated?: number } | undefined
+  const prompts: WaitingPrompt[] = []
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
     const role = message?.info?.role
     if (message && isCompaction(message)) continue
     if (role === "user") {
-      const id = message?.info?.id
-      const created = message?.info?.time?.created
-      if (!waiting && message && !isNotice(message)) {
-        waiting = { kind: "waiting", ...(id !== undefined && { promptID: id }), ...(created !== undefined && { promptCreated: created }) }
-      }
+      if (message && !isNotice(message)) prompts.push(waitingPrompt(message))
       continue
     }
     if (role !== "assistant") continue
@@ -92,9 +108,9 @@ export function readLastTurn(
     const turn: AssistantTurn = error === undefined || error === null || (options.ignoreAborts && isAbortError(error))
       ? { kind: "answered" }
       : { kind: "errored", error: describeSessionError(error) }
-    return waiting ? { ...waiting, behind: turn } : turn
+    return prompts.length > 0 ? { kind: "waiting", behind: turn, prompts } : turn
   }
-  return waiting
+  return prompts.length > 0 ? { kind: "waiting", prompts } : undefined
 }
 
 /** The error the session's last assistant turn ended on, past any notices; with `ignoreAborts`, none for an abort. */

@@ -159,9 +159,12 @@ type DirectChildTurn = {
   readonly messageID: string
   readonly startedAt: Date
   readonly previousRunId: string | undefined
-  confirming?: boolean
+  readonly prompt: DirectPrompt
   idleObserved?: boolean
 }
+
+/** A prompt to a child that ended, or that it ended without answering. `waited` marks one its history showed waiting. */
+type DirectPrompt = { readonly created: number; readonly waited?: { readonly text?: string } }
 
 type ResumeTaskSnapshot = {
   run: Pick<
@@ -207,8 +210,9 @@ function resetTurnWaits(task: BackgroundTask): void {
 function settleLastTurn(task: BackgroundTask, lastTurn: LastTurn | undefined): AssistantTurn | undefined | "wait" {
   if (lastTurn?.kind === "waiting") {
     task.consecutiveErroredIdlePolls = 0
-    if (task.unansweredPromptID !== lastTurn.promptID) {
-      task.unansweredPromptID = lastTurn.promptID
+    const newestPromptID = lastTurn.prompts[0]?.id
+    if (task.unansweredPromptID !== newestPromptID) {
+      task.unansweredPromptID = newestPromptID
       task.unansweredPromptIdlePolls = 0
     }
     task.unansweredPromptIdlePolls = (task.unansweredPromptIdlePolls ?? 0) + 1
@@ -216,7 +220,7 @@ function settleLastTurn(task: BackgroundTask, lastTurn: LastTurn | undefined): A
     if (task.unansweredPromptIdlePolls === UNANSWERED_PROMPT_IDLE_POLLS) {
       log("[background-agent] A prompt after the child's last turn was never started, its last turn decides:", {
         taskId: task.id,
-        promptID: lastTurn.promptID,
+        promptID: newestPromptID,
         turn: lastTurn.behind?.kind,
       })
     }
@@ -395,6 +399,9 @@ export class BackgroundManager {
   private readonly abortingSessions = new Map<string, number>()
   private readonly launchingTasks = new Set<BackgroundTask>()
   private readonly resumeHandoffs = new Map<string, Promise<void>>()
+  /** Prompts whose answer would be a run of its own once the current run has ended, by message ID. */
+  private readonly directPrompts = new WeakMap<BackgroundTask, Map<string, DirectPrompt>>()
+  /** The answer to one of `directPrompts` now being confirmed as the child's next run. */
   private readonly directChildTurns = new WeakMap<BackgroundTask, DirectChildTurn>()
   private readonly reserveOwnerWork?: () => Disposable
 
@@ -2295,7 +2302,6 @@ The fallback retry session is now created and can be inspected directly.
 
   private observeDirectChildMessage(task: BackgroundTask, sessionID: string, info: Record<string, unknown>): void {
     if (!this.canObserveDirectChildTurn(task, sessionID)) return
-    const candidate = this.directChildTurns.get(task)
     if (info.role === "user") {
       const created = isRecord(info.time) ? info.time.created : undefined
       const completed = task.completedAt?.getTime()
@@ -2303,43 +2309,57 @@ The fallback retry session is now created and can be inspected directly.
         typeof info.id !== "string" || info.noReply === true || completed === undefined ||
         typeof created !== "number" || !Number.isFinite(created) || created < completed
       ) return
-      if (candidate?.messageID !== info.id) {
-        this.directChildTurns.set(task, { messageID: info.id, startedAt: new Date(created), previousRunId: task.runId })
-      }
+      if (!this.directPrompts.get(task)?.has(info.id)) this.rememberDirectPrompt(task, info.id, { created })
       return
     }
 
-    if (!candidate || candidate.previousRunId !== task.runId || candidate.confirming ||
-        info.role !== "assistant" || info.parentID !== candidate.messageID) return
-    void this.confirmDirectChildTurn(task, sessionID, candidate).catch((error: unknown) => {
-      log("[background-agent] Could not track the direct child turn:", { sessionID, error })
-    })
+    // One answer at a time: the run it starts also reports an answer that arrives while it is being confirmed.
+    if (info.role !== "assistant" || typeof info.parentID !== "string" || this.directChildTurns.has(task)) return
+    const prompts = this.directPrompts.get(task)
+    const prompt = prompts?.get(info.parentID)
+    if (!prompt) return
+    prompts?.delete(info.parentID)
+    const candidate = { messageID: info.parentID, startedAt: new Date(prompt.created), previousRunId: task.runId, prompt }
+    this.directChildTurns.set(task, candidate)
+    void this.confirmDirectChildTurn(task, sessionID, candidate)
+      .catch((error: unknown) => {
+        log("[background-agent] Could not track the direct child turn:", { sessionID, error })
+      })
+      .finally(() => {
+        if (this.directChildTurns.get(task) === candidate) this.directChildTurns.delete(task)
+      })
+  }
+
+  private rememberDirectPrompt(task: BackgroundTask, messageID: string, prompt: DirectPrompt): void {
+    const prompts = this.directPrompts.get(task) ?? new Map<string, DirectPrompt>()
+    prompts.set(messageID, prompt)
+    this.directPrompts.set(task, prompts)
   }
 
   /**
-   * A child the prompt wait ended still has that prompt stored: should the engine start it after all, its answer is
-   * tracked as the child's next run, as a prompt stored after the run ended would be.
+   * A child the prompt wait ends still has its waiting prompts stored: should the engine start one after all, the answer
+   * is tracked as the child's next run, as the answer to a prompt stored after the run ended would be. Called before the
+   * run ends, because an answer can arrive while its notice is being queued.
    */
-  private awaitLateAnswer(task: BackgroundTask, sessionID: string, lastTurn: LastTurn | undefined | "unreadable"): void {
-    if (lastTurn === "unreadable" || lastTurn?.kind !== "waiting" || lastTurn.promptID === undefined) return
-    if (!this.canObserveDirectChildTurn(task, sessionID)) return
-    // Only a direct turn already seen for the run that just ended wins; an older run's candidate is spent.
-    if (this.directChildTurns.get(task)?.previousRunId === task.runId) return
-    this.directChildTurns.set(task, {
-      messageID: lastTurn.promptID,
-      startedAt: new Date(lastTurn.promptCreated ?? Date.now()),
-      previousRunId: task.runId,
-    })
+  private rememberWaitingPrompts(task: BackgroundTask, lastTurn: LastTurn | undefined): void {
+    if (lastTurn?.kind !== "waiting") return
+    for (const { id, created, text } of lastTurn.prompts) {
+      if (id === undefined) continue
+      this.rememberDirectPrompt(task, id, { created: created ?? Date.now(), waited: { ...(text !== undefined && { text }) } })
+    }
   }
 
   private async confirmDirectChildTurn(task: BackgroundTask, sessionID: string, candidate: DirectChildTurn): Promise<void> {
     using ownerWork = this.reserveOwnerWork?.()
-    candidate.confirming = true
-    const prompt = await readDirectChildPrompt(this.client, {
-      sessionID,
-      messageID: candidate.messageID,
-      directory: task.cwd ?? this.directory,
-    })
+    const { waited } = candidate.prompt
+    // A waiting prompt was read before the run ended. One OMO wrote itself, such as a retry, carries on the task's own prompt.
+    const prompt = waited
+      ? (waited.text ?? task.prompt)
+      : await readDirectChildPrompt(this.client, {
+          sessionID,
+          messageID: candidate.messageID,
+          directory: task.cwd ?? this.directory,
+        })
     if (prompt === undefined || this.directChildTurns.get(task) !== candidate ||
         task.runId !== candidate.previousRunId || !this.canObserveDirectChildTurn(task, sessionID)) return
 
@@ -2440,6 +2460,8 @@ The fallback retry session is now created and can be inspected directly.
       }
       if (role !== "assistant") return
       if (task.status !== "running") return
+      // The run in progress reports this answer; a later event for it must not start another run.
+      if (typeof info.parentID === "string") this.directPrompts.get(task)?.delete(info.parentID)
       const created = isRecord(info.time) ? info.time.created : undefined
       const outputSince = taskOutputSince(task)
       if (outputSince !== undefined && typeof created === "number" && created < outputSince) return
@@ -2610,7 +2632,7 @@ The fallback retry session is now created and can be inspected directly.
           const resolved = this.resolveTaskAttemptBySession(id)
           if (!resolved?.isCurrent) return undefined
           const candidate = this.directChildTurns.get(resolved.task)
-          if (candidate?.confirming && candidate.previousRunId === resolved.task.runId) candidate.idleObserved = true
+          if (candidate && candidate.previousRunId === resolved.task.runId) candidate.idleObserved = true
           return resolved.task
         },
         idleDeferralTimers: this.idleDeferralTimers,
@@ -3574,7 +3596,11 @@ The task was re-queued on a fallback model after a retryable failure.
    * Safely complete a task with race condition protection.
    * Returns true if task was successfully completed, false if already completed by another path.
    */
-  private async tryCompleteTask(task: BackgroundTask, source: string): Promise<boolean> {
+  private async tryCompleteTask(
+    task: BackgroundTask,
+    source: string,
+    options: { readonly promptWaiting?: boolean } = {},
+  ): Promise<boolean> {
     if (task.sessionId && this.resumeHandoffs.has(task.sessionId)) return false
     if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) return false
     // Guard: Check if task is still running (could have been completed by another path)
@@ -3641,7 +3667,8 @@ The task was re-queued on a fallback model after a retryable failure.
         SessionCategoryRegistry.remove(sessionID)
 
         // Awaited to prevent dangling promise during subagent teardown (Bun/WebKit SIGABRT)
-        await this.abortSessionWithLogging(sessionID, `task completion (${source})`)
+        // An abort would also drop a run the engine has queued for a prompt that is still waiting.
+        if (!options.promptWaiting) await this.abortSessionWithLogging(sessionID, `task completion (${source})`)
 
         // @allow Notify tmux to close the pane immediately. client.session.abort() does not
         // reliably emit session.deleted, so the polling fallback (60-min SESSION_TIMEOUT_MS)
@@ -4335,8 +4362,8 @@ The task was re-queued on a fallback model after a retryable failure.
                   error: settled.error.slice(0, 200),
                 },
               )
+              if (lastTurn !== "unreadable") this.rememberWaitingPrompts(task, lastTurn)
               await this.failCrashedTask(task, `Subagent session stopped on an error without producing output: ${settled.error}`)
-              this.awaitLateAnswer(task, sessionID, lastTurn)
               continue
             }
             log("[background-agent] Polling idle/gone but no valid output yet, waiting:", task.id)
@@ -4356,8 +4383,8 @@ The task was re-queued on a fallback model after a retryable failure.
               sessionID,
               error: turn.error.slice(0, 200),
             })
+            this.rememberWaitingPrompts(task, lastTurn)
             await this.failCrashedTask(task, `Subagent session stopped on an error: ${turn.error}`)
-            this.awaitLateAnswer(task, sessionID, lastTurn)
             continue
           }
 
@@ -4368,8 +4395,8 @@ The task was re-queued on a fallback model after a retryable failure.
             continue
           }
 
-          await this.tryCompleteTask(task, completionSource)
-          this.awaitLateAnswer(task, sessionID, lastTurn)
+          this.rememberWaitingPrompts(task, lastTurn)
+          await this.tryCompleteTask(task, completionSource, { promptWaiting: lastTurn?.kind === "waiting" })
         } catch (error) {
           log("[background-agent] Poll error for task:", { taskId: task.id, error })
         }
