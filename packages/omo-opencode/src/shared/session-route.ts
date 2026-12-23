@@ -1,5 +1,5 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { promptWithModelSuggestionRetry } from "./model-suggestion-retry"
+import type { promptWithModelSuggestionRetry } from "./model-suggestion-retry"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "./prompt-async-gate"
 import { isAmbiguousPostDispatchPromptFailure } from "./prompt-failure-classifier"
 
@@ -7,7 +7,6 @@ type OpencodeClient = PluginInput["client"]
 
 type PromptAsyncArgs = Parameters<OpencodeClient["session"]["promptAsync"]>[0]
 type SessionMessagesArgs = Parameters<OpencodeClient["session"]["messages"]>[0]
-type PromptRetryClient = Parameters<typeof promptWithModelSuggestionRetry>[0]
 type PromptRetryArgs = Parameters<typeof promptWithModelSuggestionRetry>[1]
 
 function routeSessionPrompt(args: PromptAsyncArgs, directory: string): PromptAsyncArgs {
@@ -62,14 +61,6 @@ export function promptAsyncInDirectory(
     }
     return result.status === "dispatched" ? result.response : undefined
   })
-}
-
-export function promptWithRetryInDirectory(
-  client: PromptRetryClient,
-  args: PromptRetryArgs,
-  directory: string,
-): Promise<void> {
-  return promptWithModelSuggestionRetry(client, routePromptRetry(args, directory), { queueBehavior: "defer" })
 }
 
 export function messagesInDirectory(

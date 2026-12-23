@@ -722,9 +722,6 @@
     "omo-testing/no-fixed-sleep": 7,
     "typescript/no-non-null-assertion": 12
   },
-  "packages/omo-opencode/src/features/background-agent/spawner.test.ts": {
-    "omo-testing/no-fixed-sleep": 8
-  },
   "packages/omo-opencode/src/features/background-agent/task-poller.test.ts": {
     "typescript/no-explicit-any": 1
   },

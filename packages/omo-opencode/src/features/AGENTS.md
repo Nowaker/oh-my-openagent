@@ -43,7 +43,7 @@ Core orchestration engine. `BackgroundManager` manages task lifecycle:
 - Concurrency: per-key (`${providerID}/${modelID}`) limits via `ConcurrencyManager` (FIFO queue)
 - Polling: 3s interval, completion detected via idle event AND stability detection (10s unchanged)
 - Circuit breaker: automatic failure detection and recovery in `manager-circuit-breaker.test.ts`
-- `spawner/`: focused files composing via `SpawnerContext` interface
+- `spawner/`: the agent-not-found fallback and the tmux session-created callback, used by `BackgroundManager`
 - Parent-wake state extracted to `parent-wake-notifier.ts` (587 LOC, dependency-injected client + enqueue callback)
 
 ### team-mode (~13k LOC)

@@ -17,7 +17,6 @@ LaunchInput → pending → [ConcurrencyManager queue] → running → polling �
 | File | Purpose |
 |------|---------|
 | `manager.ts` | `BackgroundManager` — main class (3.2k LOC, the production hotspot): launch, cancel, resume, getTask, listTasks, event handling, stale cleanup, archive |
-| `spawner.ts` | Task spawning: create session → inject prompt → start polling |
 | `concurrency.ts` | `ConcurrencyManager` — FIFO queue per concurrency key, slot acquisition/release |
 | `task-poller.ts` | 3s interval polling, completion via idle events + stability detection (10s unchanged) |
 | `types.ts` | `BackgroundTask`, `LaunchInput`, `ResumeInput`, `BackgroundTaskStatus` |
@@ -41,9 +40,7 @@ LaunchInput → pending → [ConcurrencyManager queue] → running → polling �
 
 | File | Purpose |
 |------|---------|
-| `spawner-context.ts` | `SpawnerContext` interface composing all spawner deps |
-| `background-session-creator.ts` | Create OpenCode session for background task |
-| `concurrency-key-from-launch-input.ts` | Derive concurrency key from model/provider |
+| `fallback-agent.ts` | Detect an "Agent not found" refusal and rebuild the prompt body for the fallback agent |
 | `tmux-callback-invoker.ts` | Notify TmuxSessionManager on session creation |
 
 ## COMPLETION DETECTION

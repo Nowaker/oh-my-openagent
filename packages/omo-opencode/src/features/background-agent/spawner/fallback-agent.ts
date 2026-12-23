@@ -1,5 +1,20 @@
 import { getAgentToolRestrictions } from "../../../shared"
-import type { TaskPromptBody } from "./task-prompt-body"
+
+type TaskPromptBody = {
+  readonly agent: string
+  readonly model?: {
+    readonly providerID: string
+    readonly modelID: string
+  }
+  readonly variant?: string
+  readonly system?: string | undefined
+  readonly tools: Record<string, boolean>
+  readonly parts: Array<{
+    readonly type: "text"
+    readonly text: string
+    readonly synthetic?: boolean
+  }>
+}
 
 export const FALLBACK_AGENT = "general"
 

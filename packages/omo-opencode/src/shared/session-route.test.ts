@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, test } from "bun:test"
 
 import { unsafeTestValue } from "../../../../test-support/unsafe-test-value"
 import { releaseAllPromptAsyncReservationsForTesting } from "./prompt-async-gate"
-import { promptAsyncInDirectory, promptWithRetryInDirectory } from "./session-route"
+import { promptAsyncInDirectory } from "./session-route"
 
 describe("promptAsyncInDirectory", () => {
   afterEach(() => {
@@ -73,34 +73,5 @@ describe("promptAsyncInDirectory", () => {
     // then
     expect(result).toBeUndefined()
     expect(promptAsync).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe("promptWithRetryInDirectory", () => {
-  afterEach(() => {
-    releaseAllPromptAsyncReservationsForTesting()
-  })
-
-  test("#given a routed retry prompt just dispatched #when the same session is prompted again immediately #then the wrapper defers instead of enqueueing", async () => {
-    // given
-    const promptAsync = mock(async () => undefined)
-    const client = {
-      session: {
-        promptAsync,
-      },
-    }
-    const args = {
-      path: { id: "ses_retry_route_hold" },
-      body: { parts: [{ type: "text", text: "continue" }] },
-    }
-
-    // when
-    await promptWithRetryInDirectory(unsafeTestValue(client), unsafeTestValue(args), "/workspace/project")
-    const second = promptWithRetryInDirectory(unsafeTestValue(client), unsafeTestValue(args), "/workspace/project")
-
-    // then
-    await expect(second).rejects.toThrow("promptAsync skipped by gate: reserved")
-    expect(promptAsync).toHaveBeenCalledTimes(1)
-    expect(promptAsync.mock.calls[0]?.[0].query).toEqual({ directory: "/workspace/project" })
   })
 })
