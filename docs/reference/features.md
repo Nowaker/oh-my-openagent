@@ -674,6 +674,10 @@ All 9 aliases below are served by the built-in `lsp` MCP rather than the native 
 | **lsp_symbols**         | Get file outline or workspace symbol search |
 | **lsp_install_decision** | Record allow/decline decisions for missing LSP installation |
 
+`lsp_diagnostics` says "No diagnostics found" only when a language server checked the file. An answer that starts with "Not confirmed clean:" means the file was not fully checked: the server is still loading the project after 20 seconds, died, or never confirmed a result, or only a linter looked at TypeScript code. The post-edit check does not block an edit for it. In a project that has TypeScript 7 in its own `node_modules`, under any package name, that TypeScript is used.
+
+All tabs share one LSP daemon. After updating OmO, open tabs keep the old daemon until it stops. To move them all to the new version at once, stop the process in `~/.omo/lsp-daemon/v<version>/daemon.pid`; the next LSP call in any tab starts the new one.
+
 ### AST-Grep Skill
 
 AST-aware search and rewrite now lives in the `ast-grep` skill. Load it with the `skill` tool when you need structural matching, then use its `sg` helper commands for search or rewrite workflows.

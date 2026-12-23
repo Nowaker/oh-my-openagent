@@ -81,6 +81,11 @@ export function renderDiagnosticsResult(
 
   const total = details.totalDiagnostics
   if (total === 0) {
+    if (details.unconfirmed) return new Text(theme.fg("warning", result.content[0]?.text ?? ""), 0, 0)
+    const failed = details.fileFailures?.length ?? 0
+    if (failed > 0) {
+      return new Text(theme.fg("warning", `${failed} file${failed === 1 ? "" : "s"} could not be checked`), 0, 0)
+    }
     return new Text(theme.fg("success", "No diagnostics"), 0, 0)
   }
 

@@ -1,10 +1,12 @@
 import { pathToFileURL } from "node:url"
 
 import { LspClientTransport } from "./transport.js"
+import { TSSERVER_REQUEST_COMMAND } from "./tsserver-diagnostics.js"
 
 interface InitializeCapabilities {
   readonly diagnosticProvider?: unknown
   readonly documentFormattingProvider?: unknown
+  readonly executeCommandProvider?: { readonly commands?: readonly string[] }
 }
 
 function supportsDiagnosticPull(capabilities: InitializeCapabilities | undefined): boolean {
@@ -26,6 +28,13 @@ function supportsDocumentFormatting(capabilities: InitializeCapabilities | undef
 }
 
 export class LspClientConnection extends LspClientTransport {
+  private tsserverRequestSupported = false
+
+  /** Whether diagnostics are asked of tsserver through the language server, which itself only publishes them. */
+  protected asksTsserver(): boolean {
+    return this.tsserverRequestSupported && this.isDiagnosticPullSupported()
+  }
+
   async initialize(): Promise<void> {
     const rootUri = pathToFileURL(this.root).href
     const result = await this.sendRequest<{ readonly capabilities?: InitializeCapabilities }>(
@@ -70,6 +79,7 @@ export class LspClientConnection extends LspClientTransport {
               },
             },
           },
+          window: { workDoneProgress: true },
           workspace: {
             symbol: {},
             workspaceFolders: true,
@@ -85,7 +95,10 @@ export class LspClientConnection extends LspClientTransport {
       },
       { timeoutMs: this.initializeTimeoutMs },
     )
-    this.setDiagnosticPullSupported(supportsDiagnosticPull(result?.capabilities))
+    const pulls = supportsDiagnosticPull(result?.capabilities)
+    const commands = result?.capabilities?.executeCommandProvider?.commands ?? []
+    this.tsserverRequestSupported = !pulls && commands.includes(TSSERVER_REQUEST_COMMAND)
+    this.setDiagnosticPullSupported(pulls || this.tsserverRequestSupported)
     this.setDocumentFormattingSupported(supportsDocumentFormatting(result?.capabilities))
     await this.sendNotification("initialized", {})
     await this.sendNotification("workspace/didChangeConfiguration", {

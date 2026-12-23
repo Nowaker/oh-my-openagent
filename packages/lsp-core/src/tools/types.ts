@@ -49,7 +49,9 @@ export interface LspDiagnosticsDetails {
   totalDiagnostics: number
   truncated: boolean
   error?: string
-  errorKind?: "freshness_timeout" | "missing_dependency" | "no_files" | "invalid_path"
+  errorKind?: "freshness_timeout" | "project_loading" | "missing_dependency" | "no_files" | "invalid_path"
+  /** Nothing was found, and that does not prove the file clean; the text says why. */
+  unconfirmed?: true
   fileFailures?: Array<{ file: string; error: string }>
   projectCommands?: string[]
 }

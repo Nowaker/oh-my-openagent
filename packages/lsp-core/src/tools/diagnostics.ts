@@ -6,24 +6,19 @@ import {
 } from "../lsp/client-wrapper.js"
 import { DEFAULT_MAX_DIAGNOSTICS } from "../lsp/constants.js"
 import { effectiveExtension } from "../lsp/effective-extension.js"
-import { LspServerLookupError } from "../lsp/errors.js"
+import { LspInvalidPathError, LspServerLookupError } from "../lsp/errors.js"
 import { unclaimedExtensionLookup } from "../lsp/server-resolution.js"
 import type { BunProjectChecksOptions } from "../lsp/bun-project-checks.js"
 import { aggregateDiagnosticsForDirectory } from "../lsp/directory-diagnostics.js"
-import { filterDiagnosticsBySeverity, formatDiagnostic } from "../lsp/formatters.js"
+import { filterDiagnosticsBySeverity } from "../lsp/formatters.js"
 import { inferExtensionFromDirectory } from "../lsp/infer-extension.js"
-import type { Diagnostic } from "../lsp/types.js"
+import { UNCONFIRMED_DIAGNOSTICS_PREFIX } from "../lsp/unconfirmed.js"
 import { missingDependencyResult } from "../missing-dependency-result.js"
 import { runBunDirectoryDiagnostics } from "./bun-directory-diagnostics.js"
+import { diagnosticsText } from "./diagnostics-text.js"
 import { clientOptions, requireString, severityFilter } from "./parameters.js"
 import { text } from "./result.js"
 import type { LspDiagnosticsDetails, ToolExecutionResult } from "./types.js"
-
-function asDiagnosticArray(result: { items?: Diagnostic[] } | Diagnostic[] | null | undefined): Diagnostic[] {
-  if (!result) return []
-  if (Array.isArray(result)) return result
-  return result.items ?? []
-}
 
 export async function executeLspDiagnostics(
   params: Record<string, unknown>,
@@ -81,13 +76,17 @@ export async function executeLspDiagnostics(
         totalDiagnostics: output.totalDiagnostics,
         truncated: false,
         fileFailures: [...output.fileFailures],
+        ...(output.unconfirmed ? { unconfirmed: true } : {}),
       }
       return text(output.output, details)
     }
 
-    const result = await withLspClient(
+    const { result, serverId } = await withLspClient(
       filePath,
-      async (client, _workspaceRoot, resolvedFilePath) => client.diagnostics(resolvedFilePath, signal),
+      async (client, _workspaceRoot, resolvedFilePath) => ({
+        result: await client.diagnostics(resolvedFilePath, signal),
+        serverId: client.serverId(),
+      }),
       "diagnostics",
       clientOptions(signal),
     )
@@ -106,30 +105,26 @@ export async function executeLspDiagnostics(
       return text(message, details, true)
     }
 
-    const diagnostics = filterDiagnosticsBySeverity(asDiagnosticArray(result), severity)
+    const diagnostics = filterDiagnosticsBySeverity(result.items, severity)
     const total = diagnostics.length
-    const truncated = total > DEFAULT_MAX_DIAGNOSTICS
-    const limited = truncated ? diagnostics.slice(0, DEFAULT_MAX_DIAGNOSTICS) : diagnostics
-    const output =
-      total === 0
-        ? "No diagnostics found"
-        : [
-            ...(truncated ? [`Found ${total} diagnostics (showing first ${DEFAULT_MAX_DIAGNOSTICS}):`] : []),
-            ...limited.map(formatDiagnostic),
-          ].join("\n")
+    const answer = diagnosticsText(result, { serverId, filePath: absPath, severity })
     const details: LspDiagnosticsDetails = {
       filePath,
       severity,
       mode: "file",
       diagnostics: diagnostics.map((diagnostic) => ({ file: absPath, diagnostic })),
       totalDiagnostics: total,
-      truncated,
+      truncated: total > DEFAULT_MAX_DIAGNOSTICS,
+      ...(answer.startsWith(UNCONFIRMED_DIAGNOSTICS_PREFIX) ? { unconfirmed: true } : {}),
     }
-    return text(output, details)
+    return text(answer, details)
   } catch (error) {
     const missingDependency = missingDependencyResult(error, fileFailureDetails(filePath, severity))
     if (missingDependency) return missingDependency
-    throw error
+    // A check that failed says nothing about the code, so the post-edit check must not take it for a defect.
+    if (!(error instanceof Error) || error instanceof LspInvalidPathError || signal?.aborted) throw error
+    if (error.message.startsWith(UNCONFIRMED_DIAGNOSTICS_PREFIX)) throw error
+    throw new Error(`${UNCONFIRMED_DIAGNOSTICS_PREFIX}${error.message}`, { cause: error })
   }
 }
 

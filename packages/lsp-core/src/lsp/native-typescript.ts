@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 
 import { canonicalizeExistingOrNearestAncestor, isPathInside } from "../request-context.js"
@@ -32,16 +32,49 @@ export function nativeTypescriptSearchDirectory(targetPath: string | undefined, 
 
 /**
  * TypeScript 7 serves LSP itself (`tsc --lsp --stdio`) and no longer ships the `lib/tsserver.js` that
- * typescript-language-server wraps. Only the project's own `node_modules/.bin/tsc` decides, so a global
- * compiler never changes the server. A command a config file named is never replaced, even one equal
- * to the default. `searchDirectory` must be a real path (see nativeTypescriptSearchDirectory).
+ * typescript-language-server wraps. Only the project's own TypeScript decides, so a global compiler never
+ * changes the server: its `node_modules/.bin/tsc`, or a TypeScript 7 it installs under an alias beside an
+ * older `typescript`, which is how a project moves its own check to 7 while its tools still need 6. A
+ * command a config file named is never replaced, even one equal to the default. `searchDirectory` must be
+ * a real path (see nativeTypescriptSearchDirectory).
  */
 export function nativeTypescriptCommand(server: ServerWithSource, searchDirectory: string): string[] | null {
   if (server.id !== "typescript" || !server.inheritsBuiltinCommand) return null
   const found = findProjectTsc(searchDirectory)
   if (found === null) return null
-  const speaksLsp = !existsSync(join(found.packageDir, "lib", "tsserver.js"))
-  return speaksLsp ? [found.tsc, "--lsp", "--stdio"] : null
+  const tsc = speaksLsp(found.packageDir) ? found.tsc : findAliasedTsc(found.projectDir)
+  return tsc === null ? null : [tsc, "--lsp", "--stdio"]
+}
+
+function speaksLsp(packageDir: string): boolean {
+  return !existsSync(join(packageDir, "lib", "tsserver.js"))
+}
+
+/** The compiler of a `"<alias>": "npm:typescript@…"` dependency in `projectDir`'s own node_modules that serves LSP. */
+function findAliasedTsc(projectDir: string): string | null {
+  for (const alias of typescriptAliases(join(projectDir, "package.json"))) {
+    const packageDir = join(projectDir, "node_modules", alias)
+    const tsc = join(packageDir, "bin", "tsc")
+    if (existsSync(join(packageDir, "package.json")) && probe(tsc) && speaksLsp(packageDir)) return tsc
+  }
+  return null
+}
+
+function typescriptAliases(manifestPath: string): string[] {
+  let manifest: unknown
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
+  } catch {
+    return []
+  }
+  if (typeof manifest !== "object" || manifest === null) return []
+  return ["dependencies", "devDependencies"].flatMap((field) => {
+    const entries: unknown = Reflect.get(manifest, field)
+    if (typeof entries !== "object" || entries === null) return []
+    return Object.entries(entries).flatMap(([name, spec]) =>
+      typeof spec === "string" && spec.startsWith("npm:typescript@") ? [name] : [],
+    )
+  })
 }
 
 /**
@@ -53,7 +86,9 @@ export function nativeTypescriptCommand(server: ServerWithSource, searchDirector
  * package) is passed over instead of ending the walk. Any installed TypeScript ends it, so a package on
  * TypeScript 5 keeps typescript-language-server even below a hoisted TypeScript 7.
  */
-function findProjectTsc(searchDirectory: string): { readonly tsc: string; readonly packageDir: string } | null {
+function findProjectTsc(
+  searchDirectory: string,
+): { readonly tsc: string; readonly packageDir: string; readonly projectDir: string } | null {
   const suffixes = executableSuffixes(process.platform, undefined)
   let current = searchDirectory
   for (;;) {
@@ -62,7 +97,7 @@ function findProjectTsc(searchDirectory: string): { readonly tsc: string; readon
       const tsc = probeWithSuffixes(binDir, "tsc", suffixes)
       const packageDir = join(binDir, "..", "typescript")
       if (tsc !== null && isRealDirectory(binDir) && existsSync(join(packageDir, "package.json"))) {
-        return { tsc, packageDir }
+        return { tsc, packageDir, projectDir: current }
       }
     }
     if (probe(join(current, ".git"))) return null

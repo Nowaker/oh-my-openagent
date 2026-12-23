@@ -8,6 +8,7 @@ import { findServerForExtension, getAllServers } from "./server-resolution.js"
 import {
   contextFor,
   createTypescriptProjects,
+  installAliasedTypescript7,
   installTypescript,
   writeExecutable,
 } from "./typescript-project-test-support.js"
@@ -60,6 +61,26 @@ describe("TypeScript server selection from the project's TypeScript", () => {
     if (result.status !== "found") throw new Error(`expected a found server, got ${result.status}`)
     expect(result.server.command).toEqual([languageServer, "--stdio"])
     expect(result.server.initialization).toBeDefined()
+  })
+
+  test("#given a project on TypeScript 6 that also installs TypeScript 7 under an alias #when looking up a typescript file #then the aliased compiler serves LSP", () => {
+    // given
+    const root = makeProject()
+    installTypescript(join(root, "node_modules"), 5)
+    writeExecutable(join(root, "node_modules", ".bin", "typescript-language-server"))
+    const tsc = installAliasedTypescript7(root, "typescript-7")
+    process.env["PATH"] = join(root, "definitely-empty")
+
+    // when
+    const [result, servers] = runWithRequestContext(contextFor(root), () => [
+      findServerForExtension(".ts", join(root, "a.ts")),
+      getAllServers(),
+    ])
+
+    // then
+    if (result?.status !== "found") throw new Error("expected a found server")
+    expect(result.server.command).toEqual([tsc, "--lsp", "--stdio"])
+    expect(servers?.find((server) => server.id === "typescript")?.installed).toBe(true)
   })
 
   test("#given TypeScript 7 only on PATH #when looking up #then the project-less compiler does not replace the builtin server", () => {

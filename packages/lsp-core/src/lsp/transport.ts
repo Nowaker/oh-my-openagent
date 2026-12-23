@@ -42,6 +42,9 @@ export class LspClientTransport {
   private workspaceApplyEditHandler: WorkspaceApplyEditHandler | null = null
   private diagnosticPullSupported = false
   private documentFormattingSupported = false
+  private readonly activeProgress = new Set<string>()
+  private progressStarts = 0
+  private readonly requestsInFlight = new Set<AbortController>()
 
   constructor(
     protected readonly root: string,
@@ -51,6 +54,27 @@ export class LspClientTransport {
     this.requestTimeoutMs = timeouts.requestTimeoutMs ?? REQUEST_TIMEOUT_MS
     this.initializeTimeoutMs = timeouts.initializeTimeoutMs ?? INIT_TIMEOUT_MS
     this.timerProvider = timeouts.timerProvider ?? realTimerProvider
+  }
+
+  serverId(): string {
+    return this.server.id
+  }
+
+  /** Whether the server reports work in progress, and how often it started some: `$/progress`, which servers send while they load a project. */
+  protected serverProgress(): { readonly active: boolean; readonly starts: number } {
+    return { active: this.activeProgress.size > 0, starts: this.progressStarts }
+  }
+
+  private recordProgress(params: unknown): void {
+    if (typeof params !== "object" || params === null || !("token" in params) || !("value" in params)) return
+    const { token, value } = params
+    if (typeof value !== "object" || value === null || !("kind" in value)) return
+    if (value.kind === "begin") {
+      this.activeProgress.add(String(token))
+      this.progressStarts += 1
+    } else if (value.kind === "end") {
+      this.activeProgress.delete(String(token))
+    }
   }
 
   pid(): number | undefined {
@@ -110,6 +134,11 @@ export class LspClientTransport {
       throw new LspProcessExitedError(this.server.id, this.root, this.proc.exitCode, stderr.slice(-2000))
     }
 
+    // Without this a request to a server that dies waits out its whole timeout.
+    void this.proc.exited.then(() => {
+      for (const request of this.requestsInFlight) request.abort(this.exitError())
+    })
+
     this.connection = new JsonRpcConnection(this.proc.stdout, this.proc.stdin)
 
     this.connection.onNotification("textDocument/publishDiagnostics", (params) => {
@@ -118,6 +147,8 @@ export class LspClientTransport {
         this.handlePublishDiagnostics(diagnosticsParams)
       }
     })
+
+    this.connection.onNotification("$/progress", (params) => this.recordProgress(params))
 
     this.connection.onRequest("workspace/configuration", (params) => {
       const items = parseConfigurationItems(params)
@@ -179,10 +210,8 @@ export class LspClientTransport {
   ): Promise<T> {
     if (!this.connection) throw new LspClientNotStartedError(this.server.id, this.root)
 
-    if (this.processExited || (this.proc && this.proc.exitCode !== null)) {
-      const stderrTail = this.stderrBuffer.slice(-10).join("\n")
-      throw new LspProcessExitedError(this.server.id, this.root, this.proc?.exitCode ?? null, stderrTail || undefined)
-    }
+    const exited = this.exitError()
+    if (exited) throw exited
 
     const options = args[1]
     const timeoutMs = options?.timeoutMs ?? this.requestTimeoutMs
@@ -192,6 +221,7 @@ export class LspClientTransport {
       timeoutController.abort(new LspRequestTimeoutError(method, stderrTail || undefined))
     }, timeoutMs)
     const combinedSignal = combineAbortSignals(options?.signal, timeoutController.signal)
+    this.requestsInFlight.add(timeoutController)
 
     try {
       const result =
@@ -200,20 +230,15 @@ export class LspClientTransport {
           : await this.connection.sendRequest<T>(method, args[0], { signal: combinedSignal.signal })
       return result
     } catch (error) {
-      if (this.processExited || (this.proc && this.proc.exitCode !== null)) {
-        throw new LspProcessExitedError(
-          this.server.id,
-          this.root,
-          this.proc?.exitCode ?? null,
-          this.stderrBuffer.slice(-10).join("\n") || undefined,
-        )
-      }
+      const exitedMeanwhile = this.exitError()
+      if (exitedMeanwhile) throw exitedMeanwhile
       if (this.isConnectionClosedError(error)) {
         throw new LspConnectionClosedError(this.server.id, this.root, error.message)
       }
       throw error
     } finally {
       this.timerProvider.clearTimeout(timeoutHandle)
+      this.requestsInFlight.delete(timeoutController)
       combinedSignal.dispose()
     }
   }
@@ -235,6 +260,13 @@ export class LspClientTransport {
       }
       throw error
     }
+  }
+
+  /** Why nothing can be asked of the server any more, once its process has exited. */
+  protected exitError(): LspProcessExitedError | null {
+    if (!this.processExited && (this.proc === null || this.proc.exitCode === null)) return null
+    const stderrTail = this.stderrBuffer.slice(-10).join("\n")
+    return new LspProcessExitedError(this.server.id, this.root, this.proc?.exitCode ?? null, stderrTail || undefined)
   }
 
   isAlive(): boolean {

@@ -130,7 +130,8 @@ export type LspDiagnosticsDetails = {
 	readonly totalDiagnostics: number;
 	readonly truncated: boolean;
 	readonly error?: string;
-	readonly errorKind?: "freshness_timeout" | "missing_dependency" | "no_files" | "invalid_path";
+	readonly errorKind?: "freshness_timeout" | "project_loading" | "missing_dependency" | "no_files" | "invalid_path";
+	readonly unconfirmed?: true;
 	readonly fileFailures?: readonly { readonly file: string; readonly error: string }[];
 };
 

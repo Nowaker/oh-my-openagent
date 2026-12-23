@@ -41,6 +41,15 @@ export function installTypescript(nodeModules: string, major: 5 | 7): string {
   return writeExecutable(join(nodeModules, ".bin", "tsc"))
 }
 
+/** What `"<alias>": "npm:typescript@7.x"` installs beside the project's own TypeScript; its bin is not linked into `.bin`. */
+export function installAliasedTypescript7(project: string, alias: string): string {
+  const packageDir = join(project, "node_modules", alias)
+  mkdirSync(packageDir, { recursive: true })
+  writeFileSync(join(packageDir, "package.json"), JSON.stringify({ name: "typescript", version: "7.1.2" }))
+  writeFileSync(join(project, "package.json"), JSON.stringify({ devDependencies: { [alias]: "npm:typescript@7.1.2" } }))
+  return writeExecutable(join(packageDir, "bin", "tsc"))
+}
+
 export function contextFor(cwd: string): LspRequestContext {
   return {
     cwd,

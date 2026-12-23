@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { describe, expect, it } from "bun:test"
 
 import { aggregateDiagnosticsForDirectory } from "./directory-diagnostics.js"
+import { UNCONFIRMED_DIAGNOSTICS_PREFIX } from "./unconfirmed.js"
 import { LspClient } from "./client.js"
 import { LspManager } from "./manager.js"
 import type { Diagnostic, ResolvedServer } from "./types.js"
@@ -58,6 +59,57 @@ describe("directory diagnostics", () => {
       expect(result.fileFailures).toEqual([{ file: join(workspace, "b.ts"), error: "b failed" }])
       expect(result.totalDiagnostics).toBe(3)
       expect(result.output).toContain("File processing errors:")
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it("#given files the server never answered for #when directory diagnostics run #then each is a file failure, not a clean file", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "lsp-directory-diag-unanswered-"))
+    const loading = join(workspace, "loading.ts")
+    const silent = join(workspace, "silent.ts")
+    const clean = join(workspace, "clean.ts")
+    const client = {
+      serverId: () => "typescript",
+      async diagnostics(filePath: string) {
+        if (filePath === loading) {
+          return { items: [], transientError: { kind: "project_loading" as const, message: "still loading" } }
+        }
+        return filePath === silent ? { items: [], unanswered: true as const } : { items: [] }
+      },
+    } as Pick<LspClient, "diagnostics" | "serverId"> as LspClient
+    try {
+      const result = await aggregateDiagnosticsForDirectory(workspace, ".ts", "all", 3, {
+        manager: { getClient: async () => client, releaseClient() {} } as never,
+        listFiles: () => [loading, silent, clean],
+        workspaceRoot: workspace,
+        server: { id: "typescript", command: ["typescript-language-server"], extensions: [".ts"], priority: 1 },
+        maxConcurrency: 1,
+      })
+
+      expect(result.fileFailures.map(({ file }) => file)).toEqual([loading, silent])
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it("#given TypeScript files only a linter can check #when it finds nothing #then the directory is not reported as free of errors", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "lsp-directory-diag-linter-"))
+    const client = { serverId: () => "eslint", diagnostics: async () => ({ items: [] }) } as Pick<
+      LspClient,
+      "diagnostics" | "serverId"
+    > as LspClient
+    try {
+      const result = await aggregateDiagnosticsForDirectory(workspace, ".ts", "all", 3, {
+        manager: { getClient: async () => client, releaseClient() {} } as never,
+        listFiles: () => [join(workspace, "a.ts")],
+        workspaceRoot: workspace,
+        server: { id: "eslint", command: ["vscode-eslint-language-server"], extensions: [".ts"], priority: 1 },
+      })
+
+      expect(result.unconfirmed).toBe(true)
+      expect(result.output).toStartWith(UNCONFIRMED_DIAGNOSTICS_PREFIX)
+      expect(result.output).not.toContain("Files with errors: 0")
     } finally {
       rmSync(workspace, { recursive: true, force: true })
     }

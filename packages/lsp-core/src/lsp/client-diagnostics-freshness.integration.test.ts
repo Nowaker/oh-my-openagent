@@ -1,8 +1,11 @@
-import { writeFileSync } from "node:fs"
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 
 import { afterEach, describe, expect, it } from "bun:test"
 
 import { ControlledClock } from "./controlled-clock-test-support.js"
+import { LspProcessExitedError } from "./errors.js"
+import { UNCONFIRMED_DIAGNOSTICS_PREFIX } from "./unconfirmed.js"
 
 import {
   createWorkspaceEditTestHarness,
@@ -38,6 +41,10 @@ async function resolveThroughFreshnessWindow<T>(clock: ControlledClock, start: (
 }
 
 const FRESHNESS_WINDOW_MS = 500
+
+/** The fixture server asks for configuration right after a notification, so this answer proves the client has read it. */
+const isDeliveryBarrier = (event: { readonly type: string; readonly method?: string }): boolean =>
+  event.type === "clientResponse" && event.method === "workspace/configuration"
 
 describe("LspClient diagnostics freshness", () => {
   it("#given a versionless publish that arrives after the current change #when no newer eligible publish arrives before quiescence #then diagnostics wait for that quiescence window and return the versionless payload", async () => {
@@ -247,15 +254,13 @@ describe("LspClient diagnostics freshness", () => {
   })
 
   it("#given a server that claims pull support but closes instead of answering #when diagnostics run #then the transport failure is not labeled clean", async () => {
-    // Deliberately left on the real clock: the client only notices the dead server when the
-    // in-flight pull request's own timeout aborts it, so a timer must actually fire here. Making
-    // the transport reject pending requests from the child's exit event is a separate change.
+    // The clock never moves: the server's exit ends the pull, not the pull's timeout.
     const context = await harness.makeClient(
       {
         capabilities: { diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: false } },
         diagnosticResponses: [{ action: "close" }],
       },
-      { diagnosticsFreshnessTimeoutMs: 500, versionlessPublishQuiescenceMs: 5 },
+      { versionlessPublishQuiescenceMs: 5, timerProvider: new ControlledClock() },
     )
     await context.client.openFile(context.source)
 
@@ -316,7 +321,7 @@ describe("LspClient diagnostics freshness", () => {
     expect(cancel?.params).toEqual({ id: request?.id })
   })
 
-  it("#given a server without pull support that never publishes diagnostics #when diagnostics run on a clean file #then the request resolves clean after the freshness window instead of reporting a timeout", async () => {
+  it("#given a server without pull support that never publishes diagnostics #when the freshness window closes #then the result says the server gave no answer, without calling it a timeout", async () => {
     const clock = new ControlledClock()
     const context = await harness.makeClient(
       {},
@@ -329,8 +334,25 @@ describe("LspClient diagnostics freshness", () => {
     clock.advanceBy(60)
     const result = await pending
 
-    expect(result.transientError).toBeUndefined()
-    expect(result.items).toEqual([])
+    expect(result).toEqual({ items: [], unanswered: true })
+  })
+
+  it("#given a server without pull support that dies before it answers #when the freshness window closes #then the check fails with the exit, not as a silent server", async () => {
+    const clock = new ControlledClock()
+    const context = await harness.makeClient(
+      {},
+      { diagnosticsFreshnessTimeoutMs: 60, versionlessPublishQuiescenceMs: 5, timerProvider: clock },
+    )
+    const server = (context.client as unknown as { proc: { exited: Promise<number>; kill(): void } }).proc
+
+    const pending = context.client.diagnostics(context.source)
+    const outcome = pending.catch((error: unknown) => error)
+    await clock.waitForTimer(60)
+    server.kill()
+    await server.exited
+    clock.advanceBy(60)
+
+    expect(await outcome).toBeInstanceOf(LspProcessExitedError)
   })
 
   it("#given a pull-supported server that cached diagnostics for an older document version #when the file changes and a later pull is rejected as unsupported without any publish #then the fallback resolves empty instead of returning the stale cached diagnostics", async () => {
@@ -353,8 +375,7 @@ describe("LspClient diagnostics freshness", () => {
     await context.client.openFile(context.source)
 
     const second = await resolveThroughFreshnessWindow(clock, () => context.client.diagnostics(context.source))
-    expect(second.transientError).toBeUndefined()
-    expect(second.items).toEqual([])
+    expect(second).toEqual({ items: [], unanswered: true })
   })
 
   it("#given a pull-supported server with a current cached pull report #when a later pull is rejected as unsupported without any publish and the document is unchanged #then the fallback resolves with the current cached diagnostics", async () => {
@@ -374,8 +395,7 @@ describe("LspClient diagnostics freshness", () => {
     expect(first.items).toEqual([diagnostic("cached-full")])
 
     const second = await resolveThroughFreshnessWindow(clock, () => context.client.diagnostics(context.source))
-    expect(second.transientError).toBeUndefined()
-    expect(second.items).toEqual([diagnostic("cached-full")])
+    expect(second).toEqual({ items: [diagnostic("cached-full")] })
   })
 
   // #9476: the server delays whichever message must come second, so the arrival order at the client
@@ -466,5 +486,153 @@ describe("LspClient diagnostics freshness", () => {
 
     expect(result.items).toEqual([diagnostic("publish-before-deadline")])
     expect(result.transientError).toBeUndefined()
+  })
+
+  it("#given a server that reports it is loading the project and never publishes #when the loading window closes #then the check fails as still loading instead of clean", async () => {
+    const clock = new ControlledClock()
+    const context = await harness.makeClient(
+      { progress: [{ trigger: "didOpen", kind: "begin" }] },
+      { diagnosticsFreshnessTimeoutMs: 60, projectLoadingTimeoutMs: 1_000, timerProvider: clock },
+    )
+
+    const pending = context.client.diagnostics(context.source)
+    await waitForEventCount(context.events, isDeliveryBarrier, 1)
+    await clock.waitForTimer(60)
+    clock.advanceBy(60)
+    await clock.waitForTimer(940)
+    clock.advanceBy(940)
+    const result = await pending
+
+    expect(result.items).toEqual([])
+    expect(result.transientError?.kind).toBe("project_loading")
+    expect(result.transientError?.message).toStartWith(UNCONFIRMED_DIAGNOSTICS_PREFIX)
+  })
+
+  it("#given a pull that outlasts the freshness window while the project loads #when the server answers the next pull #then its diagnostics are returned", async () => {
+    const clock = new ControlledClock()
+    const context = await harness.makeClient(
+      {
+        capabilities: { diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: false } },
+        progress: [
+          { trigger: "didOpen", kind: "begin" },
+          { trigger: "didOpen", kind: "end" },
+        ],
+        diagnosticResponses: [{ action: "hang" }, { report: { kind: "full", items: [diagnostic("after-loading")] } }],
+      },
+      { diagnosticsFreshnessTimeoutMs: 60, projectLoadingTimeoutMs: 1_000, timerProvider: clock },
+    )
+
+    const pending = context.client.diagnostics(context.source)
+    await waitForEventCount(context.events, isDeliveryBarrier, 2)
+    await clock.waitForTimer(60)
+    clock.advanceBy(60)
+
+    expect(await pending).toEqual({ items: [diagnostic("after-loading")] })
+  })
+
+  it.each([
+    { shape: "a report without items", report: { kind: "full" } },
+    { shape: "null", report: null },
+  ])(
+    "#given a pull answered with $shape #when diagnostics run #then the check fails instead of resolving clean",
+    async ({ report }) => {
+      const context = await harness.makeClient({
+        capabilities: { diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: false } },
+        diagnosticResponses: [{ report }],
+      })
+
+      await expect(context.client.diagnostics(context.source)).rejects.toThrow(
+        /^Not confirmed clean: .* without a list of diagnostics/,
+      )
+    },
+  )
+
+  const tsserverCapabilities = { executeCommandProvider: { commands: ["typescript.tsserverRequest"] } }
+
+  it("#given a language server that publishes its empty syntax check first #when tsserver still finds a type error #then the type error is the answer", async () => {
+    const context = await harness.makeClient({
+      capabilities: tsserverCapabilities,
+      publishDiagnostics: [{ trigger: "didOpen", diagnostics: [], awaitClientDelivery: true }],
+      tsserver: {
+        semanticDiagnosticsSync: [
+          {
+            start: { line: 2, offset: 5 },
+            end: { line: 2, offset: 9 },
+            text: "wrong type",
+            category: "error",
+            code: 2322,
+          },
+        ],
+      },
+    })
+    await context.client.openFile(context.source)
+    await waitForEventCount(context.events, isDeliveryBarrier, 1)
+
+    const result = await context.client.diagnostics(context.source)
+
+    const range = { start: { line: 1, character: 4 }, end: { line: 1, character: 8 } }
+    expect(result).toEqual({
+      items: [{ range, message: "wrong type", severity: 1, source: "typescript", code: 2322 }],
+    })
+  })
+
+  it("#given a clean file that stays clean after an edit #when the language server publishes nothing #then tsserver confirms it clean both times", async () => {
+    const context = await harness.makeClient({ capabilities: tsserverCapabilities, tsserver: {} })
+
+    const first = await context.client.diagnostics(context.source)
+    writeFileSync(context.source, "const after = 2;\n")
+    const second = await context.client.diagnostics(context.source)
+
+    expect([first, second]).toEqual([{ items: [] }, { items: [] }])
+  })
+
+  it("#given a file reached through a symlink inside the project #when tsserver is asked #then it gets the path the file was opened under", async () => {
+    const context = await harness.makeClient({ capabilities: tsserverCapabilities, tsserver: {} })
+    const real = join(context.workspace, "real")
+    mkdirSync(real)
+    writeFileSync(join(real, "a.ts"), "export {}\n")
+    symlinkSync(real, join(context.workspace, "link"))
+
+    await context.client.diagnostics(join(context.workspace, "link", "a.ts"))
+
+    const asked = readEvents(context.events).filter((event) => event.type === "tsserverRequest")
+    expect(asked.map((event) => event.params)).toEqual(Array(3).fill({ file: join(real, "a.ts") }))
+  })
+
+  it("#given tsserver that does not finish the type check #when the freshness window closes #then the check fails instead of resolving clean", async () => {
+    const clock = new ControlledClock()
+    const context = await harness.makeClient(
+      { capabilities: tsserverCapabilities, tsserver: { hang: "semanticDiagnosticsSync" } },
+      { diagnosticsFreshnessTimeoutMs: 60, timerProvider: clock },
+    )
+
+    const pending = context.client.diagnostics(context.source)
+    await waitForEventCount(
+      context.events,
+      (event) => event["type"] === "tsserverRequest" && event["method"] === "semanticDiagnosticsSync",
+      1,
+    )
+    clock.advanceBy(60)
+
+    expect((await pending).transientError?.kind).toBe("freshness_timeout")
+  })
+
+  it("#given a TypeScript server that only publishes #when all it publishes is an empty list #then the file is unanswered, not clean", async () => {
+    const clock = new ControlledClock()
+    const context = await harness.makeClient(
+      {
+        serverId: "typescript",
+        publishDiagnostics: [{ trigger: "didOpen", diagnostics: [], awaitClientDelivery: true }],
+      },
+      { diagnosticsFreshnessTimeoutMs: 60, versionlessPublishQuiescenceMs: 0, timerProvider: clock },
+    )
+    await context.client.openFile(context.source)
+    await waitForEventCount(context.events, isDeliveryBarrier, 1)
+
+    const pending = context.client.diagnostics(context.source)
+    await clock.waitForTimer(60)
+    clock.advanceBy(60)
+
+    expect(await pending).toEqual({ items: [], unanswered: true })
   })
 })

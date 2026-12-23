@@ -37,6 +37,8 @@ export interface LspDiagnosticsDetails {
   readonly truncated: boolean
   readonly error?: string
   readonly errorKind?: "missing_dependency" | "no_files" | "invalid_path"
+  readonly unconfirmed?: true
+  readonly fileFailures?: readonly { readonly file: string; readonly error: string }[]
 }
 
 export interface LspGotoDefinitionDetails {
