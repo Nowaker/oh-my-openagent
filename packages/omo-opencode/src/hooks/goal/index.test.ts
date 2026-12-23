@@ -65,9 +65,11 @@ const FINISHED_TURN = {
 /** A goal hook whose history reads return `historyAt(n)` for the n-th read; records each continuation sent. */
 function goalHookWithReads(
   historyAt: (read: number, hook: ReturnType<typeof createGoalHook>) => unknown[],
-  options: { readonly status?: () => unknown } = {},
+  options: { readonly status?: () => unknown; readonly send?: () => Promise<unknown> } = {},
 ) {
   const prompts: string[] = []
+  /** The retries the hook scheduled, in order; a test runs each one itself. */
+  const retries: Array<{ readonly delayMs: number; readonly run: () => Promise<void> }> = []
   let reads = 0
   const ctx = {
     directory: mkdtempSync(join(tmpdir(), "goal-hook-")),
@@ -77,13 +79,19 @@ function goalHookWithReads(
         messages: async () => ({ data: historyAt(reads++, hook) }),
         promptAsync: async (input: { path: { id: string } }) => {
           prompts.push(input.path.id)
-          return {}
+          return options.send ? options.send() : {}
         },
       },
     },
   } as unknown as PluginInput
-  const hook = createGoalHook(ctx, { projectDir: ctx.directory })
-  return { hook, prompts, reads: () => reads }
+  const hook = createGoalHook(ctx, {
+    projectDir: ctx.directory,
+    scheduleRetry: (run, delayMs) => {
+      retries.push({ delayMs, run })
+      return () => {}
+    },
+  })
+  return { hook, prompts, retries, reads: () => reads }
 }
 
 describe("createGoalHook", () => {
@@ -337,6 +345,90 @@ describe("createGoalHook", () => {
       // then
       expect(afterUnpause).toEqual([])
       expect(prompts).toEqual(["s1"])
+    })
+  })
+
+  describe("a history that cannot be read", () => {
+    const idle = { type: "session.idle", properties: { sessionID: "s1" } }
+    const unreadable = (failing: ReadonlySet<number>) => (read: number) => {
+      if (failing.has(read)) throw new Error("database is locked")
+      return [USER_TURN, FINISHED_TURN]
+    }
+
+    test("#given the gate's history read fails once #when the retry runs #then the continuation is sent", async () => {
+      // given
+      const { hook, prompts, retries } = goalHookWithReads(unreadable(new Set([0])))
+      hook.setGoal("s1", "Ship it")
+      await hook.event({ event: idle })
+
+      // when
+      expect(retries.map(({ delayMs }) => delayMs)).toEqual([1_000])
+      await retries[0]?.run()
+
+      // then
+      expect(prompts).toEqual(["s1"])
+    })
+
+    test("#given the hook's own abort check fails once #when the retry runs #then the continuation is sent", async () => {
+      // given
+      const { hook, prompts, retries } = goalHookWithReads(unreadable(new Set([1])))
+      hook.setGoal("s1", "Ship it")
+      await hook.event({ event: idle })
+
+      // when
+      expect(prompts).toEqual([])
+      await retries[0]?.run()
+
+      // then
+      expect(prompts).toEqual(["s1"])
+    })
+
+    test("#given every read fails #when each retry runs #then they are spaced 1, 5 and 15 s and then stop", async () => {
+      // given
+      const { hook, prompts, retries } = goalHookWithReads(() => {
+        throw new Error("database is locked")
+      })
+      hook.setGoal("s1", "Ship it")
+      await hook.event({ event: idle })
+
+      // when
+      for (let index = 0; index < retries.length; index++) await retries[index]?.run()
+
+      // then
+      expect(retries.map(({ delayMs }) => delayMs)).toEqual([1_000, 5_000, 15_000])
+      expect(prompts).toEqual([])
+    })
+
+    test("#given the goal is paused before the retry runs #when it runs #then nothing is read or sent", async () => {
+      // given
+      const { hook, prompts, retries, reads } = goalHookWithReads(unreadable(new Set([0])))
+      hook.setGoal("s1", "Ship it")
+      await hook.event({ event: idle })
+      hook.pauseGoal("s1")
+
+      // when
+      await retries[0]?.run()
+
+      // then
+      expect(reads()).toBe(1)
+      expect(prompts).toEqual([])
+    })
+
+    test("#given the continuation failed after it was sent #when the gate reports it #then it is not retried", async () => {
+      // given
+      const { hook, prompts, retries } = goalHookWithReads(unreadable(new Set()), {
+        send: async () => {
+          throw new Error("socket hang up")
+        },
+      })
+      hook.setGoal("s1", "Ship it")
+
+      // when
+      await hook.event({ event: idle })
+
+      // then
+      expect(prompts).toEqual(["s1"])
+      expect(retries).toEqual([])
     })
   })
 

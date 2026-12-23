@@ -13,6 +13,8 @@ export type GoalHookOptions = {
   readonly autoStart?: boolean
   readonly ultrawork?: boolean
   readonly getSessionExists?: (sessionID: string) => Promise<boolean>
+  /** Runs `retry` after `delayMs` and returns its cancel; a timer by default. */
+  readonly scheduleRetry?: (retry: () => Promise<void>, delayMs: number) => () => void
 }
 
 export type GoalHook = {
@@ -28,6 +30,8 @@ export type GoalHook = {
 const HOOK_NAME = "goal"
 /** The errors session.error carries when the user stops a turn, as the todo enforcer reads them. */
 const ABORT_ERROR_NAMES: ReadonlySet<unknown> = new Set(["MessageAbortedError", "AbortError"])
+/** When to read again after a history read failed, as a stalled or locked database makes it do. */
+const HISTORY_RETRY_DELAYS_MS = [1_000, 5_000, 15_000] as const
 /** The newest messages read to see whether the user stopped the last turn. */
 const LAST_TURN_WINDOW = 20
 /** How long the same goal prompt counts as a repeat, as for the todo and Atlas continuations. */
@@ -62,24 +66,59 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
    */
   const stops = new Map<string, { readonly at: number; readonly messageIDs: Set<string> }>()
 
-  /** Whether the user stopped the last turn (ESC), or the history cannot be read: the goal then waits for them. */
-  async function lastTurnStopped(sessionID: string): Promise<boolean> {
+  const scheduleRetry =
+    options.scheduleRetry ??
+    ((retry: () => Promise<void>, delayMs: number) => {
+      const timer = setTimeout(() => void retry(), delayMs)
+      timer.unref?.()
+      return () => clearTimeout(timer)
+    })
+  const pendingRetries = new Map<string, () => void>()
+
+  function cancelRetry(sessionID: string): void {
+    pendingRetries.get(sessionID)?.()
+    pendingRetries.delete(sessionID)
+  }
+
+  /** Reads the history again after a failed read, on a timer: the plugin waits for each hook to return. */
+  function retryAfterUnreadableHistory(sessionID: string, attempt: number): void {
+    const delayMs = HISTORY_RETRY_DELAYS_MS[attempt]
+    if (delayMs === undefined) {
+      log(`[${HOOK_NAME}] The history stayed unreadable after ${attempt} retries; the goal waits for the next idle`, {
+        sessionID,
+      })
+      return
+    }
+    cancelRetry(sessionID)
+    const cancel = scheduleRetry(async () => {
+      if (pendingRetries.get(sessionID) !== cancel) return
+      pendingRetries.delete(sessionID)
+      await handleSessionIdle(sessionID, attempt + 1).catch((error: unknown) => {
+        log(`[${HOOK_NAME}] The idle continuation retry failed`, { sessionID, error: String(error) })
+      })
+    }, delayMs)
+    pendingRetries.set(sessionID, cancel)
+  }
+
+  /** Whether the user stopped the last turn (ESC): the goal then waits for them. */
+  async function lastTurnStopped(sessionID: string): Promise<boolean | "unreadable"> {
     try {
       const response = await ctx.client.session.messages({
         path: { id: sessionID },
         query: { directory: ctx.directory, limit: LAST_TURN_WINDOW },
       })
-      if (typeof response === "object" && response !== null && "error" in response && response.error) return true
+      if (typeof response === "object" && response !== null && "error" in response && response.error)
+        return "unreadable"
       const messages = normalizeSDKResponse(response, [] as Parameters<typeof isLastAssistantMessageAborted>[0], {
         preferResponseOnMissingData: true,
       })
-      return !Array.isArray(messages) || isLastAssistantMessageAborted(messages)
+      return Array.isArray(messages) ? isLastAssistantMessageAborted(messages) : "unreadable"
     } catch (error) {
       log(`[${HOOK_NAME}] Could not read the last turn, skipping the idle continuation`, {
         sessionID,
         error: String(error),
       })
-      return true
+      return "unreadable"
     }
   }
 
@@ -119,7 +158,9 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
     if (isWrittenByUser(part)) stops.delete(sessionID)
   }
 
-  async function handleSessionIdle(sessionID: string): Promise<void> {
+  /** `attempt` counts the retries after an unreadable history; a new session.idle starts over. */
+  async function handleSessionIdle(sessionID: string, attempt = 0): Promise<void> {
+    if (attempt === 0) cancelRetry(sessionID)
     const goal = controller.getGoal(sessionID)
     if (goal === null || !stillActive(sessionID)) {
       return
@@ -128,6 +169,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
       return
     }
     inFlightContinuations.add(sessionID)
+    let lastTurnUnreadable = false
     try {
       const promptText = buildContinuationPrompt(goal)
       const promptResult = await dispatchInternalPrompt({
@@ -145,8 +187,12 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
         // session.idle before the engine saves the abort, so this reads after the gate's settle and its own history
         // check; a turn still unsaved at that check is unfinished and holds the prompt there.
         // The goal is read again here: the user may pause or clear it while the gate waits.
-        shouldDispatch: async () =>
-          stillActive(sessionID) && !(await lastTurnStopped(sessionID)) && stillActive(sessionID),
+        shouldDispatch: async () => {
+          if (!stillActive(sessionID)) return false
+          const stopped = await lastTurnStopped(sessionID)
+          if (stopped === "unreadable") lastTurnUnreadable = true
+          return stopped === false && stillActive(sessionID)
+        },
         input: {
           path: { id: sessionID },
           body: {
@@ -154,6 +200,14 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
           },
         },
       })
+      // Nothing was sent when a history read failed, including the gate's timing out, so reading again is safe.
+      if (
+        lastTurnUnreadable ||
+        promptResult.status === "history-unknown" ||
+        (promptResult.status === "failed" && !promptResult.dispatchAttempted)
+      ) {
+        retryAfterUnreadableHistory(sessionID, attempt)
+      }
       if (promptResult.status === "failed" && !isInternalPromptDispatchAccepted(promptResult)) {
         // Log only; the dispatch may still have been accepted by another route.
         // eslint-disable-next-line no-console
@@ -166,6 +220,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
 
   async function handleSessionDeleted(sessionID: string): Promise<void> {
     stops.delete(sessionID)
+    cancelRetry(sessionID)
     controller.clearGoal(sessionID)
   }
 

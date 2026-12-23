@@ -49,6 +49,8 @@ interface GoalHook {
 
 A stop by the user (ESC) holds the goal, from the stored turn or from `session.error` with an abort, until the user writes again. `message.updated` has no parts, so a message counts as the user's only once one of its `message.part.updated` events shows text a person wrote, a file, an agent or a subtask; an OMO prompt, a compaction request or a `noReply` note does not release the goal, and neither does an unpause.
 
+When a history read fails, the gate's or the hook's own, nothing was sent, so the hook tries again after 1, 5 and 15 s on a timer (`scheduleRetry`) and then waits for the next `session.idle`. Each retry checks that the goal is still active.
+
 ## NOTES
 
 - `default_mode.goal: true` auto-creates a goal from the first main-session message (`chat-message/loop-commands.ts`).
