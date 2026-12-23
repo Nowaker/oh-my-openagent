@@ -49,18 +49,30 @@ export async function readTaskNotificationResult(
   directory: string,
   window?: { readonly since?: number; readonly until?: number },
 ): Promise<BackgroundTaskNotificationResult | undefined> {
-  try {
+  const read = async (limit?: number): Promise<ResultMessage[]> => {
     const response = await client.session.messages({
       path: { id: sessionID },
-      query: { directory, limit: RESULT_MESSAGE_WINDOW },
+      query: { directory, ...(limit !== undefined && { limit }) },
     })
     const messages = normalizeSDKResponse(response, [] as ResultMessage[], { preferResponseOnMissingData: true })
-    const all = Array.isArray(messages) ? messages : []
-    const own = all.filter((message) => {
-      const created = message.info?.time?.created
-      if (window?.since !== undefined && (created === undefined || created < window.since)) return false
-      return window?.until === undefined || created === undefined || created <= window.until
-    })
+    return Array.isArray(messages) ? messages : []
+  }
+  const ofRun = (messages: readonly ResultMessage[]) => messages.filter((message) => {
+    const created = message.info?.time?.created
+    if (window?.since !== undefined && (created === undefined || created < window.since)) return false
+    return window?.until === undefined || created === undefined || created <= window.until
+  })
+  try {
+    let all = await read(RESULT_MESSAGE_WINDOW)
+    // Notices after the answer can fill the newest messages. Then the whole history is read, once for this notice: the
+    // messages route takes only a limit, no cursor, so any larger limit could be filled by notices just the same. A window
+    // that is not full, or that reaches back to before the run, already holds all of the run.
+    const reachesRunStart = window?.since !== undefined &&
+      all.some((message) => (message.info?.time?.created ?? Number.POSITIVE_INFINITY) < window.since!)
+    if (all.length >= RESULT_MESSAGE_WINDOW && !reachesRunStart && finalAssistantText(ofRun(all)) === undefined) {
+      all = await read()
+    }
+    const own = ofRun(all)
     const text = finalAssistantText(own)
     const ended = endedEarly(own.findLast((message) => message.info?.role === "assistant" && !isCompaction(message))?.info)
     if (text === undefined && !ended) return undefined
