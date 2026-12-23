@@ -129,7 +129,7 @@ Available categories: ${allCategoryNames}`)
   const explicitCategoryModel = hasCanonicalModels ? configuredPrimaryModel : userCategories?.[args.category!]?.model
 
   const categoryRequirement = CATEGORY_MODEL_REQUIREMENTS[categoryName]
-  const savedRoute =
+  const savedDefault =
     sessionDefault &&
     configuredCategory?.model === undefined &&
     configuredCategory?.models === undefined &&
@@ -137,6 +137,7 @@ Available categories: ${allCategoryNames}`)
     builtinCategoryGateModels(categoryName, categoryRequirement?.requiresModel).length === 0
       ? await resolveTaskModelDefault(sessionDefault, executorCtx, { categoryName, availableModels })
       : undefined
+  const savedRoute = savedDefault?.kind === "used" ? savedDefault : undefined
 
   if (savedRoute) {
     actualModel = `${savedRoute.model.providerID}/${savedRoute.model.modelID}`
@@ -311,6 +312,7 @@ Available categories: ${categoryNames.join(", ")}`)
     actualModel,
     isUnstableAgent,
     ...(savedRoute ? { usedTaskModelDefault: true } : {}),
+    ...(savedDefault?.kind === "unused" ? { unusedTaskModelDefault: savedDefault } : {}),
     // Don't use hardcoded fallback chain when resolution was skipped (cold cache)
     fallbackChain:
       configuredFallbackChain ??
