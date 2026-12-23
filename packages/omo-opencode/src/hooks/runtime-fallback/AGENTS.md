@@ -66,8 +66,9 @@ session.error / message.updated (with error) / session.status (retry signal)
   → isRetryableError(error)?
   → getFallbackModelsForSession(sessionID, agent)
   → findNextAvailableFallback(): skip cooldown models
-  → prepareFallback(): update state, mark current failed
+  → prepareFallback(): pick the next model, without changing the state
   → dispatchFallbackRetry(): toast notification + promptAsync with new model
+  → commitFallbackAttempt(): once the retry is accepted, mark the current model failed and move to the new one
   → 30s timeout: abort and try next if exceeded
 ```
 
@@ -86,7 +87,7 @@ Failed models enter 60s cooldown. `findNextAvailableFallback()` skips models in 
 | `chat-message-handler.ts` | Apply fallback model override on chat.message |
 | `error-classifier.ts` | `isRetryableError()`, `classifyErrorType()` |
 | `auto-retry-signal.ts` | Extract "retrying in..." signals |
-| `fallback-state.ts` | State machine: createFallbackState, prepareFallback, findNextAvailableFallback, isModelInCooldown |
+| `fallback-state.ts` | State machine: createFallbackState, prepareFallback, commitFallbackAttempt, findNextAvailableFallback, isModelInCooldown |
 | `fallback-models.ts` | Resolve chain from config hierarchy (strings + raw objects) |
 | `fallback-bootstrap-model.ts` | Derive initial model when state missing |
 | `fallback-retry-dispatcher.ts` | Toast + dispatch retry orchestration |
