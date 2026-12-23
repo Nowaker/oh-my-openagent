@@ -11,7 +11,8 @@ const probes: string[] = []
 // Every process a step starts names its probe directory, so none can outlive a failed test.
 afterEach(() => {
   for (const probe of probes.splice(0)) {
-    Bun.spawnSync(["pkill", "-9", "-f", probe])
+    // A process can fork while pkill lists, so repeat until nothing matches.
+    while (Bun.spawnSync(["pkill", "-9", "-f", probe]).exitCode === 0) {}
     rmSync(probe, { recursive: true, force: true })
   }
 })
