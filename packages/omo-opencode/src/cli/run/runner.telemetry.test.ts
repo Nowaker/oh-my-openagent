@@ -1,16 +1,19 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
 import { isolateTelemetryEnv } from "../../../../../test-support/telemetry-env.test-helpers"
 import type { TelemetryCaptureMessage, TelemetryTransportFactory } from "@oh-my-opencode/telemetry-core"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as posthogModule from "../../shared/posthog"
+import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import type * as runnerModuleType from "./runner"
 import { preserveModuleMocksForTestFile } from "../../testing/module-mock-lifecycle"
 
 async function* createEmptyEventStream(): AsyncIterable<unknown> {}
 
 let testPluginConfig: { readonly telemetry?: boolean } = {}
+let testMessages: (() => Promise<unknown>) | undefined
+const promptAsync = mock(async () => undefined)
 let restoreTelemetryEnv: () => void
 
 mock.module("../../plugin-config", () => ({
@@ -26,7 +29,8 @@ mock.module("./server-connection", () => ({
         subscribe: mock(async () => ({ stream: createEmptyEventStream() })),
       },
       session: {
-        promptAsync: mock(async () => undefined),
+        ...(testMessages && { messages: testMessages }),
+        promptAsync,
       },
     },
     cleanup: mock(() => {}),
@@ -176,5 +180,48 @@ describe("run telemetry isolation", () => {
 
     // then
     expect(result).toBe(0)
+  })
+})
+
+describe("run and the prompt gate's history check", () => {
+  beforeEach(() => {
+    restoreTelemetryEnv = isolateTelemetryEnv()
+    testPluginConfig = { telemetry: false }
+    testMessages = async () => ({ error: { name: "BadRequest" } })
+    promptAsync.mockClear()
+    releaseAllPromptAsyncReservationsForTesting()
+  })
+
+  afterEach(() => {
+    testPluginConfig = {}
+    testMessages = undefined
+    releaseAllPromptAsyncReservationsForTesting()
+    restoreTelemetryEnv()
+  })
+
+  it("#given a new session whose history cannot be read #when omo run starts #then the prompt is sent", async () => {
+    // when
+    const exitCode = await run({ message: "test" })
+
+    // then
+    expect(promptAsync).toHaveBeenCalledTimes(1)
+    expect(exitCode).toBe(0)
+  })
+
+  it("#given --session-id names a session whose history cannot be read #when omo run starts #then nothing is sent and the run fails", async () => {
+    // given
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+
+    try {
+      // when
+      const exitCode = await run({ message: "test", sessionId: "ses_test" })
+
+      // then
+      expect(promptAsync).not.toHaveBeenCalled()
+      expect(exitCode).toBe(1)
+      expect(errors.mock.calls.flat().join("\n")).toContain("history-unknown")
+    } finally {
+      errors.mockRestore()
+    }
   })
 })
