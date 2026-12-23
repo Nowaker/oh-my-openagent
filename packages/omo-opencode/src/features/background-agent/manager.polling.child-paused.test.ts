@@ -190,30 +190,33 @@ describe("BackgroundManager polling a child session that is paused", () => {
     for (const name of ["later-step", "newer-pause", "unreadable"]) expect(notices[name]).not.toContain("resubmit:")
   })
 
-  test("#given a recovery pause #when polled #then the notice says whether to resubmit or to cancel and relaunch", async () => {
+  test("#given a recovery pause #when polled #then a resendable one says to resubmit, and one with no evidence ends the task", async () => {
     // given
     const source = { kind: "api", client: "parked-child-recovery" }
     // The pause as session.status() reports it: a resendable recovery keeps its refusal record, minus the engine-only evidence.
-    // An outcome-unknown recovery ends the task instead (manager.errored-child.test.ts).
+    // One with no evidence is final, like an outcome-unknown recovery: it ends the task (manager.errored-child.test.ts).
     const pauses = {
       "never-dispatched": { ...PARK, source, recovery: "never-dispatched" },
       "no-evidence": { ...PARK, source, recovery: "never-dispatched", error: undefined },
     }
     const notices: Record<string, string | undefined> = {}
+    const statuses: Record<string, string> = {}
     for (const [name, paused] of Object.entries(pauses)) {
       const { manager, wakes } = createManager({ status: { type: "idle", paused } }, `ses-${name}`)
-      manager["tasks"].set(`bg_${name}`, createRunningTask(`ses-${name}`, { id: `bg_${name}` }))
+      const task = createRunningTask(`ses-${name}`, { id: `bg_${name}` })
+      manager["tasks"].set(task.id, task)
       // when
       await poll(manager)
       await manager.shutdown()
       notices[name] = wakes[0]?.notification
+      statuses[name] = task.status
     }
 
     // then
     expect(notices["never-dispatched"]).toContain("resubmit: { provider, model, variant? }")
     expect(notices["never-dispatched"]).toContain("for a route other than openai/gpt-6.2-sol")
     expect(notices["never-dispatched"]).not.toContain("relaunch")
-    expect(notices["no-evidence"]).toContain("cancel it with background_cancel and relaunch it")
-    expect(notices["no-evidence"]).not.toContain("resubmit:")
+    expect(statuses["never-dispatched"]).toBe("running")
+    expect(statuses["no-evidence"]).toBe("error")
   })
 })

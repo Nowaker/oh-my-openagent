@@ -10,6 +10,9 @@ const START_QUEUE = "vibeterm.start-queue"
 /** A task's error when an outcome-unknown recovery pause ends it without a reason of its own. */
 export const OUTCOME_UNKNOWN_ERROR =
   "The child's last step may already have run, so it was not sent again and cannot be resubmitted. Relaunch it if the work is still needed."
+/** A task's error when a recovery pause whose input can no longer be sent ends it without a reason of its own. */
+export const UNSENDABLE_ERROR =
+  "The child's recovered input can no longer be sent as it was, so it cannot be resubmitted or unpaused. Relaunch it if the work is still needed."
 
 /** A child's pause, read from the fork's `session.status()` entry (`paused`: the session's pause record). */
 export type ChildPause = {

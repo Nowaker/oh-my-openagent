@@ -14,6 +14,7 @@ const OUTCOME_UNKNOWN =
   "The model's route refused this subagent's resubmitted input without proof that it had not run, so the step may already have run. It was not sent again. Relaunch the subagent."
 const TOO_LARGE =
   "This resubmitted input was not answered: the model rejected the conversation as too large. Relaunch the subagent on a model with a larger context."
+const UNSENDABLE = "This subagent's resubmitted input can no longer be sent as it was. Relaunch the subagent."
 const SLOT = "openai/gpt-6.2-sol"
 
 type Message = { info: Record<string, unknown>; parts: Array<{ type: string; text?: string; ignored?: boolean }> }
@@ -170,6 +171,34 @@ const cases = [
 ] as const
 
 describe("a background child whose run ended on an error", () => {
+  test.each(cases)("#given a recovery pause whose input can no longer be sent, on %s #when it ends #then the parent gets one ERROR with the engine's text and the task stops", async (_name, resumed, output) => {
+    // given
+    const sessionID = `ses_unsendable_${resumed}_${output}`
+    const error = { name: "UnknownError", data: { message: UNSENDABLE } }
+    const pause = { at: Date.now(), state: "paused", mode: "soft", source: { kind: "api", client: "parked-child-recovery" },
+      recovery: "never-dispatched", reason: UNSENDABLE }
+    const started = Date.now() - 60_000
+    const child = setUp({ sessionID, status: { type: "idle", paused: pause }, storedPause: pause, resumed,
+      messages: childHistory(started, output, error) })
+
+    // when
+    await errorThenIdle(child.manager, sessionID, error)
+    await poll(child.manager, 3)
+    await child.firstNotice()
+    await poll(child.manager, 2)
+    const calls = [...child.calls]
+    await child.manager.shutdown()
+
+    // then
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[0]).toContain(UNSENDABLE)
+    expect(child.task.status).toBe("error")
+    expect(child.task.error).toContain(UNSENDABLE)
+    expect(child.releases()).toBe(1)
+    expect(calls.filter((call) => call !== "abort")).toEqual([])
+  })
+
   test.each(cases)("#given an outcome-unknown recovery pause on %s #when it ends #then the parent gets one ERROR with the engine's text and nothing is sent", async (_name, resumed, output) => {
     // given
     const sessionID = `ses_unknown_${resumed}_${output}`
