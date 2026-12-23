@@ -1,6 +1,6 @@
 import { isRecord } from "@oh-my-opencode/utils"
 import { log } from "../../shared/logger"
-import { pauseAction, type PauseAction } from "./child-resubmission-contract"
+import { pauseAction, pauseHolder, type PauseAction, type PauseHolder } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
 import type { BackgroundTask } from "./types"
 
@@ -20,13 +20,16 @@ export type ChildPause = {
   readonly state: "pending" | "paused"
   readonly by: string
   readonly action: PauseAction
+  /** Who holds an ordinary pause (`action` "other"), as the resubmit refusal reads it. */
+  readonly holder?: PauseHolder
   readonly reason?: string
   readonly route?: string
 }
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined)
 
-export function readChildPause(status: unknown): ChildPause | undefined {
+/** `parentSessionID` is the child's parent, which tells its own pause from one a transfer or a program set. */
+export function readChildPause(status: unknown, parentSessionID?: string): ChildPause | undefined {
   if (!isRecord(status) || !isRecord(status.paused)) return undefined
   const pause = status.paused
   const at = pause.at
@@ -37,23 +40,28 @@ export function readChildPause(status: unknown): ChildPause | undefined {
   const route = model && text(model.providerID) && text(model.modelID) ? `${model.providerID}/${model.modelID}` : undefined
   const evidence = isRecord(pause.error) && isRecord(pause.error.resubmissionEvidence) ? pause.error.resubmissionEvidence : undefined
   const action = pauseAction({ client, evidenceKind: text(evidence?.kind), recovery: text(pause.recovery), carriesRefusal: isRecord(pause.error) })
+  const root = text(pause.root)
+  const holder = action === "other" ? pauseHolder({ root, source: { kind: text(source.kind), sessionID: text(source.sessionID), client } }, parentSessionID) : undefined
+  const tool = text(source.tool)
+  const setter = text(source.sessionID)
   const by = action === "park"
     ? `Meridian, which has no account that can serve ${route ?? "its model"}`
     : action !== "other"
       ? "opencode, which recovered an interrupted resubmission"
       : client === START_QUEUE
         ? "Vibeterm's start queue"
-        : source.kind === "tool"
-          ? `session ${text(source.sessionID) ?? "(unknown)"}${text(source.tool) ? ` (${text(source.tool)})` : ""}`
-          : source.kind === "tui"
-            ? "the user"
-            : `the API${client ? ` (${client})` : ""}`
+        : holder === "person"
+          ? `a person${root ? `, on session ${root} above it` : ""}`
+          : holder === "parent"
+            ? `your session${tool ? ` (${tool})` : ""}`
+            : `${tool ? `the ${tool} tool` : source.kind === "tool" ? "a tool" : "an API call"}${client ? ` (${client})` : ""}${root ? ` on session ${root} above it` : ""}${setter ? `, called from session ${setter}` : "; who set it is not recorded"}`
   const reason = text(pause.reason)
   return {
     at,
     state: pause.state === "pending" ? "pending" : "paused",
     by,
     action,
+    ...(holder ? { holder } : {}),
     ...(reason ? { reason } : {}),
     ...(route ? { route } : {}),
   }
@@ -102,7 +110,10 @@ function pausedEnding(pause: ChildPause, resubmittable: boolean): string {
     case "relaunch":
       return `It cannot be resubmitted; ${RELAUNCH}`
     case "other":
-      return pause.by === "Vibeterm's start queue" ? "It starts on its own when a working-session slot opens." : "It stays paused until it is unpaused."
+      if (pause.by === "Vibeterm's start queue") return "It starts on its own when a working-session slot opens."
+      if (pause.holder === "person") return "A person's pause ends when that person lifts it; leave it to them."
+      if (pause.holder === "parent") return "It stays paused until your session unpauses it."
+      return "It stays paused until it is unpaused."
     default: {
       const unreachable: never = pause.action
       return unreachable

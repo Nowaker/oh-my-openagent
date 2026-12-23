@@ -288,9 +288,9 @@ async function idle(manager: BackgroundManager, sessionID: string): Promise<void
 
 describe("a child paused by a person, a tool or its parent", () => {
   const sources = [
-    ["a tool", { kind: "tool", sessionID: "ses_coordinator", tool: "vibeterm_pause_turn" }, "session ses_coordinator (vibeterm_pause_turn)"],
-    ["the user", { kind: "tui" }, "the user"],
-    ["its parent", { kind: "tool", sessionID: "parent-session", tool: "vibeterm_pause_turn" }, "session parent-session (vibeterm_pause_turn)"],
+    ["a tool", { kind: "tool", sessionID: "ses_coordinator", tool: "vibeterm_pause_turn" }, "the vibeterm_pause_turn tool, called from session ses_coordinator"],
+    ["the user", { kind: "tui" }, "a person"],
+    ["its parent", { kind: "tool", sessionID: "parent-session", tool: "vibeterm_pause_turn" }, "your session (vibeterm_pause_turn)"],
   ] as const
   const cases = sources.flatMap(([name, source, by]) => (["pending", "paused"] as const).map((state) => [name, state, source, by] as const))
 

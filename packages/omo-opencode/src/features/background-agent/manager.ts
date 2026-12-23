@@ -4342,7 +4342,7 @@ The task was re-queued on a fallback model after a retryable failure.
           // Without statuses nothing below can be decided: a pause, a resume or an idle child all look alike.
           if (allStatuses === undefined) continue
           const sessionStatus = allStatuses[sessionID]
-          const pause = readChildPause(sessionStatus)
+          const pause = readChildPause(sessionStatus, task.parentSessionId)
           if (pause && (pause.state === "paused" || !(sessionStatus && isActiveSessionStatus(sessionStatus.type)))) {
             resetTurnWaits(task)
             if (pause.action === "relaunch-outcome-unknown" || pause.action === "relaunch") {

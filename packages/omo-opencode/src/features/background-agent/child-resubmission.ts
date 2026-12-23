@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { ascendingResubmissionMessageId } from "./resubmission-message-id"
-import { localRefusalMessages, pauseAction, pauseSource, refusalMessages, resubmissionReply, type PauseAction, type ResubmitSelection } from "./child-resubmission-contract"
+import { localRefusalMessages, pauseAction, pauseHolder, pauseSource, refusalMessages, resubmissionReply, type PauseAction, type ResubmitSelection } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import type { BackgroundTask } from "./types"
@@ -38,18 +38,7 @@ const pauseRefusal = {
   relaunch: "not-resubmittable",
 } as const satisfies Record<Exclude<PauseAction, "other">, keyof typeof refusalMessages | undefined>
 
-/** The `source.client` Portal writes when a person pauses a session there. */
-const PORTAL = "portal"
-
-/**
- * Who holds a pause that is neither a park nor a recovery, so the parent is told why it cannot resubmit. A person's
- * pause, wherever it was set, is never one the parent agent is told to lift.
- */
-function heldBy(pause: { readonly root?: string; readonly source: z.infer<typeof pauseSource> }, caller: string) {
-  if (pause.source.kind === "tui" || (pause.source.kind === "api" && pause.source.client === PORTAL)) return "user-paused"
-  if (pause.root === undefined && pause.source.kind === "tool" && pause.source.sessionID === caller) return "parent-paused"
-  return "held"
-}
+const holderRefusal = { person: "user-paused", parent: "parent-paused", unrecorded: "held" } as const
 
 /** The task fields a resubmission needs: a tracked task, or one an owner restart left only in its durable record. */
 export type ResubmitTarget = Pick<BackgroundTask, "id" | "sessionId" | "parentSessionId" | "cwd">
@@ -93,7 +82,7 @@ export function createChildResubmitter(client: OpencodeClient) {
       const replay = prior && (!prior.outcome || closedSource || unpausedAccepted)
       if (prior?.outcome === "accepted" && !newerPark && !closedSource && !unpausedAccepted) return refused("stale")
       const action = pause && pauseAction({ client: pause.source.client, evidenceKind: evidence?.kind, recovery: pause.recovery, carriesRefusal: pause.error !== undefined })
-      const blocked = !pause || !action ? "stale" : action === "other" ? heldBy(pause, caller) : pauseRefusal[action]
+      const blocked = !pause || !action ? "stale" : action === "other" ? holderRefusal[pauseHolder(pause, caller)] : pauseRefusal[action]
       if (!replay && blocked) return refused(blocked)
       if (!replay && (!current.success || !pause || pause.at !== current.data.paused.at ||
         JSON.stringify(pause.source) !== JSON.stringify(current.data.paused.source)))

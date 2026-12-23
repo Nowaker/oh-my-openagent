@@ -163,7 +163,9 @@ test("a child held by a person's or its parent's pause is refused saying so, and
     inheritedPortal: { at: 1, state: "paused", source: { kind: "api", client: "portal" }, root: parent },
     inheritedParentTool: { at: 1, state: "paused", source: { kind: "tool", sessionID: parent }, root: parent },
     otherSession: { at: 1, state: "paused", source: { kind: "tool", sessionID: "ses_someone_else" } },
-    startQueue: { at: 1, state: "paused", source: { kind: "api", client: "vibeterm.start-queue" } },
+    startQueue: { at: 1, state: "paused", source: { kind: "tool", tool: "vibeterm_spawn_session", client: "vibeterm.start-queue" } },
+    parentTransfer: { at: 1, state: "paused", source: { kind: "tool", sessionID: parent, tool: "vibeterm_pause_turn", client: "vibeterm.transfer:job_1" } },
+    apiWithoutClient: { at: 1, state: "paused", source: { kind: "api" } },
   }
   const replies: Record<string, string> = {}
   let posts = 0
@@ -192,6 +194,8 @@ test("a child held by a person's or its parent's pause is refused saying so, and
   }
   expect(replies.parentTool).toContain("Resubmission refused (parent-paused)")
   expect(replies.parentTool).toContain("Your session paused this child")
-  for (const name of ["inheritedParentTool", "otherSession", "startQueue"]) expect(replies[name]).toContain("Resubmission refused (held)")
+  for (const name of ["inheritedParentTool", "otherSession", "startQueue", "parentTransfer", "apiWithoutClient"]) {
+    expect(replies[name]).toContain("Resubmission refused (held)")
+  }
   for (const reply of Object.values(replies)) expect(reply).toContain("nothing was sent")
 }))

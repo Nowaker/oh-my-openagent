@@ -106,6 +106,21 @@ function buildSyncPromptTools(agent: string): Record<string, boolean> {
   }
 }
 
+/**
+ * A prompt refusal as text. OpenCode's named errors carry their reason in `data.message`; the engine sends some refusals
+ * as plain objects that carry only a `code` or a `_tag`.
+ */
+function promptErrorText(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error !== "object" || error === null) return String(error)
+  const fields = error as Record<string, unknown>
+  const data = typeof fields.data === "object" && fields.data !== null ? (fields.data as Record<string, unknown>) : {}
+  for (const value of [fields.message, data.message, fields.code, fields._tag, fields.name]) {
+    if (typeof value === "string" && value.length > 0) return value
+  }
+  return JSON.stringify(error)
+}
+
 export async function executeSync(
   args: CallOmoAgentArgs,
   toolContext: {
@@ -237,7 +252,7 @@ export async function executeSync(
       }
       if (promptResult.status === "dispatched") syncReply = readSyncReply(promptResult.response, sessionID)
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = promptErrorText(error)
       log(`[call_omo_agent] Prompt error:`, errorMessage)
       if (errorMessage.includes("agent.name") || errorMessage.includes("undefined")) {
         return `Error: Agent "${normalizedSubagentType}" not found. Make sure the agent is registered in your opencode.json or provided by a plugin.\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`

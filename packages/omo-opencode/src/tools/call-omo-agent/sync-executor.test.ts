@@ -354,6 +354,7 @@ describe("executeSync", () => {
     const sessionID = "ses-sync-history-rejected"
     const answer = "The child found the matching files."
     let replied = false
+    let readsBeforePrompt = 0
     const recorder = createPromptAsyncRecorder(async () => {
       replied = true
       return { data: {
@@ -363,7 +364,15 @@ describe("executeSync", () => {
     })
     const baseContext = createContext(recorder.promptAsync, async () => ({ data: {} }))
     const ctx = {
-      client: { session: { ...baseContext.client.session, messages: async () => (replied ? { error: { name: "BadRequest" } } : { data: [] }) } },
+      client: {
+        session: {
+          ...baseContext.client.session,
+          messages: async () => {
+            if (!replied) readsBeforePrompt++
+            return replied ? { error: { name: "BadRequest" } } : { data: [] }
+          },
+        },
+      },
     }
     const realNow = Date.now
     const now = realNow()
@@ -387,6 +396,8 @@ describe("executeSync", () => {
 
       // then
       expect(result).toBe(`${answer}\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`)
+      // A child created for the call has no history to check before its first prompt.
+      expect(readsBeforePrompt).toBe(0)
     } finally {
       Date.now = realNow
     }
@@ -644,6 +655,31 @@ describe("executeSync", () => {
     expect(result).toContain("session_id: ses-prompt-error")
     expect(deps.waitForCompletion).not.toHaveBeenCalled()
     expect(deps.processMessages).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ["a bare code", { code: "execution-home-elsewhere" }, "execution-home-elsewhere"],
+    ["a bare tag", { _tag: "OwnerSealed" }, "OwnerSealed"],
+    ["a named error", { name: "PromptAdmissionError", data: { message: "the session is archived" } }, "the session is archived"],
+  ] as const)("#given the engine refuses the prompt with %s #when executeSync runs #then the call reports it", async (_name, refusal, expected) => {
+    // given
+    const executeSync = await importExecuteSync()
+    const deps = createDependencies({ createOrGetSession: mock(async () => ({ sessionID: "ses-refused", isNew: true })) })
+    const recorder = createPromptAsyncRecorder(async () => {
+      throw refusal
+    })
+
+    // when
+    const result = await executeSync(
+      { subagent_type: "librarian", description: "refused", prompt: "find docs", run_in_background: false },
+      createToolContext(),
+      createContext(recorder.promptAsync) as never,
+      deps,
+    )
+
+    // then
+    expect(result).toContain(`Error: Failed to send prompt: ${expected}`)
+    expect(deps.waitForCompletion).not.toHaveBeenCalled()
   })
 
   test("#given sync prompt returns ambiguous EOF after dispatch #when executeSync runs #then it waits for the existing session result", async () => {
