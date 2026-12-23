@@ -1,3 +1,4 @@
+import { type EndedEarly, endedEarlyNote } from "./session-stopped-on-error"
 import type { BackgroundTaskAttempt, BackgroundTaskStatus } from "./types"
 
 export type BackgroundTaskNotificationStatus = "COMPLETED" | "CANCELLED" | "INTERRUPTED" | "ERROR"
@@ -16,6 +17,8 @@ export interface BackgroundTaskNotificationTask {
 export interface BackgroundTaskNotificationResult {
   text: string
   truncated: boolean
+  /** A person ended the child's turn before its answer, so the text may be incomplete. */
+  ended?: EndedEarly
 }
 
 export interface BackgroundTaskNotificationUsage {
@@ -92,7 +95,8 @@ function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
     `<status>${status}</status>`,
     `<summary>Task "${task.description || task.id}" ${status} after ${duration}</summary>`,
     ...(task.error ? [`<error>${task.error}</error>`] : []),
-    ...(result ? ["<result>", result.text, "</result>"] : []),
+    ...(result?.text ? ["<result>", result.text, "</result>"] : []),
+    ...(result?.ended ? [`<note>${endedEarlyNote(result.ended)}</note>`] : []),
     `<usage>${formatUsage(duration, usage)}</usage>`,
   ]
 }

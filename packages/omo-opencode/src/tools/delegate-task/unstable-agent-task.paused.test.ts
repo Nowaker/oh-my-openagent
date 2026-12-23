@@ -117,6 +117,21 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
     expect(output).toContain("The tests pass")
   })
 
+  test("#given a person ended the child's turn at a tool-calls step #when it is monitored #then its partial text comes back at once, not as a success", async () => {
+    // given
+    let polls = 0
+    const step = { ...TOOL_STEP, info: { ...TOOL_STEP.info, ended: "reject" } }
+
+    // when
+    const output = await monitor({ status: () => (++polls, { type: "idle" }), messages: () => [USER, step] })
+
+    // then
+    expect(polls).toBe(2)
+    expect(output).not.toContain("SUPERVISED TASK COMPLETED SUCCESSFULLY")
+    expect(output).toContain("Reading the first file")
+    expect(output).toContain("ses_paused")
+  })
+
   test.each([
     ["the default limit", undefined],
     ["a limit of 0", 0],

@@ -3845,7 +3845,7 @@ The task was re-queued on a fallback model after a retryable failure.
 
     const result = await notice.result
     const fork = task.ownMessagesSince !== undefined
-    if (fork && task.status === "completed" && this.enableParentSessionNotifications && result === undefined) {
+    if (fork && task.status === "completed" && this.enableParentSessionNotifications && !result?.text) {
       task.status = "error"
       task.error = "The fork ended without an answer of its own: nothing it wrote after the fork point could be read."
       if (liveTask.runId === task.runId && liveTask.status === "completed") {

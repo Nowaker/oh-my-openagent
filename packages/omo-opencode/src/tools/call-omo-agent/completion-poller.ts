@@ -93,6 +93,10 @@ export async function waitForCompletion(
     } else if (!progress.unfinished) {
       stablePolls++
       if (stablePolls >= STABILITY_REQUIRED) {
+        if (progress.ended) {
+          log(`[call_omo_agent] The child's turn was ended early; its text may be incomplete`, { sessionID, ended: progress.ended })
+          return "stopped-mid-turn"
+        }
         log(`[call_omo_agent] Session complete, ${msgs.length} newest messages read`)
         break
       }

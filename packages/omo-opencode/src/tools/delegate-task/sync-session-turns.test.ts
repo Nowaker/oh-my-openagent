@@ -33,6 +33,17 @@ describe("a foreground child's last turn", () => {
     expect(isSessionComplete(messages)).toBe(false)
   })
 
+  test.each([["reject", true], ["cancel", true], [undefined, false]])("#given a last tool-calls step stored with ended %s #when the turns are read #then complete is %s", (ended, complete) => {
+    // given
+    const messages: SessionMessage[] = [
+      { info: { id: "msg_1", role: "user" }, parts: [{ type: "text", text: "work" }] },
+      { info: { id: "msg_2", role: "assistant", finish: "tool-calls", ended }, parts: [{ type: "tool" }] },
+    ]
+
+    // when, then
+    expect(isSessionComplete(messages)).toBe(complete)
+  })
+
   test("#given a stop step whose only tool call the provider ran itself #when the turns are read #then the child is complete", () => {
     // given
     const search = { type: "tool", metadata: { providerExecuted: true }, state: { status: "completed" } }

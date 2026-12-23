@@ -11,6 +11,7 @@ import { normalizeSDKResponse } from "../../shared"
 import { readChildPause } from "../../features/background-agent/child-pause"
 import {
   CHILD_HISTORY_WINDOW,
+  endedEarlyNote,
   idleProgress,
   UNFINISHED_STEP_IDLE_MS,
 } from "../../features/background-agent/session-stopped-on-error"
@@ -222,6 +223,9 @@ ${taskMetadataBlock}`
       .filter((m) => m.info?.role === "assistant")
       .sort((a, b) => (b.info?.time?.created ?? 0) - (a.info?.time?.created ?? 0))
 
+    // Read here rather than in the poll above, because the manager may have completed the task first.
+    const { ended } = idleProgress(messages)
+
     if (assistantMessages.length === 0 && !stoppedMidTurn) {
       return `No assistant response found (task ran in background mode).\n\nSession ID: ${sessionID}`
     }
@@ -240,11 +244,14 @@ ${taskMetadataBlock}`
     }
     const duration = formatDuration(startTime)
 
-    if (stoppedMidTurn) {
+    if (stoppedMidTurn || ended) {
+      const why = ended
+        ? endedEarlyNote(ended)
+        : `The child stayed idle without finishing its turn, so the text below is what it had written and may be incomplete.
+The task was not cancelled: the child may still go on and report its result later as a background notice.`
       return `SUPERVISED TASK STOPPED BEFORE ITS TURN WAS FINISHED
 
-The child stayed idle without finishing its turn, so the text below is what it had written and may be incomplete.
-The task was not cancelled: the child may still go on and report its result later as a background notice.
+${why}
 
 Session ID: ${sessionID}
 Duration: ${duration}

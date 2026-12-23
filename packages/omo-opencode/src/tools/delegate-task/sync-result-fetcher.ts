@@ -1,6 +1,6 @@
 import type { OpencodeClient } from "./types"
 import type { SessionMessage } from "./executor-types"
-import { isCompaction } from "../../features/background-agent/session-stopped-on-error"
+import { endedEarly, endedEarlyNote, isCompaction } from "../../features/background-agent/session-stopped-on-error"
 import { normalizeSDKResponse } from "../../shared"
 
 function escapeRegExp(value: string): string {
@@ -170,5 +170,6 @@ export async function fetchSyncResult(
     }
   }
 
-  return { ok: true, textContent }
+  const ended = endedEarly(lastMessage.info)
+  return { ok: true, textContent: ended ? `${endedEarlyNote(ended)}\n\n${textContent}` : textContent }
 }

@@ -44,6 +44,7 @@ export interface SessionMessage {
     time?: { created?: number }
     finish?: string
     error?: unknown
+    ended?: unknown
     summary?: unknown
     agent?: string
     model?: { providerID: string; modelID: string; variant?: string }

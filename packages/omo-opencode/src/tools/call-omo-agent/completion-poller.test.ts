@@ -155,6 +155,25 @@ describe("waitForCompletion", () => {
     expect(waited).toBeLessThan(UNFINISHED_STEP_IDLE_MS + 10_000)
   })
 
+  test.each(["reject", "cancel"])("#given a person ended the child's turn at a tool-calls step (%s) #when it is polled #then the wait ends as stopped mid-turn without the bound", async (ended) => {
+    // given
+    let polls = 0
+    const status = mock(async () => {
+      polls++
+      return { data: { "ses-ended": { type: "idle" } } }
+    })
+    const messages = mock(async () => ({ data: [USER, { ...TOOL_STEP, info: { ...TOOL_STEP.info, ended } }] }))
+
+    // when
+    const result = await withFakeClock(100, () =>
+      waitForCompletion("ses-ended", createToolContext(), createContext({ status, messages })),
+    )
+
+    // then
+    expect(result).toBe("stopped-mid-turn")
+    expect(polls).toBe(4)
+  })
+
   test("#given promptAsync returned before OpenCode saved a user message #when the child session stays idle with zero messages #then it fails as a prompt acceptance error", async () => {
     // given
     const originalDateNow = Date.now

@@ -1,7 +1,7 @@
 import { log, normalizeSDKResponse } from "../../shared"
 import type { BackgroundTaskNotificationResult } from "./background-task-notification-template"
 import type { OpencodeClient } from "./opencode-client"
-import { isCompaction } from "./session-stopped-on-error"
+import { endedEarly, isCompaction } from "./session-stopped-on-error"
 
 /** Longest final answer a completion notice carries inline; past it the notice points at `background_output`. */
 export const TASK_NOTIFICATION_RESULT_MAX_CHARS = 6000
@@ -10,7 +10,7 @@ export const TASK_NOTIFICATION_RESULT_MAX_CHARS = 6000
 const RESULT_MESSAGE_WINDOW = 20
 
 type ResultPart = { type?: string; text?: string; synthetic?: boolean }
-type ResultMessage = { info?: { role?: string; time?: { created?: number }; summary?: unknown }; parts?: ResultPart[] }
+type ResultMessage = { info?: { role?: string; time?: { created?: number }; ended?: unknown; summary?: unknown }; parts?: ResultPart[] }
 
 /** The text of the newest assistant message that has any, without compaction summaries, reasoning or synthetic parts. */
 export function finalAssistantText(messages: readonly ResultMessage[]): string | undefined {
@@ -39,7 +39,8 @@ export function capNotificationResult(
 }
 
 /**
- * The child's final answer for its completion notice, or undefined when it cannot be read. A fork child's session
+ * The child's final answer for its completion notice, or undefined when it cannot be read; empty for a turn a person
+ * ended before the child had written anything. A fork child's session
  * or resumed child's transcript includes other turns, so bound the read to the reported run.
  */
 export async function readTaskNotificationResult(
@@ -61,7 +62,9 @@ export async function readTaskNotificationResult(
       return window?.until === undefined || created === undefined || created <= window.until
     })
     const text = finalAssistantText(own)
-    return text === undefined ? undefined : capNotificationResult(text)
+    const ended = endedEarly(own.findLast((message) => message.info?.role === "assistant" && !isCompaction(message))?.info)
+    if (text === undefined && !ended) return undefined
+    return { ...capNotificationResult(text ?? ""), ...(ended && { ended }) }
   } catch (error) {
     log("[background-agent] Could not read the child's final answer for its notification:", {
       sessionID,

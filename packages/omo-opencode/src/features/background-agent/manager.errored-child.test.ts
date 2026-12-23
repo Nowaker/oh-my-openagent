@@ -1099,6 +1099,34 @@ describe("a background child whose run ended on an error", () => {
       expect(child.notices).toEqual([])
     })
 
+    test.each([
+      ["reject", "session.idle"],
+      ["reject", "the poll"],
+      ["cancel", "session.idle"],
+      ["cancel", "the poll"],
+    ] as const)("#given a person ended the turn at a tool-calls step (%s) #when %s sees it #then the child ends at once, and its notice says the turn ended early", async (ended, route) => {
+      // given
+      const sessionID = `ses_ended_${ended}_${route.replace(/\W/g, "_")}`
+      const started = Date.now() - 60_000
+      const step = toolStep(started)
+      const messages = [user(started), { ...step, info: { ...step.info, ended } }]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+      // when
+      if (route === "session.idle") {
+        await idleAfter(child.manager, sessionID, [output(sessionID), updated(sessionID, step), updated(sessionID, messages[1]!)])
+      } else await poll(child.manager, 1)
+      const status = child.task.status
+      await child.firstNotice()
+      await child.manager.shutdown()
+
+      // then
+      expect(status).toBe("completed")
+      expect(child.notices).toHaveLength(1)
+      expect(child.notices[0]).toContain("Partial words")
+      expect(child.notices[0]).toMatch(/<note>.+<\/note>/)
+    })
+
     test("#given a step that ended with stop but made a tool call #when session.idle and the next poll see it #then the child is held until its answer", async () => {
       // given
       const sessionID = "ses_event_stop_with_tool_call"
