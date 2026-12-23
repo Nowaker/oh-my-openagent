@@ -460,6 +460,10 @@ describe("latestAssistantTurnBlocksInternalPrompt", () => {
       expect(latestAssistantTurnBlocksInternalPrompt(turnEndingOn({ error: "Cancelled" }, "task"))).toBe(true)
     })
 
+    test("#given a turn that ended on another tool failing with the text Cancelled #when checking prompt safety #then internal prompts are not blocked", () => {
+      expect(latestAssistantTurnBlocksInternalPrompt(turnEndingOn({ error: "Cancelled" }, "mcp_deploy"))).toBe(false)
+    })
+
     test("#given a permission rejected with feedback #when checking prompt safety #then internal prompts are not blocked", () => {
       const messages = turnEndingOn({ error: `${REJECTED.slice(0, -1)} with the following feedback: use rg instead` })
       expect(latestAssistantTurnBlocksInternalPrompt(messages)).toBe(false)
