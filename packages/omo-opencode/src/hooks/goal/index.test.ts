@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
+import { releaseAllPromptAsyncReservationsForTesting } from "../shared/prompt-async-gate"
 import { createGoalHook, type GoalHook } from "./index"
 
 function makePluginInput(): PluginInput {
@@ -58,6 +59,20 @@ const ABORTED_TURN = {
 const FINISHED_TURN = {
   info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 2, completed: 3 } },
   parts: [{ type: "text", text: "Done with step one" }],
+}
+
+/** Lets the fake clock run for `ms`, with the promises that wait on its timers. */
+async function pass(ms: number): Promise<void> {
+  for (let passed = 0; passed < ms; passed += 50) {
+    jest.advanceTimersByTime(50)
+    for (let index = 0; index < 25; index++) await Promise.resolve()
+  }
+}
+
+/** Awaits work that waits for the gate's 150 ms settle on the fake clock. */
+async function settle(work: Promise<void>): Promise<void> {
+  await pass(200)
+  await work
 }
 
 /** A goal hook whose history reads return `historyAt(n)` for the n-th read; records each continuation sent. */
@@ -275,6 +290,85 @@ describe("createGoalHook", () => {
       expect(goal.prompts).toEqual([])
     },
   )
+
+  describe("a turn that ends soon after its goal prompt", () => {
+    const REPEAT_WINDOW_MS = 5_000
+    const idle = { event: { type: "session.idle", properties: { sessionID: "s1" } } }
+    const turn = (n: number) => [
+      { info: { id: `msg_${n}_user`, role: "user", time: { created: n } }, parts: [{ type: "text", text: "go" }] },
+      { ...FINISHED_TURN, info: { ...FINISHED_TURN.info, id: `msg_${n}_answer`, parentID: `msg_${n}_user` } },
+    ]
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      releaseAllPromptAsyncReservationsForTesting()
+    })
+
+    /** Sends the first goal prompt; the history then holds as many finished turns as `turns()` says. */
+    async function afterFirstPrompt(turns: () => number) {
+      const goal = goalHookWithReads(() => Array.from({ length: turns() }, (_, index) => turn(index + 1)).flat())
+      goal.hook.setGoal("s1", "Ship it")
+      await settle(goal.hook.event(idle))
+      expect(goal.prompts).toEqual(["s1"])
+      return goal
+    }
+
+    test.each([1_000, 3_000])(
+      "gets its next prompt once the repeat window is over (ended after %d ms)",
+      async (endsAfter) => {
+        // given
+        let turns = 1
+        const { hook, prompts } = await afterFirstPrompt(() => turns)
+
+        // when - the prompt's turn ends inside the window
+        await pass(endsAfter)
+        turns = 2
+        await settle(hook.event(idle))
+
+        // then
+        expect(prompts).toHaveLength(1)
+        await pass(REPEAT_WINDOW_MS + 200)
+        expect(prompts).toHaveLength(2)
+        await pass(4 * REPEAT_WINDOW_MS)
+        expect(prompts).toHaveLength(2)
+      },
+    )
+
+    test("is not prompted twice when a second idle event reports the turn before it", async () => {
+      // given
+      const { hook, prompts } = await afterFirstPrompt(() => 1)
+
+      // when - the prompt itself has no answer yet
+      await settle(hook.event(idle))
+      await pass(4 * REPEAT_WINDOW_MS)
+
+      // then
+      expect(prompts).toHaveLength(1)
+    })
+
+    test("gets no later prompt when the goal is cleared or the session deleted meanwhile", async () => {
+      for (const end of ["clear", "delete"] as const) {
+        // given
+        let turns = 1
+        const { hook, prompts } = await afterFirstPrompt(() => turns)
+        turns = 2
+        await settle(hook.event(idle))
+
+        // when
+        if (end === "clear") hook.clearGoal("s1")
+        else await hook.event({ event: { type: "session.deleted", properties: { sessionID: "s1" } } })
+        await pass(4 * REPEAT_WINDOW_MS)
+
+        // then
+        expect(prompts).toHaveLength(1)
+        releaseAllPromptAsyncReservationsForTesting()
+      }
+    })
+  })
 
   test("event without sessionID is ignored", async () => {
     const ctx = makePluginInput()

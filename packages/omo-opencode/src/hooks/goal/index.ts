@@ -24,6 +24,7 @@ export type GoalHook = {
 }
 
 const HOOK_NAME = "goal"
+const CONTINUATION_SOURCE = `${HOOK_NAME}:idle-continuation`
 /** The newest messages read to see whether the user stopped the last turn. */
 const LAST_TURN_WINDOW = 20
 /** How long the same goal prompt counts as a repeat, as for the todo and Atlas continuations. */
@@ -42,29 +43,55 @@ function getSessionIDFromEvent(properties: unknown): string | undefined {
 export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): GoalHook {
   const controller: GoalController = createGoalController({ projectDir: options.projectDir })
   const inFlightContinuations = new Set<string>()
+  /** The newest answer each session had when its last goal prompt went out. */
+  const promptedAfter = new Map<string, string | undefined>()
+  const repeatChecks = new Map<string, ReturnType<typeof setTimeout>>()
 
-  /** Whether the user stopped the last turn (ESC), or the history cannot be read: the goal then waits for them. */
-  async function lastTurnStopped(sessionID: string): Promise<boolean> {
+  /**
+   * The newest answer, and whether the user stopped it (ESC). A history that cannot be read counts as stopped: the goal
+   * then waits for the user.
+   */
+  async function readLastTurn(sessionID: string): Promise<{ stopped: boolean; answerID?: string }> {
     try {
       const response = await ctx.client.session.messages({
         path: { id: sessionID },
         query: { directory: ctx.directory, limit: LAST_TURN_WINDOW },
       })
-      if (typeof response === "object" && response !== null && "error" in response && response.error) return true
+      if (typeof response === "object" && response !== null && "error" in response && response.error) {
+        return { stopped: true }
+      }
       const messages = normalizeSDKResponse(response, [] as Parameters<typeof isLastAssistantMessageAborted>[0], {
         preferResponseOnMissingData: true,
       })
-      return !Array.isArray(messages) || isLastAssistantMessageAborted(messages)
+      if (!Array.isArray(messages)) return { stopped: true }
+      return {
+        stopped: isLastAssistantMessageAborted(messages),
+        answerID: messages.findLast((message) => message.info?.role === "assistant")?.info?.id,
+      }
     } catch (error) {
       log(`[${HOOK_NAME}] Could not read the last turn, skipping the idle continuation`, {
         sessionID,
         error: String(error),
       })
-      return true
+      return { stopped: true }
     }
   }
 
-  async function handleSessionIdle(sessionID: string): Promise<void> {
+  /**
+   * A turn can end while its own prompt still counts as recent. The gate then drops the next one as a repeat, and no
+   * other idle event follows, so the session is looked at again once the window is over.
+   */
+  function checkAfterRepeatWindow(sessionID: string): void {
+    if (repeatChecks.has(sessionID)) return
+    const timer = setTimeout(() => {
+      repeatChecks.delete(sessionID)
+      void handleSessionIdle(sessionID, { afterRepeat: true })
+    }, GOAL_REPEAT_HOLD_MS)
+    timer.unref?.()
+    repeatChecks.set(sessionID, timer)
+  }
+
+  async function handleSessionIdle(sessionID: string, { afterRepeat = false } = {}): Promise<void> {
     const goal = controller.getGoal(sessionID)
     if (goal === null || goal.status !== "active") {
       return
@@ -75,11 +102,12 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
     inFlightContinuations.add(sessionID)
     try {
       const promptText = buildContinuationPrompt(goal)
+      let answerID: string | undefined
       const promptResult = await dispatchInternalPrompt({
         mode: "async",
         client: ctx.client,
         sessionID,
-        source: `${HOOK_NAME}:idle-continuation`,
+        source: CONTINUATION_SOURCE,
         settleMs: 150,
         queueBehavior: "defer",
         // Continuation prompts share one dedupe key by default, so this one would swallow a todo continuation that
@@ -90,10 +118,17 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
         // session.idle before the engine saves the abort, so this reads after the gate's settle and its own history
         // check; a turn still unsaved at that check is unfinished and holds the prompt there.
         shouldDispatch: async () => {
-          if (await lastTurnStopped(sessionID)) return false
+          const last = await readLastTurn(sessionID)
+          if (last.stopped) return false
+          // Dropped as a repeat of a prompt that no turn has answered yet: it was one.
+          if (afterRepeat && last.answerID === promptedAfter.get(sessionID)) return false
+          answerID = last.answerID
           // The checks take a while, and the goal can be cleared, replaced or paused meanwhile.
           const current = controller.getGoal(sessionID)
           return current?.id === goal.id && current.status === "active"
+        },
+        onDispatchStarted: () => {
+          promptedAfter.set(sessionID, answerID)
         },
         input: {
           path: { id: sessionID },
@@ -102,6 +137,12 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
           },
         },
       })
+      if (
+        (promptResult.status === "queued" && promptResult.queuedBy === CONTINUATION_SOURCE) ||
+        (promptResult.status === "reserved" && promptResult.reservedBy === CONTINUATION_SOURCE)
+      ) {
+        checkAfterRepeatWindow(sessionID)
+      }
       if (promptResult.status === "failed" && !isInternalPromptDispatchAccepted(promptResult)) {
         // Log only; the dispatch may still have been accepted by another route.
         // eslint-disable-next-line no-console
@@ -114,6 +155,9 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
 
   async function handleSessionDeleted(sessionID: string): Promise<void> {
     controller.clearGoal(sessionID)
+    clearTimeout(repeatChecks.get(sessionID))
+    repeatChecks.delete(sessionID)
+    promptedAfter.delete(sessionID)
   }
 
   return {

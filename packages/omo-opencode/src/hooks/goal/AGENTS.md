@@ -45,7 +45,7 @@ interface GoalHook {
 
 ## CONTINUATION DISPATCH
 
-`session.idle` -> `buildContinuationPrompt(goal)` -> `dispatchInternalPrompt` (async gate, `settleMs: 150`, `queueBehavior: "defer"`, source `goal:idle-continuation`). Dispatch failures log via `console.warn` only; the prompt may still be accepted by another route. `inFlightContinuations` prevents re-entrant dispatches per session.
+`session.idle` -> `buildContinuationPrompt(goal)` -> `dispatchInternalPrompt` (async gate, `settleMs: 150`, `queueBehavior: "defer"`, source `goal:idle-continuation`). Dispatch failures log via `console.warn` only; the prompt may still be accepted by another route. `inFlightContinuations` prevents re-entrant dispatches per session. The goal must still be the same one, and active, when the checks before the dispatch end. A prompt the gate drops as a repeat (a turn that ended within 5 s of its goal prompt) is checked again after those 5 s and sent only if a turn has answered the previous one.
 
 ## NOTES
 
