@@ -238,10 +238,7 @@ You can define custom categories in the `[opencode]` block of the unified config
     // 3. Configure thinking model and restrict tools
     "deep-reasoning": {
       "model": "anthropic/claude-opus-5-5",
-      "thinking": {
-        "type": "enabled",
-        "budgetTokens": 32000,
-      },
+      "reasoning": "high",
       "tools": {
         "websearch_web_search_exa": false,
       },
@@ -274,7 +271,7 @@ Configure per-agent fallback chains with arrays that can mix plain model strings
       "fallback_models": [
         "opencode/glm-5.2",
         { "model": "openai/gpt-5.6-sol", "variant": "high" },
-        { "model": "anthropic/claude-sonnet-5", "thinking": { "type": "enabled", "budgetTokens": 64000 } }
+        { "model": "anthropic/claude-sonnet-5", "reasoning": "high" }
       ]
     }
   }

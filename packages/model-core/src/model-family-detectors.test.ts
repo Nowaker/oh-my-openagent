@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   DEVIN_SWE2_SERVED_LANES,
   isUnservedDevinSWE2Selector,
+  isClaudeAdaptiveThinkingOnlyModel,
   isClaudeFable5Model,
   isClaudeOpus46Model,
   isClaudeOpus47Model,
@@ -260,6 +261,33 @@ describe("model family detectors", () => {
     expect(isClaudeOpus47OrLaterModel("anthropic/claude-opus-4-6")).toBe(false)
     expect(isClaudeOpus47OrLaterModel("anthropic/claude-sonnet-4-6")).toBe(false)
     expect(isClaudeOpus47OrLaterModel("openai/gpt-5.5")).toBe(false)
+  })
+
+  test("#given Claude model ids #then detects the ones that reject an enabled-thinking budget", () => {
+    for (const model of [
+      "anthropic/claude-sonnet-5-6",
+      "anthropic/claude-sonnet-5.5",
+      "claude-sonnet-5",
+      "anthropic.claude-sonnet-5-6[1m]",
+      "anthropic/claude-haiku-5-5",
+      "anthropic/claude-opus-5-6",
+      "anthropic/claude-opus-4-7",
+      "anthropic/claude-fable-5-2",
+      "anthropic/claude-mythos-5",
+    ]) {
+      expect(isClaudeAdaptiveThinkingOnlyModel(model)).toBe(true)
+    }
+    for (const model of [
+      "anthropic/claude-sonnet-4-6",
+      "anthropic/claude-sonnet-4",
+      "anthropic/claude-sonnet-4-20250514",
+      "anthropic/claude-3-5-sonnet-20241022",
+      "anthropic/claude-haiku-4-5-20251001",
+      "anthropic/claude-opus-4-6",
+      "openai/gpt-5.5",
+    ]) {
+      expect(isClaudeAdaptiveThinkingOnlyModel(model)).toBe(false)
+    }
   })
 
   test("#given Claude Fable/Mythos model ids #then detects fable and mythos families", () => {

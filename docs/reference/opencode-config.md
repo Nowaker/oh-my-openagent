@@ -70,6 +70,8 @@ The `agents` block of the OpenCode edition quick start, with the per-agent overr
 
 #### Anthropic Extended Thinking
 
+Only for Claude 4.6 and earlier models. Claude Opus 4.7 and later and every Claude 5 model reject an enabled thinking budget with a 400; set only `reasoning` for them.
+
 ```json
 {
   "agents": {
@@ -300,7 +302,7 @@ fallback still apply. This option does not rotate accounts within one provider.
       "fallback_models": [
         "opencode/glm-5.2",
         { "model": "openai/gpt-5.6-sol", "variant": "high" },
-        { "model": "anthropic/claude-sonnet-5", "thinking": { "type": "enabled", "budgetTokens": 64000 } }
+        { "model": "anthropic/claude-sonnet-5", "reasoning": "high" }
       ]
     }
   }

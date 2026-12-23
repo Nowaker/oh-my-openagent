@@ -212,9 +212,21 @@ describe("createSisyphusJuniorAgentWithOverrides", () => {
       expect(result.reasoningEffort).toBeUndefined()
     })
 
-    test("#given Claude model #when agent is created #then injects thinking", () => {
+    test("#given the default Claude model #when agent is created #then leaves thinking to the model", () => {
       // given
-      const override = { model: "anthropic/claude-sonnet-5" }
+      const override = { model: SISYPHUS_JUNIOR_DEFAULTS.model }
+
+      // when
+      const result = createSisyphusJuniorAgentWithOverrides(override)
+
+      // then
+      expect(result.reasoningEffort).toBeUndefined()
+      expect(result.thinking).toBeUndefined()
+    })
+
+    test("#given a Claude model that takes a thinking budget #when agent is created #then injects thinking", () => {
+      // given
+      const override = { model: "anthropic/claude-sonnet-4-6" }
 
       // when
       const result = createSisyphusJuniorAgentWithOverrides(override)

@@ -742,6 +742,22 @@ describe("resolveCompatibleModelSettings", () => {
     ])
   })
 
+  test.each(["claude-sonnet-5-6", "claude-haiku-5-5"])(
+    "drops temperature for %s without capability metadata",
+    (modelID) => {
+      const result = resolveCompatibleModelSettings({
+        providerID: "anthropic",
+        modelID,
+        desired: { temperature: 0.1 },
+      })
+
+      expect(result.temperature).toBeUndefined()
+      expect(result.changes).toEqual([
+        { field: "temperature", from: "0.1", to: undefined, reason: "unsupported-by-model-family" },
+      ])
+    },
+  )
+
   // A reasoning suffix makes the model id miss the capability snapshot, so `supportsTemperature`
   // arrives undefined and only family detection can decide. This is the case that still leaks
   // temperature into the outgoing request; the unsuffixed id is already snapshot-backed.

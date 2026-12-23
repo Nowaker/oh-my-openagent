@@ -72,6 +72,8 @@ describe("createSisyphusAgent", () => {
       const opus48Agent = createSisyphusAgent("anthropic/claude-opus-4-8")
       const opus5Agent = createSisyphusAgent("anthropic/claude-opus-5-5")
       const fable5Agent = createSisyphusAgent("anthropic/claude-fable-5")
+      const sonnet56Agent = createSisyphusAgent("anthropic/claude-sonnet-5-6")
+      const haiku55Agent = createSisyphusAgent("anthropic/claude-haiku-5-5")
       const sonnetAgent = createSisyphusAgent("anthropic/claude-sonnet-4-6")
 
       // then
@@ -79,6 +81,8 @@ describe("createSisyphusAgent", () => {
       expect(opus48Agent.thinking).toBeUndefined()
       expect(opus5Agent.thinking).toBeUndefined()
       expect(fable5Agent.thinking).toBeUndefined()
+      expect(sonnet56Agent.thinking).toBeUndefined()
+      expect(haiku55Agent.thinking).toBeUndefined()
       expect(sonnetAgent.thinking).toEqual({
         type: "enabled",
         budgetTokens: 32000,

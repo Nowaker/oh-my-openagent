@@ -81,6 +81,23 @@ export function isClaudeFableOrMythosModel(model: string): boolean {
   return CLAUDE_FABLE_OR_MYTHOS_RE.test(modelName)
 }
 
+const CLAUDE_SONNET_OR_HAIKU_5_OR_LATER_RE = /claude-(?:sonnet|haiku)-(?:[5-9]|[1-9]\d)(?!\d)/
+
+/**
+ * Claude models to use without an enabled-thinking budget: Opus 4.7+, every
+ * Claude 5 or later model, and Mythos. All but Mythos Preview answer
+ * thinking.type "enabled" with a 400, and all of them reject any temperature but 1.
+ * https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
+ */
+export function isClaudeAdaptiveThinkingOnlyModel(model: string): boolean {
+  const modelName = extractModelName(model).toLowerCase().replaceAll(".", "-")
+  return (
+    isClaudeOpus47OrLaterModel(model) ||
+    isClaudeFableOrMythosModel(model) ||
+    CLAUDE_SONNET_OR_HAIKU_5_OR_LATER_RE.test(modelName)
+  )
+}
+
 export function isKimiK2Model(model: string): boolean {
   const modelName = extractModelName(model).toLowerCase()
   if (modelName.includes("kimi")) return true

@@ -1,7 +1,7 @@
 import type { AgentConfig } from "@opencode-ai/sdk"
 
 import {
-  isClaudeFableOrMythosModel,
+  isClaudeAdaptiveThinkingOnlyModel,
   isClaudeOpus47OrLaterModel,
   isGeminiModel,
   isGlmModel,
@@ -30,16 +30,16 @@ export {
 const CLAUDE_THINKING_BUDGET_TOKENS = 32000
 
 /**
- * Anthropic Opus 4.7+, Fable, and Mythos models reject thinking.type "enabled";
- * they require adaptive thinking plus an effort, which OpenCode core derives from
- * the model variant. For those models emit no thinking config and let core drive
- * it (issue #4614; opencode core #31546). All other Claude models keep the
- * explicit enabled-thinking budget.
+ * Anthropic Opus 4.7+ and every Claude 5 model, Sonnet and Haiku included, reject
+ * thinking.type "enabled"; they use adaptive thinking plus an effort, which OpenCode
+ * core derives from the model variant. For those models emit no thinking config and
+ * let core drive it (issue #4614; opencode core #31546). All other Claude models keep
+ * the explicit enabled-thinking budget.
  */
 export function buildClaudeThinkingConfig(
   model: string,
 ): { thinking: { type: "enabled"; budgetTokens: number } } | Record<string, never> {
-  if (isClaudeOpus47OrLaterModel(model) || isClaudeFableOrMythosModel(model)) {
+  if (isClaudeAdaptiveThinkingOnlyModel(model)) {
     return {}
   }
   return { thinking: { type: "enabled", budgetTokens: CLAUDE_THINKING_BUDGET_TOKENS } }
