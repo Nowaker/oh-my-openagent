@@ -33,8 +33,8 @@ export function pruneStaleTasksAndNotifications(args: {
   hasPendingRemovalTimer?: (taskId: string) => boolean
   hasAttachedSyncSession?: (sessionID: string) => boolean
   isHandoffReserved?: (sessionID: string) => boolean
-  /** False once the status has been unreadable too long to keep trusting the pause last seen; default true. */
-  holdPaused?: boolean
+  /** Whether the pause last seen on a child still holds it, though its status shows none now; default true. */
+  holdPaused?: (task: BackgroundTask) => boolean
 }): void {
   const { tasks, notifications, onTaskPruned } = args
   const effectiveTtl = args.taskTtlMs ?? TASK_TTL_MS
@@ -81,8 +81,7 @@ export function pruneStaleTasksAndNotifications(args: {
       continue
     }
     if (task.status === "running" && task.sessionId && readChildPause(args.sessionStatuses?.[task.sessionId])) continue
-    // A child last seen paused stays held while its status cannot be read.
-    if (task.status === "running" && task.pausedAt !== undefined && args.holdPaused !== false) continue
+    if (task.status === "running" && task.pausedAt !== undefined && args.holdPaused?.(task) !== false) continue
 
     const lastActivity =
       task.status === "running" && task.progress?.lastUpdate ? task.progress.lastUpdate.getTime() : undefined
@@ -212,8 +211,8 @@ export async function checkAndInterruptStaleTasks(args: {
   sessionStatuses?: SessionStatusMap
   onTaskInterrupted?: (task: BackgroundTask) => void
   getSessionActivity?: SessionActivityResolver
-  /** False once the status has been unreadable too long to keep trusting the pause last seen; default true. */
-  holdPaused?: boolean
+  /** Whether the pause last seen on a child still holds it, though its status shows none now; default true. */
+  holdPaused?: (task: BackgroundTask) => boolean
   abortSession?: (sessionId: string) => Promise<boolean>
   isHandoffReserved?: (sessionId: string) => boolean
 }): Promise<void> {
@@ -248,7 +247,7 @@ export async function checkAndInterruptStaleTasks(args: {
 
     // A paused child (a person, another session, a Meridian park) is waiting, not stalled; the parent was told why.
     if (readChildPause(sessionStatuses?.[sessionID])) continue
-    if (task.pausedAt !== undefined && args.holdPaused !== false) continue
+    if (task.pausedAt !== undefined && args.holdPaused?.(task) !== false) continue
     const sessionStatus = sessionStatuses?.[sessionID]?.type
     const sessionMissing = sessionStatuses !== undefined && sessionStatus === undefined
     const runtime = now - startedAt.getTime()
