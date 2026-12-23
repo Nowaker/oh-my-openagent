@@ -16,12 +16,14 @@ export type HostNoticeInput = {
 
 /**
  * `accepted`: the host owns delivery from here. `direct`: the host does not deliver to this session, so the injector
- * prompts it itself. `retry`: nothing was queued; the injector keeps the batch and tries again.
+ * prompts it itself. `retry`: nothing was queued; the injector keeps the batch and tries again. `drop`: the host will
+ * never take this batch; the injector logs why and forgets it, and never prompts the session with it.
  */
 export type HostNoticeResult =
   | { readonly kind: "accepted" }
   | { readonly kind: "direct" }
   | { readonly kind: "retry"; readonly error: string }
+  | { readonly kind: "drop"; readonly code: string; readonly error: string }
 
 export type HostNoticeSink = { readonly deliver: (input: HostNoticeInput) => Promise<HostNoticeResult> }
 
@@ -29,6 +31,7 @@ const resultSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("accepted") }),
   z.object({ kind: z.literal("direct") }),
   z.object({ kind: z.literal("retry"), error: z.string() }),
+  z.object({ kind: z.literal("drop"), code: z.string(), error: z.string() }),
 ])
 
 export function hostNoticeSink(): HostNoticeSink | null {
@@ -40,7 +43,9 @@ export function hostNoticeSink(): HostNoticeSink | null {
     deliver: async (input) => {
       const answer: unknown = await Reflect.apply(deliver, published, [input])
       const parsed = resultSchema.safeParse(answer)
-      return parsed.success ? parsed.data : { kind: "retry", error: `unrecognized host answer: ${JSON.stringify(answer)}` }
+      return parsed.success
+        ? parsed.data
+        : { kind: "retry", error: `unrecognized host answer: ${JSON.stringify(answer)}` }
     },
   }
 }

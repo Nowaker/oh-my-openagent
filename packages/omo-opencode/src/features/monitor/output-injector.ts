@@ -18,14 +18,17 @@ import type { DispatchedMonitorOutput, MonitorOutputInjectorDeps, PendingMonitor
 import type { MonitorRecord, OutputBatch } from "./types"
 
 const SAME_SOURCE_RETRY_MS = 2_000
+/** A refusal can last hours (an undo left open), so the wait between host retries doubles up to this. */
+const HOST_RETRY_MAX_MS = 60_000
 
 type MonitorDispatch = { handoffStarted: boolean }
 
 export class MonitorOutputInjector {
   private readonly pendingOutputs: Map<string, PendingMonitorOutput> = new Map()
   private readonly dispatchedOutputs: Map<string, DispatchedMonitorOutput> = new Map()
-  private readonly deliveredSources: Set<string> = new Set()
+  private readonly settledSources: Set<string> = new Set()
   private readonly queuedAtBySource: Map<string, number> = new Map()
+  private readonly hostRetries = new Map<string, { readonly attempts: number; readonly notBefore: number }>()
   private readonly cancelledMonitors = new Set<string>()
   private readonly inFlightOutputs = new Map<string, Set<MonitorDispatch>>()
   private readonly drainReceipts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
@@ -39,7 +42,7 @@ export class MonitorOutputInjector {
   queueBatch(record: MonitorRecord, batch: OutputBatch): void {
     if (this.cancelledMonitors.has(record.id)) return
     const source = this.createSource(record, batch)
-    if (this.deliveredSources.has(source)) {
+    if (this.settledSources.has(source)) {
       return
     }
 
@@ -65,6 +68,7 @@ export class MonitorOutputInjector {
   cancelMonitor(monitorId: string): void {
     this.cancelledMonitors.add(monitorId)
     this.pendingOutputs.delete(monitorId)
+    this.hostRetries.delete(monitorId)
     const inFlight = this.inFlightOutputs.get(monitorId)
     if (inFlight) {
       for (const output of inFlight) {
@@ -161,7 +165,7 @@ export class MonitorOutputInjector {
       }
 
       const source = this.createSource(pending.record, batch)
-      if (this.deliveredSources.has(source)) {
+      if (this.settledSources.has(source)) {
         pending.batches.shift()
         continue
       }
@@ -169,6 +173,17 @@ export class MonitorOutputInjector {
       const forceActiveDispatch = this.shouldForceActiveDispatch(pending.record, batch)
       if (sessionActive && !forceActiveDispatch) {
         this.scheduleFlush(monitorId)
+        return
+      }
+
+      // Another flush is handing over an earlier batch, or the host asked to wait with this one: keep the order.
+      if (this.inFlightOutputs.get(monitorId)?.size) {
+        this.scheduleFlush(monitorId)
+        return
+      }
+      const hostWaitMs = sessionActive ? 0 : (this.hostRetries.get(monitorId)?.notBefore ?? 0) - this.now()
+      if (hostWaitMs > 0) {
+        this.scheduleFlush(monitorId, hostWaitMs)
         return
       }
 
@@ -222,8 +237,8 @@ export class MonitorOutputInjector {
     const sessionID = record.parentSessionId
     const content = formatMonitorBatch(record, batch, record.counters)
     // A batch that would start a turn goes through the host's queue, which may hold it; a running turn takes it now.
-    const sink = sessionIdle ? (this.deps.hostNoticeSink ?? hostNoticeSink)() : null
-    if (sink) {
+    const sink = (this.deps.hostNoticeSink ?? hostNoticeSink)()
+    if (sink && sessionIdle) {
       const handed = await this.handToHost(sink, record, batch, { source, content, output })
       if (handed !== "direct") return handed
     }
@@ -232,6 +247,11 @@ export class MonitorOutputInjector {
       this.deps.directory,
       sessionID,
     )
+    // The turn may have ended while the prompt was prepared; prompting now would start one past the host's queue.
+    if (sink && !sessionIdle && !(await this.isSessionActive(sessionID))) {
+      const handed = await this.handToHost(sink, record, batch, { source, content, output })
+      if (handed !== "direct") return handed
+    }
     if (this.cancelledMonitors.has(record.id)) return false
     const dispatchStartedAt = this.now()
 
@@ -354,23 +374,39 @@ export class MonitorOutputInjector {
         case "direct":
           return "direct"
         case "retry":
-          this.scheduleFlush(record.id)
+          this.retryHostLater(record.id)
           log("[monitor] Host notice queue did not take monitor output; retrying:", { ...fields, error: result.error })
           return false
+        case "drop":
+          this.settleSource(record.id, source)
+          log("[monitor] Dropped monitor output the host will never take:", {
+            ...fields,
+            code: result.code,
+            error: result.error,
+          })
+          return true
         default:
           return result satisfies never
       }
     } catch (error) {
-      this.scheduleFlush(record.id)
+      this.retryHostLater(record.id)
       log("[monitor] Failed to hand monitor output to the host's notice queue:", { ...fields, error })
       return false
     }
   }
 
+  private retryHostLater(monitorId: string): void {
+    if (this.cancelledMonitors.has(monitorId)) return
+    const attempts = (this.hostRetries.get(monitorId)?.attempts ?? 0) + 1
+    const delayMs = Math.min(this.deps.pendingRetryMs * 2 ** (attempts - 1), HOST_RETRY_MAX_MS)
+    this.hostRetries.set(monitorId, { attempts, notBefore: this.now() + delayMs })
+    this.scheduleFlush(monitorId, delayMs)
+  }
+
   private requeueBatch(record: MonitorRecord, batch: OutputBatch): void {
     if (this.cancelledMonitors.has(record.id)) return
     const source = this.createSource(record, batch)
-    if (this.deliveredSources.has(source)) {
+    if (this.settledSources.has(source)) {
       return
     }
 
@@ -439,9 +475,14 @@ export class MonitorOutputInjector {
   }
 
   private trackDelivered(source: string, output: DispatchedMonitorOutput): void {
-    this.deliveredSources.add(source)
+    this.settleSource(output.record.id, source)
     this.dispatchedOutputs.set(source, output)
+  }
+
+  private settleSource(monitorId: string, source: string): void {
+    this.settledSources.add(source)
     this.queuedAtBySource.delete(source)
+    this.hostRetries.delete(monitorId)
   }
 
   private createSource(record: MonitorRecord, batch: OutputBatch): string {
