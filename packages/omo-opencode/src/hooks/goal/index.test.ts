@@ -55,15 +55,21 @@ const ABORTED_TURN = {
   ],
 }
 
+/** A turn that finished normally. */
+const FINISHED_TURN = {
+  info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 2, completed: 3 } },
+  parts: [{ type: "text", text: "Done with step one" }],
+}
+
 /** A goal hook whose history reads return `historyAt(n)` for the n-th read; records each continuation sent. */
-function goalHookWithReads(historyAt: (read: number) => unknown[]) {
+function goalHookWithReads(historyAt: (read: number, hook: ReturnType<typeof createGoalHook>) => unknown[]) {
   const prompts: string[] = []
   let reads = 0
   const ctx = {
     directory: mkdtempSync(join(tmpdir(), "goal-hook-")),
     client: {
       session: {
-        messages: async () => ({ data: historyAt(reads++) }),
+        messages: async () => ({ data: historyAt(reads++, hook) }),
         promptAsync: async (input: { path: { id: string } }) => {
           prompts.push(input.path.id)
           return {}
@@ -206,6 +212,27 @@ describe("createGoalHook", () => {
     // then
     expect(prompts).toEqual([])
   })
+
+  test.each([
+    ["pauses", (hook: ReturnType<typeof createGoalHook>) => hook.pauseGoal("s1")],
+    ["clears", (hook: ReturnType<typeof createGoalHook>) => hook.clearGoal("s1")],
+  ] as const)(
+    "#given the user %s the goal while the gate waits #when the gate goes to dispatch #then no continuation is sent",
+    async (_name, act) => {
+      // given
+      const { hook, prompts } = goalHookWithReads((read, hook) => {
+        if (read === 0) act(hook)
+        return [USER_TURN, FINISHED_TURN]
+      })
+      hook.setGoal("s1", "Ship it")
+
+      // when
+      await hook.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+      // then
+      expect(prompts).toEqual([])
+    },
+  )
 
   test("#given the last turn finished #when the session goes idle with an active goal #then the continuation is sent", async () => {
     // given
