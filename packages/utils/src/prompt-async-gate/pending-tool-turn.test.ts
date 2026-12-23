@@ -395,4 +395,41 @@ describe("latestAssistantTurnBlocksInternalPrompt", () => {
     // then
     expect(blocks).toBe(true)
   })
+
+  test("#given a fork's copied history ends on a failed tool, then its unanswered launch prompt #when checking prompt safety #then internal prompts are not blocked", () => {
+    // given
+    const messages = [
+      { info: { role: "user", time: { created: 1000 } }, parts: [{ type: "text", text: "Review the diff" }] },
+      {
+        info: { role: "assistant", finish: "tool-calls", time: { created: 2000, completed: 3000 } },
+        parts: [{ type: "tool", tool: "bash", state: { status: "error", error: "exit 1" } }],
+      },
+      {
+        info: { role: "user", time: { created: 4000 } },
+        parts: [{ type: "text", text: `Launch prompt\n${OMO_INTERNAL_INITIATOR_MARKER}` }],
+      },
+    ]
+
+    // when
+    const blocks = latestAssistantTurnBlocksInternalPrompt(messages)
+
+    // then
+    expect(blocks).toBe(false)
+  })
+
+  test("#given an unanswered question tool that ended in an error #when checking prompt safety #then internal prompts stay blocked", () => {
+    // given
+    const messages = [
+      {
+        info: { role: "assistant", finish: "tool-calls", time: { created: 2000, completed: 3000 } },
+        parts: [{ type: "tool", tool: "question", state: { status: "error" } }],
+      },
+    ]
+
+    // when
+    const blocks = latestAssistantTurnBlocksInternalPrompt(messages)
+
+    // then
+    expect(blocks).toBe(true)
+  })
 })
