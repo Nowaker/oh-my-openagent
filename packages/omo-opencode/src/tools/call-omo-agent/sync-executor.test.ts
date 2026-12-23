@@ -366,6 +366,29 @@ describe("executeSync", () => {
     }
   })
 
+  test("#given a reused child whose history cannot be read #when the call prompts it #then nothing is sent and the call reports the unread history", async () => {
+    // given
+    const executeSync = await importExecuteSync()
+    const sessionID = "ses-sync-reused-history-rejected"
+    const recorder = createPromptAsyncRecorder()
+    const baseContext = createContext(recorder.promptAsync, async () => ({ data: {} }))
+    const ctx = {
+      client: { session: { ...baseContext.client.session, messages: async () => ({ error: { name: "BadRequest" } }) } },
+    }
+
+    // when
+    const result = await executeSync(
+      { subagent_type: "explore", description: "lookup", prompt: "Find matching files", run_in_background: false },
+      createToolContext(),
+      unsafeTestValue(ctx),
+      createDependencies({ createOrGetSession: mock(async () => ({ sessionID, isNew: false })) }),
+    )
+
+    // then
+    expect(recorder.promptAsync).not.toHaveBeenCalled()
+    expect(result).toContain("history-unknown")
+  })
+
   test("forwards delegated model tuning params in the sync prompt body", async () => {
     //#given
     const executeSync = await importExecuteSync()

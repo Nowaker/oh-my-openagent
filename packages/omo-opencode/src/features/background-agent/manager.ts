@@ -1173,6 +1173,8 @@ The fallback retry session is now created and can be inspected directly.
         {
           promptOrigin,
           isCurrent: ready,
+          // The child was just created or forked: it has no turn of its own a prompt could cut into.
+          checkToolState: false,
           onDispatchStarted: () =>
             invokeTmuxSessionCreatedCallback({
               callback: this.onSubagentSessionCreated,
@@ -1224,7 +1226,8 @@ The fallback retry session is now created and can be inspected directly.
                 query: { directory: childDirectory },
               },
               fallbackGeneration,
-              { promptOrigin, isCurrent: ready },
+              // The first send was refused before anything was stored, so the child still has no turn of its own.
+              { promptOrigin, isCurrent: ready, checkToolState: false },
             )
             return
           } catch (retryError) {
