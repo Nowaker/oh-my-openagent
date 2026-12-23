@@ -1,6 +1,7 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { ToolContext } from "@opencode-ai/plugin/tool"
 import { isAmbiguousPromptDispatchFailure, log, promptSyncWithModelSuggestionRetry } from "../../shared"
+import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import { createPromptOrigin } from "../../shared/prompt-origin"
 import { extractLatestAssistantText } from "./assistant-message-extractor"
 import { MULTIMODAL_LOOKER_AGENT } from "./constants"
@@ -107,7 +108,11 @@ async function collectLookAtResult(dispatch: LookAtDispatch): Promise<string> {
             look_at: false,
             read: READ_ENABLED,
           },
-          parts: [{ type: "text", text: prompt }, ...inputParts],
+          parts: [
+            createInternalAgentTextPart(prompt),
+            // A text file is sent as text, and its words are not a person's request either.
+            ...inputParts.map((part) => (part.type === "text" ? createInternalAgentTextPart(part.text) : part)),
+          ],
           ...(agentModel ? { model: { providerID: agentModel.providerID, modelID: agentModel.modelID } } : {}),
           ...(agentVariant ? { variant: agentVariant } : {}),
         },

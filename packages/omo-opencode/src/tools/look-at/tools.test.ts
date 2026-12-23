@@ -1,3 +1,4 @@
+import { typedPromptText } from "../../shared/typed-prompt-text"
 import { afterEach, describe, expect, test, mock } from "bun:test"
 import type { ToolContext } from "@opencode-ai/plugin/tool"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -660,6 +661,7 @@ describe("look-at tool", () => {
         expect(promptBody?.parts.some((part) => part.type === "text" && part.text?.includes('{"hello":"world"}'))).toBe(
           true,
         )
+        expect(typedPromptText("ses_json_text", promptBody?.parts ?? [])).toBe("")
       } finally {
         rmSync(temporaryDirectory, { recursive: true, force: true })
       }

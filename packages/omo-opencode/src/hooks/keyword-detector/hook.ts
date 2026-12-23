@@ -8,10 +8,12 @@ import { isRealUserTextPart, isSyntheticOrInternalOnlyTextParts, log } from "../
 import { resolveSessionEventID } from "../../shared/event-session-id"
 import { getMessageVariant } from "../../shared/message-variant"
 import { isSystemDirective, removeSystemReminders } from "../../shared/system-directive"
+import { typedPromptText } from "../../shared/typed-prompt-text"
 import { isNonOmoAgent, isPlannerAgent } from "./constants"
 import type { DetectedKeyword } from "./detector"
 import { detectKeywordsWithType, extractPromptText, looksLikeSlashCommand } from "./detector"
 import { getUltraworkMessageForSource } from "./ultrawork"
+import { markUltraworkMessage } from "./ultrawork-message"
 import { getUltraworkSource, type UltraworkSource } from "./ultrawork/source-detector"
 
 const defaultModeUltraworkInjectedSessions = new Set<string>()
@@ -119,7 +121,7 @@ export function createKeywordDetectorHook(
           : input.model?.modelID
       const promptSource = getUltraworkSource(currentAgent, modelID)
       let detectedKeywords = detectKeywordsWithType(
-        cleanText,
+        removeSystemReminders(typedPromptText(input.sessionID, output.parts)),
         currentAgent,
         modelID,
         disabledKeywords,
@@ -197,6 +199,10 @@ export function createKeywordDetectorHook(
           })
           return
         }
+      }
+
+      if (detectedKeywords.some((k) => k.type === "ultrawork" || k.type === "hyperplan-ultrawork")) {
+        markUltraworkMessage(output.message)
       }
 
       detectedKeywords = filterAlreadyInjectedKeywords(detectedKeywords, cleanText)

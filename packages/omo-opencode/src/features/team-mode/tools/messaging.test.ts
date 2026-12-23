@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 
+import { typedPromptText } from "../../../shared/typed-prompt-text"
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { randomUUID } from "node:crypto"
@@ -516,6 +517,7 @@ describe("createTeamSendMessageTool", () => {
     expect(envelopeText).toContain("<peer_message")
     expect(envelopeText).toContain('from="m1"')
     expect(envelopeText).toContain("ping")
+    expect(typedPromptText(fixture.memberTwoSessionId, calls[0].parts)).toBe("")
   })
 
   test("live delivery targets the recipient worktree when available", async () => {
