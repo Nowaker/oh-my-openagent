@@ -390,4 +390,28 @@ describe("createChatParamsHandler", () => {
     // OpenCode asked for no limit
     expect(await request(7_777)).toEqual({ options: { serviceTier: "flex" } })
   })
+
+  test.each([
+    { modelID: "kimi-k3.1-pro", effort: "high", sent: "high" },
+    { modelID: "deepseek-flash", effort: "low", sent: "low" },
+    { modelID: "kimi-k3.1-pro", effort: "xhigh", sent: undefined },
+  ])("sends $modelID the effort $effort only if one of its variants sets it", async ({ modelID, effort, sent }) => {
+    const input = {
+      sessionID: "ses_chat_params",
+      agent: { name: "oracle" },
+      model: {
+        providerID: "moonshotai",
+        id: modelID,
+        capabilities: { temperature: false, reasoning: true },
+        variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" } },
+      },
+      provider: { id: "moonshotai" },
+      message: {},
+    }
+    const output: ChatParamsOutput = { options: { reasoningEffort: effort } }
+
+    await createChatParamsHandler()(input, output)
+
+    expect(output.options.reasoningEffort).toBe(sent)
+  })
 })

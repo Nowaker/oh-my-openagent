@@ -50,6 +50,8 @@ export type ModelCapabilities = {
   family?: string
   variants?: string[]
   reasoningEfforts?: string[]
+  /** What the live model's own variants set; valid whatever `reasoningEfforts` says about its family. */
+  offeredEfforts?: string[]
   reasoning?: boolean
   supportsThinking?: boolean
   supportsTemperature?: boolean

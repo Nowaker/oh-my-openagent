@@ -121,6 +121,14 @@ export function readRuntimeModelVariants(runtimeModel: Record<string, unknown> |
   return normalizeVariantKeys(readRuntimeModelCapabilities(runtimeModel)?.variants)
 }
 
+/** The efforts the live model's variants set, such as "high" for `{ high: { reasoningEffort: "high" } }`. */
+export function readRuntimeModelOfferedEfforts(runtimeModel: Record<string, unknown> | undefined): string[] {
+  if (!isRecord(runtimeModel?.variants)) return []
+  return Object.values(runtimeModel.variants).flatMap((options) =>
+    isRecord(options) && typeof options.reasoningEffort === "string" ? [options.reasoningEffort.toLowerCase()] : [],
+  )
+}
+
 export function readRuntimeModelModalities(
   runtimeModel: Record<string, unknown> | undefined,
 ): ModelCapabilities["modalities"] | undefined {
