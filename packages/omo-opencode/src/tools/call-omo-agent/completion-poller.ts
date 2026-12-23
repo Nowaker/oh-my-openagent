@@ -40,6 +40,8 @@ export async function waitForCompletion(
   let lastMark: string | undefined
   let markSince = 0
   let stablePolls = 0
+  /** The child is idle on the same unfinished turn as a poll ago. */
+  let stuck = false
   const STABILITY_REQUIRED = 3
   let sawActiveStatus = false
 
@@ -64,6 +66,7 @@ export async function waitForCompletion(
     clock.observe(pause)
     if (sessionStatus && (sessionStatus.type !== "idle" || pause !== undefined)) {
       sawActiveStatus = true
+      stuck = false
       stablePolls = 0
       lastMark = undefined
       continue
@@ -83,6 +86,7 @@ export async function waitForCompletion(
     const msgs = earlier ? messagesOfRun(newest, earlier) : newest
 
     if (msgs.length === 0) {
+      stuck = false
       stablePolls = 0
       lastMark = undefined
       if (!sawActiveStatus && clock.elapsedMs() >= PROMPT_ACCEPTANCE_TIMEOUT_MS) {
@@ -93,6 +97,7 @@ export async function waitForCompletion(
 
     // The newest messages, not their count, show progress: a limited read stops counting at its limit.
     const progress = idleProgress(msgs)
+    stuck = progress.unfinished && progress.mark === lastMark
     if (progress.mark !== lastMark) {
       stablePolls = 0
       lastMark = progress.mark
@@ -114,6 +119,11 @@ export async function waitForCompletion(
   }
 
   if (clock.elapsedMs() >= MAX_POLL_TIME_MS) {
+    // A limit as short as the bound ends the wait first; what the child had written is still worth returning.
+    if (stuck) {
+      log(`[call_omo_agent] Time ran out on a child idle on an unfinished turn; its text may be incomplete`, { sessionID })
+      return "stopped-mid-turn"
+    }
     log(`[call_omo_agent] Timeout reached`)
     throw new Error(
       `Agent task timed out after ${Math.round(MAX_POLL_TIME_MS / 60000)} minutes (background_task.syncPollTimeoutMs). Session ID: ${sessionID}.${pausedAtTimeout(sessionID, clock.pause())}`,

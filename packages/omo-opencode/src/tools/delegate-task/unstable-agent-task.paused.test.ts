@@ -159,6 +159,25 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
     expect(output).toContain("ses_paused")
   })
 
+  test("#given a limit no longer than the bound #when the child stays idle on a tool-calls step until it runs out #then its partial text comes back, not a timeout", async () => {
+    // given
+    const originalDateNow = Date.now
+    let currentTime = 0
+    Date.now = () => (currentTime += 1_000)
+
+    try {
+      // when
+      const output = await monitor({ status: () => ({ type: "idle" }), messages: () => [USER, TOOL_STEP], syncPollTimeoutMs: UNFINISHED_STEP_IDLE_MS })
+
+      // then
+      expect(output).not.toContain("SUPERVISED TASK TIMED OUT")
+      expect(output).not.toContain("SUPERVISED TASK COMPLETED SUCCESSFULLY")
+      expect(output).toContain("Reading the first file")
+    } finally {
+      Date.now = originalDateNow
+    }
+  })
+
   test.each([
     ["the default limit", undefined],
     ["a limit of 0", 0],

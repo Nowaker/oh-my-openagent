@@ -117,6 +117,8 @@ export async function executeUnstableAgentTask(
     let terminalStatus: { status: string; error?: string } | undefined
     let completedDuringMonitoring = false
     let stoppedMidTurn = false
+    /** The child is idle on the same unfinished turn as a poll ago. */
+    let stuck = false
 
     const timeoutBudgetMs = resolveSyncPollBudgetMs(syncPollTimeoutMs, DEFAULT_SYNC_POLL_TIMEOUT_MS)
     while (clock.elapsedMs() < timeoutBudgetMs) {
@@ -151,6 +153,7 @@ export async function executeUnstableAgentTask(
       const pause = readHoldingPause(sessionStatus, parentContext.sessionID)
       clock.observe(pause)
       if (sessionStatus && (sessionStatus.type !== "idle" || pause !== undefined)) {
+        stuck = false
         stablePolls = 0
         lastMark = undefined
         continue
@@ -164,6 +167,7 @@ export async function executeUnstableAgentTask(
       })
       // The newest messages, not their count, show progress: a limited read stops counting at its limit.
       const progress = idleProgress(msgs)
+      stuck = progress.unfinished && progress.mark === lastMark
 
       if (progress.mark !== lastMark) {
         stablePolls = 0
@@ -181,6 +185,12 @@ export async function executeUnstableAgentTask(
         stoppedMidTurn = true
         break
       }
+    }
+
+    // A limit as short as the bound ends the wait first; what the child had written is still worth returning.
+    if (stuck && !terminalStatus && !completedDuringMonitoring) {
+      completedDuringMonitoring = true
+      stoppedMidTurn = true
     }
 
     if (terminalStatus) {

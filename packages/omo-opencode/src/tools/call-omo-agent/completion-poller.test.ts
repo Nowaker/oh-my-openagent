@@ -220,6 +220,22 @@ describe("waitForCompletion", () => {
     expect(waited).toBeLessThan(UNFINISHED_STEP_IDLE_MS + 10_000)
   })
 
+  test("#given a wait limit no longer than the bound #when the child stays idle on a tool-calls step until it runs out #then the wait still ends as stopped mid-turn", async () => {
+    // given
+    const context = createContext({
+      status: mock(async () => ({ data: { "ses-short-limit": { type: "idle" } } })),
+      messages: mock(async () => ({ data: [USER, TOOL_STEP] })),
+    })
+
+    // when
+    const result = await withFakeClock(1_000, () =>
+      waitForCompletion("ses-short-limit", createToolContext(), context, UNFINISHED_STEP_IDLE_MS).catch(String),
+    )
+
+    // then
+    expect(result).toBe("stopped-mid-turn")
+  })
+
   test.each(["reject", "cancel"])("#given a person ended the child's turn at a tool-calls step (%s) #when it is polled #then the wait ends as stopped mid-turn without the bound", async (ended) => {
     // given
     let polls = 0
