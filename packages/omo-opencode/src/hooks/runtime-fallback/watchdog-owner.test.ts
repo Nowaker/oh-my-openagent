@@ -127,8 +127,8 @@ test("a denied fallback rearm leaves the original timer and rearm throttle untou
 
     sealed = true
     await expect(hook.event({ event: progress })).rejects.toBe(denied)
-    expect([...owner.active]).toEqual([1])
-    expect(owner.releases).toEqual([{ id: 2, remaining: [1] }])
+    expect([...owner.active]).toEqual([2])
+    expect(owner.releases).toEqual([{ id: 1, remaining: [2] }])
 
     sealed = false
     await hook.event({ event: progress })
@@ -138,33 +138,40 @@ test("a denied fallback rearm leaves the original timer and rearm throttle untou
     await hook.event({ event: { type: "session.deleted", properties: { sessionID } } })
     await clock.advanceBy(retryDelay)
     expect(prompts).toEqual(["openai/gpt-5.5"])
-    expect(owner.releases).toEqual([{ id: 2, remaining: [1] }, { id: 1, remaining: [3] }, { id: 3, remaining: [] }])
+    expect(owner.releases).toEqual([
+      { id: 1, remaining: [2] },
+      { id: 2, remaining: [3] },
+      { id: 3, remaining: [] },
+    ])
   } finally {
     hook.dispose?.()
   }
 })
 
-test.each([false, true])("disabled or zero watchdogs do not reserve (runtime fallback enabled: %s)", async (enabled) => {
-  const clock = installRuntimeFallbackTestClock(0)
-  subagentSessions.add(sessionID)
-  const owner = owners()
-  const { hook, aborts, prompts } = fixture(owner.reserve, {
-    config: { enabled, first_prompt_timeout_seconds: enabled ? 0 : 1 },
-    session_timeout_ms: enabled ? 0 : retryDelay,
-  })
-  try {
-    await hook.event({ event: created })
-    await hook.event({ event: userMessage })
-    await hook.event({ event: retryableError })
-    await clock.advanceBy(retryDelay)
-    expect(aborts).toEqual([])
-    expect(prompts).toEqual(enabled ? ["openai/gpt-5.5"] : [])
-    expect(owner.releases).toEqual(enabled ? [{ id: 1, remaining: [] }] : [])
-    expect([...owner.active]).toEqual([])
-  } finally {
-    hook.dispose?.()
-  }
-})
+test.each([false, true])(
+  "disabled or zero watchdogs do not reserve (runtime fallback enabled: %s)",
+  async (enabled) => {
+    const clock = installRuntimeFallbackTestClock(0)
+    subagentSessions.add(sessionID)
+    const owner = owners()
+    const { hook, aborts, prompts } = fixture(owner.reserve, {
+      config: { enabled, first_prompt_timeout_seconds: enabled ? 0 : 1 },
+      session_timeout_ms: enabled ? 0 : retryDelay,
+    })
+    try {
+      await hook.event({ event: created })
+      await hook.event({ event: userMessage })
+      await hook.event({ event: retryableError })
+      await clock.advanceBy(retryDelay)
+      expect(aborts).toEqual([])
+      expect(prompts).toEqual(enabled ? ["openai/gpt-5.5"] : [])
+      expect(owner.releases).toEqual(enabled ? [{ id: 1, remaining: [] }] : [])
+      expect([...owner.active]).toEqual([])
+    } finally {
+      hook.dispose?.()
+    }
+  },
+)
 
 test("fallback expiry retains its exact hold during abort, retry and an event rearm", async () => {
   const owner = owners()
@@ -181,10 +188,13 @@ test("fallback expiry retains its exact hold during abort, retry and an event re
     await hook.event({ event: created })
     await hook.event({ event: retryableError })
     expect(prompts).toEqual(["openai/gpt-5.5"])
-    expect([...owner.active]).toEqual([1])
+    expect([...owner.active]).toEqual([2])
 
     await hook.event({ event: progress })
-    expect(owner.releases).toEqual([{ id: 2, remaining: [1] }, { id: 1, remaining: [3] }])
+    expect(owner.releases).toEqual([
+      { id: 1, remaining: [2] },
+      { id: 2, remaining: [3] },
+    ])
 
     pause.abort = async () => {
       abortEntered.resolve()
@@ -204,7 +214,8 @@ test("fallback expiry retains its exact hold during abort, retry and an event re
     finishAbort.resolve()
     await Promise.race([enteredRetry, expiry])
     expect(prompts).toEqual(["openai/gpt-5.5", "openai/gpt-5.6"])
-    expect([...owner.active]).toEqual([3, 4, 5])
+    // The send holds 5, and its new watchdog hold 6 has replaced 4.
+    expect([...owner.active]).toEqual([3, 5, 6])
 
     hook.dispose?.()
     hook.dispose?.()
@@ -212,7 +223,7 @@ test("fallback expiry retains its exact hold during abort, retry and an event re
     finishRetry.resolve()
     await expiry
     expect(owner.releases.slice(-3)).toEqual([
-      { id: 4, remaining: [3, 5] },
+      { id: 6, remaining: [3, 5] },
       { id: 5, remaining: [3] },
       { id: 3, remaining: [] },
     ])
@@ -258,7 +269,10 @@ test("first-prompt watchdog holds its SDK send after the prompt gate times out",
     expect([...owner.active]).toEqual([2])
     finishSend.resolve()
     await releasedSend
-    expect(owner.releases).toEqual([{ id: 1, remaining: [2] }, { id: 2, remaining: [] }])
+    expect(owner.releases).toEqual([
+      { id: 1, remaining: [2] },
+      { id: 2, remaining: [] },
+    ])
   } finally {
     hook.dispose?.()
     for (const latch of [sendEntered, finishSend, sdkReleased]) latch.resolve()
