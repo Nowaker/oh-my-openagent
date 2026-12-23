@@ -468,7 +468,7 @@ describe("a background child whose run ended on an error", () => {
 
     // when
     await idleAfter(child.manager, sessionID, [
-      { type: "message.updated", properties: { sessionID, info: { ...history[1]!.info, sessionID } } },
+      { type: "message.updated", properties: { sessionID, info: { ...history[1]?.info, sessionID } } },
       { type: "message.updated", properties: { sessionID, info: { ...notice.info, sessionID } } },
     ])
     const afterIdle = child.task.status
@@ -692,10 +692,12 @@ describe("a background child whose run ended on an error", () => {
     const confirmed = trackConfirmations(child.manager)
     const now = Date.now() + 1_000
     store(child.manager, messages, sessionID, { info: { id: "msg_5", role: "user", time: { created: now } }, parts: [{ type: "text", text: "Direct follow-up" }] })
-    messages.push({ info: { id: "msg_7", role: "user", time: { created: now + 30 } }, parts: [{ type: "text", text: "And one more" }] })
-    messages.splice(messages.length - 1, 0, { info: { id: "msg_6", role: "assistant", parentID: "msg_5", finish: "stop",
-      time: { created: now + 10, completed: now + 20 } }, parts: [{ type: "text", text: "Follow-up done" }] })
-    child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...messages.at(-2)!.info, sessionID } } })
+    const followUpAnswer = { id: "msg_6", role: "assistant", parentID: "msg_5", finish: "stop", time: { created: now + 10, completed: now + 20 } }
+    messages.push(
+      { info: followUpAnswer, parts: [{ type: "text", text: "Follow-up done" }] },
+      { info: { id: "msg_7", role: "user", time: { created: now + 30 } }, parts: [{ type: "text", text: "And one more" }] },
+    )
+    child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...followUpAnswer, sessionID } } })
     await confirmed(1)
     const secondRun = child.task.runId
     await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
