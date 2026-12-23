@@ -1,5 +1,3 @@
-export const CODE_BLOCK_PATTERN = /```[\s\S]*?```/g
-export const INLINE_CODE_PATTERN = /`[^`]+`/g
 // `ulw-plan`, `ulw-research` and other ulw-* skill names are not the ultrawork keyword.
 export const ULTRAWORK_PATTERN = /\b(?:ultrawork|ulw(?!-\w))\b/i
 
