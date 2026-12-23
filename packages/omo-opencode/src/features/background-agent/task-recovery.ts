@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { statSync } from "node:fs"
+import { realpathSync, statSync } from "node:fs"
 import { z } from "zod"
 import { dispatchInternalPrompt, releasePromptAsyncReservation } from "../../shared/prompt-async-gate"
 import { isAmbiguousPostDispatchPromptFailure } from "../../shared/prompt-failure-classifier"
@@ -23,7 +23,7 @@ import { probeTaskOwner, TaskWorkerOwnership } from "./task-worker-ownership"
 
 const RecoverableSessionSchema = z.object({
   id: z.string(),
-  parentID: z.string().min(1),
+  parentID: z.string().optional(),
   directory: z.string(),
   title: z.string().optional(),
   time: z.object({ archived: z.number().optional() }).optional(),
@@ -40,6 +40,30 @@ const HistorySchema = z.array(
     }),
   }),
 )
+
+/** Symlinks give one directory several paths, and OpenCode stores a session's as the real one. */
+function realDirectory(path: string): string | undefined {
+  try {
+    return realpathSync.native(path)
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+    return undefined
+  }
+}
+
+/** Why a session is not the child that `record` describes, or undefined when it is. */
+function childMismatch(
+  child: z.infer<typeof RecoverableSessionSchema>,
+  record: Pick<TaskRecoveryRecord, "parentSessionId" | "cwd">,
+): string | undefined {
+  if (child.time?.archived !== undefined) return "child session is archived"
+  if (child.parentID !== record.parentSessionId) return `child session is not a child of ${record.parentSessionId}`
+  const recorded = realDirectory(record.cwd)
+  if (recorded === undefined) return `the task's directory ${record.cwd} no longer exists or cannot be read`
+  if (realDirectory(child.directory) !== recorded)
+    return `child session is in ${child.directory}, but its task ran in ${record.cwd}`
+  return undefined
+}
 
 type TaskRecoveryOptions = {
   readonly canDispatch: () => boolean
@@ -197,16 +221,10 @@ export class TaskRecovery {
         throw new TaskRecoveryError(sessionId, "owner is live or its liveness is unknown")
       const response = await this.client.session.get({ path: { id: sessionId }, query: { directory: record.cwd } })
       const session = RecoverableSessionSchema.safeParse(response.data)
-      if (
-        response.error ||
-        !session.success ||
-        session.data.id !== sessionId ||
-        session.data.parentID !== record.parentSessionId ||
-        session.data.directory !== record.cwd ||
-        session.data.time?.archived !== undefined
-      ) {
-        throw new TaskRecoveryError(sessionId, "child session is missing, archived, root, or mismatched")
-      }
+      if (response.error || !session.success || session.data.id !== sessionId)
+        throw new TaskRecoveryError(sessionId, "child session is missing or cannot be read")
+      const mismatch = childMismatch(session.data, record)
+      if (mismatch !== undefined) throw new TaskRecoveryError(sessionId, mismatch)
       const messages = await this.client.session.messages({ path: { id: sessionId }, query: { directory: record.cwd } })
       const history = HistorySchema.safeParse(messages.data)
       if (messages.error || !history.success) {
