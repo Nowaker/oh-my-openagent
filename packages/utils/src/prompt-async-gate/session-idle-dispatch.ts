@@ -24,8 +24,10 @@ export function promptNonAdmissionReason(error: unknown): string | undefined {
     case "ProtectedMessageHistoryError": return "protected-message-history"
     case "PromptAdmissionError":
       return isRecord(error.data) && error.data.possiblyAccepted === false ? "admission-rejected" : undefined
-    default: return undefined
   }
+  // The engine sends these 409s without a name. Each is raised before the prompt is written.
+  if (error.code === "execution-home-elsewhere" || error.code === "ambiguous-session-authority") return error.code
+  return error._tag === "OwnerSealed" ? "owner-sealed" : undefined
 }
 
 export async function dispatchAfterSessionIdle<TInput>(args: {

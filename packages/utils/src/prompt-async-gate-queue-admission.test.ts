@@ -175,3 +175,27 @@ describe("opt-in prompt queue admission", () => {
     expect(promptAsync).not.toHaveBeenCalled()
   })
 })
+
+describe("a prompt the engine refused before admitting it", () => {
+  afterEach(releaseAllPromptAsyncReservationsForTesting)
+
+  test.each([
+    { code: "execution-home-elsewhere", message: "the session lives on another machine" },
+    { code: "ambiguous-session-authority", message: "the session's home is ambiguous" },
+    { _tag: "OwnerSealed", generation: 3 },
+  ])("is reported failed for %j, and the same prompt can be sent again at once", async (error) => {
+    // given
+    const answers: unknown[] = [{ error }, {}]
+    const promptAsync = mock(async () => answers.shift())
+    const args = queuedArgs("ses_refused", { session: { promptAsync } })
+
+    // when
+    const first = await dispatchInternalPrompt(args)
+    const second = await dispatchInternalPrompt(args)
+
+    // then
+    expect(first).toMatchObject({ status: "failed", error })
+    expect(second.status).toBe("dispatched")
+    expect(promptAsync).toHaveBeenCalledTimes(2)
+  })
+})

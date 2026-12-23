@@ -743,6 +743,32 @@ test.each([
   }
 })
 
+test.each([
+  [{ code: "execution-home-elsewhere", machineId: "other", message: "the session lives on another machine" }, "execution-home-elsewhere"],
+  [{ code: "ambiguous-session-authority", message: "the session's home is ambiguous" }, "ambiguous-session-authority"],
+  [{ _tag: "OwnerSealed", generation: 3 }, "owner-sealed"],
+] as const)("a refusal without a name, %j, keeps the wake owed", async (error, reason) => {
+  const clock = spyOn(Date, "now").mockReturnValue(NOW)
+  let refused = true
+  let attempts = 0
+  const notifier = createNotifier(async () => {
+    attempts++
+    return refused ? { error } : {}
+  }, async () => ({ data: [orphanedTail] }))
+  try {
+    notifier.queuePendingParentWake(PARENT, RUN_NOTICE, {}, true, 60_000)
+    await notifier.flushPendingParentWake(PARENT)
+    expect(notifier.listUndeliveredWakes()[0]?.holdReason).toBe(reason)
+    refused = false
+    clock.mockReturnValue(NOW + 20_000)
+    await notifier.flushPendingParentWake(PARENT)
+    expect(attempts).toBe(2)
+  } finally {
+    notifier.shutdown()
+    clock.mockRestore()
+  }
+})
+
 test.each(["errored", "empty", "truncated"] as const)("a linked tool step keeps a wake owed; an %s final step retries only the reply", async (outcome) => {
   const clock = spyOn(Date, "now").mockReturnValue(NOW)
   const history: ParentWakeSessionMessage[] = [orphanedTail]
