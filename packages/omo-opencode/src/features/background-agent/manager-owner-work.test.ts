@@ -189,6 +189,45 @@ test("counts the same parent once through notice preparation, deferral, dispatch
   }
 })
 
+test("a parent that moved to another machine keeps its notice but is no work here, and gets it once when it returns", async () => {
+  // given
+  let elsewhere = true
+  const sent: string[] = []
+  const { manager, sessionID, close } = fixture({ session: {
+    status: async () => ({ data: {} }),
+    messages: async () => ({ data: [] }),
+    promptAsync: async ({ body }: { body: { parts: { text: string }[] } }) => {
+      if (elsewhere) return { error: { code: "execution-home-elsewhere", machineId: "other", message: "the session lives on another machine" } }
+      sent.push(body.parts.map(({ text }) => text).join("\n"))
+      return { data: {} }
+    },
+  } })
+  const flush = () => manager.awaitScheduledFlush(sessionID, manager.getScheduledFlushSettledCount(sessionID))
+  try {
+    // when
+    const refused = flush()
+    await manager.queueSessionNotice(sessionID, "an earlier process lost this monitor")
+    expect(manager.countOwnerWork()).toEqual(waking)
+    await awaitWithinTestBudget(refused, "refused parent wake")
+    await drainReadyWork()
+
+    // then
+    expect(manager.countOwnerWork()).toEqual(idle)
+    expect(manager.listUndeliveredParentWakes()).toMatchObject([
+      { sessionID, notifications: ["an earlier process lost this monitor"], holdReason: "execution-home-elsewhere" },
+    ])
+
+    const delivered = flush()
+    elsewhere = false
+    await awaitWithinTestBudget(delivered, "parent wake after its return")
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain("an earlier process lost this monitor")
+    expect(manager.countOwnerWork()).toEqual(waking)
+  } finally {
+    await close()
+  }
+})
+
 test("keeps a completed child's parent wake counted while its session tears down", async () => {
   const abortStarted = Promise.withResolvers<void>()
   const releaseChild = Promise.withResolvers<void>()
