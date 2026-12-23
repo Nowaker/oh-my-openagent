@@ -7,21 +7,37 @@ import { isAbortError } from "../../shared/is-abort-error"
 import { isRecord } from "../../shared/record-type-guard"
 
 type SessionMessage = {
-  info?: { id?: string; role?: string; error?: unknown; summary?: unknown; noReply?: unknown; time?: { created?: number } }
+  info?: {
+    id?: string
+    role?: string
+    error?: unknown
+    finish?: string
+    summary?: unknown
+    noReply?: unknown
+    time?: { created?: number }
+  }
   parts?: ReadonlyArray<{ type?: string; text?: string; ignored?: boolean; synthetic?: boolean }>
 }
 
 export type AssistantTurn = { readonly kind: "answered" } | { readonly kind: "errored"; readonly error: string }
 
+/**
+ * The finish reasons of a step after which the engine goes on with another: the turn is not over. A child paused there
+ * and then unpaused is idle and unpaused for a moment before it turns busy again.
+ */
+export const UNFINISHED_STEP_FINISH_REASONS: ReadonlySet<unknown> = new Set(["tool-calls", "unknown"])
+
 /** A stored prompt the engine has not started. `text` is left out for one OMO or OpenCode wrote itself, such as a retry. */
 export type WaitingPrompt = { readonly id?: string; readonly created?: number; readonly text?: string }
 
 /**
- * How a session's last turn stands: answered, ended on an error, or a prompt after it still waits for its answer.
- * A waiting turn carries the assistant turn behind the prompts, if there is one, and those prompts, newest first.
+ * How a session's last turn stands: answered, ended on an error, stopped after a step the engine goes on from
+ * (`unfinished`, with that step's message id), or a prompt after it still waits for its answer. A waiting turn carries
+ * the assistant turn behind the prompts, if there is one, and those prompts, newest first.
  */
 export type LastTurn =
   | AssistantTurn
+  | { readonly kind: "unfinished"; readonly id?: string }
   | { readonly kind: "waiting"; readonly behind?: AssistantTurn; readonly prompts: readonly WaitingPrompt[] }
 
 // A session.error whose session then goes idle with no output is only transient if something
@@ -108,7 +124,9 @@ export function readLastTurn(
     const turn: AssistantTurn = error === undefined || error === null || (options.ignoreAborts && isAbortError(error))
       ? { kind: "answered" }
       : { kind: "errored", error: describeSessionError(error) }
-    return prompts.length > 0 ? { kind: "waiting", behind: turn, prompts } : turn
+    if (prompts.length > 0) return { kind: "waiting", behind: turn, prompts }
+    const unfinished = (error === undefined || error === null) && UNFINISHED_STEP_FINISH_REASONS.has(message?.info?.finish)
+    return unfinished ? { kind: "unfinished", ...(message?.info?.id !== undefined && { id: message.info.id }) } : turn
   }
   return prompts.length > 0 ? { kind: "waiting", prompts } : undefined
 }

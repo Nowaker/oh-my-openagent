@@ -1067,6 +1067,31 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices).toHaveLength(2)
   })
 
+  test.each([["a first run", false], ["a resumed child", true]] as const)("#given %s that stays idle after a tool-calls step #when the prompt wait is over #then it completes, not before", async (_name, resumed) => {
+    // given
+    const sessionID = `ses_tool_calls_stop_${resumed}`
+    const started = Date.now() - 60_000
+    const messages: Message[] = [
+      { info: { id: "msg_1", role: "user", time: { created: started + 10 } }, parts: [{ type: "text", text: "work" }] },
+      { info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", time: { created: started + 20, completed: started + 30 } },
+        parts: [{ type: "text", text: "Partial words" }, { type: "tool", tool: "bash", state: { status: "completed", input: {}, output: "ok" } }] },
+    ]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed, messages })
+
+    // when
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+    const before = { status: child.task.status, calls: [...child.calls] }
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(before).toEqual({ status: "running", calls: [] })
+    expect(child.task.status).toBe("completed")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+  })
+
   test("#given two waiting prompts #when one reply answers the newer one #then both count as answered and that run's end aborts", async () => {
     // given
     const sessionID = "ses_one_reply_two_prompts"

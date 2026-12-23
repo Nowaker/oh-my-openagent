@@ -301,3 +301,70 @@ describe("a child paused by a person, a tool or its parent", () => {
     expect(wakes[0]?.notification).toContain("Stopping for a moment")
   })
 })
+
+describe("a child unpaused mid-turn, before it turns busy", () => {
+  const runs = [["a first run", false], ["a resumed child", true]] as const
+  const routes = ["the poll", "session.idle"] as const
+  const cases = runs.flatMap(([name, resumed]) => routes.map((route) => [name, route, resumed] as const))
+
+  test.each(cases)("#given %s paused after a tool step #when it is unpaused and %s sees it idle before it turns busy #then it is not reported COMPLETED or aborted, and completes on its answer", async (_name, route, resumed) => {
+    // given
+    const sessionID = `ses-unpaused-mid-turn-${resumed}-${route.replace(".", "-")}`
+    const started = Date.now() - 60_000
+    const pause = { at: started + 50, state: "paused", mode: "soft", source: { kind: "tui" }, reason: "Stopping for a moment" }
+    const earlier = [
+      { info: { id: "msg_0a", role: "user", time: { created: started - 20_000 } }, parts: [{ type: "text", text: "First task" }] },
+      {
+        info: { id: "msg_0b", role: "assistant", parentID: "msg_0a", finish: "stop", time: { created: started - 19_000, completed: started - 18_000 } },
+        parts: [{ type: "text", text: "First task done" }],
+      },
+    ]
+    const messages: unknown[] = [
+      ...(resumed ? earlier : []),
+      { info: { id: "msg_1", role: "user", time: { created: started + 10 } }, parts: [{ type: "text", text: "Review the diff" }] },
+      {
+        info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", time: { created: started + 20, completed: started + 30 } },
+        parts: [
+          { type: "text", text: "Reading the first file" },
+          { type: "tool", tool: "read", state: { status: "completed", input: {}, output: "file contents" } },
+        ],
+      },
+    ]
+    const state: { status: Record<string, unknown>; storedPause?: () => unknown; messages: unknown[] } = {
+      status: { type: "idle", paused: pause },
+      storedPause: () => pause,
+      messages,
+    }
+    const { manager, wakes, aborted } = createManager(state, sessionID)
+    const task = createRunningTask(sessionID, {
+      startedAt: new Date(started),
+      progress: { toolCalls: 1, lastUpdate: new Date(started + 30) },
+      ...(resumed && { runOutputSince: started }),
+    })
+    manager["tasks"].set(task.id, task)
+    await idle(manager, sessionID)
+    await poll(manager, 1)
+    const pausedNotices = wakes.filter((wake) => wake.notification.includes("[BACKGROUND TASK PAUSED]")).length
+
+    // when
+    state.status = { type: "idle" }
+    state.storedPause = undefined
+    if (route === "session.idle") await idle(manager, sessionID)
+    await poll(manager, 3)
+    const inGap = { status: task.status, aborted: [...aborted] }
+    const completedInGap = wakes.filter((wake) => wake.notification.includes("[BACKGROUND TASK COMPLETED]")).length
+    messages.push({
+      info: { id: "msg_3", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: started + 40, completed: started + 45 } },
+      parts: [{ type: "text", text: "The diff looks right" }],
+    })
+    await poll(manager, 1)
+    const finalStatus = task.status
+    await manager.shutdown()
+
+    // then
+    expect(pausedNotices).toBe(1)
+    expect(inGap).toEqual({ status: "running", aborted: [] })
+    expect(completedInGap).toBe(0)
+    expect(finalStatus).toBe("completed")
+  })
+})

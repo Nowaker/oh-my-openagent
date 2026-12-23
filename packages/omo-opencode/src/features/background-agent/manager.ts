@@ -94,6 +94,7 @@ import {
   MIN_ERRORED_IDLE_POLLS,
   readLastTurn,
   UNANSWERED_PROMPT_IDLE_POLLS,
+  UNFINISHED_STEP_FINISH_REASONS,
 } from "./session-stopped-on-error"
 import { handleSessionIdleBackgroundEvent } from "./session-idle-event-handler"
 import {
@@ -203,9 +204,9 @@ type ChildHistory = {
   readonly complete: boolean
 }
 
-/** A last turn that ended on an error, or a prompt after it still waiting: the child is not finished. */
+/** A last turn that ended on an error or after a step the engine goes on from, or a prompt after it still waiting. */
 function isUnsettled(turn: LastTurn | undefined): boolean {
-  return turn?.kind === "errored" || turn?.kind === "waiting"
+  return turn?.kind === "errored" || turn?.kind === "unfinished" || turn?.kind === "waiting"
 }
 
 /** A busy or paused child, or one a recovery took over, starts both of its idle waits over. */
@@ -222,23 +223,25 @@ function resetTurnWaits(task: BackgroundTask): void {
  * turn behind it decides, because nothing is running it.
  */
 function settleLastTurn(task: BackgroundTask, lastTurn: LastTurn | undefined): AssistantTurn | undefined | "wait" {
-  if (lastTurn?.kind === "waiting") {
+  if (lastTurn?.kind === "waiting" || lastTurn?.kind === "unfinished") {
     task.consecutiveErroredIdlePolls = 0
-    const newestPromptID = lastTurn.prompts[0]?.id
-    if (task.unansweredPromptID !== newestPromptID) {
-      task.unansweredPromptID = newestPromptID
+    // The prompt, or the unfinished step, the wait counts for; a newer one starts it over.
+    const waitedFor = lastTurn.kind === "waiting" ? lastTurn.prompts[0]?.id : `step:${lastTurn.id ?? ""}`
+    if (task.unansweredPromptID !== waitedFor) {
+      task.unansweredPromptID = waitedFor
       task.unansweredPromptIdlePolls = 0
     }
     task.unansweredPromptIdlePolls = (task.unansweredPromptIdlePolls ?? 0) + 1
     if (task.unansweredPromptIdlePolls < UNANSWERED_PROMPT_IDLE_POLLS) return "wait"
     if (task.unansweredPromptIdlePolls === UNANSWERED_PROMPT_IDLE_POLLS) {
-      log("[background-agent] A prompt after the child's last turn was never started, its last turn decides:", {
-        taskId: task.id,
-        promptID: newestPromptID,
-        turn: lastTurn.behind?.kind,
-      })
+      log(
+        lastTurn.kind === "waiting"
+          ? "[background-agent] A prompt after the child's last turn was never started, its last turn decides:"
+          : "[background-agent] The child stayed idle after a step the engine goes on from, it counts as answered:",
+        { taskId: task.id, waitedFor, turn: lastTurn.kind === "waiting" ? lastTurn.behind?.kind : "answered" },
+      )
     }
-    return lastTurn.behind
+    return lastTurn.kind === "waiting" ? lastTurn.behind : { kind: "answered" }
   }
   task.unansweredPromptIdlePolls = 0
   task.unansweredPromptID = undefined
@@ -2509,8 +2512,10 @@ The fallback retry session is now created and can be inspected directly.
       const { task } = resolved
       // session.idle reads this when it completes on output seen in events, without fetching the messages.
       // An event carries no parts, so a user message holds the child until a read tells a notice from a prompt.
-      if (role === "assistant" && (!info.error || isAbortError(info.error))) this.unsettledTurnSessions.delete(sessionID)
-      else if (!(role === "user" && info.noReply === true)) this.unsettledTurnSessions.add(sessionID)
+      // A step the engine goes on from (tool-calls) holds it too: an unpaused child is idle for a moment before it is busy.
+      if (role === "assistant" && (info.error ? isAbortError(info.error) : !UNFINISHED_STEP_FINISH_REASONS.has(info.finish))) {
+        this.unsettledTurnSessions.delete(sessionID)
+      } else if (!(role === "user" && info.noReply === true)) this.unsettledTurnSessions.add(sessionID)
       if (TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) {
         this.observeDirectChildMessage(task, sessionID, info)
         return

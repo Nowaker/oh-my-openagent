@@ -113,9 +113,12 @@ export interface BackgroundTask {
   consecutiveMissedPolls?: number
   /** Number of consecutive idle polls where the session still ended on an errored assistant turn */
   consecutiveErroredIdlePolls?: number
-  /** Consecutive idle polls on which `unansweredPromptID`, a prompt after the child's last turn, was still unanswered */
+  /**
+   * Consecutive idle polls on which `unansweredPromptID` still waited: a prompt after the child's last turn that was
+   * unanswered, or a last step the engine goes on from (tool-calls) that nothing followed
+   */
   unansweredPromptIdlePolls?: number
-  /** The newest prompt after the child's last turn that the engine has not started, while one waits */
+  /** The newest prompt after the child's last turn that the engine has not started, or `step:<id>` of such a step */
   unansweredPromptID?: string
   /** The `at` of the child's pause the parent was told about; cleared when it was told the child runs again. */
   pausedAt?: number
