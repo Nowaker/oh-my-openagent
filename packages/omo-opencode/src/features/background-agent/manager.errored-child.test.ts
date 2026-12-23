@@ -962,6 +962,38 @@ describe("a background child whose run ended on an error", () => {
     expect(child.calls).toEqual([])
   })
 
+  test("#given two waiting prompts and the first one's run cancelled #when the second is answered #then the task stays cancelled", async () => {
+    // given
+    const sessionID = "ses_cancelled_late_answer"
+    const started = Date.now() - 60_000
+    const messages: Message[] = [
+      ...childHistory(started, "partial", undefined),
+      userAfter(started, [{ type: "text", text: "First extra" }]),
+      { info: { id: "msg_4", role: "user", time: { created: started + 50 } }, parts: [{ type: "text", text: "Second extra" }] },
+    ]
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages })
+    await poll(child.manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await child.firstNotice()
+    const confirmed = trackConfirmations(child.manager)
+    const answer = (id: string, parentID: string, text: string): Message => {
+      const now = Date.now()
+      return { info: { id, role: "assistant", parentID, finish: "stop", time: { created: now, completed: now + 1 } }, parts: [{ type: "text", text }] }
+    }
+    store(child.manager, messages, sessionID, answer("msg_5", "msg_3", "First extra done"))
+    await confirmed(1)
+    await child.manager.cancelTask(child.task.id, { source: "test", skipNotification: true })
+    const noticesAtCancel = child.notices.length
+
+    // when
+    store(child.manager, messages, sessionID, answer("msg_6", "msg_4", "Second extra done"))
+    await poll(child.manager, 2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("cancelled")
+    expect(child.notices).toHaveLength(noticesAtCancel)
+  })
+
   test("#given a child the prompt wait ends #when its prompt is answered while the notice is being queued #then the answer is its own run and nothing was aborted", async () => {
     // given
     const sessionID = "ses_answer_during_notice"

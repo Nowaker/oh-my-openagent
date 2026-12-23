@@ -3485,6 +3485,9 @@ The task was re-queued on a fallback model after a retryable failure.
         task.error = reason
       }
     }
+    // A cancelled task takes no more runs: an answer to a prompt it was waiting on must not start one.
+    this.directPrompts.delete(task)
+    this.directChildTurns.delete(task)
     if (wasRunning && task.rootSessionId) {
       this.unregisterRootDescendant(task.rootSessionId)
     }
