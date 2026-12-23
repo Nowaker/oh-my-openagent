@@ -1,4 +1,5 @@
 import pc from "picocolors"
+import { createBackgroundCompactionEventFilter } from "../../shared/background-compaction"
 import type { RunContext, EventPayload } from "./types"
 import type { EventState } from "./event-state"
 import { logEventVerbose } from "./event-formatting"
@@ -15,17 +16,20 @@ import {
 } from "./event-handlers"
 
 export async function processEvents(ctx: RunContext, stream: AsyncIterable<unknown>, state: EventState): Promise<void> {
+  const withoutBackgroundCompactions = createBackgroundCompactionEventFilter()
   for await (const event of stream) {
     if (ctx.abortController.signal.aborted) break
 
     try {
-      const payload = event as EventPayload
-      if (!payload?.type) {
+      const received = event as EventPayload
+      if (!received?.type) {
         if (ctx.verbose) {
           console.error(pc.dim(`[event] no type: ${JSON.stringify(event)}`))
         }
         continue
       }
+      const payload = withoutBackgroundCompactions(received)
+      if (payload === undefined) continue
 
       if (ctx.verbose) {
         logEventVerbose(ctx, payload)
