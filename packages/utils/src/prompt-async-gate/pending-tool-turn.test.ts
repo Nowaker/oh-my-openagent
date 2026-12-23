@@ -456,6 +456,10 @@ describe("latestAssistantTurnBlocksInternalPrompt", () => {
       expect(latestAssistantTurnBlocksInternalPrompt(messages)).toBe(true)
     })
 
+    test("#given a turn that ended on a subtask command stopped with ESC #when checking prompt safety #then internal prompts stay blocked", () => {
+      expect(latestAssistantTurnBlocksInternalPrompt(turnEndingOn({ error: "Cancelled" }, "task"))).toBe(true)
+    })
+
     test("#given a permission rejected with feedback #when checking prompt safety #then internal prompts are not blocked", () => {
       const messages = turnEndingOn({ error: `${REJECTED.slice(0, -1)} with the following feedback: use rg instead` })
       expect(latestAssistantTurnBlocksInternalPrompt(messages)).toBe(false)
