@@ -448,3 +448,53 @@ describe("createPluginInterface - chat.params variant injection", () => {
     expect(input.message.variant).toBe("high")
   })
 })
+
+describe("createPluginInterface - background compaction", () => {
+  test("hooks see nothing of its two messages, and its session.compacted marked as background", async () => {
+    // given
+    const seen: { type: string; properties?: unknown }[] = []
+    const pluginInterface = createPluginInterface({
+      ctx: { directory: tmpdir(), client: { tui: { showToast: async () => {} } } } as never,
+      pluginConfig: {} as never,
+      firstMessageVariantGate: {
+        shouldOverride: () => false,
+        markApplied: () => {},
+        markSessionCreated: () => {},
+        clear: () => {},
+      },
+      managers: createManagersForInterfaceTest(),
+      hooks: {
+        todoContinuationEnforcer: {
+          handler: async ({ event }: { event: (typeof seen)[number] }) => void seen.push(event),
+        },
+      } as never,
+      tools: {},
+    })
+    const sessionID = "ses-background-compaction"
+    const send = (type: string, properties: object) =>
+      pluginInterface.event?.({ event: { type, properties: { sessionID, ...properties } } } as never)
+    const compaction = { id: "cmp_1", state: "ready", markerID: "msg_3", summaryID: "msg_4" }
+
+    // when
+    await send("session.compaction.background.updated", { compaction })
+    await send("message.updated", { info: { id: "msg_3", role: "user", sessionID } })
+    await send("message.part.updated", { part: { messageID: "msg_3", sessionID, type: "compaction" } })
+    await send("message.updated", { info: { id: "msg_4", role: "assistant", sessionID, summary: true } })
+    await send("message.part.updated", { part: { messageID: "msg_4", sessionID, type: "text", text: "Summary" } })
+    await send("session.compaction.background.ended", { id: "cmp_1", outcome: "applied", messageID: "msg_4" })
+    await send("session.compacted", {})
+    await send("message.updated", { info: { id: "msg_5", role: "user", sessionID } })
+    await send("session.compacted", {})
+
+    // then
+    expect(seen.map(({ type }) => type)).toEqual([
+      "session.compaction.background.updated",
+      "session.compaction.background.ended",
+      "session.compacted",
+      "message.updated",
+      "session.compacted",
+    ])
+    expect(seen[2]?.properties).toEqual({ sessionID, background: true })
+    expect(seen[4]?.properties).toEqual({ sessionID })
+  })
+})

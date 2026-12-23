@@ -1,4 +1,5 @@
 import type { PluginInput } from "@opencode-ai/plugin"
+import { isBackgroundCompacted } from "../../shared/background-compaction"
 import { resolveSessionEventID } from "../../shared/event-session-id"
 import { log } from "../../shared/logger"
 import { replaceToolArgs } from "../../shared/replace-tool-args"
@@ -198,6 +199,7 @@ export function createCompactionTodoPreserverHook(ctx: PluginInput): CompactionT
     }
 
     if (event.type === "session.compacted") {
+      if (isBackgroundCompacted(event)) return
       const sessionID = resolveSessionID(props)
       if (sessionID) {
         await restore(sessionID)

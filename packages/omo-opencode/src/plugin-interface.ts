@@ -12,6 +12,7 @@ import { createMessagesTransformHandler } from "./plugin/messages-transform"
 import { createSystemTransformHandler } from "./plugin/system-transform"
 import { getUltraworkMessage } from "./hooks/keyword-detector/ultrawork"
 import { createEventHandler } from "./plugin/event"
+import { createBackgroundCompactionEventFilter } from "./shared/background-compaction"
 import { createToolDefinitionHandler } from "./plugin/tool-definition"
 import { createToolExecuteAfterHandler } from "./plugin/tool-execute-after"
 import { createToolExecuteBeforeHandler } from "./plugin/tool-execute-before"
@@ -47,6 +48,7 @@ export function createPluginInterface(args: {
     (sessionID) =>
       !pluginConfig.team_mode?.enabled && !hooks.contextInjectorMessagesTransform?.hasPendingContext(sessionID),
   )
+  const withoutBackgroundCompactionEvents = createBackgroundCompactionEventFilter()
   const handleEvent = createEventHandler({
     ctx,
     pluginConfig,
@@ -158,8 +160,11 @@ export function createPluginInterface(args: {
     },
 
     event: async (input) => {
-      sessionToolPermissions.observe(input)
-      await handleEvent(input)
+      const event = withoutBackgroundCompactionEvents(input.event)
+      if (event === undefined) return
+      const relevant = event === input.event ? input : { ...input, event }
+      sessionToolPermissions.observe(relevant)
+      await handleEvent(relevant)
     },
 
     "tool.definition": createToolDefinitionHandler({

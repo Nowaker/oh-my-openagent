@@ -102,6 +102,74 @@ describe("dispatchInternalPrompt live-server-route routing", () => {
     expect(origSession.calls).not.toContain("messages")
   })
 
+  test("#given a turn the user stopped, then a background compaction #when a prompt goes over the live route #then the stop still holds it", async () => {
+    //#given - a real listener, so the client is the one the route builds itself
+    const sessionID = "ses_live_background"
+    const history = [
+      { info: { id: "msg_1", role: "user" }, parts: [{ type: "text", text: "go" }] },
+      {
+        info: {
+          id: "msg_2",
+          role: "assistant",
+          parentID: "msg_1",
+          finish: "tool-calls",
+          time: { created: 1, completed: 2 },
+        },
+        parts: [
+          {
+            type: "tool",
+            tool: "bash",
+            state: { status: "error", error: "The user rejected permission to use this specific tool call." },
+          },
+        ],
+      },
+      {
+        info: { id: "msg_3", role: "user" },
+        parts: [{ type: "compaction", auto: true, background: { messageID: "msg_1", messageCreatedAt: 1 } }],
+      },
+      {
+        info: {
+          id: "msg_4",
+          role: "assistant",
+          parentID: "msg_3",
+          summary: true,
+          finish: "stop",
+          time: { created: 3, completed: 3 },
+        },
+        parts: [{ type: "text", text: "Summary", metadata: { opencode: { backgroundCompaction: "cmp_1" } } }],
+      },
+    ]
+    const asked: string[] = []
+    await using server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) => {
+        const { pathname } = new URL(request.url)
+        asked.push(pathname)
+        return Response.json(
+          pathname.endsWith("/message") ? history : pathname === "/session/status" ? {} : { id: sessionID },
+        )
+      },
+    })
+    const origSession = makeRecordingSession()
+    const orig = makeClient(origSession.session)
+    _setFetchImplementationForTesting(undefined)
+    initLiveServerRoute({ serverUrl: server.url, directory: "/test", inProcessClient: orig })
+
+    //#when
+    const result = await dispatchInternalPrompt({
+      ...makeBaseDispatchArgs(sessionID, orig),
+      queueBehavior: "defer",
+      checkToolState: true,
+    })
+
+    //#then
+    expect(asked).toContain(`/session/${sessionID}/message`)
+    expect(asked).not.toContain(`/session/${sessionID}/prompt_async`)
+    expect(result.status).toBe("active")
+    expect(origSession.calls).toEqual([])
+  })
+
   test("#given a child session in subagentSessions #when dispatchInternalPrompt runs #then the original client is used and live client is untouched", async () => {
     //#given
     const origSession = makeRecordingSession()

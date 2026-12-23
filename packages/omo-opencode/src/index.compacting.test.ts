@@ -1,6 +1,7 @@
 import { describe, expect, it, mock } from "bun:test"
 
 import { createCompactionAutocontinueHandler, createSessionCompactingHandler } from "./plugin/session-compacting"
+import { clearAllCompactions, isCompactionInFlight } from "./shared/compaction-in-flight"
 
 describe("experimental.session.compacting handler", () => {
   //#given all three hooks are present
@@ -36,6 +37,31 @@ describe("experimental.session.compacting handler", () => {
 
     expect(callOrder).toEqual(["checkpointCapture", "capture", "preCompact", "contextInjector"])
     expect(output.context).toEqual(["context-for-ses_test"])
+  })
+
+  //#given a compaction that runs in the background while the session goes on working
+  //#when compacting handler is invoked
+  //#then the session is not taken for a compacting one and nothing is captured to be restored later
+  it("leaves the session's state alone for a background compaction", async () => {
+    clearAllCompactions()
+    const capture = mock(async () => {})
+    const handler = createSessionCompactingHandler({
+      compactionContextInjector: { capture, inject: () => "injected-context" },
+      compactionTodoPreserver: { capture },
+    })
+    const output = { context: [] as string[], prompt: undefined as string | undefined }
+    const background = { sessionID: "ses_test", compactionID: "cmp_1" }
+
+    await handler(background, output)
+
+    expect(isCompactionInFlight("ses_test")).toBe(false)
+    expect(capture).not.toHaveBeenCalled()
+    expect(output.context).toEqual(["injected-context"])
+
+    await handler({ sessionID: "ses_test" }, output)
+    expect(isCompactionInFlight("ses_test")).toBe(true)
+    expect(capture).toHaveBeenCalledTimes(2)
+    clearAllCompactions()
   })
 
   //#given claudeCodeHooks injects context during PreCompact

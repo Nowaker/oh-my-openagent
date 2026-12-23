@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
 import type { BackgroundManager } from "../../features/background-agent"
 import { setMainSession, subagentSessions, _resetForTesting } from "../../features/claude-code-session-state"
+import { createBackgroundCompactionEventFilter, hideBackgroundCompactions } from "../../shared/background-compaction"
 import { releaseAllPromptAsyncReservationsForTesting } from "../shared/prompt-async-gate"
 import { createTodoContinuationEnforcer } from "."
 import {
@@ -2013,6 +2014,84 @@ describe("todo-continuation-enforcer", () => {
 
     // then - no continuation while compaction is still the latest event
     expect(promptCalls).toHaveLength(0)
+  })
+
+  test.each([true, false])(
+    "continues past a background compaction, not past an ordinary one (background=%p)",
+    async (background) => {
+      // given - the turn ended with open todos, and a compaction is the newest thing in the session
+      const sessionID = `main-background-${background}`
+      setMainSession(sessionID)
+      const model = { providerID: "anthropic", modelID: "claude-opus-5-5" }
+      const person = {
+        info: { id: "msg-1", role: "user", agent: "sisyphus", model },
+        parts: [{ type: "text", text: "go" }],
+      }
+      const answer = {
+        info: { id: "msg-2", role: "assistant", finish: "stop", agent: "sisyphus", ...model },
+        parts: [{ type: "text", text: "done" }],
+      }
+      const marker = {
+        info: { id: "msg-3", role: "user", agent: "sisyphus", model },
+        parts: [
+          { type: "compaction", ...(background ? { background: { messageID: "msg-2", messageCreatedAt: 1 } } : {}) },
+        ],
+      }
+      const summary = {
+        info: { id: "msg-4", role: "assistant", finish: "stop", agent: "compaction" },
+        parts: [
+          {
+            type: "text",
+            text: "Summary",
+            ...(background ? { metadata: { opencode: { backgroundCompaction: "cmp_1" } } } : {}),
+          },
+        ],
+      }
+      const messages = [person, answer, marker, summary] as MockMessage[]
+      mockMessages = messages
+      const input = createMockPluginInput()
+      const hook = createTodoContinuationEnforcer(
+        { ...input, client: hideBackgroundCompactions(input.client) },
+        { backgroundManager: createMockBackgroundManager(false) },
+      )
+
+      // when
+      await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+      await fakeTimers.advanceBy(3000, true)
+
+      // then
+      expect(promptCalls).toHaveLength(background ? 1 : 0)
+    },
+  )
+
+  test("a background compaction that lands during the countdown does not stop the continuation", async () => {
+    // given - an idle session whose continuation is about to start
+    const sessionID = "main-background-countdown"
+    setMainSession(sessionID)
+    const hook = createTodoContinuationEnforcer(createMockPluginInput(), {
+      backgroundManager: createMockBackgroundManager(false),
+    })
+    const filter = createBackgroundCompactionEventFilter()
+    const deliver = async (type: string, properties: object) => {
+      const event = filter({ type, properties: { sessionID, ...properties } })
+      if (event) await hook.handler({ event })
+    }
+    await deliver("session.idle", {})
+    await fakeTimers.advanceBy(1000, true)
+
+    // when - the events of a finished background compaction arrive
+    await deliver("session.compaction.background.updated", {
+      compaction: { id: "cmp_1", state: "ready", markerID: "msg-3", summaryID: "msg-4" },
+    })
+    await deliver("message.updated", { info: { id: "msg-3", role: "user", sessionID } })
+    await deliver("message.part.updated", { part: { messageID: "msg-3", sessionID, type: "compaction" } })
+    await deliver("message.updated", { info: { id: "msg-4", role: "assistant", sessionID } })
+    await deliver("session.compaction.background.ended", { id: "cmp_1", outcome: "applied", messageID: "msg-4" })
+    await deliver("session.compacted", {})
+    await fakeTimers.advanceBy(3000, true)
+
+    // then
+    expect(promptCalls).toHaveLength(1)
   })
 
   test("should skip injection when only compaction agent messages exist", async () => {

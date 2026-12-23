@@ -4,6 +4,7 @@ import type { BackgroundManager } from "../../features/background-agent"
 import { handedBackSyncSessions } from "../../features/claude-code-session-state"
 import { clearContinuationMarker } from "../../features/run-continuation-state"
 import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
+import { isBackgroundCompacted } from "../../shared/background-compaction"
 import { log } from "../../shared/logger"
 import { resolveSessionEventID } from "../../shared/event-session-id"
 
@@ -154,6 +155,7 @@ export function createTodoContinuationHandler(args: {
     }
 
     if (event.type === "session.compacted") {
+      if (isBackgroundCompacted(event)) return
       const sessionID = resolveSessionEventID(props)
       if (sessionID) {
         const state = sessionStateStore.getState(sessionID)

@@ -67,6 +67,13 @@ const MESSAGES_TRANSFORM_HOOKS = [
   { key: "categorySkillReminder", name: "categorySkillReminder" },
 ] satisfies readonly MessagesTransformHookEntry[]
 
+/** Hooks that hand out something once. What they hold is for the turn's next step, not for a summary beside it. */
+const CONSUMING_HOOKS: ReadonlySet<MessagesTransformHookKey> = new Set([
+  "contextInjectorMessagesTransform",
+  "teamMailboxInjector",
+  "categorySkillReminder",
+])
+
 function getSessionID(message: MessageWithParts): string | undefined {
   return message.info.sessionID
 }
@@ -279,7 +286,9 @@ export function createMessagesTransformHandler(args: {
 }): (input: Record<string, never>, output: MessagesTransformOutput) => Promise<void> {
   return async (input, output): Promise<void> => {
     const context = readAutoSwitchContext(input)
+    const forBackgroundCompaction = typeof (input as Record<string, unknown>)["compactionID"] === "string"
     for (const hook of MESSAGES_TRANSFORM_HOOKS) {
+      if (forBackgroundCompaction && CONSUMING_HOOKS.has(hook.key)) continue
       // Leave pending context for the engine's final prepare check instead of claiming it for the alternate.
       if (
         context &&

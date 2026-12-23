@@ -1,4 +1,5 @@
 import type { PluginInput } from "@opencode-ai/plugin"
+import { isBackgroundCompacted } from "../../shared/background-compaction"
 import { log } from "../../shared/logger"
 import { resolveMessageEventSessionID, resolveSessionEventID } from "../../shared/event-session-id"
 import { HOOK_NAME } from "./hook-name"
@@ -109,6 +110,7 @@ export function createAtlasEventHandler(input: {
     }
 
     if (event.type === "session.compacted") {
+      if (isBackgroundCompacted(event)) return
       const sessionID = resolveSessionEventID(props)
       if (sessionID) {
         cleanupSession(sessionID)

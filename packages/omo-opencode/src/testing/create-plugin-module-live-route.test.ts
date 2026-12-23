@@ -83,6 +83,12 @@ const mockCreateFirstMessageVariantGate = mock(() => ({
   clear: () => {},
 }))
 
+/** The client OMO hands to everything it builds: OpenCode's own, without background compactions in `messages()`. */
+function managersClient(): unknown {
+  const [args] = (mockCreateManagers.mock.calls.at(-1) ?? []) as unknown as [{ ctx: { client: unknown } }]
+  return args.ctx.client
+}
+
 type InitLiveServerRouteOpts = {
   serverUrl: URL | undefined
   directory: string
@@ -187,7 +193,7 @@ describe("createPluginModule() — live-server-route wiring", () => {
   })
 
   describe("#given standard plugin input with serverUrl and client", () => {
-    it("#when server(input) completes #then initLiveServerRoute received inProcessClient === input.client (reference equality)", async () => {
+    it("#when server(input) completes #then initLiveServerRoute received the client the managers dispatch with (reference equality)", async () => {
       //#given
       const capturedOpts: InitLiveServerRouteOpts[] = []
       const mockInitLiveServerRoute = mock((opts: InitLiveServerRouteOpts) => {
@@ -209,7 +215,7 @@ describe("createPluginModule() — live-server-route wiring", () => {
 
       //#then
       expect(capturedOpts).toHaveLength(1)
-      expect(capturedOpts[0]?.inProcessClient).toBe(client)
+      expect(capturedOpts[0]?.inProcessClient).toBe(managersClient())
       expect(capturedOpts[0]?.serverUrl).toBe(serverUrl)
       expect(capturedOpts[0]?.directory).toBe("/tmp/live-route-wiring-test")
     })
@@ -324,10 +330,13 @@ function recordPromptWire() {
         posts.push({ route: request.headers.get("x-fixture-route") ?? "live", endpoint: pathname, body })
         if (pathname.endsWith("/prompt_async")) return new Response(null, { status: 204 })
         if (posts.length === 1) {
-          return Response.json({
-            name: "ProviderModelNotFoundError",
-            data: { message: "Model not found: fixture/bad. Did you mean: good?" },
-          }, { status: 400 })
+          return Response.json(
+            {
+              name: "ProviderModelNotFoundError",
+              data: { message: "Model not found: fixture/bad. Did you mean: good?" },
+            },
+            { status: 400 },
+          )
         }
         return Response.json({})
       }
@@ -341,7 +350,11 @@ function recordPromptWire() {
 }
 
 async function startPromptOriginPlugin(url: URL, signal?: number) {
-  const client = createOpencodeClient({ baseUrl: url.href, headers: { "x-fixture-route": "native" }, throwOnError: true })
+  const client = createOpencodeClient({
+    baseUrl: url.href,
+    headers: { "x-fixture-route": "native" },
+    throwOnError: true,
+  })
   const input = {
     client,
     directory,
@@ -354,7 +367,7 @@ async function startPromptOriginPlugin(url: URL, signal?: number) {
   }
   const plugin = createTestPluginModule({ warmLiveServerProbe: mock(() => {}) })
   await plugin.server(input)
-  return input
+  return { ...input, client: managersClient() as typeof client }
 }
 
 describe("OMO prompt origin over the OpenCode SDK", () => {
@@ -371,29 +384,41 @@ describe("OMO prompt origin over the OpenCode SDK", () => {
     try {
       const { client } = await startPromptOriginPlugin(server.url, signal)
       if (route === "native") {
-        _setLiveClientForTesting(createOpencodeClient({
-          baseUrl: server.url.href,
-          fetch: async () => { throw Object.assign(new Error("fixture connection refused"), { code: "ECONNREFUSED" }) },
-        }))
+        _setLiveClientForTesting(
+          createOpencodeClient({
+            baseUrl: server.url.href,
+            fetch: async () => {
+              throw Object.assign(new Error("fixture connection refused"), { code: "ECONNREFUSED" })
+            },
+          }),
+        )
       }
       if (route === "independent") {
-        _setLiveClientForTesting(createOpencodeClient({ baseUrl: server.url.href, headers: { "x-fixture-route": route } }))
+        _setLiveClientForTesting(
+          createOpencodeClient({ baseUrl: server.url.href, headers: { "x-fixture-route": route } }),
+        )
       }
       const args = { description: "fixture", prompt: "fixture task", load_skills: [], run_in_background: false }
-      expect(await sendSyncPrompt(client, {
-        sessionID: "ses_origin_task",
-        agentToUse: "explore",
-        args,
-        categoryModel: undefined,
-        systemContent: undefined,
-        directory,
-        toastManager: undefined,
-        taskId: undefined,
-      })).toBeNull()
+      expect(
+        await sendSyncPrompt(client, {
+          sessionID: "ses_origin_task",
+          agentToUse: "explore",
+          args,
+          categoryModel: undefined,
+          systemContent: undefined,
+          directory,
+          toastManager: undefined,
+          taskId: undefined,
+        }),
+      ).toBeNull()
       expect(posts).toHaveLength(1)
       expect(posts[0]).toMatchObject({ route, endpoint: "/session/ses_origin_task/prompt_async" })
       if (tagged) {
-        expect(posts[0]?.body.promptOrigin).toEqual({ client: "oh-my-openagent", version: packageJson.version, purpose: "subagent" })
+        expect(posts[0]?.body.promptOrigin).toEqual({
+          client: "oh-my-openagent",
+          version: packageJson.version,
+          purpose: "subagent",
+        })
       } else {
         expect(posts[0]?.body).not.toHaveProperty("promptOrigin")
       }
@@ -411,16 +436,24 @@ describe("OMO prompt origin over the OpenCode SDK", () => {
     try {
       const ctx = await startPromptOriginPlugin(server.url, 1)
       setLiveParentWakeRoutingDisabled(true)
-      expect(await runLookAtSession({
-        ctx,
-        toolContext: {
-          sessionID: "ses_origin_parent", messageID: "msg_fixture", agent: "fixture", directory,
-          worktree: directory, abort: new AbortController().signal, metadata() {}, async ask() {},
-        },
-        goal: "fixture helper",
-        inputParts: [],
-        providerPin: { provider: "openai", model: { ...fallbackModel, modelID: "bad" } },
-      })).toBe("fixture result")
+      expect(
+        await runLookAtSession({
+          ctx,
+          toolContext: {
+            sessionID: "ses_origin_parent",
+            messageID: "msg_fixture",
+            agent: "fixture",
+            directory,
+            worktree: directory,
+            abort: new AbortController().signal,
+            metadata() {},
+            async ask() {},
+          },
+          goal: "fixture helper",
+          inputParts: [],
+          providerPin: { provider: "openai", model: { ...fallbackModel, modelID: "bad" } },
+        }),
+      ).toBe("fixture result")
       const origin = { client: "oh-my-openagent", version: packageJson.version, purpose: "helper" }
       expect(posts.map(({ route, endpoint, body }) => [route, endpoint, body.model, body.promptOrigin])).toEqual([
         ["native", `/session/${childID}/message`, { ...fallbackModel, modelID: "bad" }, origin],

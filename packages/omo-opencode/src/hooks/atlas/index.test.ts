@@ -2286,7 +2286,10 @@ session_id: ses_untrusted_999
       }
     })
 
-    test("should reset continuation failure state on session.compacted event", async () => {
+    test.each([
+      { compaction: "an ordinary", background: undefined, attempts: 11 },
+      { compaction: "a background", background: true, attempts: 10 },
+    ])("$compaction compaction leaves $attempts continuation attempts", async ({ background, attempts }) => {
       //#given - boulder state with incomplete plan and prompt always fails
       const planPath = join(TEST_DIR, "test-plan.md")
       writeFileSync(planPath, "# Plan\n- [ ] Task 1\n- [ ] Task 2")
@@ -2318,14 +2321,19 @@ session_id: ses_untrusted_999
         await hook.handler({ event: { type: "session.idle", properties: { sessionID: MAIN_SESSION_ID } } })
         await flushMicrotasks()
 
-        await hook.handler({ event: { type: "session.compacted", properties: { sessionID: MAIN_SESSION_ID } } })
+        await hook.handler({
+          event: {
+            type: "session.compacted",
+            properties: { sessionID: MAIN_SESSION_ID, ...(background && { background }) },
+          },
+        })
         now += 6000
 
         await hook.handler({ event: { type: "session.idle", properties: { sessionID: MAIN_SESSION_ID } } })
         await flushMicrotasks()
 
-        //#then - 10 attempts + 1 after compaction (11 total)
-        expect(promptMock).toHaveBeenCalledTimes(11)
+        //#then - 10 attempts, and 1 more only after a compaction that ended the turn's context
+        expect(promptMock).toHaveBeenCalledTimes(attempts)
       } finally {
         Date.now = originalDateNow
       }

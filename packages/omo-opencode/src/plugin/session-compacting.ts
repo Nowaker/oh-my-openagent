@@ -5,7 +5,10 @@ import { recordCompactionStart } from "../shared/compaction-in-flight"
 import { log } from "../shared/logger"
 
 type SessionCompactingHook = NonNullable<Hooks["experimental.session.compacting"]>
-type SessionCompactingInput = Parameters<SessionCompactingHook>[0]
+type SessionCompactingInput = Parameters<SessionCompactingHook>[0] & {
+  /** Set for a compaction that runs in the background while the session goes on working. */
+  compactionID?: string
+}
 type SessionCompactingOutput = Parameters<SessionCompactingHook>[1]
 
 export type CompactionAutocontinueInput = {
@@ -93,19 +96,23 @@ function unrefTimer(timer: TimerHandleWithOptionalUnref, sessionID: string): voi
 
 export function createSessionCompactingHandler(hooks: CompactionHookDependencies): SessionCompactingHook {
   return async (input: SessionCompactingInput, output: SessionCompactingOutput): Promise<void> => {
-    recordCompactionStart(input.sessionID)
-    await runCompactionStep("compactionContextInjector.capture", input.sessionID, async () => {
-      const capture = hooks.compactionContextInjector?.capture
-      if (capture) {
-        await capture(input.sessionID)
-      }
-    })
-    await runCompactionStep("compactionTodoPreserver.capture", input.sessionID, async () => {
-      const capture = hooks.compactionTodoPreserver?.capture
-      if (capture) {
-        await capture(input.sessionID)
-      }
-    })
+    // The turn goes on beside a background compaction: its errors still count, and by the time the summary is in,
+    // an agent or todo list captured now can be older than the session's own.
+    if (input.compactionID === undefined) {
+      recordCompactionStart(input.sessionID)
+      await runCompactionStep("compactionContextInjector.capture", input.sessionID, async () => {
+        const capture = hooks.compactionContextInjector?.capture
+        if (capture) {
+          await capture(input.sessionID)
+        }
+      })
+      await runCompactionStep("compactionTodoPreserver.capture", input.sessionID, async () => {
+        const capture = hooks.compactionTodoPreserver?.capture
+        if (capture) {
+          await capture(input.sessionID)
+        }
+      })
+    }
     await runCompactionStep("claudeCodeHooks.experimental.session.compacting", input.sessionID, async () => {
       await hooks.claudeCodeHooks?.["experimental.session.compacting"]?.(input, output)
     })
