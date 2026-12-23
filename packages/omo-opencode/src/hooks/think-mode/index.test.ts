@@ -1,145 +1,80 @@
-import { beforeEach, describe, expect, it } from "bun:test"
+import { describe, expect, it } from "bun:test"
+import { vibetermDelivery } from "../../../../../test-support/vibeterm-delivery"
+import { createThinkModeHook, detectThinkKeyword } from "./index"
 
-const { clearThinkModeState, createThinkModeHook } = await import("./index")
+const MODEL = { providerID: "anthropic", modelID: "claude-opus-5-5" }
+const HIGH = { thinking: { type: "adaptive" }, effort: "high" }
 
-type ThinkModeHookInput = {
-  sessionID: string
-  model?: { providerID: string; modelID: string }
-}
+type Part = { type: string; text?: string; [key: string]: unknown }
 
-type ThinkModeHookOutput = {
-  message: Record<string, unknown>
-  parts: Array<{ type: string; text?: string; [key: string]: unknown }>
-}
-
-function createHookInput(args: { sessionID?: string; providerID?: string; modelID?: string }): ThinkModeHookInput {
-  const { sessionID = "test-session-id", providerID, modelID } = args
-
-  if (!providerID || !modelID) {
-    return { sessionID }
+async function setup(parts: Part[], model: Record<string, unknown> = MODEL) {
+  const hook = createThinkModeHook()
+  const output = { message: { id: "msg_1", agent: "sisyphus", model: { ...model } }, parts }
+  await hook["chat.message"]({ sessionID: "ses_1" }, output)
+  /** The options of one request, for the message and agent given. */
+  const options = async (message: Record<string, unknown> = output.message, agent = "sisyphus") => {
+    const params = { options: { toolStreaming: false } }
+    await hook["chat.params"](
+      { sessionID: "ses_1", agent, message, model: { ...MODEL, variants: { high: HIGH } } },
+      params,
+    )
+    return params.options
   }
-
-  return {
-    sessionID,
-    model: { providerID, modelID },
-  }
+  return { hook, output, options }
 }
 
-function createHookOutput(promptText: string, variant?: string): ThinkModeHookOutput {
-  return {
-    message: variant ? { variant } : {},
-    parts: [{ type: "text", text: promptText }],
-  }
-}
+const typed = (text: string): Part[] => [{ type: "text", text }]
+const RAISED = { toolStreaming: false, ...HIGH }
+const UNCHANGED = { toolStreaming: false }
 
 describe("createThinkModeHook", () => {
-  const sessionID = "test-session-id"
-
-  beforeEach(() => {
-    clearThinkModeState(sessionID)
+  it("answers the message at high effort and leaves the message, which the session copies its effort from, alone", async () => {
+    const { output, options } = await setup(typed("Please think deeply about this"))
+    expect(await options()).toEqual(RAISED)
+    expect(await options()).toEqual(RAISED)
+    expect(output.message.model).toEqual(MODEL)
   })
 
-  it("sets high variant when think keyword is present", async () => {
-    // given
-    const hook = createThinkModeHook()
-    const input = createHookInput({
-      sessionID,
-      providerID: "github-copilot",
-      modelID: "claude-opus-4-7",
-    })
-    const output = createHookOutput("Please think deeply about this")
-
-    // when
-    await hook["chat.message"](input, output)
-
-    // then
-    expect(output.message.variant).toBe("high")
-    expect(output.message.model).toBeUndefined()
+  it("leaves the next message alone", async () => {
+    const { hook, options } = await setup(typed("ultrathink about this"))
+    const next = { id: "msg_2", agent: "sisyphus", model: MODEL }
+    await hook["chat.message"]({ sessionID: "ses_1" }, { message: next, parts: typed("go on") })
+    expect(await options(next)).toEqual(UNCHANGED)
   })
 
-  it("sets high variant for dotted model IDs", async () => {
-    // given
-    const hook = createThinkModeHook()
-    const input = createHookInput({
-      sessionID,
-      providerID: "github-copilot",
-      modelID: "gpt-5.4",
-    })
-    const output = createHookOutput("ultrathink about this")
-
-    // when
-    await hook["chat.message"](input, output)
-
-    // then
-    expect(output.message.variant).toBe("high")
-    expect(output.message.model).toBeUndefined()
+  it("leaves the title written for the same message alone", async () => {
+    const { options } = await setup(typed("ultrathink about this"))
+    expect(await options(undefined, "title")).toEqual(UNCHANGED)
   })
 
-  it("skips when message variant is already set", async () => {
-    // given
-    const hook = createThinkModeHook()
-    const input = createHookInput({
-      sessionID,
-      providerID: "github-copilot",
-      modelID: "claude-sonnet-4-6",
-    })
-    const output = createHookOutput("think through this", "max")
-
-    // when
-    await hook["chat.message"](input, output)
-
-    // then
-    expect(output.message.variant).toBe("max")
-    expect(output.message.model).toBeUndefined()
+  it.each([
+    ["no keyword", typed("Please solve this directly"), MODEL],
+    ["a picked effort", typed("think through this"), { ...MODEL, variant: "low" }],
+    ["a model that is already the high one", typed("think deeply"), { providerID: "openai", modelID: "gpt-5-high" }],
+    ["another session's message", [vibetermDelivery("vibeterm_prompt_session", "I think this is done")], MODEL],
+  ])("changes nothing for %s", async (_name, parts, model) => {
+    const { options } = await setup(parts, model)
+    expect(await options()).toEqual(UNCHANGED)
   })
 
-  it("does nothing when think keyword is absent", async () => {
-    // given
-    const hook = createThinkModeHook()
-    const input = createHookInput({
-      sessionID,
-      providerID: "google",
-      modelID: "gemini-3.1-pro",
-    })
-    const output = createHookOutput("Please solve this directly")
-
-    // when
-    await hook["chat.message"](input, output)
-
-    // then
-    expect(output.message.variant).toBeUndefined()
-    expect(output.message.model).toBeUndefined()
+  it("counts a person's prompt sent through Vibeterm", async () => {
+    const { options } = await setup([vibetermDelivery("vibeterm_api_prompt", "ultrathink about this")])
+    expect(await options()).toEqual(RAISED)
   })
+})
 
-  it("does not modify already-high models", async () => {
-    // given
-    const hook = createThinkModeHook()
-    const input = createHookInput({
-      sessionID,
-      providerID: "openai",
-      modelID: "gpt-5-high",
-    })
-    const output = createHookOutput("think deeply")
+describe("detectThinkKeyword", () => {
+  it.each(["Think about it", "bitte denk nach", "подумай, думай!", "깊이 생각해줘", "よく考えて"])(
+    "finds %p",
+    (text) => {
+      expect(detectThinkKeyword(text)).toBe(true)
+    },
+  )
 
-    // when
-    await hook["chat.message"](input, output)
-
-    // then
-    expect(output.message.variant).toBeUndefined()
-    expect(output.message.model).toBeUndefined()
-  })
-
-  it("handles missing input model without crashing", async () => {
-    // given
-    const hook = createThinkModeHook()
-    const input = createHookInput({ sessionID })
-    const output = createHookOutput("think about this")
-
-    // when
-    await expect(hook["chat.message"](input, output)).resolves.toBeUndefined()
-
-    // then
-    expect(output.message.variant).toBeUndefined()
-    expect(output.message.model).toBeUndefined()
-  })
+  it.each(["the expense report", "compensate for drift", "rethink nothing", "run `think`", "edit think.ts"])(
+    "does not find one in %p",
+    (text) => {
+      expect(detectThinkKeyword(text)).toBe(false)
+    },
+  )
 })

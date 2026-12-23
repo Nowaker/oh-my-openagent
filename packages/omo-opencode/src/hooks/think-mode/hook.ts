@@ -1,77 +1,50 @@
-import { detectThinkKeyword, extractPromptText } from "./detector"
-import { isAlreadyHighVariant } from "./switcher"
-import type { ThinkModeState } from "./types"
+import { deepMerge, isRecord } from "@oh-my-opencode/utils"
 import { log } from "../../shared"
 import { resolveSessionEventID } from "../../shared/event-session-id"
+import { getMessageVariant } from "../../shared/message-variant"
+import { typedPromptText } from "../../shared/typed-prompt-text"
+import { detectThinkKeyword } from "./detector"
+import { isAlreadyHighVariant } from "./switcher"
 
-const thinkModeState = new Map<string, ThinkModeState>()
-
-export function clearThinkModeState(sessionID: string): void {
-  thinkModeState.delete(sessionID)
-}
+type PromptPart = { type: string; text?: string; [key: string]: unknown }
 
 export function createThinkModeHook() {
+  /** The message of each session that asked for more thinking. Its effort is never stored: OpenCode would keep it as the session's own. */
+  const askedToThink = new Map<string, string>()
+  const releaseSession = (sessionID: string): void => {
+    askedToThink.delete(sessionID)
+  }
+
   return {
-    releaseSession: clearThinkModeState,
+    releaseSession,
     "chat.message": async (
-      input: {
-        sessionID: string
-        model?: { providerID: string; modelID: string }
-      },
-      output: {
-        message: Record<string, unknown>
-        parts: Array<{ type: string; text?: string; [key: string]: unknown }>
-      },
+      input: { sessionID: string },
+      output: { message: Record<string, unknown>; parts: PromptPart[] },
     ): Promise<void> => {
-      const promptText = extractPromptText(output.parts)
-      const sessionID = input.sessionID
+      const { id, model } = output.message
+      if (typeof id !== "string" || !isRecord(model) || typeof model.modelID !== "string") return
+      if (getMessageVariant(output.message) !== undefined || isAlreadyHighVariant(model.modelID)) return
+      if (!detectThinkKeyword(typedPromptText(input.sessionID, output.parts))) return
+      askedToThink.set(input.sessionID, id)
+      log("Think mode: high effort for this message", { sessionID: input.sessionID })
+    },
 
-      const state: ThinkModeState = {
-        requested: false,
-        modelSwitched: false,
-        variantSet: false,
-      }
-
-      if (!detectThinkKeyword(promptText)) {
-        thinkModeState.set(sessionID, state)
-        return
-      }
-
-      state.requested = true
-
-      if (typeof output.message.variant === "string") {
-        thinkModeState.set(sessionID, state)
-        return
-      }
-
-      const currentModel = input.model
-      if (!currentModel) {
-        thinkModeState.set(sessionID, state)
-        return
-      }
-
-      state.providerID = currentModel.providerID
-      state.modelID = currentModel.modelID
-
-      if (isAlreadyHighVariant(currentModel.modelID)) {
-        thinkModeState.set(sessionID, state)
-        return
-      }
-
-      output.message.variant = "high"
-      state.modelSwitched = false
-      state.variantSet = true
-      log("Think mode: variant set to high", { sessionID })
-
-      thinkModeState.set(sessionID, state)
+    /** Sends the model's `high` options with every request that answers the message, and with no other. */
+    "chat.params": async (input: unknown, output: unknown): Promise<void> => {
+      if (!isRecord(input) || !isRecord(input.message) || !isRecord(input.model) || !isRecord(output)) return
+      const { sessionID, message, model } = input
+      if (typeof sessionID !== "string" || askedToThink.get(sessionID) !== message.id) return
+      // A title or a summary is written for the same message by an agent of its own.
+      const agent = isRecord(input.agent) ? input.agent.name : input.agent
+      if (agent !== message.agent) return
+      const high = isRecord(model.variants) ? model.variants.high : undefined
+      if (isRecord(high)) output.options = deepMerge(isRecord(output.options) ? output.options : {}, high)
     },
 
     event: async ({ event }: { event: { type: string; properties?: unknown } }) => {
       if (event.type === "session.deleted") {
         const sessionID = resolveSessionEventID(event.properties)
-        if (sessionID) {
-          thinkModeState.delete(sessionID)
-        }
+        if (sessionID) releaseSession(sessionID)
       }
     },
   }
