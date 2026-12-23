@@ -29,7 +29,11 @@ function createPluginContext(client: object): PluginInput {
 
 type Wake = { readonly notification: string; readonly shouldReply: boolean }
 
-function createManager(state: { status: Record<string, unknown>; storedPause?: () => unknown }, sessionID: string, config?: object) {
+function createManager(
+  state: { status: Record<string, unknown>; storedPause?: () => unknown; messages?: unknown[] },
+  sessionID: string,
+  config?: object,
+) {
   const aborted: string[] = []
   const client = {
     session: {
@@ -42,7 +46,7 @@ function createManager(state: { status: Record<string, unknown>; storedPause?: (
         return {}
       },
       todo: async () => ({ data: [] }),
-      messages: async () => ({ data: [] }),
+      messages: async () => ({ data: state.messages ?? [] }),
     },
   }
   const manager = new BackgroundManager({
@@ -218,5 +222,82 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(notices["never-dispatched"]).not.toContain("relaunch")
     expect(statuses["never-dispatched"]).toBe("running")
     expect(statuses["no-evidence"]).toBe("error")
+  })
+})
+
+/** Sends session.idle and waits until its handler has held the child, completed it, or found no output. */
+async function idle(manager: BackgroundManager, sessionID: string): Promise<void> {
+  const settled = Promise.withResolvers<void>()
+  const validate = manager["validateSessionHasOutput"].bind(manager)
+  manager["validateSessionHasOutput"] = async (...args: Parameters<typeof validate>) => {
+    const valid = await validate(...args)
+    if (!valid) settled.resolve()
+    return valid
+  }
+  const complete = manager["tryCompleteTask"].bind(manager)
+  manager["tryCompleteTask"] = async (...args: Parameters<typeof complete>) => {
+    settled.resolve()
+    return complete(...args)
+  }
+  const held = (manager as unknown as Record<string, unknown>)["completionHeldForPoll"]
+  if (typeof held === "function") {
+    const hold = held.bind(manager) as (id: string) => Promise<boolean>
+    ;(manager as unknown as Record<string, unknown>)["completionHeldForPoll"] = async (id: string) => {
+      const result = await hold(id)
+      if (result) settled.resolve()
+      return result
+    }
+  }
+  manager.handleEvent({ type: "session.idle", properties: { sessionID } })
+  const timeout = setTimeout(() => settled.reject(new Error("the idle handler neither held nor completed the child")), 5_000)
+  try {
+    await settled.promise
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+describe("a child paused by a person, a tool or its parent", () => {
+  const sources = [
+    ["a tool", { kind: "tool", sessionID: "ses_coordinator", tool: "vibeterm_pause_turn" }, "session ses_coordinator (vibeterm_pause_turn)"],
+    ["the user", { kind: "tui" }, "the user"],
+    ["its parent", { kind: "tool", sessionID: "parent-session", tool: "vibeterm_pause_turn" }, "session parent-session (vibeterm_pause_turn)"],
+  ] as const
+  const cases = sources.flatMap(([name, source, by]) => (["pending", "paused"] as const).map((state) => [name, state, source, by] as const))
+
+  test.each(cases)("#given a pause by %s, still %s, after some output #when session.idle arrives and the poll runs #then the parent gets PAUSED and the task keeps running", async (_name, pauseState, source, by) => {
+    // given
+    const sessionID = `ses-paused-${source.kind}-${"sessionID" in source ? source.sessionID : "user"}-${pauseState}`
+    const started = Date.now() - 60_000
+    const paused = { at: started + 50, state: pauseState, mode: "soft", source, reason: "Stopping for a moment" }
+    const messages = [
+      { info: { id: "msg_1", role: "user", time: { created: started + 10 } }, parts: [{ type: "text", text: "Review the diff" }] },
+      {
+        info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", time: { created: started + 20, completed: started + 30 } },
+        parts: [
+          { type: "text", text: "Reading the first file" },
+          { type: "tool", tool: "read", state: { status: "completed", input: {}, output: "file contents" } },
+        ],
+      },
+    ]
+    const { manager, wakes, aborted } = createManager({ status: { type: "idle", paused }, storedPause: () => paused, messages }, sessionID)
+    const task = createRunningTask(sessionID, { startedAt: new Date(started), progress: { toolCalls: 1, lastUpdate: new Date(started + 30) } })
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await idle(manager, sessionID)
+    await poll(manager, 2)
+    const status = task.status
+    const abortedBeforeShutdown = [...aborted]
+    await manager.shutdown()
+
+    // then
+    expect(status).toBe("running")
+    expect(abortedBeforeShutdown).toEqual([])
+    expect(wakes.map((wake) => wake.notification).filter((text) => text.includes("[BACKGROUND TASK COMPLETED]"))).toEqual([])
+    expect(wakes).toHaveLength(1)
+    expect(wakes[0]?.notification).toContain("[BACKGROUND TASK PAUSED]")
+    expect(wakes[0]?.notification).toContain(`Paused by: ${by}`)
+    expect(wakes[0]?.notification).toContain("Stopping for a moment")
   })
 })
