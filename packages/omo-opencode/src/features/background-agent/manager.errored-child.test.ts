@@ -368,6 +368,55 @@ describe("a background child whose run ended on an error", () => {
     expect(calls).toEqual([])
   })
 
+  test("#given a parked child this process no longer owns #when its status reads unpaused past the inactivity limit #then it ends and frees its slot", async () => {
+    // given
+    const sessionID = "ses_unowned_park"
+    let paused = true
+    const status = async () => ({ data: { [sessionID]: { type: "idle", ...(paused && { paused: PARK }) } } })
+    const child = setUp({ sessionID, status, storedPause: PARK, resumed: true, messages: childHistory(Date.now() - 60_000, "partial", undefined) })
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    const longAgo = new Date(Date.now() - DEFAULT_STALE_TIMEOUT_MS - 60_000)
+    child.task.startedAt = longAgo
+    child.task.progress = { toolCalls: 0, lastUpdate: longAgo }
+    child.manager["taskRecovery"].owns = () => false
+    paused = false
+
+    // when
+    await poll(child.manager, 1)
+    const status1 = child.task.status
+    const releases = child.releases()
+    await child.manager.shutdown()
+
+    // then
+    expect(status1).toBe("error")
+    expect(releases).toBe(1)
+  })
+
+  test("#given a child parked past the inactivity limit #when it is unpaused and finishes before the next poll #then it is COMPLETED, not timed out", async () => {
+    // given
+    const sessionID = "ses_long_park_unpaused"
+    let paused = true
+    const status = async () => ({ data: { [sessionID]: { type: "idle", ...(paused && { paused: PARK }) } } })
+    const child = setUp({ sessionID, status, storedPause: PARK, resumed: true, messages: childHistory(Date.now() - 60_000, "partial", undefined) })
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    const longAgo = new Date(Date.now() - DEFAULT_STALE_TIMEOUT_MS - 60_000)
+    child.task.startedAt = longAgo
+    child.task.progress = { toolCalls: 0, lastUpdate: longAgo }
+    paused = false
+
+    // when
+    await poll(child.manager, 1)
+    await child.noticeCount(3)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe("completed")
+    expect(child.notices[1]).toContain("[BACKGROUND TASK RESUMED]")
+    expect(child.notices[2]).toContain("[BACKGROUND TASK COMPLETED]")
+  })
+
   test("#given a parked child whose status read has failed for longer than the stale timeout #when the poll runs #then the inactivity timeout ends it with a notice", async () => {
     // given
     const sessionID = "ses_park_unreadable_for_good"

@@ -4019,7 +4019,7 @@ The task was re-queued on a fallback model after a retryable failure.
     return false
   }
 
-  private pruneStaleTasksAndNotifications(allStatuses?: SessionStatusMap, holdPaused?: boolean): void {
+  private pruneStaleTasksAndNotifications(allStatuses?: SessionStatusMap, holdPaused?: (task: BackgroundTask) => boolean): void {
     pruneStaleTasksAndNotifications({
       holdPaused,
       tasks: this.tasks,
@@ -4099,7 +4099,7 @@ The task was re-queued on a fallback model after a retryable failure.
     })
   }
 
-  private async checkAndInterruptStaleTasks(allStatuses: SessionStatusMap | undefined, holdPaused?: boolean): Promise<void> {
+  private async checkAndInterruptStaleTasks(allStatuses: SessionStatusMap | undefined, holdPaused?: (task: BackgroundTask) => boolean): Promise<void> {
     await checkAndInterruptStaleTasks({
       holdPaused,
       tasks: Array.from(this.tasks.values()).filter((task) =>
@@ -4211,10 +4211,14 @@ The task was re-queued on a fallback model after a retryable failure.
 
       if (allStatuses === undefined) this.statusUnreadableSince ??= Date.now()
       else this.statusUnreadableSince = undefined
-      // A child last seen paused is held while the status cannot be read, for at most the stale timeout; after that the
-      // inactivity timeouts end it with their notice, as they would a child whose status could be read.
-      const holdPaused = this.statusUnreadableSince === undefined ||
-        Date.now() - this.statusUnreadableSince < (this.config?.staleTimeoutMs || DEFAULT_STALE_TIMEOUT_MS)
+      // The inactivity timeouts below run before the loop that sees a child unpaused and restarts its activity clock, so
+      // they leave a child last seen paused to it. Two exceptions, which they end with their notice: a status unreadable
+      // for longer than the stale timeout, and a child this process no longer owns, which the loop never looks at.
+      const unreadableSince = this.statusUnreadableSince
+      const holdPaused = (task: BackgroundTask): boolean =>
+        unreadableSince === undefined
+          ? this.taskRecovery.owns(task.sessionId)
+          : Date.now() - unreadableSince < (this.config?.staleTimeoutMs || DEFAULT_STALE_TIMEOUT_MS)
 
       this.pruneStaleTasksAndNotifications(allStatuses, holdPaused)
 
