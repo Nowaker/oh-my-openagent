@@ -3598,20 +3598,23 @@ describe("BackgroundManager restart recovery", () => {
   ] as const) {
     test(`refuses ${invalid} child metadata without prompting or aborting`, async () => {
       const directory = mkdtempSync(join(tmpdir(), "omo-recovery-refused-"))
-      const { first, second, sessionId, child, calls, aborts } = await launchRecoveryChild("explore", directory)
-      await first.shutdown()
-      if (invalid === "missing") child.id = "ses_another"
-      if (invalid === "root") delete child.parentID
-      if (invalid === "archived") child.time.archived = 1
-      if (invalid === "wrong-directory") child.directory = "/"
-      if (invalid === "removed-directory") rmSync(directory, { recursive: true })
-      const before = aborts()
-      await expect(
-        second.resume({ sessionId, prompt: "continue", parentSessionId: "parent-new", parentMessageId: "msg-new" }),
-      ).rejects.toThrow(reason)
-      expect(calls).toHaveLength(1)
-      expect(aborts()).toBe(before)
-      rmSync(directory, { recursive: true, force: true })
+      try {
+        const { first, second, sessionId, child, calls, aborts } = await launchRecoveryChild("explore", directory)
+        await first.shutdown()
+        if (invalid === "missing") child.id = "ses_another"
+        if (invalid === "root") delete child.parentID
+        if (invalid === "archived") child.time.archived = 1
+        if (invalid === "wrong-directory") child.directory = "/"
+        if (invalid === "removed-directory") rmSync(directory, { recursive: true })
+        const before = aborts()
+        await expect(
+          second.resume({ sessionId, prompt: "continue", parentSessionId: "parent-new", parentMessageId: "msg-new" }),
+        ).rejects.toThrow(reason)
+        expect(calls).toHaveLength(1)
+        expect(aborts()).toBe(before)
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
     })
   }
 

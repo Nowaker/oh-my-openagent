@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { realpathSync, statSync } from "node:fs"
+import { isDarwinAutomountTriggerPath } from "@oh-my-opencode/utils/path-containment"
 import { z } from "zod"
 import { dispatchInternalPrompt, releasePromptAsyncReservation } from "../../shared/prompt-async-gate"
 import { isAmbiguousPostDispatchPromptFailure } from "../../shared/prompt-failure-classifier"
@@ -43,6 +44,8 @@ const HistorySchema = z.array(
 
 /** Symlinks give one directory several paths, and OpenCode stores a session's as the real one. */
 function realDirectory(path: string): string | undefined {
+  // A session moved here from Linux can name a path under /home, where a stuck macOS automounter never answers.
+  if (isDarwinAutomountTriggerPath(path)) return undefined
   try {
     return realpathSync.native(path)
   } catch (error) {
