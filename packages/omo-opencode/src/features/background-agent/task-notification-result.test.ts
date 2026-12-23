@@ -24,6 +24,21 @@ describe("finalAssistantText", () => {
     expect(text).toBe("the answer")
   })
 
+  test("#given an answer and a closing compaction's summary #when reading the result #then the answer is returned, not the summary", () => {
+    // given
+    const messages = [
+      { info: { role: "assistant" }, parts: [{ type: "text", text: "the answer" }] },
+      { info: { role: "user" }, parts: [{ type: "compaction" }] },
+      { info: { role: "assistant", summary: true }, parts: [{ type: "text", text: "the summary" }] },
+    ]
+
+    // when
+    const text = finalAssistantText(messages)
+
+    // then
+    expect(text).toBe("the answer")
+  })
+
   test("#given no assistant text at all #when reading the result #then it returns undefined", () => {
     expect(finalAssistantText([{ info: { role: "user" }, parts: [{ type: "text", text: "go" }] }])).toBeUndefined()
   })

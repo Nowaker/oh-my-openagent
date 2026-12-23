@@ -1,6 +1,7 @@
 import type { SessionMessage } from "./executor-types"
 import { isTerminalNoReplyUserMessage } from "../../shared"
 import { extractErrorMessage } from "../../features/background-agent/error-classifier"
+import { isCompaction } from "../../features/background-agent/session-stopped-on-error"
 
 const NON_TERMINAL_FINISH_REASONS = new Set(["tool-calls", "unknown"])
 const PENDING_TOOL_PART_TYPES = new Set(["tool", "tool_use", "tool-call"])
@@ -28,7 +29,7 @@ function getLastSessionTurns(messages: readonly SessionMessage[]): LastSessionTu
 
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
-    if (msg === undefined) continue
+    if (msg === undefined || isCompaction(msg)) continue
     if (!lastAssistant && msg.info?.role === "assistant") lastAssistant = msg
     if (!lastRelevantUser && msg.info?.role === "user" && !isInternalAllCompleteWake(msg)) {
       lastRelevantUser = msg

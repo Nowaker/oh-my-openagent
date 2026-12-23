@@ -56,7 +56,10 @@ function isNotice(message: SessionMessage): boolean {
  * assistant message marked `summary`. A failed summary after a full answer leaves the answer as the result; a step
  * refused as too large carries its own error.
  */
-function isCompaction(message: SessionMessage): boolean {
+export function isCompaction(message: {
+  readonly info?: { readonly role?: string; readonly summary?: unknown }
+  readonly parts?: ReadonlyArray<{ readonly type?: string }>
+}): boolean {
   return message.info?.role === "assistant"
     ? message.info.summary === true
     : (message.parts ?? []).some((part) => part.type === "compaction")

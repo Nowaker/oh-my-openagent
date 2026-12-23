@@ -71,6 +71,35 @@ describe("call_omo_agent reading a child's answer", () => {
     expect(result).toBe("Full answer")
   })
 
+  test("#given an answer and a closing compaction's summary #when its messages are read #then only the answer is returned", async () => {
+    // given
+    const sessionID = "ses_compaction_summary"
+    const messages = [
+      { info: { id: `msg_${sessionID}_1`, role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "work" }] },
+      { info: { id: `msg_${sessionID}_2`, role: "assistant", sessionID, finish: "stop", time: { created: 2 } }, parts: [{ type: "text", text: "Full answer" }] },
+      { info: { id: `msg_${sessionID}_3`, role: "user", time: { created: 3 } }, parts: [{ type: "compaction" }] },
+      { info: { id: `msg_${sessionID}_4`, role: "assistant", sessionID, summary: true, time: { created: 4 } }, parts: [{ type: "text", text: "Summary" }] },
+    ]
+
+    // when
+    const result = await processMessages(sessionID, context(messages))
+
+    // then
+    expect(result).toBe("Full answer")
+  })
+
+  test("#given the sync prompt returned a compaction's summary #when it is read #then it is not taken for the child's reply", () => {
+    // given
+    const sessionID = "ses_sync_summary"
+    const reply = turn(sessionID, { name: "UnknownError", data: { message: "summary rejected" } })
+
+    // when
+    const result = readSyncReply({ data: { ...reply, info: { ...reply.info, summary: true } } }, sessionID)
+
+    // then
+    expect(result).toBeUndefined()
+  })
+
   test("#given the sync prompt reply carries the error #when it is read #then the error is returned", async () => {
     // given
     const sessionID = "ses_errored_reply"

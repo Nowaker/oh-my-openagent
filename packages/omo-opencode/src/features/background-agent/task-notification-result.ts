@@ -1,6 +1,7 @@
 import { log, normalizeSDKResponse } from "../../shared"
 import type { BackgroundTaskNotificationResult } from "./background-task-notification-template"
 import type { OpencodeClient } from "./opencode-client"
+import { isCompaction } from "./session-stopped-on-error"
 
 /** Longest final answer a completion notice carries inline; past it the notice points at `background_output`. */
 export const TASK_NOTIFICATION_RESULT_MAX_CHARS = 6000
@@ -9,13 +10,13 @@ export const TASK_NOTIFICATION_RESULT_MAX_CHARS = 6000
 const RESULT_MESSAGE_WINDOW = 20
 
 type ResultPart = { type?: string; text?: string; synthetic?: boolean }
-type ResultMessage = { info?: { role?: string; time?: { created?: number } }; parts?: ResultPart[] }
+type ResultMessage = { info?: { role?: string; time?: { created?: number }; summary?: unknown }; parts?: ResultPart[] }
 
-/** The text of the newest assistant message that has any, without reasoning or synthetic parts. */
+/** The text of the newest assistant message that has any, without compaction summaries, reasoning or synthetic parts. */
 export function finalAssistantText(messages: readonly ResultMessage[]): string | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
-    if (message?.info?.role !== "assistant") continue
+    if (message?.info?.role !== "assistant" || isCompaction(message)) continue
     const text = (message.parts ?? [])
       .filter((part) => part.type === "text" && !part.synthetic && part.text)
       .map((part) => part.text!.trim())
