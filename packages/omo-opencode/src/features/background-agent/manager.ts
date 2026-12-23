@@ -3228,12 +3228,6 @@ The task was re-queued on a fallback model after a retryable failure.
   }
 
   /**
-   * Validates that a session has actual assistant/tool output before marking complete.
-   * Prevents premature completion when session.idle fires before agent responds. A fork child's session starts with
-   * its parent's copied output and a resumed child's holds its earlier run, so `outputSince` (`taskOutputSince`)
-   * counts only messages created from then on.
-   */
-  /**
    * A child's newest messages, read once for everything a poll decides about it. The whole history is read when they
    * hold no assistant turn (a compaction summary is none), because the last turn and the prompts waiting behind it are read back to the newest one.
    */
@@ -3261,6 +3255,12 @@ The task was re-queued on a fallback model after a retryable failure.
     }
   }
 
+  /**
+   * Validates that a session has actual assistant/tool output before marking complete.
+   * Prevents premature completion when session.idle fires before agent responds. A fork child's session starts with
+   * its parent's copied output and a resumed child's holds its earlier run, so `outputSince` (`taskOutputSince`)
+   * counts only messages created from then on.
+   */
   private async validateSessionHasOutput(sessionID: string, outputSince?: number, read?: ChildHistory): Promise<boolean> {
     // The replayed copy of a fork's parent and a resumed child's earlier run fill this cache too, so both read their own messages.
     if (outputSince === undefined && this.observedOutputSessions.has(sessionID)) {
@@ -3371,7 +3371,6 @@ The task was re-queued on a fallback model after a retryable failure.
       return true
     }
   }
-
 
   private clearNotificationsForTask(taskId: string): void {
     for (const [sessionID, tasks] of this.notifications.entries()) {
