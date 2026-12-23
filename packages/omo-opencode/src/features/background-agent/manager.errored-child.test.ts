@@ -1099,6 +1099,37 @@ describe("a background child whose run ended on an error", () => {
       expect(child.notices).toEqual([])
     })
 
+    test.each([
+      ["two prompts answered in one busy stretch", "msg_3", true],
+      ["one prompt answered after a tool step", "msg_1", false],
+    ])("#given %s #when the child completes #then only a result that leaves an answer out is marked", async (_name, lastPrompt, marked) => {
+      // given
+      const sessionID = `ses_answers_${lastPrompt}`
+      const started = Date.now() - 60_000
+      const first: Message = marked
+        ? { info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: started + 20, completed: started + 30 } },
+            parts: [{ type: "text", text: "The first answer" }] }
+        : toolStep(started)
+      const second: Message = { info: { id: "msg_3", role: "user", time: { created: started + 35 } }, parts: [{ type: "text", text: "Also the docs" }] }
+      const last: Message = {
+        info: { id: "msg_4", role: "assistant", parentID: lastPrompt, finish: "stop", time: { created: started + 40, completed: started + 50 } },
+        parts: [{ type: "text", text: "The last answer" }],
+      }
+      const messages = [user(started), first, ...(marked ? [second] : []), last]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+      // when
+      for (const message of [...messages, last]) child.manager.handleEvent(updated(sessionID, message))
+      await poll(child.manager, 1)
+      await child.firstNotice()
+      await child.manager.shutdown()
+
+      // then
+      expect(child.task.status).toBe("completed")
+      expect(child.notices[0]).toContain("The last answer")
+      expect(/<note>.*\b2\b.*<\/note>/.test(child.notices[0] ?? "")).toBe(marked)
+    })
+
     test("#given a prompt stored while an earlier turn runs on #when that turn's answer arrives, then session.idle and a poll #then the child is held for the prompt", async () => {
       // given
       const sessionID = "ses_event_prompt_held_for_turn_end"

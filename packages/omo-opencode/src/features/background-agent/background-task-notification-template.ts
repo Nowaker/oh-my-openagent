@@ -81,12 +81,14 @@ export interface BackgroundTaskNotificationInput {
   remainingCount: number
   result?: BackgroundTaskNotificationResult
   usage?: BackgroundTaskNotificationUsage
+  /** How many prompts the child answered in this run; the result is its answer to the last. */
+  answeredPrompts?: number
   /** A fan-out member: its notice is delivered with the rest of its group, not on its own. */
   grouped?: boolean
 }
 
 function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
-  const { task, duration, statusText, result, usage } = input
+  const { task, duration, statusText, result, usage, answeredPrompts = 0 } = input
   const status = statusText.toLowerCase()
   return [
     `<task-id>${task.id}</task-id>`,
@@ -96,6 +98,9 @@ function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
     `<summary>Task "${task.description || task.id}" ${status} after ${duration}</summary>`,
     ...(task.error ? [`<error>${task.error}</error>`] : []),
     ...(result?.text ? ["<result>", result.text, "</result>"] : []),
+    ...(result?.text && answeredPrompts > 1
+      ? [`<note>The child answered ${answeredPrompts} prompts in this run, and the result is only its answer to the last one. Read the others with background_output(task_id="${task.id}", full_session=true).</note>`]
+      : []),
     ...(result?.ended ? [`<note>${endedEarlyNote(result.ended)}</note>`] : []),
     `<usage>${formatUsage(duration, usage)}</usage>`,
   ]

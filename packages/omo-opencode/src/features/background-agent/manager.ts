@@ -91,6 +91,7 @@ import {
   type AssistantTurn,
   CHILD_HISTORY_WINDOW,
   earlierMessages,
+  endedEarly,
   isCompaction,
   isOpenToolCall,
   isUnfinishedStep,
@@ -1745,6 +1746,7 @@ The fallback retry session is now created and can be inspected directly.
     task.startedAt = run.startedAt
     task.runOutputSince = run.startedAt?.getTime() ?? Date.now()
     task.earlierMessages = undefined
+    task.answeredPrompts = undefined
     this.wholeHistories.delete(task)
     task.completedAt = undefined
     task.error = undefined
@@ -2450,6 +2452,8 @@ The fallback retry session is now created and can be inspected directly.
       this.completionTimers.delete(task.id)
     }
     this.beginTaskRun(task, { runId, status: "running", startedAt: candidate.startedAt })
+    // The answer that started this run was seen before it began.
+    task.answeredPrompts = new Set([candidate.messageID])
     // An event that rewrote the prompt's row while its answer was confirmed remembered it again; this run answers it.
     this.forgetAnsweredPrompts(task, candidate.messageID)
     task.originalPrompt ??= task.prompt
@@ -2549,7 +2553,12 @@ The fallback retry session is now created and can be inspected directly.
       if (outputSince !== undefined && typeof created === "number" && created < outputSince) return
 
       const assistantError = info.error
-      if (!assistantError) return
+      if (!assistantError) {
+        if (!compactionSummary && typeof info.parentID === "string" && info.finish && !endedEarly(info) && !isUnfinishedStep({ info, parts })) {
+          task.answeredPrompts = (task.answeredPrompts ?? new Set<string>()).add(info.parentID)
+        }
+        return
+      }
 
       const errorInfo = {
         name: extractErrorName(assistantError),
@@ -3928,6 +3937,7 @@ The task was re-queued on a fallback model after a retryable failure.
       remainingCount,
       result,
       usage: { toolCalls: task.progress?.toolCalls },
+      answeredPrompts: task.answeredPrompts?.size,
       grouped: this.taskGroups.isGrouped(task),
     }
     if (this.enableParentSessionNotifications) {

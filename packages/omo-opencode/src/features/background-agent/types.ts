@@ -88,6 +88,8 @@ export interface BackgroundTask {
   runOutputSince?: number
   /** What a resumed task's session held before its current run was prompted; that run's messages are the others. */
   earlierMessages?: EarlierMessages
+  /** The prompts the child answered in the current run, by message id; its notice carries only the last answer. */
+  answeredPrompts?: Set<string>
   /** Marks if the task was launched from an unstable agent/category */
   isUnstableAgent?: boolean
   /** Category used for this task (e.g., 'quick', 'visual-engineering') */
