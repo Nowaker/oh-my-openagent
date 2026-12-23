@@ -254,7 +254,11 @@ export async function executeSync(
       typeof waited === "object" ? waited.reply : undefined,
     )
 
-    return responseText + "\n\n" + ["<task_metadata>", `session_id: ${sessionID}`, "</task_metadata>"].join("\n")
+    const stopped =
+      waited === "stopped-mid-turn"
+        ? `The child ${sessionID} stopped before its turn was finished, so this text may be incomplete.\n\n`
+        : ""
+    return stopped + responseText + "\n\n" + ["<task_metadata>", `session_id: ${sessionID}`, "</task_metadata>"].join("\n")
   } catch (error) {
     spawnReservation?.rollback()
     throw error

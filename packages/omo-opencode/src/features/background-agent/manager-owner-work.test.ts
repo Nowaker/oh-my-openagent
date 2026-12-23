@@ -204,7 +204,7 @@ test("keeps a completed child's parent wake counted while its session tears down
     todo: async () => ({ data: [] }),
     messages: async ({ path }: { path: { id: string } }) => ({
       data: path.id === child
-        ? [{ info: { id: "msg_result", role: "assistant", time: { created: Date.now() } }, parts: [{ type: "text", text: "Result" }] }]
+        ? [{ info: { id: "msg_result", role: "assistant", finish: "stop", time: { created: Date.now(), completed: Date.now() } }, parts: [{ type: "text", text: "Result" }] }]
         : parentHistory,
     }),
     promptAsync: async ({ body }: { body: { parts: NonNullable<ParentWakeSessionMessage["parts"]> } }) => {

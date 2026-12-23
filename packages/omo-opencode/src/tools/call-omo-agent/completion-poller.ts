@@ -26,7 +26,7 @@ export async function waitForCompletion(
   /** Aborts when the child is to be handed to the background: the wait returns "handed-off" and leaves it running. */
   handoffSignal?: AbortSignal,
   syncReply?: SyncReply,
-): Promise<"completed" | "handed-off" | { readonly reply: SyncReply }> {
+): Promise<"completed" | "stopped-mid-turn" | "handed-off" | { readonly reply: SyncReply }> {
   log(`[call_omo_agent] Polling for completion...`)
 
   const POLL_INTERVAL_MS = 500
@@ -97,8 +97,8 @@ export async function waitForCompletion(
         break
       }
     } else if (Date.now() - markSince >= UNFINISHED_STEP_IDLE_MS) {
-      log(`[call_omo_agent] The child stayed idle on an unfinished step, so it counts as done`, { sessionID })
-      break
+      log(`[call_omo_agent] The child stayed idle on an unfinished turn; its text may be incomplete`, { sessionID })
+      return "stopped-mid-turn"
     }
   }
 

@@ -34,6 +34,12 @@ const TOOL_STEP = {
   parts: [{ type: "text", text: "Reading the first file" }],
 }
 
+const ANSWER = {
+  info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 20, completed: 30 } },
+  parts: [{ type: "text", text: "The first answer" }],
+}
+const NEXT_PROMPT = { info: { id: "msg_3", role: "user", time: { created: 40 } }, parts: [{ type: "text", text: "And the tests?" }] }
+
 /** A child paused after a tool step, then running its next step, then done: by poll number, starting at 1. */
 function pausedThenDone(poll: number) {
   const history: unknown[] = [USER, TOOL_STEP]
@@ -96,17 +102,44 @@ describe("waitForCompletion", () => {
     expect(limits.every((limit) => typeof limit === "number" && limit > 0)).toBe(true)
   })
 
+  test("#given a child unpaused with an unanswered prompt after an earlier answer #when it is polled #then it is not done until that prompt is answered", async () => {
+    // given
+    let polls = 0
+    const status = mock(async () => {
+      polls++
+      return { data: { "ses-waiting": { type: "idle" } } }
+    })
+    const messages = mock(async () => ({
+      data: polls <= 5
+        ? [USER, ANSWER, NEXT_PROMPT]
+        : [USER, ANSWER, NEXT_PROMPT, {
+            info: { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop", time: { created: 50, completed: 60 } },
+            parts: [{ type: "text", text: "The tests pass" }],
+          }],
+    }))
+
+    // when
+    const result = await withFakeClock(100, () =>
+      waitForCompletion("ses-waiting", createToolContext(), createContext({ status, messages })),
+    )
+
+    // then
+    expect(result).toBe("completed")
+    expect(polls).toBe(9)
+  })
+
   test.each([
-    ["the default limit", undefined],
-    ["a limit of 0", 0],
-  ] as const)("#given a child that stays idle on a tool-calls step, with %s #when it is polled #then it is done once that step has stayed the same for the bound, not before", async (_name, timeoutMs) => {
+    ["a tool-calls step, with the default limit", [USER, TOOL_STEP], undefined],
+    ["a tool-calls step, with a limit of 0", [USER, TOOL_STEP], 0],
+    ["an unanswered prompt", [USER, ANSWER, NEXT_PROMPT], undefined],
+  ] as const)("#given a child that stays idle on %s #when it is polled #then the wait ends as stopped mid-turn once that state has stayed the same for the bound, not before", async (_name, history, timeoutMs) => {
     // given
     const reads: number[] = []
     let now = () => 0
     const status = mock(async () => ({ data: { "ses-stopped": { type: "idle" } } }))
     const messages = mock(async () => {
       reads.push(now())
-      return { data: [USER, TOOL_STEP] }
+      return { data: history }
     })
 
     // when
@@ -116,7 +149,7 @@ describe("waitForCompletion", () => {
     })
 
     // then
-    expect(result).toBe("completed")
+    expect(result).toBe("stopped-mid-turn")
     const waited = (reads.at(-1) ?? 0) - (reads[0] ?? 0)
     expect(waited).toBeGreaterThanOrEqual(UNFINISHED_STEP_IDLE_MS)
     expect(waited).toBeLessThan(UNFINISHED_STEP_IDLE_MS + 10_000)

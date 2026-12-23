@@ -93,10 +93,34 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
     expect(polled.every((limit) => typeof limit === "number" && limit > 0)).toBe(true)
   })
 
+  test("#given a child unpaused with an unanswered prompt after an earlier answer #when it is monitored #then it completes with the answer to that prompt", async () => {
+    // given
+    let polls = 0
+    const answered = {
+      info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 20, completed: 30 } },
+      parts: [{ type: "text", text: "The first answer" }],
+    }
+    const next = { info: { id: "msg_3", role: "user", time: { created: 40 } }, parts: [{ type: "text", text: "And the tests?" }] }
+    const second = {
+      info: { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop", time: { created: 50, completed: 60 } },
+      parts: [{ type: "text", text: "The tests pass" }],
+    }
+
+    // when
+    const output = await monitor({
+      status: () => (++polls, { type: "idle" }),
+      messages: () => (polls <= 3 ? [USER, answered, next] : [USER, answered, next, second]),
+    })
+
+    // then
+    expect(output).toContain("SUPERVISED TASK COMPLETED SUCCESSFULLY")
+    expect(output).toContain("The tests pass")
+  })
+
   test.each([
     ["the default limit", undefined],
     ["a limit of 0", 0],
-  ] as const)("#given a child that stays idle on a tool-calls step, with %s #when it is monitored #then it completes with its partial text once that step has stayed the same for the bound, not before", async (_name, syncPollTimeoutMs) => {
+  ] as const)("#given a child that stays idle on a tool-calls step, with %s #when it is monitored #then it returns its partial text, not as a success, once that step has stayed the same for the bound, not before", async (_name, syncPollTimeoutMs) => {
     // given
     const originalDateNow = Date.now
     let currentTime = 0
@@ -115,7 +139,7 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
       })
 
       // then
-      expect(output).toContain("SUPERVISED TASK COMPLETED")
+      expect(output).not.toContain("SUPERVISED TASK COMPLETED SUCCESSFULLY")
       expect(output).toContain("Reading the first file")
       const waited = (polledAt.at(-1) ?? 0) - (polledAt[0] ?? 0)
       expect(waited).toBeGreaterThanOrEqual(UNFINISHED_STEP_IDLE_MS)

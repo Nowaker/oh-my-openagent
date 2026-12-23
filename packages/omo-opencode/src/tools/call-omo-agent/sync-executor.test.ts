@@ -324,6 +324,30 @@ describe("executeSync", () => {
     )
   })
 
+  test("#given the wait ends because the child stopped mid-turn #when executeSync returns #then its result differs from a completed one and still carries the text and the session", async () => {
+    // given
+    const executeSync = await importExecuteSync()
+    const run = (sessionID: string, waited: string) =>
+      executeSync(
+        { subagent_type: "librarian", description: "search docs", prompt: "find docs", run_in_background: false },
+        createToolContext(),
+        createContext(createPromptAsyncRecorder().promptAsync) as never,
+        createDependencies({
+          createOrGetSession: mock(async () => ({ sessionID, isNew: true })),
+          waitForCompletion: mock(async () => waited),
+        }),
+      )
+
+    // when
+    const completed = await run("ses-stop-a", "completed")
+    const stopped = await run("ses-stop-b", "stopped-mid-turn")
+
+    // then
+    expect(stopped.replaceAll("ses-stop-b", "ses-stop-a")).not.toBe(completed)
+    expect(stopped).toContain("agent response")
+    expect(stopped).toContain("session_id: ses-stop-b")
+  })
+
   test("returns the completed child reply when OpenCode rejects the history read", async () => {
     // given
     const executeSync = await importExecuteSync()

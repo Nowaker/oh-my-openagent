@@ -1,7 +1,7 @@
 /// <reference types="bun-types" />
 
 import { describe, expect, test } from "bun:test"
-import { getStoppedSessionError, readLastTurn } from "./session-stopped-on-error"
+import { getStoppedSessionError, idleProgress, readLastTurn } from "./session-stopped-on-error"
 
 const RATE_LIMIT_ERROR = {
   name: "APIError",
@@ -184,5 +184,31 @@ describe("getStoppedSessionError", () => {
 
     // then
     expect(result).toBeUndefined()
+  })
+})
+
+describe("idleProgress", () => {
+  const prompt = (id: string, created: number, noReply = false) => ({
+    info: { id, role: "user", time: { created }, ...(noReply && { noReply }) },
+    parts: [{ type: "text", text: id }],
+  })
+  const answer = {
+    info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 2, completed: 3 } },
+    parts: [{ type: "text", text: "done" }],
+  }
+
+  test("#given a prompt after an answer #when read #then the turn is unfinished, and a further prompt changes the mark", () => {
+    // when
+    const waiting = idleProgress([prompt("msg_1", 1), answer, prompt("msg_4", 4)])
+    const another = idleProgress([prompt("msg_1", 1), answer, prompt("msg_4", 4), prompt("msg_5", 5)])
+
+    // then
+    expect(waiting.unfinished).toBe(true)
+    expect(another.unfinished).toBe(true)
+    expect(another.mark).not.toBe(waiting.mark)
+  })
+
+  test("#given only a notice after an answer #when read #then the turn is over", () => {
+    expect(idleProgress([prompt("msg_1", 1), answer, prompt("msg_4", 4, true)]).unfinished).toBe(false)
   })
 })

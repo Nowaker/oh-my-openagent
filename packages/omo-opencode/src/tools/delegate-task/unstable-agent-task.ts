@@ -115,6 +115,7 @@ export async function executeUnstableAgentTask(
     let stablePolls = 0
     let terminalStatus: { status: string; error?: string } | undefined
     let completedDuringMonitoring = false
+    let stoppedMidTurn = false
 
     const timeoutBudgetMs = resolveSyncPollBudgetMs(syncPollTimeoutMs, DEFAULT_SYNC_POLL_TIMEOUT_MS)
     while (Date.now() - pollStart < timeoutBudgetMs) {
@@ -172,8 +173,9 @@ export async function executeUnstableAgentTask(
           break
         }
       } else if (Date.now() - markSince >= UNFINISHED_STEP_IDLE_MS) {
-        // A child that stays idle on an unfinished step stopped there; its partial answer is the result.
+        // A child that stays idle on an unfinished turn stopped there; its partial answer is the result, marked as such.
         completedDuringMonitoring = true
+        stoppedMidTurn = true
         break
       }
     }
@@ -220,7 +222,7 @@ ${taskMetadataBlock}`
       .filter((m) => m.info?.role === "assistant")
       .sort((a, b) => (b.info?.time?.created ?? 0) - (a.info?.time?.created ?? 0))
 
-    if (assistantMessages.length === 0) {
+    if (assistantMessages.length === 0 && !stoppedMidTurn) {
       return `No assistant response found (task ran in background mode).\n\nSession ID: ${sessionID}`
     }
 
@@ -237,6 +239,26 @@ ${taskMetadataBlock}`
       }
     }
     const duration = formatDuration(startTime)
+
+    if (stoppedMidTurn) {
+      return `SUPERVISED TASK STOPPED BEFORE ITS TURN WAS FINISHED
+
+The child stayed idle without finishing its turn, so the text below is what it had written and may be incomplete.
+The task was not cancelled: the child may still go on and report its result later as a background notice.
+
+Session ID: ${sessionID}
+Duration: ${duration}
+Agent: ${agentToUse}${args.category ? ` (category: ${args.category})` : ""}
+Model: ${actualModel}
+
+---
+
+PARTIAL RESULT:
+
+${textContent || "(No text output)"}
+
+${taskMetadataBlock}`
+    }
 
     return `SUPERVISED TASK COMPLETED SUCCESSFULLY
 

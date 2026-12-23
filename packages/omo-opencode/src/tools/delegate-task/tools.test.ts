@@ -2735,7 +2735,7 @@ describe("sisyphus-task", () => {
             messages: async () => ({
               data: [
                 {
-                  info: { role: "assistant", time: { created: Date.now() } },
+                  info: { role: "assistant", finish: "stop", time: { created: Date.now(), completed: Date.now() } },
                   parts: [{ type: "text", text: "gemini-forced-bg-result-sentinel" }],
                 },
               ],
@@ -2871,7 +2871,7 @@ describe("sisyphus-task", () => {
             messages: async () => ({
               data: [
                 {
-                  info: { role: "assistant", time: { created: Date.now() } },
+                  info: { role: "assistant", finish: "stop", time: { created: Date.now(), completed: Date.now() } },
                   parts: [{ type: "text", text: "minimax-forced-bg-result-sentinel" }],
                 },
               ],
@@ -3019,7 +3019,7 @@ describe("sisyphus-task", () => {
             messages: async () => ({
               data: [
                 {
-                  info: { role: "assistant", time: { created: Date.now() } },
+                  info: { role: "assistant", finish: "stop", time: { created: Date.now(), completed: Date.now() } },
                   parts: [{ type: "text", text: "artistry-forced-bg-result-sentinel" }],
                 },
               ],
@@ -3176,7 +3176,7 @@ describe("sisyphus-task", () => {
             messages: async () => ({
               data: [
                 {
-                  info: { role: "assistant", time: { created: Date.now() } },
+                  info: { role: "assistant", finish: "stop", time: { created: Date.now(), completed: Date.now() } },
                   parts: [{ type: "text", text: "custom-unstable-result-sentinel" }],
                 },
               ],

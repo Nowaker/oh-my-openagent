@@ -152,20 +152,21 @@ export function readLastTurn(
 export const CHILD_HISTORY_WINDOW = 20
 
 /**
- * How long an idle, unpaused child may stay on the same unfinished step before a foreground wait takes it as done. A child
- * that really stopped there (a rejected permission, ESC between steps) is not resumed, and its partial answer is all
- * there is.
+ * How long an idle, unpaused child may stay on the same unfinished turn before a foreground wait gives up on it and ends as
+ * stopped mid-turn. A child that really stopped there (a rejected permission, ESC between steps) is not resumed, and its
+ * partial answer is all there is.
  */
 export const UNFINISHED_STEP_IDLE_MS = 60_000
 
 /**
  * How far an idle child has got, for a caller that waits until it stops changing between polls. `mark` changes with a new
- * message and with the newest assistant step going from running to finished; `unfinished` says the turn is not over,
- * because that step is still running or is one the engine goes on from.
+ * message and with the newest assistant step going from running to finished; `unfinished` says the turn is not over:
+ * its last step is still running or is one the engine goes on from, or a prompt after it still waits for its answer.
  */
 export function idleProgress(messages: readonly SessionMessage[]): { readonly mark: string; readonly unfinished: boolean } {
   const turn = readLastTurn(messages)
   const newest = `${messages.length}:${messages.at(-1)?.info?.id ?? ""}`
+  if (turn?.kind === "waiting") return { mark: `${newest}:waiting`, unfinished: true }
   if (turn?.kind !== "unfinished") return { mark: `${newest}:`, unfinished: false }
   const stepID = turn.id
   const step = messages.find((message) => message.info?.id === stepID)
