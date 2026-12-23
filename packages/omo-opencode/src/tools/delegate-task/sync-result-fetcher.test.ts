@@ -31,6 +31,37 @@ describe("fetchSyncResult", () => {
     expect(result).toEqual({ ok: true, textContent: "Latest response" })
   })
 
+  test("#given an answer and a closing compaction's summary #when the result is fetched #then the answer is returned, not the summary", async () => {
+    //#given
+    const { fetchSyncResult } = require("./sync-result-fetcher")
+    const mockClient = {
+      session: {
+        messages: async () => ({
+          data: [
+            { info: { id: "msg_001", role: "user", time: { created: 1000 } } },
+            {
+              info: { id: "msg_002", role: "assistant", time: { created: 2000 } },
+              parts: [{ type: "text", text: "Full answer" }],
+            },
+            { info: { id: "msg_003", role: "user", time: { created: 3000 } }, parts: [{ type: "compaction" }] },
+            {
+              info: { id: "msg_004", role: "assistant", summary: true, time: { created: 4000 } },
+              parts: [{ type: "text", text: "Summary of the conversation" }],
+            },
+          ],
+        }),
+      },
+    }
+
+    //#when
+    const result = await fetchSyncResult(mockClient, "ses_test")
+    const recovered = await fetchSyncResult(mockClient, "ses_test", undefined, { strictAbortRecovery: true })
+
+    //#then
+    expect(result).toEqual({ ok: true, textContent: "Full answer" })
+    expect(recovered).toEqual({ ok: true, textContent: "Full answer" })
+  })
+
   test("with anchor: returns only assistant messages from after anchor point", async () => {
     //#given - messages with anchor at index 2 (after first assistant), should return second assistant
     const { fetchSyncResult } = require("./sync-result-fetcher")

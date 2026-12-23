@@ -1,6 +1,6 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { z } from "zod"
-import { getStoppedSessionError } from "../../features/background-agent/session-stopped-on-error"
+import { getStoppedSessionError, isCompaction } from "../../features/background-agent/session-stopped-on-error"
 import { log, normalizeSDKResponse } from "../../shared"
 import { consumeNewMessages } from "../../shared/session-cursor"
 
@@ -16,6 +16,7 @@ const syncReplySchema = z.object({
     role: z.literal("assistant"),
     sessionID: z.string(),
     error: z.unknown().optional(),
+    summary: z.unknown().optional(),
     time: z.object({ created: z.number() }).optional(),
   }),
   parts: z.array(textPartSchema.extend({ content: z.union([z.string(), z.array(textPartSchema)]).optional() })),
@@ -29,7 +30,8 @@ export function readSyncReply(response: unknown, sessionID: string): SyncReply |
       preferResponseOnMissingData: true,
     }),
   )
-  if (result.success && result.data.info.sessionID === sessionID) return result.data
+  // A compaction's summary is not the child's reply.
+  if (result.success && result.data.info.sessionID === sessionID && !isCompaction(result.data)) return result.data
 }
 
 export async function processMessages(sessionID: string, ctx: PluginInput, syncReply?: SyncReply): Promise<string> {
@@ -38,7 +40,9 @@ export async function processMessages(sessionID: string, ctx: PluginInput, syncR
 
   // Include both assistant messages AND tool messages
   // Tool results (grep, glob, bash output) come from role "tool"
-  const relevantMessages = messages.filter((m) => m.info?.role === "assistant" || m.info?.role === "tool")
+  const relevantMessages = messages.filter(
+    (m) => (m.info?.role === "assistant" || m.info?.role === "tool") && !isCompaction(m),
+  )
 
   if (relevantMessages.length === 0) {
     log(`[call_omo_agent] No assistant or tool messages found`)

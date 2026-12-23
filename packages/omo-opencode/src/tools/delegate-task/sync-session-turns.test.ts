@@ -1,0 +1,35 @@
+import { describe, expect, test } from "bun:test"
+import type { SessionMessage } from "./executor-types"
+import { getTerminalSessionError, isSessionComplete } from "./sync-session-turns"
+
+const SUMMARY_REJECTED = { name: "UnknownError", data: { message: "summary rejected" } }
+
+/** A user prompt, then the assistant step before the compaction, then a compaction whose summary failed. */
+function failedCompactionAfter(step: SessionMessage["info"]): SessionMessage[] {
+  return [
+    { info: { id: "msg_1", role: "user" }, parts: [{ type: "text", text: "work" }] },
+    { info: { id: "msg_2", role: "assistant", ...step }, parts: [{ type: "text", text: "Full answer" }] },
+    { info: { id: "msg_3", role: "user" }, parts: [{ type: "compaction" }] },
+    { info: { id: "msg_4", role: "assistant", summary: true, error: SUMMARY_REJECTED }, parts: [] },
+  ]
+}
+
+describe("a foreground child's last turn", () => {
+  test("#given a full answer whose closing compaction failed #when the turns are read #then the child is complete, without an error", () => {
+    // given
+    const messages = failedCompactionAfter({ finish: "stop" })
+
+    // when, then
+    expect(getTerminalSessionError(messages)).toBeNull()
+    expect(isSessionComplete(messages)).toBe(true)
+  })
+
+  test("#given a step refused as too large, then a failed compaction #when the turns are read #then the refused step's error is reported", () => {
+    // given
+    const messages = failedCompactionAfter({ error: { data: { message: "Input exceeds the context window" } } })
+
+    // when, then
+    expect(getTerminalSessionError(messages)).toBe("Input exceeds the context window")
+    expect(isSessionComplete(messages)).toBe(false)
+  })
+})

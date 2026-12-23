@@ -1,5 +1,6 @@
 import type { BackgroundTask } from "../../features/background-agent"
 import { extractErrorMessage } from "../../features/background-agent/error-classifier"
+import { isCompaction } from "../../features/background-agent/session-stopped-on-error"
 import { consumeNewMessages } from "../../shared/session-cursor"
 import type { BackgroundOutputClient, BackgroundOutputMessagesResult } from "./clients"
 import { extractMessages, getErrorMessage } from "./session-messages"
@@ -44,7 +45,9 @@ Session ID: ${task.sessionId}
 (No messages found)`
   }
 
-  const relevantMessages = messages.filter((m) => m.info?.role === "assistant" || m.info?.role === "tool")
+  const relevantMessages = messages.filter(
+    (m) => (m.info?.role === "assistant" || m.info?.role === "tool") && !isCompaction(m),
+  )
   if (relevantMessages.length === 0) {
     return `Task Result
 

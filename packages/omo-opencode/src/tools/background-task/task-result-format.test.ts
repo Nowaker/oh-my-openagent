@@ -45,4 +45,36 @@ describe("formatTaskResult", () => {
     expect(output).toContain("Session error")
     expect(output).toContain("Forbidden: Selected provider is forbidden")
   })
+
+  test("#given a full answer whose closing compaction failed #when the result is formatted #then the answer is shown, not the summary's error", async () => {
+    // given
+    const task = createTask({ sessionId: "ses-compaction" })
+    const client: BackgroundOutputClient = {
+      session: {
+        messages: async () => ({
+          data: [
+            { info: { role: "assistant", time: { created: 1 } }, parts: [{ type: "text", text: "Full answer" }] },
+            { info: { role: "user", time: { created: 2 } }, parts: [{ type: "compaction" }] },
+            {
+              info: {
+                role: "assistant",
+                summary: true,
+                time: { created: 3 },
+                error: { data: { message: "rejected" } },
+              },
+              parts: [{ type: "text", text: "Half a summary" }],
+            },
+          ],
+        }),
+      },
+    }
+
+    // when
+    const output = await formatTaskResult(task, client)
+
+    // then
+    expect(output).toContain("Full answer")
+    expect(output).not.toContain("Session error")
+    expect(output).not.toContain("Half a summary")
+  })
 })

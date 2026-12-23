@@ -1,5 +1,6 @@
 import type { OpencodeClient } from "./types"
 import type { SessionMessage } from "./executor-types"
+import { isCompaction } from "../../features/background-agent/session-stopped-on-error"
 import { normalizeSDKResponse } from "../../shared"
 
 function escapeRegExp(value: string): string {
@@ -85,7 +86,7 @@ export async function fetchSyncResult(
   }
 
   const assistantMessages = messagesAfterAnchor
-    .filter((m) => m.info?.role === "assistant")
+    .filter((m) => m.info?.role === "assistant" && !isCompaction(m))
     .sort((a, b) => (b.info?.time?.created ?? 0) - (a.info?.time?.created ?? 0))
   const lastMessage = assistantMessages[0]
 
