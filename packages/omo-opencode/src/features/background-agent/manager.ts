@@ -4410,10 +4410,10 @@ The task was re-queued on a fallback model after a retryable failure.
             continue
           }
           if (task.pausedAt !== undefined && !pause) {
-            const pausedForMs = Date.now() - task.pausedAt
+            const { pausedAt } = task
             task.pausedAt = undefined
             task.progress = { ...(task.progress ?? { toolCalls: 0 }), lastUpdate: new Date() }
-            await this.queueChildPauseNotice(task, childResumedNotice(task, pausedForMs), false)
+            await this.queueChildPauseNotice(task, childResumedNotice(task, pausedAt), false)
             if (!isCurrent()) continue
           }
           // Handle retry before checking running state

@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { BackgroundManager } from "./manager"
+import { mergeParentWakeNotifications } from "./parent-wake-dedupe"
 import type { BackgroundTask } from "./types"
 
 const PARK = {
@@ -113,6 +114,37 @@ describe("BackgroundManager polling a child session that is paused", () => {
     ])
     expect(task.status).toBe("running")
     expect(task.progress?.lastUpdate.getTime() ?? 0).toBeGreaterThanOrEqual(before)
+  })
+
+  test("#given a child paused, resumed, paused and resumed again while its parent is busy #when the notices are merged into one wake #then none is dropped as a repeat, and each names its pause's time", async () => {
+    // given
+    const state = { status: {} as Record<string, unknown> }
+    const { manager, wakes } = createManager(state, "ses-paused-twice")
+    const task = createRunningTask("ses-paused-twice")
+    manager["tasks"].set(task.id, task)
+    const now = Date.now()
+    const pausedAt = [now - 2_000, now - 1_000]
+
+    // when
+    for (const at of pausedAt) {
+      state.status = { type: "idle", paused: { at, state: "paused", mode: "soft", source: { kind: "tui" } } }
+      await poll(manager)
+      state.status = { type: "busy" }
+      await poll(manager)
+    }
+    await manager.shutdown()
+
+    // then
+    const merged = wakes.reduce<string[]>((held, wake) => mergeParentWakeNotifications(held, wake.notification), [])
+    expect(merged.map((notification) => notification.split("\n")[1])).toEqual([
+      "[BACKGROUND TASK PAUSED]",
+      "[BACKGROUND TASK RESUMED]",
+      "[BACKGROUND TASK PAUSED]",
+      "[BACKGROUND TASK RESUMED]",
+    ])
+    for (const [index, notification] of merged.entries()) {
+      expect(notification).toContain(new Date(pausedAt[Math.floor(index / 2)]!).toISOString())
+    }
   })
 
   test("#given a parked child with no progress for hours #when polled #then the inactivity timeout leaves it alone", async () => {
