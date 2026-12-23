@@ -270,7 +270,8 @@ export async function executeSync(
       sessionID,
       ctx,
       typeof waited === "object" ? waited.reply : undefined,
-      ...reused,
+      earlier,
+      waited === "stopped-mid-turn" ? "(No text output)" : undefined,
     )
 
     const stopped =

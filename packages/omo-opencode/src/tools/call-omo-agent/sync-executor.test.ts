@@ -348,6 +348,30 @@ describe("executeSync", () => {
     expect(stopped).toContain("session_id: ses-stop-b")
   })
 
+  test("#given a stopped child that only has an unanswered prompt #when executeSync returns #then it gives the stopped answer with the session instead of throwing", async () => {
+    // given
+    const executeSync = await importExecuteSync()
+    const sessionID = "ses-stop-unanswered"
+    const { client } = createContext(createPromptAsyncRecorder().promptAsync)
+    const prompt = { info: { id: "msg_1", role: "user", sessionID, time: { created: 1 } }, parts: [{ type: "text", text: "find docs" }] }
+
+    // when
+    const result = await executeSync(
+      { subagent_type: "librarian", description: "search docs", prompt: "find docs", run_in_background: false },
+      createToolContext(),
+      unsafeTestValue({ client: { session: { ...client.session, messages: async () => ({ data: [prompt] }) } } }),
+      {
+        ...createDependencies({ createOrGetSession: mock(async () => ({ sessionID, isNew: true })) }),
+        waitForCompletion: async () => "stopped-mid-turn",
+        processMessages: (await import("./message-processor")).processMessages,
+      },
+    )
+
+    // then
+    expect(result).toContain(`session_id: ${sessionID}`)
+    expect(result.split(sessionID)).toHaveLength(3)
+  })
+
   test("returns the completed child reply when OpenCode rejects the history read", async () => {
     // given
     const executeSync = await importExecuteSync()

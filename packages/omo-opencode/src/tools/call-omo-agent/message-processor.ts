@@ -59,6 +59,8 @@ export async function processMessages(
   ctx: PluginInput,
   syncReply?: SyncReply,
   earlier?: EarlierMessages,
+  /** What to return for a child that wrote nothing, which otherwise throws. */
+  whenEmpty?: string,
 ): Promise<string> {
   const all: SDKMessage[] = syncReply ? [syncReply] : await readMessages(sessionID, ctx)
   // The cursor below forgets what it handed out when OMO restarts; what the child held before its prompt does not.
@@ -72,6 +74,7 @@ export async function processMessages(
   )
 
   if (relevantMessages.length === 0) {
+    if (whenEmpty !== undefined) return whenEmpty
     log(`[call_omo_agent] No assistant or tool messages found`)
     log(`[call_omo_agent] All messages:`, JSON.stringify(messages, null, 2))
     throw new Error("No assistant or tool response found")
@@ -125,7 +128,7 @@ export async function processMessages(
 
   log(`[call_omo_agent] Got response, length: ${responseText.length}`)
 
-  return responseText
+  return responseText || (whenEmpty ?? "")
 }
 
 async function readMessages(sessionID: string, ctx: PluginInput) {
