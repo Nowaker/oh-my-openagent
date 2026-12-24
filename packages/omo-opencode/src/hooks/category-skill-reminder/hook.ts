@@ -29,7 +29,8 @@ interface ToolExecuteOutput {
 interface SessionState {
   delegationUsed: boolean
   reminderPending: boolean
-  reminderShown: boolean
+  /** The user message the reminder went out in. Every later request repeats it there, so the sent history never changes. */
+  reminderMessageID?: string
   toolCallCount: number
 }
 
@@ -43,26 +44,38 @@ interface ReminderInjectionTarget {
   textPartIndex: number
 }
 
+const reminderPartID = (messageID: string): string => `prt_category_skill_reminder_${messageID}`
+
+function insertReminder(message: MessageWithParts, sessionID: string, textPartIndex: number, text: string): void {
+  const messageID = message.info.id
+  message.parts.splice(textPartIndex, 0, {
+    id: reminderPartID(messageID),
+    sessionID,
+    messageID,
+    type: "text",
+    text,
+    synthetic: true,
+  })
+}
+
+/** Only a prompt after the last reply qualifies: an earlier one was already sent, and changing it breaks the prompt cache. */
 function findLatestReminderTarget(
   messages: MessageWithParts[],
   sessionStates: Map<string, SessionState>,
 ): ReminderInjectionTarget | undefined {
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = messages[messageIndex]
+    if (message?.info.role === "assistant") return undefined
     if (message?.info.role !== "user") continue
     const sessionID = message.info.sessionID
     const messageID = message.info.id
     if (typeof sessionID !== "string" || typeof messageID !== "string") continue
 
     const state = sessionStates.get(sessionID)
-    if (!state?.reminderPending || state.reminderShown || state.delegationUsed) continue
+    if (!state?.reminderPending || state.reminderMessageID || state.delegationUsed) continue
 
-    for (let partIndex = message.parts.length - 1; partIndex >= 0; partIndex -= 1) {
-      const part = message.parts[partIndex]
-      if (part && isRealUserTextPart(part)) {
-        return { message, messageID, sessionID, state, textPartIndex: partIndex }
-      }
-    }
+    const textPartIndex = message.parts.findLastIndex(isRealUserTextPart)
+    if (textPartIndex !== -1) return { message, messageID, sessionID, state, textPartIndex }
   }
 
   return undefined
@@ -77,7 +90,6 @@ export function createCategorySkillReminderHook(_ctx: PluginInput, availableSkil
       sessionStates.set(sessionID, {
         delegationUsed: false,
         reminderPending: false,
-        reminderShown: false,
         toolCallCount: 0,
       })
     }
@@ -114,7 +126,7 @@ export function createCategorySkillReminderHook(_ctx: PluginInput, availableSkil
 
     state.toolCallCount++
 
-    if (state.toolCallCount >= 3 && !state.delegationUsed && !state.reminderPending && !state.reminderShown) {
+    if (state.toolCallCount >= 3 && !state.delegationUsed && !state.reminderPending && !state.reminderMessageID) {
       state.reminderPending = true
       log("[category-skill-reminder] Reminder queued", {
         sessionID,
@@ -127,19 +139,20 @@ export function createCategorySkillReminderHook(_ctx: PluginInput, availableSkil
     _input: Record<string, never>,
     output: { messages: MessageWithParts[] },
   ): Promise<void> => {
+    for (const message of output.messages) {
+      const { id, sessionID } = message.info
+      if (message.info.role !== "user" || !id || sessionStates.get(sessionID)?.reminderMessageID !== id) continue
+      if (message.parts.some((part) => part.id === reminderPartID(id))) continue
+      const textPartIndex = message.parts.findLastIndex(isRealUserTextPart)
+      if (textPartIndex !== -1) insertReminder(message, sessionID, textPartIndex, reminderMessage)
+    }
+
     const target = findLatestReminderTarget(output.messages, sessionStates)
     if (!target) return
 
-    target.message.parts.splice(target.textPartIndex, 0, {
-      id: `prt_category_skill_reminder_${target.messageID}`,
-      sessionID: target.sessionID,
-      messageID: target.messageID,
-      type: "text",
-      text: reminderMessage,
-      synthetic: true,
-    })
+    insertReminder(target.message, target.sessionID, target.textPartIndex, reminderMessage)
     target.state.reminderPending = false
-    target.state.reminderShown = true
+    target.state.reminderMessageID = target.messageID
     log("[category-skill-reminder] Reminder injected", {
       sessionID: target.sessionID,
     })

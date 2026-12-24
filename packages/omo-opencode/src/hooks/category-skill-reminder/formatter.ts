@@ -18,8 +18,9 @@ export function buildReminderMessage(availableSkills: AvailableSkill[]): string 
   const exampleSkillName = customSkills[0]?.name ?? builtinSkills[0]?.name
   const loadSkills = exampleSkillName ? `["${exampleSkillName}"]` : "[]"
 
+  // Meridian leaves system-reminder blocks out when it compares a request with the last one.
   const lines = [
-    "",
+    "<system-reminder>",
     "[Category+Skill Reminder]",
     "",
     `**Built-in**: ${builtinText}`,
@@ -30,7 +31,7 @@ export function buildReminderMessage(availableSkills: AvailableSkill[]): string 
     "```typescript",
     `task(category=\"visual-engineering\", load_skills=${loadSkills}, run_in_background=true)`,
     "```",
-    "",
+    "</system-reminder>",
   ]
 
   return lines.join("\n")

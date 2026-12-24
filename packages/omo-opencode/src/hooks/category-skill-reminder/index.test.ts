@@ -320,6 +320,57 @@ describe("category-skill-reminder hook", () => {
     expect(findReminderParts(secondMessages)).toHaveLength(0)
   })
 
+  test("#given a prompt the model already answered #when the reminder becomes pending #then it waits for the next prompt", async () => {
+    const hook = createHook()
+    const sessionID = "mid-turn-session"
+    updateSessionAgent(sessionID, "Sisyphus")
+    await useTools({ hook, sessionID, tools: ["read", "grep", "glob"] })
+    const reply = createUserTurn(sessionID, "working", { id: "msg_reply" })
+    reply.info = unsafeTestValue({ id: "msg_reply", sessionID, role: "assistant" })
+    const history = () => [createUserTurn(sessionID, "first", { id: "msg_first" }), structuredClone(reply)]
+
+    const midTurn = history()
+    await transformMessages(hook, midTurn)
+    const nextPrompt = [...history(), createUserTurn(sessionID, "second", { id: "msg_next" })]
+    await transformMessages(hook, nextPrompt)
+
+    expect(midTurn).toEqual(history())
+    expect(findReminderParts(nextPrompt).map((part) => part.messageID)).toEqual(["msg_next"])
+  })
+
+  test("#given a reminder was sent #when later requests rebuild the history #then it stays in the same message with the same bytes", async () => {
+    const hook = createHook()
+    const sessionID = "stable-session"
+    updateSessionAgent(sessionID, "Sisyphus")
+    await useTools({ hook, sessionID, tools: ["read", "grep", "glob"] })
+    const first = [createUserTurn(sessionID, "first", { id: "msg_first" })]
+    await transformMessages(hook, first)
+
+    await useTools({ hook, sessionID, tools: ["task", "read", "read", "read"] })
+    const later = [
+      createUserTurn(sessionID, "first", { id: "msg_first" }),
+      createUserTurn(sessionID, "second", { id: "msg_second" }),
+    ]
+    await transformMessages(hook, later)
+
+    expect(findReminderParts(first)).toHaveLength(1)
+    expect(later[0]).toEqual(first[0]!)
+    expect(later[1]).toEqual(createUserTurn(sessionID, "second", { id: "msg_second" }))
+  })
+
+  test("#given a reminder #when it is injected #then the whole text is one system-reminder block", async () => {
+    const hook = createHook()
+    const sessionID = "wrapped-session"
+    updateSessionAgent(sessionID, "Sisyphus")
+    await useTools({ hook, sessionID, tools: ["read", "grep", "glob"] })
+    const messages = [createUserTurn(sessionID, "continue")]
+    await transformMessages(hook, messages)
+
+    const reminder = findReminderParts(messages)[0]
+    if (reminder?.type !== "text") throw new Error("expected reminder text part")
+    expect(reminder.text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")).toBe("")
+  })
+
   test("#given a reminder is pending #when the session is deleted #then pending state and counts are cleared", async () => {
     const hook = createHook()
     const sessionID = "delete-session"
