@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store"
 import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
+import { ParentHistoryChanges } from "./parent-wake-history-changes"
 import { ParentWakeNotifier } from "./parent-wake-notifier"
 import { identifyRunWakePart, runWakePromptPart, terminalRunIDs } from "./parent-wake-run-notice"
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
@@ -289,5 +290,56 @@ test("an old receipt without a run record is listed once when a compaction cut i
     expect(notifier.hasRunReceipts(parent)).toBe(false)
   } finally {
     notifier.shutdown()
+  }
+})
+
+test("a result stored and settled while the history was being read is not sent again", async () => {
+  const run = lostRun("recent", HOUR)
+  const queued: string[] = []
+  let owed = true
+  const recovery = new TaskRunRecovery({
+    client: unsafeTestValue({ session: { status: async () => ({ data: {} }), get: async () => ({ data: { id: parent, time: {} } }),
+      // The page is taken before the notice is stored; its receipt settles before the page is back.
+      messages: async () => { owed = false; return { data: [] } } } }),
+    directory, ownerIdentity: async () => newOwner, hasPendingWake: () => owed, owesRun: () => owed,
+    queue: async (_sessionID, notice) => { queued.push(notice) },
+  })
+  await recovery.recover(parent)
+  expect(queued).toEqual([])
+  await recovery.recover(parent)
+  recovery.close()
+  expect(queued).toEqual([run.notification])
+})
+
+test("an old result already on its way does not make every retry read the history again", async () => {
+  const realImmediate = setImmediate
+  lostRun("old", 25 * HOUR)
+  let reads = 0
+  let owed = true
+  const queued: boolean[] = []
+  const recovery = new TaskRunRecovery({
+    client: unsafeTestValue({ session: { status: async () => ({ data: {} }), get: async () => ({ data: { id: parent, time: {} } }),
+      messages: async ({ path }: { path: { id: string } }) => { if (path.id === parent) reads++; return { data: [] } } } }),
+    directory, ownerIdentity: async () => newOwner, hasPendingWake: () => owed, owesRun: () => owed, historyChanges: new ParentHistoryChanges(),
+    queue: async (_sessionID, _notice, shouldReply) => { queued.push(shouldReply) },
+  })
+  const advance = async (ms: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 250) {
+      jest.advanceTimersByTime(250)
+      for (let turn = 0; turn < 3; turn++) await new Promise<void>((resolve) => realImmediate(resolve))
+    }
+  }
+  // The first pass claims the run, which asks the operating system about its owner; only its timers are simulated.
+  jest.useFakeTimers()
+  try {
+    await recovery.recover(parent)
+    await advance(60_000)
+    expect(reads).toBe(2)
+    expect(queued).toEqual([])
+    owed = false
+    await advance(6_000)
+    expect(queued).toEqual([false])
+  } finally {
+    recovery.close()
   }
 })

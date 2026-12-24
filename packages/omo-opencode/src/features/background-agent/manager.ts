@@ -81,6 +81,7 @@ import {
   resolveCircuitBreakerSettings,
 } from "./loop-detector"
 import { ParentHistoryChanges } from "./parent-wake-history-changes"
+import { terminalRunIDs } from "./parent-wake-run-notice"
 import { ParentWakeNotifier, type ParentWakePromptContext, type UndeliveredParentWake } from "./parent-wake-notifier"
 import { isFailureParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { registerManagerForCleanup, unregisterManagerForCleanup } from "./process-cleanup"
@@ -503,6 +504,8 @@ export class BackgroundManager {
       ownerIdentity: () => this.taskRecovery.ownerIdentity(),
       queue: (sessionID, notice, shouldReply, recoverDisplaced) => this.prepareSessionNotice(sessionID, notice, shouldReply, recoverDisplaced),
       hasPendingWake: (sessionID) => this.hasPendingParentWake(sessionID),
+      owesRun: (sessionID, runID) => this.parentWakeNotifier.listUndeliveredWakes().some((wake) =>
+        wake.sessionID === sessionID && wake.notifications.some((notice) => terminalRunIDs(notice).includes(runID.toLowerCase()))),
       settleReceipts: (sessionID, notice) => this.parentWakeNotifier.settleRunNotice(sessionID, notice),
       reserveOwnerWork: this.reserveOwnerWork,
       adopt: (record) => this.adoptRecordedRun(record),

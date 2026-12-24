@@ -40,6 +40,8 @@ type RecoveryDeps = {
   readonly ownerIdentity: () => Promise<Pick<TaskRunRecord, "owner" | "ownerProcess">>
   readonly queue: (sessionId: string, notification: string, shouldReply: boolean, recoverDisplaced?: true) => Promise<void>
   readonly hasPendingWake: (sessionId: string) => boolean
+  /** Whether this run's result is already queued, being sent or awaiting its receipt. Without it any owed wake counts. */
+  readonly owesRun?: (sessionId: string, runId: string) => boolean
   readonly settleReceipts?: (sessionID: string, notice: string) => void
   readonly reserveOwnerWork?: () => Disposable
   /** Tracks a claimed run whose child still works or waits, without prompting it; false when it cannot. */
@@ -208,10 +210,14 @@ export class TaskRunRecovery {
       (!startup || (record.adoptAtStart === true && (!this.local.has(record.runId) || this.recovered.has(record.runId)))))
   }
 
+  private isOwed(record: TaskRunRecord): boolean {
+    return this.deps.owesRun?.(record.parentSessionId, record.runId) ?? this.deps.hasPendingWake(record.parentSessionId)
+  }
+
   /** What a pass decides from besides the history. */
   private passState(parentSessionId: string, records: readonly TaskRunRecord[]): string {
     return [this.deps.hasPendingWake(parentSessionId),
-      ...records.map((record) => `${record.runId} ${record.terminal !== undefined} ${this.local.has(record.runId)}`).sort()].join("\n")
+      ...records.map((record) => `${record.runId} ${record.terminal !== undefined} ${this.local.has(record.runId)} ${this.isOwed(record)}`).sort()].join("\n")
   }
 
   private async reconcile(parentSessionId: string, startup: boolean, recheck: boolean): Promise<void> {
@@ -239,6 +245,9 @@ export class TaskRunRecovery {
       return
     }
     const revision = unchanged?.beforeRead(parentSessionId)
+    // Also taken before the read: a result stored and settled while it runs is missing from this history, not undelivered.
+    const owedBefore = new Set(records.filter((record) => this.isOwed(record)).map(({ runId }) => runId))
+    const undelivered = (record: TaskRunRecord) => !owedBefore.has(record.runId) && !this.isOwed(record)
     // A step that failed, or that waits for something other than the history, is tried again by the next pass.
     let unfinished = parent === "unknown"
     let retryAt = Infinity
@@ -312,11 +321,14 @@ export class TaskRunRecovery {
           this.discard(record)
           continue
         } else {
-          unfinished = true
           this.holds.delete(record.runId)
-          if (!hasPendingWake) oldResults.push({ notice, storedBefore: standing === "unseen", finishedAt: lastActive,
-            result: { taskId: record.taskId, runId: record.runId, sessionId: record.childSessionId,
-              summary: `${record.agent}: "${record.description}", last active ${new Date(lastActive).toISOString()}` } })
+          // One already on its way needs no new read: the pass state changes once it is delivered or dropped.
+          if (undelivered(record)) {
+            unfinished = true
+            oldResults.push({ notice, storedBefore: standing === "unseen", finishedAt: lastActive,
+              result: { taskId: record.taskId, runId: record.runId, sessionId: record.childSessionId,
+                summary: `${record.agent}: "${record.description}", last active ${new Date(lastActive).toISOString()}` } })
+          }
         }
         this.retry(parentSessionId, startup)
         continue
@@ -339,7 +351,7 @@ export class TaskRunRecovery {
           } else unfinished = true
         }
       }
-      if (decision.kind === "send" && (displaced || (!hasPendingWake && (recovered || decision.part.text !== stripInternalInitiatorMarkers(notice))))) {
+      if (decision.kind === "send" && (displaced || (undelivered(record) && (recovered || decision.part.text !== stripInternalInitiatorMarkers(notice))))) {
         this.holds.delete(record.runId)
         unfinished = true
         await this.deps.queue(parentSessionId, notice, wantsReply,
