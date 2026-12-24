@@ -29,6 +29,8 @@ export type PendingParentWake = {
   gateHistoryLimit?: number
   keyedNotices?: readonly string[]
   displacedNotices?: readonly string[]
+  /** A receipt for a notice sent over a day ago: it is never followed by a reminder. */
+  oldReceipt?: true
 }
 
 export function resolveParentWakePromptContext(promptContext: ParentWakePromptContext): ParentWakePromptContext {
@@ -68,6 +70,7 @@ export function cloneParentWake(wake: PendingParentWake): PendingParentWake {
     ...(wake.gateHistoryLimit !== undefined ? { gateHistoryLimit: wake.gateHistoryLimit } : {}),
     ...(wake.keyedNotices !== undefined ? { keyedNotices: wake.keyedNotices } : {}),
     ...(wake.displacedNotices !== undefined ? { displacedNotices: wake.displacedNotices } : {}),
+    ...(wake.oldReceipt ? { oldReceipt: true as const } : {}),
   }
 }
 

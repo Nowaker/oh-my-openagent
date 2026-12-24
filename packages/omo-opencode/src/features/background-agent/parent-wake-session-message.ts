@@ -17,6 +17,7 @@ export type ParentWakeSessionMessage = {
     readonly role?: string
     readonly finish?: string
     readonly error?: unknown
+    readonly summary?: unknown
     readonly time?: {
       readonly created?: unknown
       readonly updated?: unknown
@@ -44,6 +45,8 @@ export type ParentWakeSessionMessage = {
     readonly ignored?: boolean | null
     readonly metadata?: Readonly<Record<string, unknown>>
     readonly content?: unknown
+    /** On a compaction part: the first message the compaction kept for the model. */
+    readonly tail_start_id?: string | null
     readonly time?: {
       readonly created?: unknown
       readonly updated?: unknown

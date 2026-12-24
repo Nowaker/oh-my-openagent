@@ -106,6 +106,40 @@ function remainingLine(allComplete: boolean, remainingCount: number): string {
 const FAILURE_HINT =
   "**ACTION REQUIRED:** This task did not complete. Check the error and decide whether to retry, cancel related tasks, or continue."
 
+export interface OldTaskResult {
+  readonly taskId: string
+  readonly runId: string
+  readonly sessionId?: string
+  /** What the task was and when it ended, on one line. */
+  readonly summary: string
+}
+
+export const OLD_RESULTS_LIST_LINE = "These background tasks ended over a day ago, and you may not have seen their results. Read the ones you still need; nothing is required for the rest."
+
+/** Results an earlier process left, as one list. The run IDs let recovery settle every run by this one notice. */
+export function buildOldResultsNotificationText(results: readonly OldTaskResult[]): string {
+  const entries = results.map((result) => `<task-notification>
+<task-id>${result.taskId}</task-id>
+<run-id>${result.runId}</run-id>
+${result.sessionId ? `<session-id>${result.sessionId}</session-id>\n` : ""}<summary>${result.summary.replace(/\s+/g, " ")}</summary>
+Full result: \`background_output(task_id="${result.taskId}", full_session=true)\`
+</task-notification>`)
+  return `<system-reminder>
+[BACKGROUND TASK GROUP COMPLETE]
+${TASK_NOTIFICATION_PREAMBLE}
+${OLD_RESULTS_LIST_LINE}
+${entries.join("\n")}
+</system-reminder>`
+}
+
+const TASK_FIELDS = /^<task-id>([\w-]+)<\/task-id>\r?\n<run-id>([^<>\r\n]+)<\/run-id>\r?\n(?:<session-id>([^<>\r\n]+)<\/session-id>\r?\n)?(?:<status>[^\r\n]*\r?\n)?<summary>(.*)<\/summary>/gm
+
+/** The tasks a stored notice names, for a run whose own record is gone. */
+export function tasksInNotice(notice: string): OldTaskResult[] {
+  return [...notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "").matchAll(TASK_FIELDS)].flatMap(([, taskId, runId, sessionId, summary]) =>
+    taskId && runId && summary !== undefined ? [{ taskId, runId: runId.toLowerCase(), ...(sessionId ? { sessionId } : {}), summary }] : [])
+}
+
 /**
  * One notice per finished background task, in the `<task-notification>` shape bash and monitor notices
  * share: id, status, summary, the child's final answer inline, usage. The `[...]` header lines stay as the

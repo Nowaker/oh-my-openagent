@@ -35,6 +35,7 @@ type ParentWakeSessionInspectorClient = {
       readonly headers?: Readonly<Record<string, string>>
       readonly signal?: AbortSignal
     }) => Promise<unknown>
+    readonly get?: (input: { readonly path: { readonly id: string }; readonly query: { readonly directory: string } }) => Promise<unknown>
   }
 }
 
@@ -124,6 +125,14 @@ export class ParentWakeSessionInspector {
   async loadMessages(sessionID: string, scanOlder = false,
     enough?: (messages: readonly ParentWakeSessionMessage[]) => boolean, since?: number): Promise<ParentWakeHistory | undefined> {
     return readParentWakeSessionMessages(this.client, { sessionID, directory: this.options.directory, scanOlder, enough, since })
+  }
+
+  /** Whether the session has an undo the next stored message makes final. True as well when that cannot be read. */
+  async hasPendingUndo(sessionID: string): Promise<boolean> {
+    if (!this.client.session.get) return false
+    const response = await this.client.session.get({ path: { id: sessionID }, query: { directory: this.options.directory } })
+    if (!isRecord(response) || response.error != null || !isRecord(response.data)) return true
+    return response.data.revert != null
   }
 
   async loadNewestMessage(sessionID: string): Promise<ParentWakeSessionMessage | undefined> {

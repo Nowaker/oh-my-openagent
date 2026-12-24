@@ -4,6 +4,7 @@ import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { ParentWakePromptContext, PendingParentWake } from "./parent-wake-dedupe"
 import { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import { ParentWakeFlushRunner } from "./parent-wake-flush-runner"
+import { OLD_RESULT_AGE_MS } from "./constants"
 import { UnchangedHistory } from "./parent-wake-history-changes"
 import { runNoticesHistoryFloor } from "./parent-wake-history-floor"
 import { ParentWakePendingQueue } from "./parent-wake-pending-queue"
@@ -123,9 +124,10 @@ export class ParentWakeNotifier {
     const before = this.dispatchedTracker.receiptState(sessionID)
     let retried = false
     const revision = this.unchangedHistory?.beforeRead(sessionID)
-    const pass = this.sessionInspector.loadMessages(sessionID, true, undefined, since).then((messages) => {
+    const pass = this.sessionInspector.loadMessages(sessionID, true, undefined, since).then(async (messages) => {
+      const undoPending = this.dispatchedTracker.hasOldReceipts(sessionID) && await this.sessionInspector.hasPendingUndo(sessionID)
       if (this.closed) return
-      retried = this.acceptReceiptRetries(sessionID, messages)
+      retried = this.acceptReceiptRetries(sessionID, messages, undoPending)
       const state = this.dispatchedTracker.receiptState(sessionID)
       if (revision !== undefined && messages?.complete && state === before) this.unchangedHistory?.checked(sessionID, revision, state)
     }).catch((error: unknown) => {
@@ -141,8 +143,8 @@ export class ParentWakeNotifier {
     return pass
   }
 
-  private acceptReceiptRetries(sessionID: string, messages: Awaited<ReturnType<ParentWakeSessionInspector["loadMessages"]>>): boolean {
-    const retries = this.dispatchedTracker.reconcileRunWakes(sessionID, messages)
+  private acceptReceiptRetries(sessionID: string, messages: Awaited<ReturnType<ParentWakeSessionInspector["loadMessages"]>>, undoPending: boolean): boolean {
+    const retries = this.dispatchedTracker.reconcileRunWakes(sessionID, messages, undoPending)
     for (const wake of retries) {
       this.requeueWake(sessionID, wake)
       this.schedulePendingParentWakeFlush(sessionID)
@@ -242,8 +244,10 @@ export class ParentWakeNotifier {
 
   restoreReceipt(sessionID: string, receipt: ParentWakeReceipt): void {
     if (this.closed) return
+    // A notice sent over a day ago is no longer followed by a reminder, which would wake the parent.
+    const old = Date.now() - receipt.dispatchedAt > OLD_RESULT_AGE_MS
     this.dispatchedTracker.trackWake(sessionID, { promptContext: {}, notifications: [receipt.notice],
-      shouldReply: receipt.shouldReply, dispatchedRunPrompt: receipt.part, holdReason: "admission-unconfirmed",
+      shouldReply: receipt.shouldReply && !old, ...(old ? { oldReceipt: true as const } : {}), dispatchedRunPrompt: receipt.part, holdReason: "admission-unconfirmed",
       ...(receipt.admitOnly ? { noReplyAdmittedAt: receipt.dispatchedAt } : {}),
       queuedAt: receipt.dispatchedAt }, receipt.dispatchedAt)
   }
