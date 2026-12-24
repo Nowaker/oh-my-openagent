@@ -23,15 +23,18 @@ describe("keyword-detector ultrawork runtime variant gating", () => {
     const toastMessages: string[] = []
     const hook = createKeywordDetectorHook(createMockPluginInput(toastMessages))
     const output = {
-      message: { variant: "max" } as Record<string, unknown>,
+      message: { model: { providerID: "anthropic", modelID: "claude-opus-5-5", variant: "max" } } as Record<
+        string,
+        unknown
+      >,
       parts: [{ type: "text", text: "ultrawork do it" }],
     }
 
     // when
-    await hook["chat.message"]({ sessionID: "main-session", variant: "max" }, output)
+    await hook["chat.message"]({ sessionID: "main-session" }, output)
 
     // then
-    expect(output.message.variant).toBe("max")
+    expect(output.message.model).toMatchObject({ variant: "max" })
     expect(toastMessages).toEqual(["Maximum precision engaged. All agents at your disposal."])
     _resetForTesting()
   })
@@ -43,15 +46,18 @@ describe("keyword-detector ultrawork runtime variant gating", () => {
     const toastMessages: string[] = []
     const hook = createKeywordDetectorHook(createMockPluginInput(toastMessages))
     const output = {
-      message: { variant: "medium" } as Record<string, unknown>,
+      message: { model: { providerID: "anthropic", modelID: "claude-opus-5-5", variant: "medium" } } as Record<
+        string,
+        unknown
+      >,
       parts: [{ type: "text", text: "ultrawork do it" }],
     }
 
     // when
-    await hook["chat.message"]({ sessionID: "main-session", variant: "medium" }, output)
+    await hook["chat.message"]({ sessionID: "main-session" }, output)
 
     // then
-    expect(output.message.variant).toBe("medium")
+    expect(output.message.model).toMatchObject({ variant: "medium" })
     expect(toastMessages).toEqual(["Runtime variant preserved. All agents at your disposal."])
     _resetForTesting()
   })

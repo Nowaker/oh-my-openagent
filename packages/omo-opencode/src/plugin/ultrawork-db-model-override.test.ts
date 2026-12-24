@@ -104,20 +104,6 @@ describe("scheduleDeferredModelOverride", () => {
     return parsed.model ?? null
   }
 
-  function readMessageField(id: string, field: string): unknown {
-    const db = new Database(dbPath)
-    const stmt = db.query(`SELECT data FROM message WHERE id = ?`)
-    let row: { data: string } | null
-    try {
-      row = stmt.get(id) as { data: string } | null
-    } finally {
-      stmt.finalize()
-      db.close()
-    }
-    if (!row) return null
-    return JSON.parse(row.data)[field] ?? null
-  }
-
   test("should update model in DB after microtask flushes", async () => {
     //#given
     insertMessage("msg_001", { providerID: "anthropic", modelID: "claude-sonnet-4-6" })
@@ -130,7 +116,7 @@ describe("scheduleDeferredModelOverride", () => {
     expect(model).toEqual({ providerID: "anthropic", modelID: "claude-opus-4-7" })
   })
 
-  test("should update variant and thinking fields when variant provided", async () => {
+  test("should update the variant OpenCode reads when variant provided", async () => {
     //#given
     insertMessage("msg_002", { providerID: "anthropic", modelID: "claude-sonnet-4-6" })
 
@@ -138,8 +124,11 @@ describe("scheduleDeferredModelOverride", () => {
     await scheduleDeferredModelOverride("msg_002", { providerID: "anthropic", modelID: "claude-opus-4-7" }, "max")
 
     //#then
-    expect(readMessageField("msg_002", "variant")).toBe("max")
-    expect(readMessageField("msg_002", "thinking")).toBe("max")
+    expect(readMessageModel("msg_002")).toEqual({
+      providerID: "anthropic",
+      modelID: "claude-opus-4-7",
+      variant: "max",
+    })
   })
 
   test("should fall back to setTimeout when message never appears", async () => {
@@ -192,8 +181,6 @@ describe("scheduleDeferredModelOverride", () => {
     //#then
     const model = readMessageModel("msg_003")
     expect(model).toEqual({ providerID: "anthropic", modelID: "claude-opus-4-7" })
-    expect(readMessageField("msg_003", "variant")).toBeNull()
-    expect(readMessageField("msg_003", "thinking")).toBeNull()
   })
 
   test("should not crash when DB path does not exist", async () => {

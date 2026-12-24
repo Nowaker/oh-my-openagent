@@ -216,8 +216,8 @@ describe("createEventHandler - model fallback", () => {
     expect(output.message["model"]).toEqual({
       providerID: "opencode-go",
       modelID: "kimi-k3.1-pro",
+      variant: "high",
     })
-    expect(output.message["variant"]).toBe("high")
   })
 
   test("#given model-fallback promptAsync may have been accepted before EOF #when the same assistant error repeats after the gate hold #then fallback continue is not duplicated", async () => {
@@ -632,8 +632,8 @@ describe("createEventHandler - model fallback", () => {
     expect(output.message["model"]).toMatchObject({
       providerID: "anthropic",
       modelID: "claude-opus-5-5",
+      variant: "max",
     })
-    expect(output.message["variant"]).toBe("max")
   })
 
   test("#given session.status retry omits model metadata after Opus 5 was selected #when fallback applies #then it skips Opus 5 and advances to Kimi", async () => {
@@ -679,8 +679,8 @@ describe("createEventHandler - model fallback", () => {
     expect(output.message["model"]).toEqual({
       providerID: "opencode-go",
       modelID: "kimi-k3.1-pro",
+      variant: "high",
     })
-    expect(output.message["variant"]).toBe("high")
   })
 
   test("does not spam abort/prompt when session.status retry countdown updates", async () => {
@@ -1097,7 +1097,6 @@ describe("createEventHandler - model fallback", () => {
       providerID: "quotio",
       modelID: "gpt-5.5",
     })
-    expect(output.message["variant"]).toBeUndefined()
   })
 
   test("advances main-session fallback chain across repeated session.error retries end-to-end", async () => {
@@ -1208,8 +1207,11 @@ describe("createEventHandler - model fallback", () => {
     const first = await triggerRetryCycle("anthropic", "claude-opus-4-8-thinking")
 
     //#then - first Opus 5 fallback entry is applied to the legacy Opus 4.8 input
-    expect(first.message["model"]).toMatchObject({ providerID: "anthropic", modelID: "claude-opus-5-5" })
-    expect(first.message["variant"]).toBe("max")
+    expect(first.message["model"]).toMatchObject({
+      providerID: "anthropic",
+      modelID: "claude-opus-5-5",
+      variant: "max",
+    })
 
     //#when - second retry cycle
     const second = await triggerRetryCycle("opencode-go", "kimi-k3.1-pro")
@@ -1221,15 +1223,13 @@ describe("createEventHandler - model fallback", () => {
     const third = await triggerRetryCycle("opencode", "kimi-k3")
 
     //#then - restored Sol entry applied after the Kimi rungs
-    expect(third.message["model"]).toMatchObject({ providerID: "openai", modelID: "gpt-5.6-sol" })
-    expect(third.message["variant"]).toBe("medium")
+    expect(third.message["model"]).toMatchObject({ providerID: "openai", modelID: "gpt-5.6-sol", variant: "medium" })
 
     //#when - fourth retry cycle
     const fourth = await triggerRetryCycle("openai", "gpt-5.6-sol")
 
     //#then - fallback continues to GLM after the restored Sol rung
-    expect(fourth.message["model"]).toMatchObject({ providerID: "zai-coding-plan", modelID: "glm-5.2" })
-    expect(fourth.message["variant"]).toBeUndefined()
+    expect(fourth.message["model"]).toEqual({ providerID: "zai-coding-plan", modelID: "glm-5.2" })
     expect(abortCalls).toEqual([sessionID, sessionID, sessionID, sessionID])
     expect(promptCalls).toEqual([sessionID, sessionID, sessionID, sessionID])
   })
@@ -1278,8 +1278,8 @@ describe("createEventHandler - model fallback", () => {
     expect(output.message["model"]).toEqual({
       providerID: "opencode-go",
       modelID: "kimi-k3.1-pro",
+      variant: "high",
     })
-    expect(output.message["variant"]).toBe("high")
   })
 
   test("does not trigger model-fallback retry when modelFallback hook is not provided (disabled by default)", async () => {

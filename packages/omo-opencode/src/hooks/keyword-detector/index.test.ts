@@ -340,7 +340,7 @@ describe("keyword-detector session filtering", () => {
     await hook["chat.message"]({ sessionID: subagentSessionID }, output)
 
     // then - ultrawork should still work without forcing a new variant
-    expect(output.message.variant).toBeUndefined()
+    expect(output.message).toEqual({})
     expect(toastCalls).toContain("Ultrawork Mode Activated")
   })
 
@@ -359,7 +359,7 @@ describe("keyword-detector session filtering", () => {
     await hook["chat.message"]({ sessionID: mainSessionID }, output)
 
     // then - active keyword should be detected without forcing a runtime variant
-    expect(output.message.variant).toBeUndefined()
+    expect(output.message).toEqual({})
     const text = expectTextPartText(output.parts)
     expect(text).toContain("<ultrawork-mode>")
   })
@@ -379,7 +379,7 @@ describe("keyword-detector session filtering", () => {
     await hook["chat.message"]({ sessionID: "any-session" }, output)
 
     // then - all keywords should work without forcing a new variant
-    expect(output.message.variant).toBeUndefined()
+    expect(output.message).toEqual({})
     expect(toastCalls).toContain("Ultrawork Mode Activated")
   })
 
@@ -390,7 +390,10 @@ describe("keyword-detector session filtering", () => {
     const toastCalls: string[] = []
     const hook = createKeywordDetectorHook(createMockPluginInput({ toastCalls }))
     const output = {
-      message: { variant: "low" } as Record<string, unknown>,
+      message: { model: { providerID: "anthropic", modelID: "claude-opus-5-5", variant: "low" } } as Record<
+        string,
+        unknown
+      >,
       parts: [{ type: "text", text: "ultrawork mode" }],
     }
 
@@ -398,7 +401,7 @@ describe("keyword-detector session filtering", () => {
     await hook["chat.message"]({ sessionID: "main-123" }, output)
 
     // then - ultrawork should preserve the already resolved runtime variant
-    expect(output.message.variant).toBe("low")
+    expect(output.message.model).toMatchObject({ variant: "low" })
     expect(toastCalls).toContain("Ultrawork Mode Activated")
   })
 })
@@ -442,7 +445,7 @@ describe("keyword-detector word boundary", () => {
     await hook["chat.message"]({ sessionID: "any-session" }, output)
 
     // then - ultrawork should NOT be triggered
-    expect(output.message.variant).toBeUndefined()
+    expect(output.message).toEqual({})
     expect(toastCalls).not.toContain("Ultrawork Mode Activated")
   })
 
@@ -461,7 +464,7 @@ describe("keyword-detector word boundary", () => {
     await hook["chat.message"]({ sessionID: "any-session" }, output)
 
     // then - ultrawork should be triggered without forcing max
-    expect(output.message.variant).toBeUndefined()
+    expect(output.message).toEqual({})
     expect(toastCalls).toContain("Ultrawork Mode Activated")
   })
 
@@ -480,7 +483,7 @@ describe("keyword-detector word boundary", () => {
     await hook["chat.message"]({ sessionID: "any-session" }, output)
 
     // then - ultrawork should NOT be triggered
-    expect(output.message.variant).toBeUndefined()
+    expect(output.message).toEqual({})
     expect(toastCalls).not.toContain("Ultrawork Mode Activated")
   })
 })

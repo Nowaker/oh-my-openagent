@@ -292,7 +292,7 @@ describe("applyUltraworkModelOverrideOnMessage", () => {
   function createOutput(
     text: string,
     options?: {
-      existingModel?: { providerID: string; modelID: string }
+      existingModel?: { providerID: string; modelID: string; variant?: string }
       agentName?: string
       messageId?: string
     },
@@ -338,9 +338,8 @@ describe("applyUltraworkModelOverrideOnMessage", () => {
       model: "anthropic/claude-opus-4-7",
       variant: "extended",
     })
-    const output = createOutput("ultrawork do something", { messageId: "msg_123" })
-    output.message["variant"] = "max"
-    output.message["thinking"] = "max"
+    const picked = { providerID: "anthropic", modelID: "claude-sonnet-4-6", variant: "max" }
+    const output = createOutput("ultrawork do something", { existingModel: picked, messageId: "msg_123" })
     const tui = createMockTui()
 
     //#when - no client, SDK unavailable
@@ -352,8 +351,7 @@ describe("applyUltraworkModelOverrideOnMessage", () => {
       { providerID: "anthropic", modelID: "claude-opus-4-7" },
       undefined,
     )
-    expect(output.message["variant"]).toBe("max")
-    expect(output.message["thinking"]).toBe("max")
+    expect(output.message["model"]).toEqual(picked)
   })
 
   test("should NOT mutate output.message.model when message ID present", () => {
@@ -384,7 +382,6 @@ describe("applyUltraworkModelOverrideOnMessage", () => {
 
     //#then - model is set but variant is NOT applied without SDK validation
     expect(output.message.model).toEqual({ providerID: "anthropic", modelID: "claude-opus-4-7" })
-    expect(output.message["variant"]).toBeUndefined()
     expect(dbOverrideSpy).not.toHaveBeenCalled()
   })
 
@@ -399,7 +396,6 @@ describe("applyUltraworkModelOverrideOnMessage", () => {
 
     //#then - nothing applied since no model and variant requires SDK
     expect(output.message.model).toBeUndefined()
-    expect(output.message["variant"]).toBeUndefined()
     expect(dbOverrideSpy).not.toHaveBeenCalled()
   })
 
@@ -534,6 +530,46 @@ describe("applyUltraworkModelOverrideOnMessage", () => {
     await applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui, undefined, mockClient)
 
     //#then - SDK says haiku has no max variant, so variant is NOT applied
-    expect(output.message["variant"]).toBeUndefined()
+    expect(dbOverrideSpy).toHaveBeenCalledWith(
+      "msg_123",
+      { providerID: "anthropic", modelID: "claude-haiku-4-5" },
+      undefined,
+    )
+  })
+
+  test.each([
+    ["variant only", { variant: "max" }],
+    ["the model already in use", { model: "anthropic/claude-opus-4-7", variant: "max" }],
+  ])("should set the variant OpenCode sends when ultrawork names %s", async (_name, ultrawork) => {
+    //#given
+    const output = createOutput("ultrawork do something", {
+      existingModel: { providerID: "anthropic", modelID: "claude-opus-4-7", variant: "low" },
+      messageId: "msg_123",
+    })
+    const mockClient = {
+      provider: {
+        list: async () => ({
+          data: { all: [{ id: "anthropic", models: { "claude-opus-4-7": { variants: { max: {} } } } }] },
+        }),
+      },
+    }
+
+    //#when
+    await applyUltraworkModelOverrideOnMessage(
+      createConfig("sisyphus", ultrawork),
+      "sisyphus",
+      output,
+      createMockTui(),
+      undefined,
+      mockClient,
+    )
+
+    //#then - the message is not saved yet, so no database write is needed
+    expect(output.message["model"]).toEqual({
+      providerID: "anthropic",
+      modelID: "claude-opus-4-7",
+      variant: "max",
+    })
+    expect(dbOverrideSpy).not.toHaveBeenCalled()
   })
 })

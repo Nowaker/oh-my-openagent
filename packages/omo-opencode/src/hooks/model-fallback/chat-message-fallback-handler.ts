@@ -27,11 +27,7 @@ export async function applyFallbackToChatMessage(params: {
   output.message["model"] = {
     providerID: fallback.providerID,
     modelID: fallback.modelID,
-  }
-  if (fallback.variant !== undefined) {
-    output.message["variant"] = fallback.variant
-  } else {
-    delete output.message["variant"]
+    ...(fallback.variant !== undefined ? { variant: fallback.variant } : {}),
   }
 
   if (toast) {

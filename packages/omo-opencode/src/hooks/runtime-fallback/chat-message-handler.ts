@@ -73,7 +73,7 @@ export function createChatMessageHandler(deps: HookDeps) {
   }
 
   function applyRuntimeModel(
-    message: { model?: { providerID: string; modelID: string }; variant?: string },
+    message: { model?: { providerID: string; modelID: string; variant?: string } },
     runtimeModel: string,
   ): void {
     const parsedModel = parseModelString(runtimeModel)
@@ -82,18 +82,14 @@ export function createChatMessageHandler(deps: HookDeps) {
     message.model = {
       providerID: parsedModel.providerID,
       modelID: parsedModel.modelID,
-    }
-    if (parsedModel.variant) {
-      message.variant = parsedModel.variant
-    } else {
-      delete message.variant
+      ...(parsedModel.variant ? { variant: parsedModel.variant } : {}),
     }
   }
 
   return async (
     input: { sessionID: string; agent?: string; model?: { providerID: string; modelID: string }; variant?: string },
     output: {
-      message: { model?: { providerID: string; modelID: string }; variant?: string }
+      message: { model?: { providerID: string; modelID: string; variant?: string } }
       parts?: Array<{ type: string; text?: string }>
     },
   ) => {
@@ -106,7 +102,7 @@ export function createChatMessageHandler(deps: HookDeps) {
 
     sessionLastAccess.set(sessionID, Date.now())
 
-    const requestedModel = stringifyRuntimeModelWithVariant(input.model, output.message.variant ?? input.variant)
+    const requestedModel = stringifyRuntimeModelWithVariant(input.model, input.variant)
 
     if (requestedModel && state.pendingFallbackModel === requestedModel) {
       state.pendingFallbackModel = undefined

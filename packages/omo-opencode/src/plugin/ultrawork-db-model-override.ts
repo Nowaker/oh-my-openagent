@@ -92,11 +92,9 @@ function tryUpdateMessageModel(
   }
 
   if (variant) {
-    const variantStmt = db.prepare(
-      `UPDATE message SET data = json_set(data, '$.variant', ?, '$.thinking', ?) WHERE id = ?`,
-    )
+    const variantStmt = db.prepare(`UPDATE message SET data = json_set(data, '$.model.variant', ?) WHERE id = ?`)
     try {
-      variantStmt.run(variant, variant, messageId)
+      variantStmt.run(variant, messageId)
     } finally {
       finalizeStatementWithLog(variantStmt, "[ultrawork-db-override] Failed to finalize variant update statement", {
         messageId,

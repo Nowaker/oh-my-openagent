@@ -838,11 +838,10 @@ function createMockInput(agent?: string, model?: { providerID: string; modelID: 
 }
 
 function createMockOutput(variant?: string): ChatMessageHandlerOutput {
-  const message: Record<string, unknown> = {}
-  if (variant !== undefined) {
-    message["variant"] = variant
+  return {
+    message: variant === undefined ? {} : { model: { providerID: "openai", modelID: "gpt-5.5", variant } },
+    parts: [],
   }
-  return { message, parts: [] }
 }
 
 describe("createChatMessageHandler - TUI variant passthrough", () => {
@@ -857,7 +856,7 @@ describe("createChatMessageHandler - TUI variant passthrough", () => {
     await handler(input, output)
 
     //#then - TUI sent undefined, should stay undefined (no config override)
-    expect(output.message["variant"]).toBeUndefined()
+    expect(output.message["model"]).toBeUndefined()
   })
 
   test("first message: preserves user-selected variant when already set", async () => {
@@ -871,7 +870,7 @@ describe("createChatMessageHandler - TUI variant passthrough", () => {
     await handler(input, output)
 
     //#then - user's xhigh must be preserved
-    expect(output.message["variant"]).toBe("xhigh")
+    expect(output.message["model"]).toEqual({ providerID: "openai", modelID: "gpt-5.5", variant: "xhigh" })
   })
 
   test("subsequent message: preserves TUI variant", async () => {
@@ -885,7 +884,7 @@ describe("createChatMessageHandler - TUI variant passthrough", () => {
     await handler(input, output)
 
     //#then
-    expect(output.message["variant"]).toBe("xhigh")
+    expect(output.message["model"]).toEqual({ providerID: "openai", modelID: "gpt-5.5", variant: "xhigh" })
   })
 
   test("subsequent message: does not inject variant when TUI sends none", async () => {
@@ -899,7 +898,7 @@ describe("createChatMessageHandler - TUI variant passthrough", () => {
     await handler(input, output)
 
     //#then - should stay undefined, not auto-resolved from config
-    expect(output.message["variant"]).toBeUndefined()
+    expect(output.message["model"]).toBeUndefined()
   })
 
   test("first message: marks gate as applied regardless of variant presence", async () => {
@@ -954,6 +953,20 @@ describe("createChatMessageHandler - TUI variant passthrough", () => {
     //#then
     expect(output.message["model"]).toEqual({ providerID: "openai", modelID: "gpt-5.4" })
     expect(getSessionModel("test-session")).toEqual({ providerID: "openai", modelID: "gpt-5.4" })
+  })
+
+  test("keeps the variant picked for a message that already uses the stored model", async () => {
+    //#given
+    setMainSession("test-session")
+    setSessionModel("test-session", { providerID: "openai", modelID: "gpt-5.5" })
+    const handler = createChatMessageHandler(createMockHandlerArgs({ shouldOverride: false }))
+    const output = createMockOutput("low")
+
+    //#when
+    await handler(createMockInput("sisyphus"), output)
+
+    //#then
+    expect(output.message["model"]).toEqual({ providerID: "openai", modelID: "gpt-5.5", variant: "low" })
   })
 
   test("does not reuse a stored model for the first message of a session", async () => {
