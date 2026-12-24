@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto"
 import { hostname, tmpdir } from "node:os"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../hooks/shared/prompt-async-gate"
+import { createBackgroundNotificationHook } from "../../hooks/background-notification/hook"
 import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store"
 import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
 import type { OpencodeClient } from "./opencode-client"
@@ -275,6 +276,25 @@ describe("run recovery on a parent whose history has not changed", () => {
     }
   }, 60_000)
 
+  test("#given a start pass that the session's claim meets #when the parent answers after the start retries ran out #then the held run still settles", async () => {
+    const parent = heldParent()
+    const { recovery, end } = recoveryFor(parent, { adoptAtStart: true })
+    try {
+      // The manager and the ledger each start one 5 s after the process does, the start pass first.
+      await Promise.all([recovery.startup(parent.sessionID), recovery.recover(parent.sessionID)])
+      await advance(3 * MINUTE)
+      expect(recovery.listHolds()).toHaveLength(1)
+
+      parent.answer()
+      parent.changes.record({ type: "session.idle", properties: { sessionID: parent.sessionID } })
+      await advance(MINUTE + 5_000)
+      expect(recovery.listHolds()).toEqual([])
+      expect(new TaskRunStore().read(parent.sessionID, parent.task.runId)).toBeUndefined()
+    } finally {
+      end()
+    }
+  }, 60_000)
+
   test("#given a held run #when the parent's turn ends with the answer #then the next pass settles it", async () => {
     const parent = heldParent()
     const { recovery, end } = recoveryFor(parent)
@@ -315,16 +335,18 @@ describe("what counts as a change of the parent's history", () => {
   const assistant = (id: string, info: Record<string, unknown>) =>
     ({ type: "message.updated", properties: { sessionID, info: { id, role: "assistant", ...info } } })
   const partOf = (messageID: string) => ({ type: "message.part.updated", properties: { sessionID, part: { id: "prt", messageID } } })
-  const counted = (...events: { type: string; properties?: unknown }[]) => {
+  // Through the hook, which drops the event types the manager does not ask for.
+  const counted = async (...events: { type: string; properties?: Record<string, unknown> }[]) => {
     const changes = new ParentHistoryChanges()
     changes.watch(sessionID)
-    for (const event of events) changes.record(event)
+    const hook = createBackgroundNotificationHook(unsafeTestValue({ handleEvent: (event: (typeof events)[number]) => changes.record(event) }))
+    for (const event of events) await hook.event({ event })
     return changes.revision(sessionID)
   }
   const step = [assistant("msg_1", { time: { created: 1 } }), partOf("msg_1")]
 
-  test("the steps of a running turn do not count", () => {
-    expect(counted(...step, assistant("msg_1", { finish: "tool-calls", time: { created: 1, completed: 2 } }), partOf("msg_1"),
+  test("the steps of a running turn do not count", async () => {
+    expect(await counted(...step, assistant("msg_1", { finish: "tool-calls", time: { created: 1, completed: 2 } }), partOf("msg_1"),
       { type: "message.part.delta", properties: { sessionID, messageID: "msg_1" } })).toBe(0)
   })
 
@@ -336,18 +358,18 @@ describe("what counts as a change of the parent's history", () => {
     ["an edited older part", partOf("msg_0")],
     ["a removed part", { type: "message.part.removed", properties: { sessionID, messageID: "msg_0", partID: "prt" } }],
     ["the end of the turn", { type: "session.idle", properties: { sessionID } }],
-  ])("%s counts", (_name, event) => {
-    expect(counted(...step, event)).toBe(1)
+  ])("%s counts", async (_name, event) => {
+    expect(await counted(...step, event)).toBe(1)
   })
 
-  test("an undo and taking it back count, other updates of the session do not", () => {
+  test("an undo and taking it back count, other updates of the session do not", async () => {
     const update = (info: Record<string, unknown>) => ({ type: "session.updated", properties: { sessionID, info: { id: sessionID, ...info } } })
     const undone = update({ revert: { messageID: "msg_1", diff: "..." } })
     // Whether an undo was pending when the watch began is not known, so the first update counts.
-    expect(counted(update({}))).toBe(1)
-    expect(counted(update({}), update({ title: "New title" }), update({ time: { updated: 2 } }))).toBe(1)
-    expect(counted(update({}), undone, undone)).toBe(2)
-    expect(counted(update({}), undone, update({ revert: { messageID: "msg_0" } }), update({ revert: null }))).toBe(4)
+    expect(await counted(update({}))).toBe(1)
+    expect(await counted(update({}), update({ title: "New title" }), update({ time: { updated: 2 } }))).toBe(1)
+    expect(await counted(update({}), undone, undone)).toBe(2)
+    expect(await counted(update({}), undone, update({ revert: { messageID: "msg_0" } }), update({ revert: null }))).toBe(4)
   })
 
   test("a change during a read counts as a later one, and processes started together read again at different times", () => {

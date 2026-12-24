@@ -63,6 +63,8 @@ export class TaskRunRecovery {
   private readonly lastActive = new Map<string, number>()
   private readonly failedChildReads = new Map<string, number>()
   private readonly checking = new Map<string, Promise<void>>()
+  /** The parents whose running pass is a startup pass. */
+  private readonly startingUp = new Set<string>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly retries = new Map<string, number>()
   private readonly startupTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -129,13 +131,21 @@ export class TaskRunRecovery {
     await this.recover(parentSessionId, true, recheck)
   }
 
-  /** `recheck` marks a pass a timer starts: it may skip the read of a history that has not changed. */
+  /**
+   * `recheck` marks a pass a timer starts: it may skip the read of a history that has not changed. A pass joins the one
+   * already running for the parent, except that parent activity waits out a startup pass and then runs its own: a
+   * startup pass gives up after its retries, and only the other kind keeps checking what is still held.
+   */
   recover(parentSessionId: string, startup = false, recheck = false): Promise<void> {
     if (this.closed) return Promise.resolve()
     const previous = this.checking.get(parentSessionId)
+    if (previous && !startup && this.startingUp.has(parentSessionId)) return previous.then(() => this.recover(parentSessionId, false, recheck))
     if (previous) return previous
-    const checking = this.reconcileAdmitted(parentSessionId, startup, recheck)
-      .finally(() => this.checking.delete(parentSessionId))
+    if (startup) this.startingUp.add(parentSessionId)
+    const checking = this.reconcileAdmitted(parentSessionId, startup, recheck).finally(() => {
+      this.checking.delete(parentSessionId)
+      this.startingUp.delete(parentSessionId)
+    })
     this.checking.set(parentSessionId, checking)
     return checking
   }

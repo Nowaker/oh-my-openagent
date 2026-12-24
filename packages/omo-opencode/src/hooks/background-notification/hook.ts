@@ -28,6 +28,7 @@ const FORWARDED_EVENT_TYPES = new Set([
   "session.error",
   "session.deleted",
   "session.status",
+  "session.updated",
 ])
 
 const FORWARDED_EVENT_PREFIXES = ["session.next."]
