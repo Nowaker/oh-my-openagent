@@ -278,7 +278,7 @@ const PARENT_WAKE_SESSION_ACTIVITY_IN_PROGRESS_WINDOW_MS = PARENT_WAKE_TOOL_CALL
 
 interface EventProperties {
   sessionID?: string
-  info?: { id?: string; sessionID?: string; role?: unknown; error?: unknown; [key: string]: unknown }
+  info?: { id?: string; sessionID?: string; role?: unknown; error?: unknown; ended?: unknown; [key: string]: unknown }
   [key: string]: unknown
 }
 
