@@ -1,5 +1,5 @@
 import { tmpdir } from "node:os"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { describe, test, expect, beforeEach, afterEach, afterAll, spyOn, mock } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
@@ -3355,7 +3355,7 @@ describe("BackgroundManager restart recovery", () => {
     managers.clear()
   })
 
-  async function launchRecoveryChild(agent = "explore") {
+  async function launchRecoveryChild(agent = "explore", directory = tmpdir()) {
     const sessionId = `ses_recovery_${crypto.randomUUID()}`
     const dispatched = Promise.withResolvers<void>()
     const continued = Promise.withResolvers<void>()
@@ -3372,7 +3372,7 @@ describe("BackgroundManager restart recovery", () => {
     const child: { id: string; parentID?: string; directory: string; time: { archived?: number } } = {
       id: sessionId,
       parentID: "parent-original",
-      directory: tmpdir(),
+      directory,
       time: {},
     }
     let aborts = 0
@@ -3380,7 +3380,7 @@ describe("BackgroundManager restart recovery", () => {
     const client = {
       session: {
         get: async ({ path }: { path: { id: string } }) => ({
-          data: path.id === sessionId ? child : { id: path.id, directory: tmpdir(), time: {} },
+          data: path.id === sessionId ? child : { id: path.id, directory, time: {} },
         }),
         create: async () => ({ data: { id: sessionId } }),
         status: async () => ({ data: {} }),
@@ -3561,19 +3561,60 @@ describe("BackgroundManager restart recovery", () => {
     expect(calls).toHaveLength(2)
   })
 
-  for (const invalid of ["root", "archived", "wrong-directory"] as const) {
-    test(`refuses ${invalid} child metadata without prompting or aborting`, async () => {
-      const { first, second, sessionId, child, calls, aborts } = await launchRecoveryChild()
+  test("recovers a child launched under a symlink to the directory its session is stored with", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "omo-recovery-symlink-")))
+    try {
+      const project = join(root, "project")
+      const link = join(root, "link")
+      mkdirSync(project)
+      symlinkSync(project, link)
+      const { first, second, launched, sessionId, child, calls, continued } = await launchRecoveryChild("explore", link)
+      expect(new TaskRecoveryStore().read(sessionId)?.cwd).toBe(link)
+      child.directory = project
       await first.shutdown()
-      if (invalid === "root") delete child.parentID
-      if (invalid === "archived") child.time.archived = 1
-      if (invalid === "wrong-directory") child.directory = "/unrelated"
-      const before = aborts()
-      await expect(
-        second.resume({ sessionId, prompt: "continue", parentSessionId: "parent-new", parentMessageId: "msg-new" }),
-      ).rejects.toThrow("mismatched")
-      expect(calls).toHaveLength(1)
-      expect(aborts()).toBe(before)
+      releaseAllPromptAsyncReservationsForTesting()
+
+      const resumed = await second.resume({
+        sessionId,
+        prompt: "continue",
+        parentSessionId: "parent-new",
+        parentMessageId: "msg-new",
+      })
+
+      expect(resumed.id).toBe(launched.id)
+      await continued.promise
+      expect(calls).toHaveLength(2)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  for (const [invalid, reason] of [
+    ["missing", "missing or cannot be read"],
+    ["root", "not a child of parent-original"],
+    ["archived", "is archived"],
+    ["wrong-directory", "is in /, but its task ran in "],
+    ["removed-directory", "no longer exists"],
+  ] as const) {
+    test(`refuses ${invalid} child metadata without prompting or aborting`, async () => {
+      const directory = mkdtempSync(join(tmpdir(), "omo-recovery-refused-"))
+      try {
+        const { first, second, sessionId, child, calls, aborts } = await launchRecoveryChild("explore", directory)
+        await first.shutdown()
+        if (invalid === "missing") child.id = "ses_another"
+        if (invalid === "root") delete child.parentID
+        if (invalid === "archived") child.time.archived = 1
+        if (invalid === "wrong-directory") child.directory = "/"
+        if (invalid === "removed-directory") rmSync(directory, { recursive: true })
+        const before = aborts()
+        await expect(
+          second.resume({ sessionId, prompt: "continue", parentSessionId: "parent-new", parentMessageId: "msg-new" }),
+        ).rejects.toThrow(reason)
+        expect(calls).toHaveLength(1)
+        expect(aborts()).toBe(before)
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
     })
   }
 
