@@ -33,7 +33,7 @@ function run(child: string, over: Partial<TaskRunRecord> = {}): TaskRunRecord {
   }
 }
 
-type Seen = { adopted: string[]; notices: string[] }
+type Seen = { adopted: string[]; notices: string[]; read?: string[] }
 
 /** What the SDK returns for a session that no longer exists. */
 const GONE = { error: { name: "NotFoundError" }, response: { status: 404 } }
@@ -43,7 +43,10 @@ function recovery(statuses: Record<string, unknown>, seen: Seen, sessions: Recor
     client: unsafeTestValue({ session: {
       status: async () => ({ data: statuses }),
       get: async ({ path }: { path: { id: string } }) => sessions[path.id] === GONE ? GONE : { data: sessions[path.id] ?? { id: path.id, time: {} } },
-      messages: async () => ({ data: [] }),
+      messages: async ({ path }: { path: { id: string } }) => {
+        seen.read?.push(path.id)
+        return { data: [] }
+      },
     } }),
     directory,
     ownerIdentity: async () => newOwner,
@@ -67,7 +70,7 @@ test("at owner start a run whose owner died is adopted while its child still wor
     ses_stopped: { type: "idle" },
   }
   const recovering = recovery(statuses, seen)
-  await recovering.startup()
+  await recovering.startup(parent)
   recovering.close()
 
   expect(seen.adopted.sort()).toEqual(["ses_busy", "ses_parked"])
@@ -98,7 +101,7 @@ test("at owner start a record from before adoption, a live owner, another machin
     const seen: Seen = { adopted: [], notices: [] }
     const statuses = Object.fromEntries(records.map((record) => [record.childSessionId, { type: "idle" }]))
     const recovering = recovery(statuses, seen, { ses_gone_parent: GONE, ses_archived_parent: { id: "ses_archived_parent", time: { archived: 5 } } })
-    await recovering.startup()
+    for (const opened of new Set(records.map(({ parentSessionId }) => parentSessionId))) await recovering.startup(opened)
     recovering.close()
 
     expect(seen).toEqual({ adopted: [], notices: [] })
@@ -108,6 +111,20 @@ test("at owner start a record from before adoption, a live owner, another machin
   }
 }))
 
+test("an owner that opened one session leaves another session's runs and history alone", () => inScratchData(async () => {
+  const store = new TaskRunStore()
+  const other = [run("ses_other_busy", { parentSessionId: "ses_other" }), run("ses_other_stopped", { parentSessionId: "ses_other" })]
+  const own = run("ses_own_busy")
+  for (const record of [...other, own]) store.write(record)
+  const seen: Seen = { adopted: [], notices: [], read: [] }
+  const recovering = recovery({ ses_other_busy: { type: "busy" }, ses_other_stopped: { type: "idle" }, ses_own_busy: { type: "busy" } }, seen)
+  await recovering.startup(parent)
+  recovering.close()
+
+  expect(seen).toEqual({ adopted: ["ses_own_busy"], notices: [], read: [parent] })
+  for (const record of other) expect(store.read(record.parentSessionId, record.runId)).toEqual(record)
+}))
+
 test("two owners starting at once adopt one child once", () => inScratchData(async () => {
   const record = run("ses_contended")
   new TaskRunStore().write(record)
@@ -115,7 +132,7 @@ test("two owners starting at once adopt one child once", () => inScratchData(asy
   const statuses = { ses_contended: { type: "busy" } }
   const first = recovery(statuses, seen)
   const second = recovery(statuses, seen)
-  await Promise.all([first.startup(), second.startup()])
+  await Promise.all([first.startup(parent), second.startup(parent)])
   first.close()
   second.close()
 
@@ -139,7 +156,7 @@ test("a run whose adoption fails is reported interrupted, not left unowned", () 
     hasPendingWake: () => false,
     adopt: async () => false,
   })
-  await recovering.startup()
+  await recovering.startup(parent)
   recovering.close()
 
   expect(seen.notices).toHaveLength(1)
@@ -208,7 +225,7 @@ test("a startup pass that has to wait retries as a startup pass: it adopts its o
       return true
     },
   })
-  await recovering.startup()
+  await recovering.startup(parent)
   await runRetries(recovering, retries)
   recovering.close()
 
@@ -243,7 +260,7 @@ test.each(["status", "parent", "history"] as const)("one failed %s read at start
       return true
     },
   })
-  await recovering.startup()
+  await recovering.startup(parent)
   await runRetries(recovering, retries)
   recovering.close()
 
@@ -267,7 +284,7 @@ test("a startup pass that keeps failing gives up after its retries and leaves th
     hasPendingWake: () => false,
     adopt: async () => true,
   })
-  await recovering.startup()
+  await recovering.startup(parent)
   const runs = await runRetries(recovering, retries)
   recovering.close()
 

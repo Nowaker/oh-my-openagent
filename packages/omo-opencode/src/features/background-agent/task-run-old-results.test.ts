@@ -53,7 +53,7 @@ type Row = ParentWakeSessionMessage
 
 function recoveryFor(runs: readonly ReturnType<typeof lostRun>[], parentInfo: Record<string, unknown> = {}) {
   const history: Row[] = []
-  const reads = { olderPageFails: false }
+  const reads = { olderPageFails: false, childFailures: 0 }
   const queued: { notice: string; shouldReply: boolean }[] = []
   const recovery = new TaskRunRecovery({
     client: unsafeTestValue({ session: {
@@ -62,6 +62,7 @@ function recoveryFor(runs: readonly ReturnType<typeof lostRun>[], parentInfo: Re
       messages: async ({ path, query }: { path: { id: string }; query: { before?: string } }) => {
         if (query.before !== undefined) return { error: { name: "UnknownError" } }
         const run = runs.find(({ record }) => record.childSessionId === path.id)
+        if (run && reads.childFailures-- > 0) return { error: { name: "UnknownError" }, response: { status: 500 } }
         return { data: run ? [{ info: { id: "msg_child", role: "assistant", finish: "stop",
           time: { created: run.finishedAt - 1_000, completed: run.finishedAt } }, parts: [] }] : history,
           ...(reads.olderPageFails && { response: { headers: new Headers({ "x-next-cursor": "older" }) } }) }
@@ -84,6 +85,35 @@ test("a recovered result whose child finished over a day ago is stored without a
 
   const reply = Object.fromEntries(queued.map(({ notice, shouldReply }) => [terminalRunIDs(notice)[0] ?? "", shouldReply]))
   expect(reply).toEqual({ [runs[0]?.record.runId ?? ""]: false, [runs[1]?.record.runId ?? ""]: true })
+})
+
+test("a long run that has just finished still wakes the parent when its child cannot be read at first", async () => {
+  const run = lostRun("recent", HOUR)
+  const { recovery, queued, reads } = recoveryFor([run])
+  reads.childFailures = 1
+  await recovery.recover(parent)
+  expect(queued).toEqual([])
+  expect(recovery.listHolds().map(({ holdReason }) => holdReason)).toEqual(["child-history-unavailable"])
+
+  await recovery.recover(parent)
+  recovery.close()
+  expect(queued).toEqual([{ notice: run.notification, shouldReply: true }])
+  expect(recovery.listHolds()).toEqual([])
+})
+
+test("the result of a child that never can be read is stored without a turn after a few tries, and stays that way", async () => {
+  const run = lostRun("unreadable", HOUR)
+  const { recovery, queued, reads } = recoveryFor([run])
+  reads.childFailures = 5
+  for (let pass = 0; pass < 4; pass++) await recovery.recover(parent)
+  expect(queued).toEqual([])
+
+  await recovery.recover(parent)
+  expect(queued).toEqual([{ notice: run.notification, shouldReply: false }])
+  // The child is readable from here on; the result keeps the treatment it was given.
+  await recovery.recover(parent)
+  recovery.close()
+  expect(queued.map(({ shouldReply }) => shouldReply)).toEqual([false, false])
 })
 
 test("an old result stored in the parent is settled without a reminder", async () => {

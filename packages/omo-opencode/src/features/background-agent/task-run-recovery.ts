@@ -22,6 +22,8 @@ import type { BackgroundTask } from "./types"
 
 const RETRY_MS = 5_000
 const MAX_RECOVERY_RETRIES = 24
+/** A child whose last message cannot be read in this many passes is treated as finished long ago. */
+const MAX_CHILD_READS = 5
 const STATUS = z.record(z.string(), z.object({ type: z.string(), paused: z.unknown().optional() }))
 const PARENT = z.object({ id: z.string(), time: z.object({ archived: z.number().optional() }).optional(),
   metadata: z.unknown().optional(), revert: z.unknown().optional() })
@@ -59,6 +61,7 @@ export class TaskRunRecovery {
   private readonly resumed = new Map<string, string>()
   /** When each recovered run's child was last active, read once so a result keeps the treatment it started with. */
   private readonly lastActive = new Map<string, number>()
+  private readonly failedChildReads = new Map<string, number>()
   private readonly checking = new Map<string, Promise<void>>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly retries = new Map<string, number>()
@@ -109,22 +112,19 @@ export class TaskRunRecovery {
       this.recovered.delete(task.runId)
       this.resumed.delete(task.runId)
       this.lastActive.delete(task.runId)
+      this.failedChildReads.delete(task.runId)
       this.store.remove(task.parentSessionId, task.runId)
     }
   }
 
   listHolds(): UndeliveredParentWake[] { return [...this.holds.values()] }
 
-  /** At owner start: adopt or report the runs whose owner died, for every parent, without waiting for parent activity. */
-  async startup(): Promise<void> {
-    for (const parentSessionId of this.store.parents()) {
-      if (this.closed) return
-      await this.recoverAtStart(parentSessionId)
-    }
-  }
-
-  /** A startup pass waits out a pass already running for the parent instead of being folded into it. */
-  private async recoverAtStart(parentSessionId: string, recheck = false): Promise<void> {
+  /**
+   * At owner start: adopt or report the runs whose owner died, without waiting for parent activity. Only for the session
+   * this process opened: another tab's session would get its turns and children in this process, where that tab can
+   * neither show nor stop them. It waits out a pass already running for the parent instead of being folded into it.
+   */
+  async startup(parentSessionId: string, recheck = false): Promise<void> {
     for (let running = this.checking.get(parentSessionId); running; running = this.checking.get(parentSessionId)) await running
     await this.recover(parentSessionId, true, recheck)
   }
@@ -169,7 +169,7 @@ export class TaskRunRecovery {
       this.startupRetries.set(parentSessionId, attempts + 1)
       const timer = setTimeout(() => {
         this.startupTimers.delete(parentSessionId)
-        void this.recoverAtStart(parentSessionId, true).catch((error: unknown) => this.logDeferredRecovery(parentSessionId, error))
+        void this.startup(parentSessionId, true).catch((error: unknown) => this.logDeferredRecovery(parentSessionId, error))
       }, RETRY_MS)
       timer.unref?.()
       this.startupTimers.set(parentSessionId, timer)
@@ -304,6 +304,12 @@ export class TaskRunRecovery {
       const notice = stored?.notice ?? terminal.notification
       const recovered = this.recovered.has(record.runId)
       const lastActive = recovered ? await this.childLastActive(record) : Date.now()
+      if (lastActive === undefined) {
+        unfinished = true
+        this.hold(record, notice, "child-history-unavailable")
+        this.retry(parentSessionId, startup)
+        continue
+      }
       const old = Date.now() - lastActive > OLD_RESULT_AGE_MS
       const wantsReply = terminal.shouldReply && !old
       const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false }
@@ -374,8 +380,11 @@ export class TaskRunRecovery {
     for (const notice of [...notices, ...(results.length > 0 ? [buildOldResultsNotificationText(results)] : [])]) await this.deps.queue(parentSessionId, notice, false)
   }
 
-  /** The end of the child's last message. A child that cannot be read counts from its run's start, so it never wakes the parent late. */
-  private async childLastActive(record: TaskRunRecord): Promise<number> {
+  /**
+   * The end of the child's last message, or undefined while the next pass should try the read again. A child that stays
+   * unreadable counts from its run's start, so it never wakes the parent late.
+   */
+  private async childLastActive(record: TaskRunRecord): Promise<number | undefined> {
     const known = this.lastActive.get(record.runId)
     if (known !== undefined) return known
     let lastActive = record.startedAt
@@ -383,6 +392,11 @@ export class TaskRunRecovery {
     if (record.childSessionId && Date.now() - record.startedAt > OLD_RESULT_AGE_MS) {
       const history = await readParentWakeSessionMessages(this.deps.client, { sessionID: record.childSessionId,
         directory: record.childDirectory ?? record.directory, limit: 1 })
+      if (!history) {
+        const failed = (this.failedChildReads.get(record.runId) ?? 0) + 1
+        this.failedChildReads.set(record.runId, failed)
+        if (failed < MAX_CHILD_READS) return undefined
+      }
       const time = history?.messages.at(-1)?.info?.time
       const ended = time?.completed ?? time?.created
       if (typeof ended === "number" && Number.isFinite(ended)) lastActive = Math.max(lastActive, ended)

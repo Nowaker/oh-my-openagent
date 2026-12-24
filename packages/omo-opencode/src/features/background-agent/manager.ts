@@ -123,6 +123,7 @@ import {
 import { TaskHistory } from "./task-history"
 import { TaskRecovery } from "./task-recovery"
 import { TaskRunRecovery } from "./task-run-recovery"
+import { openedSession } from "../running-jobs/ledger"
 import type { TaskRunRecord } from "../running-jobs/task-run-store"
 import { TaskRecoveryError } from "./task-recovery-store"
 import { checkAndInterruptStaleTasks, pruneStaleTasksAndNotifications, type SessionStatusMap } from "./task-poller"
@@ -514,7 +515,9 @@ export class BackgroundManager {
     if (this.enableParentSessionNotifications) {
       this.runAdoptionTimer = setTimeout(() => {
         this.runAdoptionTimer = undefined
-        void this.taskRunRecovery.startup().catch((error: unknown) => {
+        const opened = openedSession()
+        if (!opened) return
+        void this.taskRunRecovery.startup(opened).catch((error: unknown) => {
           if (!(error instanceof Error)) throw error
           log("[background-agent] Could not adopt recorded background runs at start:", { error: error.message })
         })

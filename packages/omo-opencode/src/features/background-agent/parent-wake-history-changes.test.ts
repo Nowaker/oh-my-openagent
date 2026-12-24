@@ -261,7 +261,7 @@ describe("run recovery on a parent whose history has not changed", () => {
     const parent = heldParent()
     const { recovery, end } = recoveryFor(parent, { adoptAtStart: true })
     try {
-      await recovery.startup()
+      await recovery.startup(parent.sessionID)
       expect(recovery.listHolds()).toHaveLength(1)
       await advance(2 * MINUTE + 10_000)
       expect(parent.pages.count).toBe(6)
@@ -338,6 +338,16 @@ describe("what counts as a change of the parent's history", () => {
     ["the end of the turn", { type: "session.idle", properties: { sessionID } }],
   ])("%s counts", (_name, event) => {
     expect(counted(...step, event)).toBe(1)
+  })
+
+  test("an undo and taking it back count, other updates of the session do not", () => {
+    const update = (info: Record<string, unknown>) => ({ type: "session.updated", properties: { sessionID, info: { id: sessionID, ...info } } })
+    const undone = update({ revert: { messageID: "msg_1", diff: "..." } })
+    // Whether an undo was pending when the watch began is not known, so the first update counts.
+    expect(counted(update({}))).toBe(1)
+    expect(counted(update({}), update({ title: "New title" }), update({ time: { updated: 2 } }))).toBe(1)
+    expect(counted(update({}), undone, undone)).toBe(2)
+    expect(counted(update({}), undone, update({ revert: { messageID: "msg_0" } }), update({ revert: null }))).toBe(4)
   })
 
   test("a change during a read counts as a later one, and processes started together read again at different times", () => {

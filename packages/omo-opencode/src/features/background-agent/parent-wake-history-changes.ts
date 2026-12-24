@@ -9,13 +9,15 @@ const FULL_READ_MS = 10 * 60_000
 
 /**
  * Counts, per parent session, the events after which a wake decision could come out differently: a message arrived, a
- * turn ended, or a stored row was edited or removed. The steps of a running turn do not count, since nothing settles or
- * is sent on them and a working parent stores several a minute.
+ * turn ended, a stored row was edited or removed, or an undo was made or taken back. The steps of a running turn do not
+ * count, since nothing settles or is sent on them and a working parent stores several a minute.
  */
 export class ParentHistoryChanges {
   private readonly revisions = new Map<string, number>()
   /** The assistant message each parent is writing. An update to any other stored message is an edit. */
   private readonly replying = new Map<string, string>()
+  /** Where each parent's pending undo cuts its history, as last seen; "" without one. */
+  private readonly undoneFrom = new Map<string, string>()
 
   /** The parent's current revision; from here on its events are counted. Take it before reading the history. */
   watch(sessionID: string): number {
@@ -37,6 +39,7 @@ export class ParentHistoryChanges {
     if (event.type === "session.deleted") {
       this.revisions.delete(sessionID)
       this.replying.delete(sessionID)
+      this.undoneFrom.delete(sessionID)
       return
     }
     if (this.changesHistory(event.type, sessionID, isRecord(event.properties) ? event.properties : {})) {
@@ -50,6 +53,14 @@ export class ParentHistoryChanges {
       case "session.error":
         this.replying.delete(sessionID)
         return true
+      case "session.updated": {
+        const revert = isRecord(properties.info) && isRecord(properties.info.revert) ? properties.info.revert : undefined
+        const undoneFrom = revert ? `${revert.messageID} ${revert.partID ?? ""}` : ""
+        // The first update counts too: an undo pending since before the watch may have been taken back by it.
+        const changed = this.undoneFrom.get(sessionID) !== undoneFrom
+        this.undoneFrom.set(sessionID, undoneFrom)
+        return changed
+      }
       case "message.removed":
       case "message.part.removed":
         return true
