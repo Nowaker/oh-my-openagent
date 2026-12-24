@@ -170,6 +170,11 @@ export class ParentWakeNotifier {
     for (const [sessionID] of this.wakeEntries()) yield sessionID
   }
 
+  /** The engine last refused this session's wake because the session lives on another machine; it may still come back. */
+  livesElsewhere(sessionID: string): boolean {
+    return this.flushRunner.holdReason(sessionID) === "execution-home-elsewhere"
+  }
+
   /**
    * Every session this process still owes a wake: reserved, queued, scheduled, mid-dispatch, or dispatched and not
    * yet answered, with the notices that wake carries once they exist. The running-jobs ledger records these, so a

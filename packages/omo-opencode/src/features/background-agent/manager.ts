@@ -3644,6 +3644,10 @@ The task was re-queued on a fallback model after a retryable failure.
   private countPendingParentWakes(): number {
     const parents = new Set(this.parentWakeNotifier.undeliveredWakeSessions())
     for (const wake of this.taskRunRecovery.listHolds()) parents.add(wake.sessionID)
+    // Its notices stay in the ledger for its return, but they must not keep this process from ever being idle.
+    for (const parent of parents) {
+      if (this.parentWakeNotifier.livesElsewhere(parent) && !this.parentWakeNotifier.hasNotificationPreparation(parent)) parents.delete(parent)
+    }
     for (const parent of this.notificationQueueByParent.keys()) parents.add(parent)
     for (const parent of this.pendingNotifications.keys()) parents.add(parent)
     return parents.size
