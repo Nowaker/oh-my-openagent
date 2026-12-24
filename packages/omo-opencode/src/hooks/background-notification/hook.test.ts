@@ -12,7 +12,7 @@ describe("createBackgroundNotificationHook", () => {
     } as never)
 
     //#when
-    await hook.event({ event: { type: "message.removed", properties: { sessionID: "ses-1" } } })
+    await hook.event({ event: { type: "file.edited", properties: { file: "a.ts" } } })
 
     //#then
     expect(handleEvent).not.toHaveBeenCalled()
@@ -32,6 +32,19 @@ describe("createBackgroundNotificationHook", () => {
     await hook.event({ event })
 
     //#then
+    expect(handleEvent).toHaveBeenCalledWith(event)
+  })
+
+  test.each(["message.removed", "message.part.removed"])("#given a %s event #when event handler runs #then the manager hears that a stored row is gone", async (type) => {
+    const handleEvent = mock(() => {})
+    const hook = createBackgroundNotificationHook({
+      handleEvent,
+      injectPendingNotificationsIntoChatMessage: () => {},
+    } as never)
+    const event = { type, properties: { sessionID: "ses-1", messageID: "msg-1" } }
+
+    await hook.event({ event })
+
     expect(handleEvent).toHaveBeenCalledWith(event)
   })
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { log } from "../../shared"
 import {
   isSessionActive as isOpenCodeSessionActive,
@@ -10,8 +11,9 @@ import { sendParentWakePrompt } from "./parent-wake-prompt-dispatch"
 import { readSessionRoute } from "./parent-wake-current-route"
 import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
 import type { ParentWakeSessionInspector } from "./parent-wake-session-inspector"
-import type { ParentWakeHistory } from "./parent-wake-session-message"
+import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
 import type { ParentWakeNotifierDeps } from "./parent-wake-notifier-types"
+import { UnchangedHistory } from "./parent-wake-history-changes"
 import { runNoticesHistoryFloor } from "./parent-wake-history-floor"
 import { isRunWakeNotice } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
@@ -42,12 +44,21 @@ function readOnce<T>(read: () => Promise<T>): () => Promise<T> {
   return () => (started ??= read())
 }
 
+function fingerprint(message: ParentWakeSessionMessage | undefined): string {
+  return createHash("sha256").update(JSON.stringify(message ?? null)).digest("hex")
+}
+
 export class ParentWakeFlushRunner {
   private readonly holdReasons = new Map<string, string>()
   private readonly noticeHolds = new Map<string, Map<string, string>>()
   private readonly heldRetries = new Map<string, { readonly reason: string; readonly delayMs: number }>()
+  private readonly unchangedHistory?: UnchangedHistory
+  /** The parent's newest message at the last check that held everything. */
+  private readonly newestMessages = new Map<string, string>()
 
-  constructor(private readonly deps: ParentWakeFlushRunnerDeps) {}
+  constructor(private readonly deps: ParentWakeFlushRunnerDeps) {
+    this.unchangedHistory = deps.notifierDeps.historyChanges && new UnchangedHistory(deps.notifierDeps.historyChanges)
+  }
 
   holdReason(sessionID: string): string | undefined {
     return this.holdReasons.get(sessionID)
@@ -57,12 +68,14 @@ export class ParentWakeFlushRunner {
     return this.noticeHolds.get(sessionID)?.get(notice)
   }
 
-  async flushPendingParentWake(sessionID: string): Promise<void> {
+  /** `recheck` marks a flush a timer starts: it may skip the read of a history that has not changed. */
+  async flushPendingParentWake(sessionID: string, recheck = false): Promise<void> {
     if (!this.deps.isOpen()) return
     if (!this.deps.pendingQueue.hasWake(sessionID)) {
       this.holdReasons.delete(sessionID)
       this.noticeHolds.delete(sessionID)
       this.heldRetries.delete(sessionID)
+      this.newestMessages.delete(sessionID)
       this.clearPendingParentWakeTimer(sessionID)
       await this.deps.reconcileReceipts(sessionID)
       if (!this.deps.pendingQueue.hasWake(sessionID)) return
@@ -89,10 +102,14 @@ export class ParentWakeFlushRunner {
     }
     // Read on first use: a flush that only defers and reschedules, about once a second while the parent is busy,
     // must not page the parent's history.
+    let revision: number | undefined
     const receiptHistory = latestWake.notifications.some(isRunWakeNotice) || latestWake.keyedNotices?.length
-      ? readOnce(() => this.deps.sessionInspector.loadMessages(sessionID, true, (messages) => latestWake.notifications.every((notice) =>
-        reconcileRunNotice({ sessionID, notice, history: { messages, complete: false }, wantsReply: latestWake.shouldReply,
-          noReply: !latestWake.shouldReply, tracked: false }).kind === "settled"), this.historyFloor(sessionID, latestWake)))
+      ? readOnce(() => {
+        revision = this.unchangedHistory?.beforeRead(sessionID)
+        return this.deps.sessionInspector.loadMessages(sessionID, true, (messages) => latestWake.notifications.every((notice) =>
+          reconcileRunNotice({ sessionID, notice, history: { messages, complete: false }, wantsReply: latestWake.shouldReply,
+            noReply: !latestWake.shouldReply, tracked: false }).kind === "settled"), this.historyFloor(sessionID, latestWake))
+      })
       : undefined
     if (await this.dropAdmittedWakeConsumedByParent(sessionID, latestWake)) {
       return
@@ -131,6 +148,11 @@ export class ParentWakeFlushRunner {
       if (latestWake.shouldReply) {
         this.schedulePendingParentWakeFlush(sessionID)
       }
+      return
+    }
+
+    if (recheck && await this.stillHeld(sessionID, latestWake, sessionActive)) {
+      this.schedulePendingParentWakeFlush(sessionID)
       return
     }
 
@@ -201,6 +223,14 @@ export class ParentWakeFlushRunner {
       receiptHistory,
       emptyAssistantTurnRetry,
       toolWaitDecision: finalToolWaitDecision,
+      reportAllHeld: ({ history, held, retryAt }) => {
+        const pending = this.deps.pendingQueue.getWake(sessionID)
+        // A notice queued during the dispatch has not been checked yet.
+        if (revision === undefined || !history.complete || !pending || pending.shouldReply !== latestWake.shouldReply ||
+          !pending.notifications.every((notice) => held.includes(notice))) return
+        this.newestMessages.set(sessionID, fingerprint(history.messages.at(-1)))
+        this.unchangedHistory?.checked(sessionID, revision, this.heldState(sessionID, pending), retryAt)
+      },
       ...(forceDispatchAfterActiveDefer ? { skipPromptGateStatusCheck: true } : {}),
     })
     if (forceDispatchAfterActiveDefer) {
@@ -218,7 +248,7 @@ export class ParentWakeFlushRunner {
       sessionID,
       async () => {
         try {
-          await this.flushPendingParentWake(sessionID)
+          await this.flushPendingParentWake(sessionID, true)
         } finally {
           this.deps.notifierDeps.onScheduledFlushSettled?.(sessionID)
         }
@@ -306,6 +336,22 @@ export class ParentWakeFlushRunner {
     return true
   }
 
+  /** What a flush decides from besides the history. */
+  private heldState(sessionID: string, wake: PendingParentWake): string {
+    return `${JSON.stringify(wake)}\n${this.deps.dispatchedTracker.receiptState(sessionID)}`
+  }
+
+  /**
+   * Whether this retry would find what the last one found. An idle parent's newest message is read as well, so an
+   * answer whose events were missed is still noticed by the next retry; a busy one changes it with every step, and
+   * nothing settles before its turn ends.
+   */
+  private async stillHeld(sessionID: string, wake: PendingParentWake, sessionActive: boolean): Promise<boolean> {
+    if (!this.unchangedHistory?.isUnchanged(sessionID, this.heldState(sessionID, wake))) return false
+    return sessionActive ||
+      fingerprint(await this.deps.sessionInspector.loadNewestMessage(sessionID)) === this.newestMessages.get(sessionID)
+  }
+
   /** The pending wake's history read also settles this parent's dispatched run receipts, so its floor covers both. */
   private historyFloor(sessionID: string, wake: PendingParentWake): number | undefined {
     return runNoticesHistoryFloor(sessionID, [...wake.notifications, ...this.deps.dispatchedTracker.runWakeNotices(sessionID)])
@@ -321,6 +367,7 @@ export class ParentWakeFlushRunner {
       readonly retainPendingWake?: boolean
       readonly skipPromptGateStatusCheck?: boolean
       readonly receiptHistory?: () => Promise<ParentWakeHistory | undefined>
+      readonly reportAllHeld?: Parameters<typeof sendParentWakePrompt>[0]["reportAllHeld"]
     },
   ): Promise<void> {
     if (!this.deps.isOpen() || this.deps.dispatchedTracker.hasInFlight(sessionID) ||
@@ -366,6 +413,7 @@ export class ParentWakeFlushRunner {
         requeueWake: (wake) => this.requeueWake(sessionID, wake),
         scheduleFlush: (delayMs) => this.schedulePendingParentWakeFlush(sessionID, delayMs),
         reportHold: (reason) => this.reportHold(sessionID, reason),
+        ...(options.reportAllHeld ? { reportAllHeld: options.reportAllHeld } : {}),
         reportNoticeHold: (notice, reason) => {
           const holds = this.noticeHolds.get(sessionID) ?? new Map<string, string>()
           holds.set(notice, reason)

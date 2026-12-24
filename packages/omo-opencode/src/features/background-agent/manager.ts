@@ -80,6 +80,7 @@ import {
   recordToolCall,
   resolveCircuitBreakerSettings,
 } from "./loop-detector"
+import { ParentHistoryChanges } from "./parent-wake-history-changes"
 import { ParentWakeNotifier, type ParentWakePromptContext, type UndeliveredParentWake } from "./parent-wake-notifier"
 import { isFailureParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { registerManagerForCleanup, unregisterManagerForCleanup } from "./process-cleanup"
@@ -390,6 +391,7 @@ export class BackgroundManager {
   private idleDeferralTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
   private notificationQueueByParent: Map<string, Promise<void>> = new Map()
   private readonly parentWakeNotifier: ParentWakeNotifier
+  private readonly parentHistoryChanges = new ParentHistoryChanges()
   private parentWakeTextDeltaBuffers: Map<string, string> = new Map()
   private observedOutputSessions: Set<string> = new Set()
   /** The run start (taskOutputSince) a resumed or forked child was last seen to have output since. */
@@ -481,6 +483,7 @@ export class BackgroundManager {
         onPendingWakeRequeued: (sessionID) => this.updateBackgroundTaskMarker(sessionID),
         onScheduledFlushSettled: (sessionID) => this.recordScheduledFlushSettled(sessionID),
         reserveOwnerWork: this.reserveOwnerWork,
+        historyChanges: this.parentHistoryChanges,
       },
       {
         pendingRetryMs: PENDING_PARENT_WAKE_RETRY_MS,
@@ -503,6 +506,7 @@ export class BackgroundManager {
       settleReceipts: (sessionID, notice) => this.parentWakeNotifier.settleRunNotice(sessionID, notice),
       reserveOwnerWork: this.reserveOwnerWork,
       adopt: (record) => this.adoptRecordedRun(record),
+      historyChanges: this.parentHistoryChanges,
     })
     if (this.enableParentSessionNotifications) {
       this.runAdoptionTimer = setTimeout(() => {
@@ -2514,6 +2518,7 @@ The fallback retry session is now created and can be inspected directly.
 
   handleEvent(event: Event): void {
     if (this.shutdownTriggered) return
+    this.parentHistoryChanges.record(event)
     const props = event.properties
 
     if (event.type.startsWith(SESSION_NEXT_EVENT_PREFIX)) {

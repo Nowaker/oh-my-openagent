@@ -53,6 +53,8 @@ type ParentWakePromptDispatchInput = {
   readonly hasTrackedRunNotice?: (notice: string, key?: string) => boolean
   readonly readHistory?: () => Promise<ParentWakeHistory | undefined>
   readonly reportNoticeHold?: (notice: string, reason: string) => void
+  /** Everything in the wake was checked against `history` and is held; `retryAt` is when time alone changes that. */
+  readonly reportAllHeld?: (check: { readonly history: ParentWakeHistory; readonly held: readonly string[]; readonly retryAt?: number }) => void
   readonly readSessionRoute?: () => Promise<SessionRoute | undefined>
 }
 
@@ -132,6 +134,9 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     if (parts.length === 0 && !legacyPart) {
       // Every held notice waits out a failed-reply back-off: check again when the earliest one ends, not every few seconds.
       keepHeld(!heldWithoutRetry && retryAts.length > 0 ? Math.max(0, Math.min(...retryAts) - Date.now()) : undefined)
+      if (history && held.length > 0) {
+        input.reportAllHeld?.({ history, held, ...(retryAts.length > 0 ? { retryAt: Math.min(...retryAts) } : {}) })
+      }
       return
     }
 

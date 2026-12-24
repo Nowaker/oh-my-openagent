@@ -4,6 +4,7 @@ import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { ParentWakePromptContext, PendingParentWake } from "./parent-wake-dedupe"
 import { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import { ParentWakeFlushRunner } from "./parent-wake-flush-runner"
+import { UnchangedHistory } from "./parent-wake-history-changes"
 import { runNoticesHistoryFloor } from "./parent-wake-history-floor"
 import { ParentWakePendingQueue } from "./parent-wake-pending-queue"
 import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
@@ -28,10 +29,12 @@ export class ParentWakeNotifier {
   private readonly flushRunner: ParentWakeFlushRunner
   private readonly onPendingWakeRequeued?: (sessionID: string) => void
   private readonly receiptChecks = new Map<string, Promise<void>>()
+  private readonly unchangedHistory?: UnchangedHistory
   private closed = false
 
   constructor(deps: ParentWakeNotifierDeps, options: ParentWakeNotifierOptions) {
     this.onPendingWakeRequeued = deps.onPendingWakeRequeued
+    this.unchangedHistory = deps.historyChanges && new UnchangedHistory(deps.historyChanges)
     this.pendingQueue = new ParentWakePendingQueue({
       pendingRetryMs: options.pendingRetryMs,
       enqueueNotificationForParent: deps.enqueueNotificationForParent,
@@ -39,7 +42,7 @@ export class ParentWakeNotifier {
     this.dispatchedTracker = new ParentWakeDispatchedTracker({
       failureRequeueWindowMs: options.failureRequeueWindowMs,
       onReceiptCheckDue: (sessionID) => {
-        void this.reconcileReceipts(sessionID).finally(() => {
+        void this.recheckReceipts(sessionID).finally(() => {
           if (!this.closed) deps.onScheduledFlushSettled?.(sessionID)
         }).catch((error: unknown) => logParentWakeWindowRecoveryError(sessionID, error))
       },
@@ -102,6 +105,16 @@ export class ParentWakeNotifier {
     return this.dispatchedTracker.hasRecentRunReplyDispatch(sessionID)
   }
 
+  /** The timer's check: a history that has not changed since the last complete read cannot settle a receipt. */
+  private recheckReceipts(sessionID: string): Promise<void> {
+    if (this.closed || !this.unchangedHistory?.isUnchanged(sessionID, this.dispatchedTracker.receiptState(sessionID))) {
+      return this.reconcileReceipts(sessionID)
+    }
+    this.dispatchedTracker.noteReceiptCheck(sessionID, false)
+    this.dispatchedTracker.ensureRunWakeTimer(sessionID)
+    return Promise.resolve()
+  }
+
   private reconcileReceipts(sessionID: string): Promise<void> {
     if (this.closed || !this.hasRunReceipts(sessionID)) return Promise.resolve()
     const current = this.receiptChecks.get(sessionID)
@@ -109,8 +122,12 @@ export class ParentWakeNotifier {
     const since = runNoticesHistoryFloor(sessionID, this.dispatchedTracker.runWakeNotices(sessionID))
     const before = this.dispatchedTracker.receiptState(sessionID)
     let retried = false
+    const revision = this.unchangedHistory?.beforeRead(sessionID)
     const pass = this.sessionInspector.loadMessages(sessionID, true, undefined, since).then((messages) => {
-      if (!this.closed) retried = this.acceptReceiptRetries(sessionID, messages)
+      if (this.closed) return
+      retried = this.acceptReceiptRetries(sessionID, messages)
+      const state = this.dispatchedTracker.receiptState(sessionID)
+      if (revision !== undefined && messages?.complete && state === before) this.unchangedHistory?.checked(sessionID, revision, state)
     }).catch((error: unknown) => {
       this.dispatchedTracker.markReceiptCheckFailed(sessionID)
       logParentWakeWindowRecoveryError(sessionID, error)

@@ -1,6 +1,7 @@
 import type { PromptDispatchClient, PromptMessagesQuery } from "@oh-my-opencode/utils/prompt-async-gate/types"
 import type { ReserveOwnerWork } from "../running-jobs/owner-idle"
 import type { ParentWakePromptContext } from "./parent-wake-dedupe"
+import type { ParentHistoryChanges } from "./parent-wake-history-changes"
 
 type ParentWakePromptBody = ParentWakePromptContext & {
   readonly messageID?: string
@@ -39,6 +40,8 @@ export type ParentWakeNotifierDeps = {
   readonly onPendingWakeRequeued?: (sessionID: string) => void
   readonly onScheduledFlushSettled?: (sessionID: string) => void
   readonly reserveOwnerWork?: ReserveOwnerWork
+  /** Lets receipt timers skip the read of a history that has not changed; without it every check reads. */
+  readonly historyChanges?: ParentHistoryChanges
 }
 
 export type ParentWakeNotifierOptions = {
