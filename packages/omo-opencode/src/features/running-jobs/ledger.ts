@@ -288,8 +288,15 @@ export class RunningJobsLedger {
   }
 }
 
-/** The session an `opencode -s <id>` / `--session <id>` process opened, which it claims as soon as it starts. */
-export function sessionFromArgv(argv: readonly string[]): string | undefined {
+/**
+ * The session an `opencode -s <id>` / `--session <id>` process opened, which it claims as soon as it starts. None with
+ * `--fork`, which opens a copy. Everything from `--prompt` on is ignored: a command line read from `ps` has no quotes,
+ * so the prompt's own words would pass for arguments.
+ */
+export function sessionFromArgv(commandLine: readonly string[]): string | undefined {
+  const prompt = commandLine.findIndex((arg) => arg === "--prompt" || arg.startsWith("--prompt="))
+  const argv = prompt < 0 ? commandLine : commandLine.slice(0, prompt)
+  if (argv.includes("--fork")) return undefined
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === "-s" || arg === "--session") {
