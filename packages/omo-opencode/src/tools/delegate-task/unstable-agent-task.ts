@@ -8,9 +8,10 @@ import { formatDuration } from "./time-formatter"
 import { formatDetailedError } from "./error-formatting"
 import { getSessionTools } from "../../shared/session-tools-store"
 import { normalizeSDKResponse } from "../../shared"
-import { readChildPause } from "../../features/background-agent/child-pause"
+import { pausedAtTimeout, readHoldingPause, startChildWaitClock } from "../../features/background-agent/child-pause"
 import {
   CHILD_HISTORY_WINDOW,
+  endedEarlyNote,
   idleProgress,
   UNFINISHED_STEP_IDLE_MS,
 } from "../../features/background-agent/session-stopped-on-error"
@@ -109,16 +110,18 @@ export async function executeUnstableAgentTask(
 
     const startTime = new Date()
     const timingCfg = getTimingConfig()
-    const pollStart = Date.now()
+    const clock = startChildWaitClock()
     let lastMark: string | undefined
     let markSince = 0
     let stablePolls = 0
     let terminalStatus: { status: string; error?: string } | undefined
     let completedDuringMonitoring = false
     let stoppedMidTurn = false
+    /** The child is idle on the same unfinished turn as a poll ago. */
+    let stuck = false
 
     const timeoutBudgetMs = resolveSyncPollBudgetMs(syncPollTimeoutMs, DEFAULT_SYNC_POLL_TIMEOUT_MS)
-    while (Date.now() - pollStart < timeoutBudgetMs) {
+    while (clock.elapsedMs() < timeoutBudgetMs) {
       if (ctx.abort?.aborted) {
         cleanupReason = "Parent aborted while monitoring unstable background task"
         return `Task aborted (was running in background mode).\n\nSession ID: ${sessionID}`
@@ -137,7 +140,7 @@ export async function executeUnstableAgentTask(
         break
       }
 
-      const remainingBudgetMs = timeoutBudgetMs - (Date.now() - pollStart)
+      const remainingBudgetMs = timeoutBudgetMs - clock.elapsedMs()
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(timingCfg.POLL_INTERVAL_MS, Math.max(1, remainingBudgetMs))),
       )
@@ -147,13 +150,16 @@ export async function executeUnstableAgentTask(
       const sessionStatus = allStatuses[sessionID]
 
       // A paused child is not done, though its status says idle: it goes on when the pause ends.
-      if (sessionStatus && (sessionStatus.type !== "idle" || readChildPause(sessionStatus) !== undefined)) {
+      const pause = readHoldingPause(sessionStatus, parentContext.sessionID)
+      clock.observe(pause)
+      if (sessionStatus && (sessionStatus.type !== "idle" || pause !== undefined)) {
+        stuck = false
         stablePolls = 0
         lastMark = undefined
         continue
       }
 
-      if (Date.now() - pollStart < timingCfg.MIN_STABILITY_TIME_MS) continue
+      if (clock.elapsedMs() < timingCfg.MIN_STABILITY_TIME_MS) continue
 
       const messagesCheck = await client.session.messages({ path: { id: sessionID }, query: { limit: CHILD_HISTORY_WINDOW } })
       const msgs = normalizeSDKResponse(messagesCheck, [] as Parameters<typeof idleProgress>[0], {
@@ -161,6 +167,7 @@ export async function executeUnstableAgentTask(
       })
       // The newest messages, not their count, show progress: a limited read stops counting at its limit.
       const progress = idleProgress(msgs)
+      stuck = progress.unfinished && progress.mark === lastMark
 
       if (progress.mark !== lastMark) {
         stablePolls = 0
@@ -178,6 +185,12 @@ export async function executeUnstableAgentTask(
         stoppedMidTurn = true
         break
       }
+    }
+
+    // A limit as short as the bound ends the wait first; what the child had written is still worth returning.
+    if (stuck && !terminalStatus && !completedDuringMonitoring) {
+      completedDuringMonitoring = true
+      stoppedMidTurn = true
     }
 
     if (terminalStatus) {
@@ -201,7 +214,7 @@ ${taskMetadataBlock}`
       const duration = formatDuration(startTime)
       return `SUPERVISED TASK TIMED OUT
 
-Task did not reach a stable completion signal within the monitored timeout budget.
+Task did not reach a stable completion signal within the monitored timeout budget.${pausedAtTimeout(sessionID, clock.pause())}
 Timeout budget: ${timeoutBudgetMs}ms
 
 Duration: ${duration}
@@ -222,6 +235,9 @@ ${taskMetadataBlock}`
       .filter((m) => m.info?.role === "assistant")
       .sort((a, b) => (b.info?.time?.created ?? 0) - (a.info?.time?.created ?? 0))
 
+    // Read here rather than in the poll above, because the manager may have completed the task first.
+    const { ended } = idleProgress(messages)
+
     if (assistantMessages.length === 0 && !stoppedMidTurn) {
       return `No assistant response found (task ran in background mode).\n\nSession ID: ${sessionID}`
     }
@@ -240,11 +256,14 @@ ${taskMetadataBlock}`
     }
     const duration = formatDuration(startTime)
 
-    if (stoppedMidTurn) {
+    if (stoppedMidTurn || ended) {
+      const why = ended
+        ? endedEarlyNote(ended)
+        : `The child stayed idle without finishing its turn, so the text below is what it had written and may be incomplete.
+The task was not cancelled: the child may still go on and report its result later as a background notice.`
       return `SUPERVISED TASK STOPPED BEFORE ITS TURN WAS FINISHED
 
-The child stayed idle without finishing its turn, so the text below is what it had written and may be incomplete.
-The task was not cancelled: the child may still go on and report its result later as a background notice.
+${why}
 
 Session ID: ${sessionID}
 Duration: ${duration}

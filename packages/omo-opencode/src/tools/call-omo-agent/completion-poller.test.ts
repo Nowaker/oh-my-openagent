@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from "bun:test"
 
-import { UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
+import { earlierMessages, UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
+import { readChildPause } from "../../features/background-agent/child-pause"
 import { waitForCompletion } from "./completion-poller"
 
 function createToolContext(): Parameters<typeof waitForCompletion>[1] {
@@ -28,6 +29,8 @@ function createContext(args: {
 }
 
 const PAUSE = { at: 1, state: "paused", mode: "soft", source: { kind: "tui" } }
+/** A recovery pause that nothing ends. */
+const FINAL_PAUSE = { at: 1, state: "paused", mode: "soft", source: { kind: "api", client: "parked-child-recovery" }, recovery: "outcome-unknown" }
 const USER = { info: { id: "msg_1", role: "user", time: { created: 10 } }, parts: [{ type: "text", text: "Review the diff" }] }
 const TOOL_STEP = {
   info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", time: { created: 20, completed: 30 } },
@@ -102,6 +105,43 @@ describe("waitForCompletion", () => {
     expect(limits.every((limit) => typeof limit === "number" && limit > 0)).toBe(true)
   })
 
+  test("#given a child paused for longer than the wait limit #when it is unpaused and answers #then the wait still completes", async () => {
+    // given
+    let polls = 0
+    const status = mock(async () => ({ data: { "ses-long-pause": ++polls <= 40 ? { type: "idle", paused: PAUSE } : { type: "idle" } } }))
+    const messages = mock(async () => ({ data: [USER, ANSWER] }))
+
+    // when
+    const result = await withFakeClock(10_000, () =>
+      waitForCompletion("ses-long-pause", createToolContext(), createContext({ status, messages })),
+    )
+
+    // then
+    expect(result).toBe("completed")
+    expect(polls).toBe(44)
+  })
+
+  test.each([
+    ["a person paused it just as the time ran out", PAUSE, 200_000],
+    ["it is in a pause nothing ends", FINAL_PAUSE, 10_000],
+  ])("#given a child whose wait times out when %s #then the error names the child and who paused it", async (_name, paused, stepMs) => {
+    // given
+    const status = { type: "idle", paused }
+    const context = createContext({
+      status: mock(async () => ({ data: { "ses-paused-timeout": status } })),
+      messages: mock(async () => ({ data: [USER, TOOL_STEP] })),
+    })
+
+    // when
+    const failure = await withFakeClock(stepMs, () =>
+      waitForCompletion("ses-paused-timeout", createToolContext(), context).then(String, String),
+    )
+
+    // then
+    expect(failure).toContain("ses-paused-timeout")
+    expect(failure).toContain(readChildPause(status)?.by ?? "no pause was read")
+  })
+
   test("#given a child unpaused with an unanswered prompt after an earlier answer #when it is polled #then it is not done until that prompt is answered", async () => {
     // given
     let polls = 0
@@ -121,6 +161,31 @@ describe("waitForCompletion", () => {
     // when
     const result = await withFakeClock(100, () =>
       waitForCompletion("ses-waiting", createToolContext(), createContext({ status, messages })),
+    )
+
+    // then
+    expect(result).toBe("completed")
+    expect(polls).toBe(9)
+  })
+
+  test("#given a child used again that still holds only its old answer #when it is polled #then it is not done until this call's prompt is answered", async () => {
+    // given
+    let polls = 0
+    const status = mock(async () => {
+      polls++
+      return { data: { "ses-reused": { type: "idle" } } }
+    })
+    const messages = mock(async () => ({
+      data: polls <= 5 ? [USER, ANSWER] : [USER, ANSWER, NEXT_PROMPT, {
+        info: { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop", time: { created: 50, completed: 60 } },
+        parts: [{ type: "text", text: "The tests pass" }],
+      }],
+    }))
+
+    // when
+    const result = await withFakeClock(100, () =>
+      waitForCompletion("ses-reused", createToolContext(), createContext({ status, messages }), undefined, undefined, undefined,
+        earlierMessages([USER, ANSWER], true)),
     )
 
     // then
@@ -153,6 +218,41 @@ describe("waitForCompletion", () => {
     const waited = (reads.at(-1) ?? 0) - (reads[0] ?? 0)
     expect(waited).toBeGreaterThanOrEqual(UNFINISHED_STEP_IDLE_MS)
     expect(waited).toBeLessThan(UNFINISHED_STEP_IDLE_MS + 10_000)
+  })
+
+  test("#given a wait limit no longer than the bound #when the child stays idle on a tool-calls step until it runs out #then the wait still ends as stopped mid-turn", async () => {
+    // given
+    const context = createContext({
+      status: mock(async () => ({ data: { "ses-short-limit": { type: "idle" } } })),
+      messages: mock(async () => ({ data: [USER, TOOL_STEP] })),
+    })
+
+    // when
+    const result = await withFakeClock(1_000, () =>
+      waitForCompletion("ses-short-limit", createToolContext(), context, UNFINISHED_STEP_IDLE_MS).catch(String),
+    )
+
+    // then
+    expect(result).toBe("stopped-mid-turn")
+  })
+
+  test.each(["reject", "cancel"])("#given a person ended the child's turn at a tool-calls step (%s) #when it is polled #then the wait ends as stopped mid-turn without the bound", async (ended) => {
+    // given
+    let polls = 0
+    const status = mock(async () => {
+      polls++
+      return { data: { "ses-ended": { type: "idle" } } }
+    })
+    const messages = mock(async () => ({ data: [USER, { ...TOOL_STEP, info: { ...TOOL_STEP.info, ended } }] }))
+
+    // when
+    const result = await withFakeClock(100, () =>
+      waitForCompletion("ses-ended", createToolContext(), createContext({ status, messages })),
+    )
+
+    // then
+    expect(result).toBe("stopped-mid-turn")
+    expect(polls).toBe(4)
   })
 
   test("#given promptAsync returned before OpenCode saved a user message #when the child session stays idle with zero messages #then it fails as a prompt acceptance error", async () => {

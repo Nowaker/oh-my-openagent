@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { BackgroundManager } from "./manager"
+import { mergeParentWakeNotifications } from "./parent-wake-dedupe"
 import type { BackgroundTask } from "./types"
 
 const PARK = {
@@ -113,6 +114,74 @@ describe("BackgroundManager polling a child session that is paused", () => {
     ])
     expect(task.status).toBe("running")
     expect(task.progress?.lastUpdate.getTime() ?? 0).toBeGreaterThanOrEqual(before)
+  })
+
+  test("#given a child paused, resumed, paused and resumed again while its parent is busy #when the notices are merged into one wake #then none is dropped as a repeat, and each names its pause's time", async () => {
+    // given
+    const state = { status: {} as Record<string, unknown> }
+    const { manager, wakes } = createManager(state, "ses-paused-twice")
+    const task = createRunningTask("ses-paused-twice")
+    manager["tasks"].set(task.id, task)
+    const now = Date.now()
+    const pausedAt = [now - 2_000, now - 1_000]
+
+    // when
+    for (const at of pausedAt) {
+      state.status = { type: "idle", paused: { at, state: "paused", mode: "soft", source: { kind: "tui" } } }
+      await poll(manager)
+      state.status = { type: "busy" }
+      await poll(manager)
+    }
+    await manager.shutdown()
+
+    // then
+    const merged = wakes.reduce<string[]>((held, wake) => mergeParentWakeNotifications(held, wake.notification), [])
+    expect(merged.map((notification) => notification.split("\n")[1])).toEqual([
+      "[BACKGROUND TASK PAUSED]",
+      "[BACKGROUND TASK RESUMED]",
+      "[BACKGROUND TASK PAUSED]",
+      "[BACKGROUND TASK RESUMED]",
+    ])
+    for (const [index, notification] of merged.entries()) {
+      expect(notification).toContain(new Date(pausedAt[Math.floor(index / 2)]!).toISOString())
+    }
+  })
+
+  test.each([
+    ["its answer was finished", { finish: "stop" }, 0, true],
+    ["a tool step was finished", { finish: "tool-calls" }, 0, false],
+    ["its answer was finished, but only that of an earlier run", { finish: "stop" }, 60_000, false],
+  ])("#given a child paused just as %s #when polled #then only its own finished answer is offered in the PAUSED notice, and the task keeps running", async (_name, end, earlierBy, ready) => {
+    // given
+    const started = Date.now() - 60_000
+    const paused = { at: started + 50, state: "paused", mode: "soft", source: { kind: "tui" } }
+    let reads = 0
+    const messages = () => {
+      reads++
+      return [
+        { info: { id: "msg_1", role: "user", time: { created: started - earlierBy + 10 } }, parts: [{ type: "text", text: "Review the diff" }] },
+        {
+          info: { id: "msg_2", role: "assistant", parentID: "msg_1", ...end, time: { created: started - earlierBy + 20, completed: started - earlierBy + 30 } },
+          parts: [{ type: "text", text: "The diff looks right" }],
+        },
+      ]
+    }
+    const { manager, wakes, aborted } = createManager({ status: { type: "idle", paused }, messages }, "ses-answer-then-pause")
+    const task = createRunningTask("ses-answer-then-pause", { startedAt: new Date(started), runOutputSince: started })
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await poll(manager)
+    const readsForNotice = reads
+    await poll(manager, 2)
+    const state = { status: task.status, aborted: [...aborted], reads }
+    await manager.shutdown()
+
+    // then
+    expect(state).toEqual({ status: "running", aborted: [], reads: readsForNotice })
+    expect(wakes).toHaveLength(1)
+    expect(wakes[0]?.notification).toContain("[BACKGROUND TASK PAUSED]")
+    expect(wakes[0]?.notification.includes(`background_output(task_id="${task.id}"`)).toBe(ready)
   })
 
   test("#given a parked child with no progress for hours #when polled #then the inactivity timeout leaves it alone", async () => {

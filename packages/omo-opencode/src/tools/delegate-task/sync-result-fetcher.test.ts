@@ -31,6 +31,34 @@ describe("fetchSyncResult", () => {
     expect(result).toEqual({ ok: true, textContent: "Latest response" })
   })
 
+  test("#given a person ended the child's turn #when the result is fetched #then its text comes back marked, not as a plain answer", async () => {
+    //#given
+    const { fetchSyncResult } = require("./sync-result-fetcher")
+    const step = (ended?: string) => ({
+      session: {
+        messages: async () => ({
+          data: [
+            { info: { id: "msg_001", role: "user", time: { created: 1000 } } },
+            {
+              info: { id: "msg_002", role: "assistant", finish: "tool-calls", ended, time: { created: 2000 } },
+              parts: [{ type: "text", text: "Partial words" }, { type: "tool" }],
+            },
+          ],
+        }),
+      },
+    })
+
+    //#when
+    const ended = await fetchSyncResult(step("reject"), "ses_test")
+    const unmarked = await fetchSyncResult(step(), "ses_test")
+
+    //#then
+    expect(ended.ok).toBe(true)
+    expect(ended.textContent).toContain("Partial words")
+    expect(ended.textContent).not.toBe("Partial words")
+    expect(unmarked).toEqual({ ok: true, textContent: "Partial words" })
+  })
+
   test("#given an answer and a closing compaction's summary #when the result is fetched #then the answer is returned, not the summary", async () => {
     //#given
     const { fetchSyncResult } = require("./sync-result-fetcher")

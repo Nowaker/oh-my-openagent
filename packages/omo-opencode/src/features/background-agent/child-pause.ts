@@ -2,6 +2,7 @@ import { isRecord } from "@oh-my-opencode/utils"
 import { log } from "../../shared/logger"
 import { pauseAction, pauseHolder, type PauseAction, type PauseHolder } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
+import { isActiveSessionStatus } from "./session-status-classifier"
 import type { BackgroundTask } from "./types"
 
 /** The `source.client` of a start Vibeterm queued for a working-session slot. */
@@ -67,6 +68,51 @@ export function readChildPause(status: unknown, parentSessionID?: string): Child
   }
 }
 
+/** Whether nothing ends a pause: its input may already have run, or can no longer be sent as it was. */
+export function isFinalPause(pause: ChildPause): boolean {
+  return pause.action === "relaunch-outcome-unknown" || pause.action === "relaunch"
+}
+
+/** The pause that holds a child now; none for one that is still finishing the step it will pause after. */
+export function readHoldingPause(status: unknown, parentSessionID?: string): ChildPause | undefined {
+  const pause = readChildPause(status, parentSessionID)
+  if (pause?.state !== "pending") return pause
+  return isRecord(status) && typeof status.type === "string" && isActiveSessionStatus(status.type) ? undefined : pause
+}
+
+/**
+ * The clock of a foreground wait on a child. It stands still while the child is in a pause that can still end, so a long
+ * pause leaves the wait its time. A final pause does not stop it, or the wait would never end.
+ */
+export function startChildWaitClock() {
+  const startedAt = Date.now()
+  let pausedMs = 0
+  let pausedSince: number | undefined
+  let pause: ChildPause | undefined
+  return {
+    /** Takes the pause each poll read, or none. */
+    observe(seen: ChildPause | undefined): void {
+      if (pausedSince !== undefined || seen !== undefined) {
+        const now = Date.now()
+        if (pausedSince !== undefined) pausedMs += now - pausedSince
+        pausedSince = seen && !isFinalPause(seen) ? now : undefined
+      }
+      pause = seen
+    },
+    elapsedMs(): number {
+      const now = Date.now()
+      return (pausedSince ?? now) - startedAt - pausedMs
+    },
+    /** The pause the last poll read. */
+    pause: (): ChildPause | undefined => pause,
+  }
+}
+
+/** What a foreground wait that ran out of time adds when the child was paused then; empty when it was not. */
+export function pausedAtTimeout(sessionID: string, pause: ChildPause | undefined): string {
+  return pause ? ` The child ${sessionID} is paused. Paused by: ${pause.by}.${pause.reason ? ` Reason: ${pause.reason}` : ""}` : ""
+}
+
 /**
  * Whether the engine can resubmit this parked child. Only the stored pause tells: `session.status()` drops the evidence,
  * and a park on a later step of a turn never has any, because an earlier step already ran.
@@ -121,19 +167,29 @@ function pausedEnding(pause: ChildPause, resubmittable: boolean): string {
   }
 }
 
-export function childPausedNotice(task: BackgroundTask, pause: ChildPause, resubmittable = false): string {
+// Both notices name the time of their pause: a busy parent's queue drops a notice whose text it already holds, so without
+// it a second pause would leave the parent with RESUMED as the last word.
+export function childPausedNotice(
+  task: BackgroundTask,
+  pause: ChildPause,
+  { resubmittable = false, answerReady = false }: { readonly resubmittable?: boolean; readonly answerReady?: boolean } = {},
+): string {
   const ends = pausedEnding(pause, resubmittable)
+  const answer = answerReady
+    ? `It had finished its answer when it was paused. You can read it now with \`background_output(task_id="${task.id}", full_session=true, from_end=true, message_limit=5)\`; the task reports it as its result once the pause ends.\n\n`
+    : ""
   return `${header(task, "BACKGROUND TASK PAUSED")}
+- Paused at: ${new Date(pause.at).toISOString()}
 - Paused by: ${pause.by}${pause.reason ? `\n- Reason: ${pause.reason}` : ""}${pause.route ? `\n- Refused route: \`${pause.route}\`` : ""}
 
-${ends} The task is still running and is not cancelled for inactivity while paused; you get [BACKGROUND TASK RESUMED] when it continues.
+${answer}${ends} The task is still running and is not cancelled for inactivity while paused; you get [BACKGROUND TASK RESUMED] when it continues.
 </system-reminder>`
 }
 
-export function childResumedNotice(task: BackgroundTask, pausedForMs: number): string {
-  const minutes = Math.max(1, Math.round(pausedForMs / 60_000))
+export function childResumedNotice(task: BackgroundTask, pausedAt: number): string {
+  const minutes = Math.max(1, Math.round((Date.now() - pausedAt) / 60_000))
   return `${header(task, "BACKGROUND TASK RESUMED")}
 
-Its session was unpaused after about ${minutes} min and the task is running again; its result arrives as usual.
+Its session, paused at ${new Date(pausedAt).toISOString()}, was unpaused after about ${minutes} min and the task is running again; its result arrives as usual.
 </system-reminder>`
 }

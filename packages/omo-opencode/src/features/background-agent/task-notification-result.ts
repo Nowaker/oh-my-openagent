@@ -1,7 +1,7 @@
 import { log, normalizeSDKResponse } from "../../shared"
 import type { BackgroundTaskNotificationResult } from "./background-task-notification-template"
 import type { OpencodeClient } from "./opencode-client"
-import { isCompaction } from "./session-stopped-on-error"
+import { endedEarly, isCompaction } from "./session-stopped-on-error"
 
 /** Longest final answer a completion notice carries inline; past it the notice points at `background_output`. */
 export const TASK_NOTIFICATION_RESULT_MAX_CHARS = 6000
@@ -10,7 +10,7 @@ export const TASK_NOTIFICATION_RESULT_MAX_CHARS = 6000
 const RESULT_MESSAGE_WINDOW = 20
 
 type ResultPart = { type?: string; text?: string; synthetic?: boolean }
-type ResultMessage = { info?: { role?: string; time?: { created?: number }; summary?: unknown }; parts?: ResultPart[] }
+type ResultMessage = { info?: { role?: string; time?: { created?: number }; ended?: unknown; summary?: unknown }; parts?: ResultPart[] }
 
 /** The text of the newest assistant message that has any, without compaction summaries, reasoning or synthetic parts. */
 export function finalAssistantText(messages: readonly ResultMessage[]): string | undefined {
@@ -39,7 +39,8 @@ export function capNotificationResult(
 }
 
 /**
- * The child's final answer for its completion notice, or undefined when it cannot be read. A fork child's session
+ * The child's final answer for its completion notice, or undefined when it cannot be read; empty for a turn a person
+ * ended before the child had written anything. A fork child's session
  * or resumed child's transcript includes other turns, so bound the read to the reported run.
  */
 export async function readTaskNotificationResult(
@@ -48,20 +49,34 @@ export async function readTaskNotificationResult(
   directory: string,
   window?: { readonly since?: number; readonly until?: number },
 ): Promise<BackgroundTaskNotificationResult | undefined> {
-  try {
+  const read = async (limit?: number): Promise<ResultMessage[]> => {
     const response = await client.session.messages({
       path: { id: sessionID },
-      query: { directory, limit: RESULT_MESSAGE_WINDOW },
+      query: { directory, ...(limit !== undefined && { limit }) },
     })
     const messages = normalizeSDKResponse(response, [] as ResultMessage[], { preferResponseOnMissingData: true })
-    const all = Array.isArray(messages) ? messages : []
-    const own = all.filter((message) => {
-      const created = message.info?.time?.created
-      if (window?.since !== undefined && (created === undefined || created < window.since)) return false
-      return window?.until === undefined || created === undefined || created <= window.until
-    })
+    return Array.isArray(messages) ? messages : []
+  }
+  const ofRun = (messages: readonly ResultMessage[]) => messages.filter((message) => {
+    const created = message.info?.time?.created
+    if (window?.since !== undefined && (created === undefined || created < window.since)) return false
+    return window?.until === undefined || created === undefined || created <= window.until
+  })
+  try {
+    let all = await read(RESULT_MESSAGE_WINDOW)
+    // Notices after the answer can fill the newest messages. Then the whole history is read, once for this notice: the
+    // messages route takes only a limit, no cursor, so any larger limit could be filled by notices just the same. A window
+    // that is not full, or that reaches back to before the run, already holds all of the run.
+    const reachesRunStart = window?.since !== undefined &&
+      all.some((message) => (message.info?.time?.created ?? Number.POSITIVE_INFINITY) < window.since!)
+    if (all.length >= RESULT_MESSAGE_WINDOW && !reachesRunStart && finalAssistantText(ofRun(all)) === undefined) {
+      all = await read()
+    }
+    const own = ofRun(all)
     const text = finalAssistantText(own)
-    return text === undefined ? undefined : capNotificationResult(text)
+    const ended = endedEarly(own.findLast((message) => message.info?.role === "assistant" && !isCompaction(message))?.info)
+    if (text === undefined && !ended) return undefined
+    return { ...capNotificationResult(text ?? ""), ...(ended && { ended }) }
   } catch (error) {
     log("[background-agent] Could not read the child's final answer for its notification:", {
       sessionID,

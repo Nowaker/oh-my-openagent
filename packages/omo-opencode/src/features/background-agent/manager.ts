@@ -61,7 +61,7 @@ import { ConcurrencyManager } from "./concurrency"
 import { DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
-import { childPausedNotice, childResumedNotice, OUTCOME_UNKNOWN_ERROR, parkIsResubmittable, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
+import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, parkIsResubmittable, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -90,9 +90,13 @@ import { isAbortError } from "../../shared/is-abort-error"
 import {
   type AssistantTurn,
   CHILD_HISTORY_WINDOW,
+  earlierMessages,
+  endedEarly,
   isCompaction,
+  isOpenToolCall,
   isUnfinishedStep,
   type LastTurn,
+  messagesOfRun,
   MIN_ERRORED_IDLE_POLLS,
   readLastTurn,
   UNANSWERED_PROMPT_IDLE_POLLS,
@@ -172,7 +176,7 @@ type DirectPrompt = { readonly created: number; readonly waited?: { readonly tex
 type ResumeTaskSnapshot = {
   run: Pick<
     BackgroundTask,
-    "runId" | "runOutputSince" | "wake" | "groupId" | "result" | "attempts" | "currentAttemptID" | "attemptCount" | "retryNotification"
+    "runId" | "runOutputSince" | "earlierMessages" | "wake" | "groupId" | "result" | "attempts" | "currentAttemptID" | "attemptCount" | "retryNotification"
   >
   prompt: string
   originalPrompt?: string
@@ -274,7 +278,7 @@ const PARENT_WAKE_SESSION_ACTIVITY_IN_PROGRESS_WINDOW_MS = PARENT_WAKE_TOOL_CALL
 
 interface EventProperties {
   sessionID?: string
-  info?: { id?: string; sessionID?: string; role?: unknown; error?: unknown; [key: string]: unknown }
+  info?: { id?: string; sessionID?: string; role?: unknown; error?: unknown; ended?: unknown; [key: string]: unknown }
   [key: string]: unknown
 }
 
@@ -397,6 +401,12 @@ export class BackgroundManager {
    * than an abort, or a user message came after it (a prompt still waiting, or a notice only a read can tell apart).
    */
   private unsettledTurnSessions: Set<string> = new Set()
+  /** The newest step of each child that events showed making a tool call: message.updated itself carries no parts. */
+  private readonly toolCallSteps = new Map<string, string>()
+  /** The newest user message of each child that events showed; a reply to an older one may leave it unanswered. */
+  private readonly newestPrompts = new Map<string, string>()
+  /** The whole history of a child whose newest messages decided nothing, by the ids of those newest messages. */
+  private readonly wholeHistories = new WeakMap<BackgroundTask, { newest: string; history: Promise<ChildHistory | "unreadable"> }>()
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -706,6 +716,7 @@ export class BackgroundManager {
       run: {
         runId: task.runId,
         runOutputSince: task.runOutputSince,
+        earlierMessages: task.earlierMessages,
         wake: task.wake,
         groupId: task.groupId,
         result: task.result,
@@ -1734,6 +1745,9 @@ The fallback retry session is now created and can be inspected directly.
     task.status = run.status
     task.startedAt = run.startedAt
     task.runOutputSince = run.startedAt?.getTime() ?? Date.now()
+    task.earlierMessages = undefined
+    task.answeredPrompts = undefined
+    this.wholeHistories.delete(task)
     task.completedAt = undefined
     task.error = undefined
     task.result = undefined
@@ -1831,6 +1845,7 @@ The fallback retry session is now created and can be inspected directly.
     const runId = crypto.randomUUID()
     await this.taskRecovery.persist({ ...existingTask, runId }, resumeTools, existingTask.cwd ?? this.directory)
     const resumeGeneration = this.taskRecovery.generation(existingTask.sessionId)
+    const before = await this.readChildMessages(existingTask.sessionId, CHILD_HISTORY_WINDOW)
     await this.beginDurableRun({
       ...existingTask,
       runId,
@@ -1843,6 +1858,7 @@ The fallback retry session is now created and can be inspected directly.
 
     const resumeSnapshot = this.captureResumeTaskSnapshot(existingTask, input.parentSessionId)
     this.beginTaskRun(existingTask, { runId, status: "pending" })
+    if (before !== "unreadable") existingTask.earlierMessages = earlierMessages(before, before.length < CHILD_HISTORY_WINDOW)
     const completionTimer = this.completionTimers.get(existingTask.id)
     if (completionTimer) {
       clearTimeout(completionTimer)
@@ -2252,6 +2268,8 @@ The fallback retry session is now created and can be inspected directly.
     this.observedOutputSessions.delete(sessionID)
     this.outputSeenSince.delete(sessionID)
     this.unsettledTurnSessions.delete(sessionID)
+    this.toolCallSteps.delete(sessionID)
+    this.newestPrompts.delete(sessionID)
   }
 
   private clearSessionTodoObservation(sessionID: string): void {
@@ -2434,6 +2452,8 @@ The fallback retry session is now created and can be inspected directly.
       this.completionTimers.delete(task.id)
     }
     this.beginTaskRun(task, { runId, status: "running", startedAt: candidate.startedAt })
+    // The answer that started this run was seen before it began.
+    task.answeredPrompts = new Set([candidate.messageID])
     // An event that rewrote the prompt's row while its answer was confirmed remembered it again; this run answers it.
     this.forgetAnsweredPrompts(task, candidate.messageID)
     task.originalPrompt ??= task.prompt
@@ -2507,13 +2527,17 @@ The fallback retry session is now created and can be inspected directly.
       if (!resolved?.isCurrent) return
 
       const { task } = resolved
+      this.wholeHistories.delete(task)
       // session.idle reads this when it completes on output seen in events, without fetching the messages.
       // An event carries no parts, so a user message holds the child until a read tells a notice from a prompt.
       // A step still running, or one the engine goes on from (tool-calls), holds it too: an unpaused child is idle for a
       // moment before it is busy, and its next step is stored before it has a finish.
       // A compaction summary ends with "stop" whatever the turn behind it did, so the mark ignores it, as readLastTurn does.
       const compactionSummary = role === "assistant" && info.summary === true
-      if (role === "assistant" && !compactionSummary && (info.error ? isAbortError(info.error) : !isUnfinishedStep(info))) {
+      if (role === "user" && info.noReply !== true && typeof info.id === "string") this.newestPrompts.set(sessionID, info.id)
+      const answersNewest = typeof info.parentID !== "string" || (this.newestPrompts.get(sessionID) ?? info.parentID) === info.parentID
+      const parts = info.id !== undefined && this.toolCallSteps.get(sessionID) === info.id ? [{ type: "tool" }] : []
+      if (role === "assistant" && !compactionSummary && answersNewest && (info.error ? isAbortError(info.error) : !isUnfinishedStep({ info, parts }))) {
         this.unsettledTurnSessions.delete(sessionID)
       } else if (!compactionSummary && !(role === "user" && info.noReply === true)) this.unsettledTurnSessions.add(sessionID)
       if (TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) {
@@ -2529,7 +2553,12 @@ The fallback retry session is now created and can be inspected directly.
       if (outputSince !== undefined && typeof created === "number" && created < outputSince) return
 
       const assistantError = info.error
-      if (!assistantError) return
+      if (!assistantError) {
+        if (!compactionSummary && typeof info.parentID === "string" && info.finish && !endedEarly(info) && !isUnfinishedStep({ info, parts })) {
+          task.answeredPrompts = (task.answeredPrompts ?? new Set<string>()).add(info.parentID)
+        }
+        return
+      }
 
       const errorInfo = {
         name: extractErrorName(assistantError),
@@ -2593,6 +2622,10 @@ The fallback retry session is now created and can be inspected directly.
         }
       }
       task.progress.lastUpdate = partInfo?.activityTime ?? new Date()
+
+      if (isRecord(props?.part) && typeof props.part.messageID === "string" && isOpenToolCall(props.part)) {
+        this.toolCallSteps.set(sessionID, props.part.messageID)
+      }
 
       if (partInfo?.type === "tool" || partInfo?.tool) {
         const copiedFromParent =
@@ -3235,25 +3268,56 @@ The task was re-queued on a fallback model after a retryable failure.
   /**
    * A child's newest messages, read once for everything a poll decides about it. The whole history is read when they
    * hold no assistant turn (a compaction summary is none), because the last turn and the prompts waiting behind it are read back to the newest one.
+   * A resumed child's earlier run is left out.
    */
   private async readChildHistory(sessionID: string, options: { readonly whole?: boolean } = {}): Promise<ChildHistory | "unreadable"> {
+    const all = await this.readChildMessages(sessionID, options.whole ? undefined : CHILD_HISTORY_WINDOW)
+    if (all === "unreadable") return all
+    const earlier = this.findBySession(sessionID)?.earlierMessages
+    const messages = earlier ? messagesOfRun(all, earlier) : all
+    // A read that reaches back to an earlier run holds all of this one.
+    const complete = options.whole === true || all.length < CHILD_HISTORY_WINDOW || messages.length < all.length
+    // readLastTurn skips compaction summaries, so a window whose only assistant messages are summaries holds no turn.
+    if (!complete && !messages.some((message) => message.info?.role === "assistant" && !isCompaction(message))) {
+      return this.readWholeChildHistory(sessionID, messages)
+    }
+    return { messages, complete }
+  }
+
+  /** Whether a child's current run has its whole answer, which a pause keeps the parent from hearing about. */
+  private async hasFinishedAnswer(task: BackgroundTask, sessionID: string): Promise<boolean> {
+    const history = await this.readChildHistory(sessionID)
+    if (history === "unreadable") return false
+    const turn = readLastTurn(history.messages, { since: taskOutputSince(task), apart: this.directPrompts.get(task) })
+    return turn?.kind === "answered" && !turn.ended
+  }
+
+  /** Reads a child's whole history once, then again only when its newest messages are others or an event changes one. */
+  private async readWholeChildHistory(sessionID: string, newestMessages: ChildHistory["messages"]): Promise<ChildHistory | "unreadable"> {
+    const task = this.findBySession(sessionID)
+    const newest = newestMessages.map((message) => message.info?.id).join()
+    const known = task && this.wholeHistories.get(task)
+    if (known?.newest === newest) return known.history
+    const read = { newest, history: this.readChildHistory(sessionID, { whole: true }) }
+    if (task) this.wholeHistories.set(task, read)
+    const history = await read.history
+    if (task && history === "unreadable" && this.wholeHistories.get(task) === read) this.wholeHistories.delete(task)
+    return history
+  }
+
+  /** The newest `limit` messages of a child's session, or all of them. */
+  private async readChildMessages(sessionID: string, limit?: number): Promise<readonly ChildHistoryMessage[] | "unreadable"> {
     try {
       const response = await messagesInDirectory(
         this.client,
-        { path: { id: sessionID }, ...(!options.whole && { query: { limit: CHILD_HISTORY_WINDOW } }) },
+        { path: { id: sessionID }, ...(limit !== undefined && { query: { limit } }) },
         this.directory,
       )
       if (isRecord(response) && response.error) return "unreadable"
       const messages = normalizeSDKResponse(response, [] as ChildHistoryMessage[], {
         preferResponseOnMissingData: true,
       })
-      if (!Array.isArray(messages)) return "unreadable"
-      const complete = options.whole === true || messages.length < CHILD_HISTORY_WINDOW
-      // readLastTurn skips compaction summaries, so a window whose only assistant messages are summaries holds no turn.
-      if (!complete && !messages.some((message) => message.info?.role === "assistant" && !isCompaction(message))) {
-        return this.readChildHistory(sessionID, { whole: true })
-      }
-      return { messages, complete }
+      return Array.isArray(messages) ? messages : "unreadable"
     } catch (error) {
       log("[background-agent] Could not read a child's history:", { sessionID, error })
       return "unreadable"
@@ -3278,7 +3342,9 @@ The task was re-queued on a fallback model after a retryable failure.
       this.unsettledTurnSessions.add(sessionID)
       return true
     }
-    if (isUnsettled(readLastTurn(history.messages, { ignoreAborts: true }))) this.unsettledTurnSessions.add(sessionID)
+    const task = this.findBySession(sessionID)
+    const apart = task && this.directPrompts.get(task)
+    if (isUnsettled(readLastTurn(history.messages, { ignoreAborts: true, apart }))) this.unsettledTurnSessions.add(sessionID)
     else this.unsettledTurnSessions.delete(sessionID)
     if (outputSince !== undefined && this.outputSeenSince.get(sessionID) === outputSince) return true
     if (this.historyShowsOutput(sessionID, history.messages, outputSince)) return true
@@ -3286,7 +3352,7 @@ The task was re-queued on a fallback model after a retryable failure.
     const reachesRunStart =
       outputSince !== undefined && history.messages.some((message) => (message.info?.time?.created ?? Infinity) < outputSince)
     if (history.complete || reachesRunStart) return false
-    const whole = await this.readChildHistory(sessionID, { whole: true })
+    const whole = await this.readWholeChildHistory(sessionID, history.messages)
     return whole === "unreadable" || this.historyShowsOutput(sessionID, whole.messages, outputSince)
   }
 
@@ -3840,7 +3906,7 @@ The task was re-queued on a fallback model after a retryable failure.
 
     const result = await notice.result
     const fork = task.ownMessagesSince !== undefined
-    if (fork && task.status === "completed" && this.enableParentSessionNotifications && result === undefined) {
+    if (fork && task.status === "completed" && this.enableParentSessionNotifications && !result?.text) {
       task.status = "error"
       task.error = "The fork ended without an answer of its own: nothing it wrote after the fork point could be read."
       if (liveTask.runId === task.runId && liveTask.status === "completed") {
@@ -3875,6 +3941,7 @@ The task was re-queued on a fallback model after a retryable failure.
       remainingCount,
       result,
       usage: { toolCalls: task.progress?.toolCalls },
+      answeredPrompts: task.answeredPrompts?.size,
       grouped: this.taskGroups.isGrouped(task),
     }
     if (this.enableParentSessionNotifications) {
@@ -4348,7 +4415,7 @@ The task was re-queued on a fallback model after a retryable failure.
           const pause = readChildPause(sessionStatus, task.parentSessionId)
           if (pause && (pause.state === "paused" || !(sessionStatus && isActiveSessionStatus(sessionStatus.type)))) {
             resetTurnWaits(task)
-            if (pause.action === "relaunch-outcome-unknown" || pause.action === "relaunch") {
+            if (isFinalPause(pause)) {
               // A recovery pause with no resubmission evidence is final: nothing lifts it, because its input may already have
               // run or can no longer be sent as it was. The run ends here, as its only notice.
               const fallback = pause.action === "relaunch" ? UNSENDABLE_ERROR : OUTCOME_UNKNOWN_ERROR
@@ -4357,18 +4424,19 @@ The task was re-queued on a fallback model after a retryable failure.
             }
             if (task.pausedAt !== pause.at) {
               const resubmittable = pause.action === "park" && (await parkIsResubmittable(this.client, task, pause))
+              const answerReady = await this.hasFinishedAnswer(task, sessionID)
               // Recorded only once it is announced: a resume handoff released mid-read leaves it for the next poll.
               if (!isCurrent()) continue
               task.pausedAt = pause.at
-              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, resubmittable), task.wake !== "none")
+              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, { resubmittable, answerReady }), task.wake !== "none")
             }
             continue
           }
           if (task.pausedAt !== undefined && !pause) {
-            const pausedForMs = Date.now() - task.pausedAt
+            const { pausedAt } = task
             task.pausedAt = undefined
             task.progress = { ...(task.progress ?? { toolCalls: 0 }), lastUpdate: new Date() }
-            await this.queueChildPauseNotice(task, childResumedNotice(task, pausedForMs), false)
+            await this.queueChildPauseNotice(task, childResumedNotice(task, pausedAt), false)
             if (!isCurrent()) continue
           }
           // Handle retry before checking running state
@@ -4442,7 +4510,7 @@ The task was re-queued on a fallback model after a retryable failure.
               task.consecutiveMissedPolls = 0
             }
             // Only this run's turns count: an error the child had stopped on before it was resumed is not this run's.
-            const lastTurn = readLastTurn(history.messages, { since: taskOutputSince(task) })
+            const lastTurn = readLastTurn(history.messages, { since: taskOutputSince(task), apart: this.directPrompts.get(task) })
             const settled = settleLastTurn(task, lastTurn)
             if (settled !== "wait" && settled?.kind === "errored") {
               log(
@@ -4463,7 +4531,7 @@ The task was re-queued on a fallback model after a retryable failure.
 
           // Output written before an error is not a result: only an answered last turn completes, once its waits
           // (settleLastTurn) are over.
-          const lastTurn = readLastTurn(history.messages, { ignoreAborts: true })
+          const lastTurn = readLastTurn(history.messages, { ignoreAborts: true, apart: this.directPrompts.get(task) })
           const turn = settleLastTurn(task, lastTurn)
           if (turn === "wait") continue
           if (turn?.kind === "errored") {

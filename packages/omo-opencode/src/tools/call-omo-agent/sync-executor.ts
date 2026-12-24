@@ -7,6 +7,7 @@ import {
   syncSubagentSessions,
 } from "../../features/claude-code-session-state"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../../hooks/shared/prompt-async-gate"
+import type { EarlierMessages } from "../../features/background-agent/session-stopped-on-error"
 import { getAgentToolRestrictions, isAmbiguousPostDispatchPromptFailure, log } from "../../shared"
 import { normalizeAgentForPrompt, stripAgentListSortPrefix } from "../../shared/agent-display-names"
 import {
@@ -21,7 +22,7 @@ import { deleteSessionTools, setSessionTools } from "../../shared/session-tools-
 import type { BackgroundManager } from "../../features/background-agent"
 import { handOffSyncTask, startForegroundHandoffTimer } from "../delegate-task/sync-foreground-handoff"
 import { waitForCompletion } from "./completion-poller"
-import { processMessages, readSyncReply, type SyncReply } from "./message-processor"
+import { processMessages, readEarlierMessages, readSyncReply, type SyncReply } from "./message-processor"
 import { createOrGetSession } from "./session-creator"
 import type { CallOmoAgentArgs } from "./types"
 
@@ -199,6 +200,7 @@ export async function executeSync(
       })
     }
 
+    const earlier = session.isNew ? undefined : await readEarlierMessages(sessionID, ctx)
     let syncReply: SyncReply | undefined
     try {
       if (!hasPrompt(ctx.client.session)) {
@@ -260,13 +262,16 @@ export async function executeSync(
       return `Error: Failed to send prompt: ${errorMessage}\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
     }
 
-    const waited = await deps.waitForCompletion(sessionID, toolContext, ctx, undefined, handoffTimer.signal, syncReply)
+    const reused: [] | [EarlierMessages] = earlier ? [earlier] : []
+    const waited = await deps.waitForCompletion(sessionID, toolContext, ctx, undefined, handoffTimer.signal, syncReply, ...reused)
     if (waited === "handed-off" && deps.handoff) return await handOff(deps.handoff.manager, sessionID)
 
     const responseText = await deps.processMessages(
       sessionID,
       ctx,
       typeof waited === "object" ? waited.reply : undefined,
+      earlier,
+      waited === "stopped-mid-turn" ? "(No text output)" : undefined,
     )
 
     const stopped =

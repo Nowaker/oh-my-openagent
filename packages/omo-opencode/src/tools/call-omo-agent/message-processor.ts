@@ -1,11 +1,18 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { z } from "zod"
-import { getStoppedSessionError, isCompaction } from "../../features/background-agent/session-stopped-on-error"
+import {
+  CHILD_HISTORY_WINDOW,
+  type EarlierMessages,
+  earlierMessages,
+  getStoppedSessionError,
+  isCompaction,
+  messagesOfRun,
+} from "../../features/background-agent/session-stopped-on-error"
 import { log, normalizeSDKResponse } from "../../shared"
 import { consumeNewMessages } from "../../shared/session-cursor"
 
 interface SDKMessage {
-  info?: { role?: string; error?: unknown; time?: { created?: number } }
+  info?: { id?: string; parentID?: string; role?: string; error?: unknown; time?: { created?: number } }
   parts?: Array<{ type: string; text?: string; content?: string | Array<{ type: string; text?: string }> }>
 }
 
@@ -34,8 +41,30 @@ export function readSyncReply(response: unknown, sessionID: string): SyncReply |
   if (result.success && result.data.info.sessionID === sessionID && !isCompaction(result.data)) return result.data
 }
 
-export async function processMessages(sessionID: string, ctx: PluginInput, syncReply?: SyncReply): Promise<string> {
-  const messages: SDKMessage[] = syncReply ? [syncReply] : await readMessages(sessionID, ctx)
+/** What a child held before it is prompted again, or undefined when that cannot be read. */
+export async function readEarlierMessages(sessionID: string, ctx: PluginInput): Promise<EarlierMessages | undefined> {
+  try {
+    const result = await ctx.client.session.messages({ path: { id: sessionID }, query: { limit: CHILD_HISTORY_WINDOW } })
+    if (result.error) return undefined
+    const messages = normalizeSDKResponse(result, [] as Parameters<typeof earlierMessages>[0], { preferResponseOnMissingData: true })
+    return earlierMessages(messages, messages.length < CHILD_HISTORY_WINDOW)
+  } catch (error) {
+    log(`[call_omo_agent] Could not read what the child held before its prompt:`, { sessionID, error: String(error) })
+    return undefined
+  }
+}
+
+export async function processMessages(
+  sessionID: string,
+  ctx: PluginInput,
+  syncReply?: SyncReply,
+  earlier?: EarlierMessages,
+  /** What to return for a child that wrote nothing, which otherwise throws. */
+  whenEmpty?: string,
+): Promise<string> {
+  const all: SDKMessage[] = syncReply ? [syncReply] : await readMessages(sessionID, ctx)
+  // The cursor below forgets what it handed out when OMO restarts; what the child held before its prompt does not.
+  const messages = earlier && !syncReply ? messagesOfRun(all, earlier) : all
   log(`[call_omo_agent] Got ${messages.length} messages`)
 
   // Include both assistant messages AND tool messages
@@ -45,6 +74,7 @@ export async function processMessages(sessionID: string, ctx: PluginInput, syncR
   )
 
   if (relevantMessages.length === 0) {
+    if (whenEmpty !== undefined) return whenEmpty
     log(`[call_omo_agent] No assistant or tool messages found`)
     log(`[call_omo_agent] All messages:`, JSON.stringify(messages, null, 2))
     throw new Error("No assistant or tool response found")
@@ -98,7 +128,7 @@ export async function processMessages(sessionID: string, ctx: PluginInput, syncR
 
   log(`[call_omo_agent] Got response, length: ${responseText.length}`)
 
-  return responseText
+  return responseText || (whenEmpty ?? "")
 }
 
 async function readMessages(sessionID: string, ctx: PluginInput) {

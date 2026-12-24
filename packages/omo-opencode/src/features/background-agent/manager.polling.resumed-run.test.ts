@@ -7,7 +7,7 @@ import { BackgroundManager } from "./manager"
 import type { BackgroundTask } from "./types"
 
 type StoredMessage = {
-  info: { role: string; id: string; finish?: string; time: { created: number; completed?: number } }
+  info: { role: string; id: string; parentID?: string; finish?: string; time: { created: number; completed?: number } }
   parts: Array<{ type: string; text?: string }>
 }
 
@@ -33,11 +33,11 @@ describe("BackgroundManager polling a resumed run", () => {
   const sessionId = "ses_resumed_child"
   const earlier = Date.now() - 60_000
 
-  function rig() {
+  function rig(aheadMs = 0) {
     const messages: StoredMessage[] = [
-      { info: { role: "user", id: "msg_1", time: { created: earlier } }, parts: [{ type: "text", text: "go" }] },
+      { info: { role: "user", id: "msg_1", time: { created: earlier + aheadMs } }, parts: [{ type: "text", text: "go" }] },
       {
-        info: { role: "assistant", id: "msg_2", finish: "stop", time: { created: earlier + 1, completed: earlier + 2 } },
+        info: { role: "assistant", id: "msg_2", parentID: "msg_1", finish: "stop", time: { created: earlier + aheadMs + 1, completed: earlier + aheadMs + 2 } },
         parts: [{ type: "text", text: "earlier answer" }],
       },
     ]
@@ -57,7 +57,7 @@ describe("BackgroundManager polling a resumed run", () => {
           return {}
         },
         todo: async () => ({ data: [] }),
-        messages: async () => ({ data: [...messages] }),
+        messages: async () => ({ data: messages.toSorted((a, b) => a.info.time.created - b.info.time.created) }),
       },
     }
     const manager = new BackgroundManager({
@@ -122,5 +122,31 @@ describe("BackgroundManager polling a resumed run", () => {
 
     expect(task.status).toBe("completed")
     await manager.shutdown()
+  })
+
+  test("#given an earlier run dated an hour ahead #when polled before and after the new prompt is answered #then only the new answer completes the run", async () => {
+    // given
+    const { manager, task, messages, aborted } = rig(3_600_000)
+
+    // when
+    await resume(manager)
+    await manager["pollRunningTasks"]()
+    const beforePrompt = task.status
+    const now = Date.now()
+    messages.push({ info: { role: "user", id: "msg_3", time: { created: now } }, parts: [{ type: "text", text: "continue" }] })
+    await manager["pollRunningTasks"]()
+    const beforeAnswer = task.status
+    const abortedEarly = [...aborted]
+    messages.push({
+      info: { role: "assistant", id: "msg_4", parentID: "msg_3", finish: "stop", time: { created: now + 1, completed: now + 2 } },
+      parts: [{ type: "text", text: "next answer" }],
+    })
+    await manager["pollRunningTasks"]()
+    const afterAnswer = task.status
+    await manager.shutdown()
+
+    // then
+    expect([beforePrompt, beforeAnswer, afterAnswer]).toEqual(["running", "running", "completed"])
+    expect(abortedEarly).toEqual([])
   })
 })

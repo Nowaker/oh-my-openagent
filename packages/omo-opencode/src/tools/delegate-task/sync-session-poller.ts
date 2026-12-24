@@ -5,6 +5,7 @@ import { getTerminalSessionError, isSessionComplete } from "./sync-session-turns
 import { log } from "../../shared/logger"
 import { normalizeSDKResponse } from "../../shared"
 import { MIN_SESSION_GONE_POLLS } from "../../features/background-agent/session-existence"
+import { type ChildPause, isFinalPause, pausedAtTimeout, readHoldingPause } from "../../features/background-agent/child-pause"
 import { isUnfinishedStep } from "../../features/background-agent/session-stopped-on-error"
 import { formatDeletedSyncSessionError, isSyncSessionDeleted } from "./sync-session-existence"
 import { SYNC_POLL_HANDED_OFF } from "./sync-foreground-handoff"
@@ -87,6 +88,7 @@ export async function pollSyncSession(
   let lastStatusRevision: string | undefined
   let hasFetchedNonActiveMessages = false
   let timedOut = false
+  let pause: ChildPause | undefined
   let consecutiveDeletedChecks = 0
   let assistantTurnCount = 0
   let lastSeenAssistantId: string | undefined
@@ -185,6 +187,9 @@ export async function pollSyncSession(
       const statusResult = await client.session.status()
       const allStatuses = normalizeSDKResponse(statusResult, {} as Record<string, { type: string }>)
       sessionStatus = allStatuses[input.sessionID] as typeof sessionStatus
+      pause = readHoldingPause(sessionStatus, ctx.sessionID)
+      // A paused child is not inactive: its time starts over when the pause ends. Nothing ends a final pause.
+      if (pause && !isFinalPause(pause)) inactiveStart = Date.now()
       statusFetched = true
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error)
@@ -307,7 +312,7 @@ export async function pollSyncSession(
 
     // The fallback is for an engine that stores no finish: a completed message without one. A step still running has
     // neither, and the status read before the messages can still say idle for a child that has just resumed.
-    if (!lastAssistant?.info?.finish && !isUnfinishedStep(lastAssistant?.info) && hasAssistantText) {
+    if (!lastAssistant?.info?.finish && !isUnfinishedStep(lastAssistant) && hasAssistantText) {
       if (isAwaitingChildContinuation(lastAssistant?.info?.id)) {
         continue
       }
@@ -325,6 +330,6 @@ export async function pollSyncSession(
   }
 
   return timedOut
-    ? `Poll inactivity timeout reached after ${maxPollTimeMs}ms without active OpenCode status for session ${input.sessionID}`
+    ? `Poll inactivity timeout reached after ${maxPollTimeMs}ms without active OpenCode status for session ${input.sessionID}${pause ? `.${pausedAtTimeout(input.sessionID, pause)}` : ""}`
     : null
 }

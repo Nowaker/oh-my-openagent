@@ -44,6 +44,57 @@ async function withMockedDateNow(stepMs: number, run: () => Promise<void>) {
   }
 }
 
+describe("a synchronous task's child that is paused", () => {
+  beforeEach(() => {
+    __setTimingConfig({ POLL_INTERVAL_MS: 1 })
+  })
+
+  afterEach(() => {
+    __resetTimingConfig()
+  })
+
+  const step = (finish: string) => ({
+    info: { id: "msg_002", role: "assistant", parentID: "msg_001", finish, time: { created: 2000, completed: 2001 } },
+    parts: [{ type: "text", text: "words" }],
+  })
+
+  test.each([
+    ["a pause a person lifts later", { at: 1, state: "paused", mode: "soft", source: { kind: "tui" } }, false],
+    ["a pause nothing ends", { at: 1, state: "paused", mode: "soft", source: { kind: "api", client: "parked-child-recovery" }, recovery: "outcome-unknown" }, true],
+  ])("#given %s that lasts longer than the inactivity limit #when polling #then only a final pause times out, and it says who paused", async (_name: string, paused: object, timesOut: boolean) => {
+    // given
+    const { pollSyncSession } = require("./sync-session-poller")
+    const { readChildPause } = require("../../features/background-agent/child-pause")
+    const status = { type: "idle", paused }
+    let polls = 0
+    let aborts = 0
+    const client = {
+      session: {
+        abort: async () => { aborts++ },
+        status: async () => ({ data: { ses_paused: ++polls <= 100 ? status : { type: "idle" } } }),
+        messages: async () => ({
+          data: [{ info: { id: "msg_001", role: "user", time: { created: 1000 } } }, step(polls <= 100 ? "tool-calls" : "stop")],
+        }),
+      },
+    }
+
+    // when
+    let result: string | null = null
+    await withMockedDateNow(1_000, async () => {
+      result = await pollSyncSession(createMockCtx(), client, {
+        sessionID: "ses_paused", agentToUse: "test-agent", toastManager: null, taskId: undefined,
+      }, 50_000)
+    })
+
+    // then
+    expect(aborts).toBe(timesOut ? 1 : 0)
+    if (timesOut) {
+      expect(result).toContain("ses_paused")
+      expect(result).toContain(readChildPause(status).by)
+    } else expect(result).toBeNull()
+  })
+})
+
 describe("syncPollTimeoutMs threading", () => {
   beforeEach(() => {
     __setTimingConfig({

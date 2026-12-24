@@ -1,3 +1,4 @@
+import { type EndedEarly, endedEarlyNote } from "./session-stopped-on-error"
 import type { BackgroundTaskAttempt, BackgroundTaskStatus } from "./types"
 
 export type BackgroundTaskNotificationStatus = "COMPLETED" | "CANCELLED" | "INTERRUPTED" | "ERROR"
@@ -16,6 +17,8 @@ export interface BackgroundTaskNotificationTask {
 export interface BackgroundTaskNotificationResult {
   text: string
   truncated: boolean
+  /** A person ended the child's turn before its answer, so the text may be incomplete. */
+  ended?: EndedEarly
 }
 
 export interface BackgroundTaskNotificationUsage {
@@ -78,12 +81,14 @@ export interface BackgroundTaskNotificationInput {
   remainingCount: number
   result?: BackgroundTaskNotificationResult
   usage?: BackgroundTaskNotificationUsage
+  /** How many prompts the child answered in this run; the result is its answer to the last. */
+  answeredPrompts?: number
   /** A fan-out member: its notice is delivered with the rest of its group, not on its own. */
   grouped?: boolean
 }
 
 function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
-  const { task, duration, statusText, result, usage } = input
+  const { task, duration, statusText, result, usage, answeredPrompts = 0 } = input
   const status = statusText.toLowerCase()
   return [
     `<task-id>${task.id}</task-id>`,
@@ -92,7 +97,11 @@ function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
     `<status>${status}</status>`,
     `<summary>Task "${task.description || task.id}" ${status} after ${duration}</summary>`,
     ...(task.error ? [`<error>${task.error}</error>`] : []),
-    ...(result ? ["<result>", result.text, "</result>"] : []),
+    ...(result?.text ? ["<result>", result.text, "</result>"] : []),
+    ...(result?.text && answeredPrompts > 1
+      ? [`<note>The child answered ${answeredPrompts} prompts in this run, and the result is only its answer to the last one. Read the others with background_output(task_id="${task.id}", full_session=true).</note>`]
+      : []),
+    ...(result?.ended ? [`<note>${endedEarlyNote(result.ended)}</note>`] : []),
     `<usage>${formatUsage(duration, usage)}</usage>`,
   ]
 }

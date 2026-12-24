@@ -38,6 +38,24 @@ describe("buildBackgroundTaskNotificationText", () => {
     })
   })
 
+  describe("#given a child whose turn a person ended before it wrote anything", () => {
+    test("#when building its notice #then it has a note and no empty result", () => {
+      // given
+      const notification = buildBackgroundTaskNotificationText({
+        task: { id: "bg_1", description: "Index repo", status: "completed" },
+        duration: "42s",
+        statusText: "COMPLETED",
+        allComplete: false,
+        remainingCount: 1,
+        result: { text: "", truncated: false, ended: "reject" },
+      })
+
+      // then
+      expect(tag(notification, "note")).toBeTruthy()
+      expect(tag(notification, "result")).toBeUndefined()
+    })
+  })
+
   describe("#given the last of the parent's tasks", () => {
     test("#when building its notice #then it adds the all-complete sentinel", () => {
       // given

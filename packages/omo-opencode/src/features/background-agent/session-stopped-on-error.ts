@@ -9,34 +9,83 @@ import { isRecord } from "../../shared/record-type-guard"
 type SessionMessage = {
   info?: {
     id?: string
+    parentID?: string
     role?: string
     error?: unknown
     finish?: string
+    ended?: unknown
     summary?: unknown
     noReply?: unknown
     time?: { created?: number; completed?: number }
   }
-  parts?: ReadonlyArray<{ type?: string; text?: string; ignored?: boolean; synthetic?: boolean }>
+  parts?: ReadonlyArray<{
+    type?: string
+    text?: string
+    ignored?: boolean
+    synthetic?: boolean
+    metadata?: unknown
+    state?: unknown
+  }>
 }
 
-export type AssistantTurn = { readonly kind: "answered" } | { readonly kind: "errored"; readonly error: string }
+export type AssistantTurn = { readonly kind: "answered"; readonly ended?: EndedEarly } | { readonly kind: "errored"; readonly error: string }
 
 /**
  * The finish reasons of a step after which the engine goes on with another: the turn is not over. A child paused there
  * and then unpaused is idle and unpaused for a moment before it turns busy again.
  */
-export const UNFINISHED_STEP_FINISH_REASONS: ReadonlySet<unknown> = new Set(["tool-calls", "unknown"])
+const UNFINISHED_STEP_FINISH_REASONS: ReadonlySet<unknown> = new Set(["tool-calls", "unknown"])
+const TOOL_CALL_PART_TYPES: ReadonlySet<unknown> = new Set(["tool", "tool_use", "tool-call"])
+
+/**
+ * How a turn ended before its answer, as the engine stores it on the last step: "reject" for a rejected permission or a
+ * dismissed question, "cancel" for a cancel between two steps. An engine that does not store it leaves it out.
+ */
+export type EndedEarly = "reject" | "cancel"
+
+export function endedEarly(info: { readonly ended?: unknown } | undefined): EndedEarly | undefined {
+  const ended = info?.ended
+  return ended === "reject" || ended === "cancel" ? ended : undefined
+}
+
+/** What to tell whoever reads the text of a turn that ended early. */
+export function endedEarlyNote(ended: EndedEarly): string {
+  const how = ended === "reject" ? "a permission it asked for was rejected, or its question was dismissed" : "it was cancelled"
+  return `The child's turn ended before its answer: ${how}. Its text is what it had written until then and may be incomplete.`
+}
+
+type StepPart = { readonly type?: unknown; readonly metadata?: unknown; readonly state?: unknown }
+
+/**
+ * Whether a part is a tool call whose result still has to go back to the model, by the engine's own rule: any call, also
+ * one that has run, except one the provider ran itself and one an abort left behind.
+ */
+export function isOpenToolCall(part: StepPart): boolean {
+  if (!TOOL_CALL_PART_TYPES.has(part.type)) return false
+  if (isRecord(part.metadata) && part.metadata.providerExecuted === true) return false
+  const state = isRecord(part.state) ? part.state : undefined
+  return !(state?.status === "error" && isRecord(state.metadata) && state.metadata.interrupted === true)
+}
 
 /**
  * Whether an assistant message is a step the turn is not done with: one that ended with a finish reason the engine goes
- * on from, or one still running, which the engine stores with neither a finish nor a completed time. An errored step is
- * not; its error decides.
+ * on from, one that ended with any other but made tool calls (some providers report "stop" for those), or one still
+ * running, which the engine stores with neither a finish nor a completed time. An errored step is not; its error decides.
+ * Neither is one a person ended the turn at: nothing goes on from there.
  */
 export function isUnfinishedStep(
-  info: { readonly error?: unknown; readonly finish?: unknown; readonly time?: unknown } | undefined,
+  step:
+    | {
+        readonly info?: { readonly error?: unknown; readonly ended?: unknown; readonly finish?: unknown; readonly time?: unknown }
+        readonly parts?: readonly StepPart[]
+      }
+    | undefined,
 ): boolean {
-  if (info === undefined || (info.error !== undefined && info.error !== null)) return false
-  if (info.finish !== undefined && info.finish !== null) return UNFINISHED_STEP_FINISH_REASONS.has(info.finish)
+  const info = step?.info
+  if (info === undefined || (info.error !== undefined && info.error !== null) || endedEarly(info)) return false
+  if (info.finish !== undefined && info.finish !== null) {
+    return UNFINISHED_STEP_FINISH_REASONS.has(info.finish) || (step?.parts ?? []).some(isOpenToolCall)
+  }
   const time = isRecord(info.time) ? info.time : undefined
   return time?.created !== undefined && (time.completed === undefined || time.completed === null)
 }
@@ -116,33 +165,72 @@ function waitingPrompt(message: SessionMessage): WaitingPrompt {
 }
 
 /**
- * Reads the last assistant turn past any notices and compactions after it; undefined for a session with no turn yet.
- * With `since`, an assistant turn created before it belongs to an earlier run and counts as no turn.
+ * Reads the last assistant turn past any notices and compactions; undefined for a session with no turn yet. A prompt is
+ * answered once a reply names it, or a prompt after it, as its parent, which is the engine's own rule; a prompt stored
+ * while a turn runs on still waits, although that turn's answer comes after it. A reply without a parent answers what was
+ * stored before it, and one whose parent is not among the messages answers none of them.
+ *
+ * With `since`, an assistant turn created before it belongs to an earlier run and counts as no turn. Prompts in `apart`
+ * are runs of their own and hold nothing back.
  */
 export function readLastTurn(
   messages: readonly SessionMessage[],
-  options: { readonly ignoreAborts?: boolean; readonly since?: number } = {},
+  options: {
+    readonly ignoreAborts?: boolean
+    readonly since?: number
+    readonly apart?: { has(messageID: string): boolean }
+  } = {},
 ): LastTurn | undefined {
-  const prompts: WaitingPrompt[] = []
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]
-    const role = message?.info?.role
-    if (message && isCompaction(message)) continue
-    if (role === "user") {
-      if (message && !isNotice(message)) prompts.push(waitingPrompt(message))
-      continue
-    }
-    if (role !== "assistant") continue
-    if (options.since !== undefined && (message?.info?.time?.created ?? 0) < options.since) break
-    const error = message?.info?.error
-    const turn: AssistantTurn = error === undefined || error === null || (options.ignoreAborts && isAbortError(error))
-      ? { kind: "answered" }
-      : { kind: "errored", error: describeSessionError(error) }
-    if (prompts.length > 0) return { kind: "waiting", behind: turn, prompts }
-    const unfinished = isUnfinishedStep(message?.info)
-    return unfinished ? { kind: "unfinished", ...(message?.info?.id !== undefined && { id: message.info.id }) } : turn
+  const { since, apart } = options
+  const isReply = (message: SessionMessage) => message.info?.role === "assistant" && !isCompaction(message)
+  const run = since === undefined
+    ? messages
+    : messages.slice(messages.findLastIndex((message) => isReply(message) && (message.info?.time?.created ?? 0) < since) + 1)
+  const positions = new Map(run.map((message, index) => [message.info?.id, index]))
+  let last: SessionMessage | undefined
+  let answeredUpTo = -1
+  for (const [index, message] of run.entries()) {
+    if (!isReply(message)) continue
+    last = message
+    const parentID = message.info?.parentID
+    answeredUpTo = Math.max(answeredUpTo, parentID === undefined ? index : (positions.get(parentID) ?? -1))
   }
-  return prompts.length > 0 ? { kind: "waiting", prompts } : undefined
+  const prompts = run
+    .slice(answeredUpTo + 1)
+    .filter((message) => message.info?.role === "user" && !isCompaction(message) && !isNotice(message) &&
+      !(message.info.id !== undefined && apart?.has(message.info.id)))
+    .map(waitingPrompt)
+    .reverse()
+  if (!last) return prompts.length > 0 ? { kind: "waiting", prompts } : undefined
+  const error = last.info?.error
+  const ended = endedEarly(last.info)
+  const turn: AssistantTurn = error === undefined || error === null || (options.ignoreAborts && isAbortError(error))
+    ? { kind: "answered", ...(ended && { ended }) }
+    : { kind: "errored", error: describeSessionError(error) }
+  if (prompts.length > 0) return { kind: "waiting", behind: turn, prompts }
+  return isUnfinishedStep(last) ? { kind: "unfinished", ...(last.info?.id !== undefined && { id: last.info.id }) } : turn
+}
+
+/**
+ * What a session held before a run was started in it, from its newest messages. By id, because the clock those messages
+ * were dated by can be ahead of the one the run is dated by, which sorts the run's own messages before them.
+ */
+export type EarlierMessages = {
+  readonly ids: ReadonlySet<string>
+  /** False when the session may hold older messages than these. */
+  readonly complete: boolean
+}
+
+export function earlierMessages(newest: readonly SessionMessage[], complete: boolean): EarlierMessages {
+  return { ids: new Set(newest.flatMap(({ info }) => (info?.id !== undefined ? [info.id] : []))), complete }
+}
+
+/** The messages a run added to its session: not an earlier one, nor a reply to an earlier prompt. */
+export function messagesOfRun<T extends SessionMessage>(messages: readonly T[], { ids, complete }: EarlierMessages): readonly T[] {
+  const isEarlier = (id: string | undefined) => id !== undefined && ids.has(id)
+  // What comes before the oldest message known from then is older still.
+  const oldest = complete ? -1 : messages.findIndex(({ info }) => isEarlier(info?.id))
+  return messages.filter(({ info }, index) => index > oldest && !isEarlier(info?.id) && !isEarlier(info?.parentID))
 }
 
 /**
@@ -162,12 +250,19 @@ export const UNFINISHED_STEP_IDLE_MS = 60_000
  * How far an idle child has got, for a caller that waits until it stops changing between polls. `mark` changes with a new
  * message and with the newest assistant step going from running to finished; `unfinished` says the turn is not over:
  * its last step is still running or is one the engine goes on from, or a prompt after it still waits for its answer.
+ * `ended` says that a person ended it before its answer.
  */
-export function idleProgress(messages: readonly SessionMessage[]): { readonly mark: string; readonly unfinished: boolean } {
+export function idleProgress(messages: readonly SessionMessage[]): {
+  readonly mark: string
+  readonly unfinished: boolean
+  readonly ended?: EndedEarly
+} {
   const turn = readLastTurn(messages)
   const newest = `${messages.length}:${messages.at(-1)?.info?.id ?? ""}`
   if (turn?.kind === "waiting") return { mark: `${newest}:waiting`, unfinished: true }
-  if (turn?.kind !== "unfinished") return { mark: `${newest}:`, unfinished: false }
+  if (turn?.kind !== "unfinished") {
+    return { mark: `${newest}:`, unfinished: false, ...(turn?.kind === "answered" && turn.ended && { ended: turn.ended }) }
+  }
   const stepID = turn.id
   const step = messages.find((message) => message.info?.id === stepID)
   return { mark: `${newest}:${step?.info?.finish ?? "running"}`, unfinished: true }

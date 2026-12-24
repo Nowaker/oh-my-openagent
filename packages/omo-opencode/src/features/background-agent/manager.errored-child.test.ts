@@ -1099,6 +1099,130 @@ describe("a background child whose run ended on an error", () => {
       expect(child.notices).toEqual([])
     })
 
+    test.each([
+      ["two prompts answered in one busy stretch", "msg_3", true],
+      ["one prompt answered after a tool step", "msg_1", false],
+    ])("#given %s #when the child completes #then only a result that leaves an answer out is marked", async (_name, lastPrompt, marked) => {
+      // given
+      const sessionID = `ses_answers_${lastPrompt}`
+      const started = Date.now() - 60_000
+      const first: Message = marked
+        ? { info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: started + 20, completed: started + 30 } },
+            parts: [{ type: "text", text: "The first answer" }] }
+        : toolStep(started)
+      const second: Message = { info: { id: "msg_3", role: "user", time: { created: started + 35 } }, parts: [{ type: "text", text: "Also the docs" }] }
+      const last: Message = {
+        info: { id: "msg_4", role: "assistant", parentID: lastPrompt, finish: "stop", time: { created: started + 40, completed: started + 50 } },
+        parts: [{ type: "text", text: "The last answer" }],
+      }
+      const messages = [user(started), first, ...(marked ? [second] : []), last]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+      // when
+      for (const message of [...messages, last]) child.manager.handleEvent(updated(sessionID, message))
+      await poll(child.manager, 1)
+      await child.firstNotice()
+      await child.manager.shutdown()
+
+      // then
+      expect(child.task.status).toBe("completed")
+      expect(child.notices[0]).toContain("The last answer")
+      expect(/<note>.*\b2\b.*<\/note>/.test(child.notices[0] ?? "")).toBe(marked)
+    })
+
+    test("#given a prompt stored while an earlier turn runs on #when that turn's answer arrives, then session.idle and a poll #then the child is held for the prompt", async () => {
+      // given
+      const sessionID = "ses_event_prompt_held_for_turn_end"
+      const started = Date.now() - 60_000
+      const held: Message = { info: { id: "msg_2", role: "user", time: { created: started + 15 } }, parts: [{ type: "text", text: "Also the docs" }] }
+      const answer: Message = {
+        info: { id: "msg_3", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: started + 20, completed: started + 30 } },
+        parts: [{ type: "text", text: "The first answer" }],
+      }
+      const messages = [user(started), held, answer]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+      // when
+      await idleAfter(child.manager, sessionID, [output(sessionID), ...messages.map((message) => updated(sessionID, message))])
+      const afterIdle = child.task.status
+      await poll(child.manager, 1)
+      const afterPoll = { status: child.task.status, calls: [...child.calls] }
+      messages.push({
+        info: { id: "msg_4", role: "assistant", parentID: "msg_2", finish: "stop", time: { created: started + 40, completed: started + 50 } },
+        parts: [{ type: "text", text: "The docs are fine" }],
+      })
+      await poll(child.manager, 1)
+      const afterSecondAnswer = child.task.status
+      await child.manager.shutdown()
+
+      // then
+      expect(afterIdle).toBe("running")
+      expect(afterPoll).toEqual({ status: "running", calls: [] })
+      expect(afterSecondAnswer).toBe("completed")
+    })
+
+    test.each([
+      ["reject", "session.idle"],
+      ["reject", "the poll"],
+      ["cancel", "session.idle"],
+      ["cancel", "the poll"],
+    ] as const)("#given a person ended the turn at a tool-calls step (%s) #when %s sees it #then the child ends at once, and its notice says the turn ended early", async (ended, route) => {
+      // given
+      const sessionID = `ses_ended_${ended}_${route.replace(/\W/g, "_")}`
+      const started = Date.now() - 60_000
+      const step = toolStep(started)
+      const messages = [user(started), { ...step, info: { ...step.info, ended } }]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+      // when
+      if (route === "session.idle") {
+        await idleAfter(child.manager, sessionID, [output(sessionID), updated(sessionID, step), updated(sessionID, messages[1]!)])
+      } else await poll(child.manager, 1)
+      const status = child.task.status
+      await child.firstNotice()
+      await child.manager.shutdown()
+
+      // then
+      expect(status).toBe("completed")
+      expect(child.notices).toHaveLength(1)
+      expect(child.notices[0]).toContain("Partial words")
+      expect(child.notices[0]).toMatch(/<note>.+<\/note>/)
+    })
+
+    test("#given a step that ended with stop but made a tool call #when session.idle and the next poll see it #then the child is held until its answer", async () => {
+      // given
+      const sessionID = "ses_event_stop_with_tool_call"
+      const started = Date.now() - 60_000
+      const call = { id: "prt_call", type: "tool", tool: "bash", state: { status: "completed", input: {}, output: "ok" } }
+      const step: Message = {
+        info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: started + 20, completed: started + 30 } },
+        parts: [{ type: "text", text: "Partial words" }, call],
+      }
+      const messages = [user(started), step]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+      // when
+      await idleAfter(child.manager, sessionID, [
+        { type: "message.part.updated", properties: { part: { ...call, sessionID, messageID: "msg_2" } } },
+        updated(sessionID, step),
+      ])
+      const afterIdle = { status: child.task.status, reads: child.reads.length }
+      await poll(child.manager, 1)
+      const afterPoll = { status: child.task.status, calls: [...child.calls] }
+      messages.push({
+        info: { id: "msg_3", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: started + 40, completed: started + 50 } },
+        parts: [{ type: "text", text: "Done" }],
+      })
+      await poll(child.manager, 1)
+      await child.firstNotice()
+      await child.manager.shutdown()
+
+      // then
+      expect(afterIdle).toEqual({ status: "running", reads: 0 })
+      expect(afterPoll).toEqual({ status: "running", calls: [] })
+      expect(child.task.status).toBe("completed")
+    })
+
     test("#given a tool-calls step and then a compaction summary #when session.idle arrives #then the summary does not let the child go", async () => {
       // given
       const sessionID = "ses_event_summary_after_tool_step"
@@ -1364,6 +1488,33 @@ describe("a background child whose run ended on an error", () => {
       expect(reads.filter((limit) => limit === undefined)).toEqual([])
       // One read per poll, then the completion's check that the prompt still waits, and the notice's own read.
       expect(reads.length).toBeLessThanOrEqual(UNANSWERED_PROMPT_IDLE_POLLS + 2)
+    })
+
+    test("#given an idle child with 25 notices after its last turn #when it is polled #then its whole history is read again only after a new message or a change", async () => {
+      // given
+      const sessionID = "ses_reads_widen_once"
+      const started = Date.now() - 60_000
+      const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
+      const notice = (index: number) => noteAfter(started, "Paused by the parent", `msg_n${index}`, 100 + index)
+      const messages = [...childHistory(started, "partial", error), ...Array.from({ length: 25 }, (_, index) => notice(index + 10))]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+      const wholeReads = () => child.reads.filter((limit) => limit === undefined).length
+
+      // when
+      await poll(child.manager, 5)
+      const unchanged = wholeReads()
+      messages.push(notice(50))
+      await poll(child.manager, 2)
+      const afterMessage = wholeReads()
+      child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...messages[0]?.info, sessionID } } })
+      await poll(child.manager, 2)
+      const afterChange = wholeReads()
+      const status = child.task.status
+      await child.manager.shutdown()
+
+      // then
+      expect([unchanged, afterMessage, afterChange]).toEqual([1, 2, 3])
+      expect(status).toBe("running")
     })
 
     test("#given a long child whose newest messages are all notices #when it is polled #then the whole history is read to find its answer", async () => {
