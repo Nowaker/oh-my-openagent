@@ -61,6 +61,29 @@ function createMockContext(
 
 describe("createCompactionContextInjector", () => {
   describe("agent checkpoint recovery", () => {
+    it("sends nothing after a background compaction, and still recovers after an ordinary one", async () => {
+      //#given
+      const model = { providerID: "openai", modelID: "gpt-5" }
+      const own = [{ info: { role: "user", agent: "atlas", model } }]
+      const lost = [
+        { info: { role: "user", agent: "compaction", model: { providerID: "anthropic", modelID: "claude-opus-4-1" } } },
+      ]
+      const promptAsyncMock = mock(async (_input: PromptAsyncInput) => ({}))
+      const injector = createCompactionContextInjector({
+        ctx: createMockContext([own, lost, lost, own], promptAsyncMock),
+      })
+      const sessionID = "ses_background_checkpoint"
+      await injector.capture(sessionID)
+
+      //#when
+      await injector.event({ event: { type: "session.compacted", properties: { sessionID, background: true } } })
+
+      //#then
+      expect(promptAsyncMock).not.toHaveBeenCalled()
+      await injector.event({ event: { type: "session.compacted", properties: { sessionID } } })
+      expect(promptAsyncMock).toHaveBeenCalledTimes(1)
+    })
+
     it("re-injects checkpointed agent config after compaction when latest agent is lost", async () => {
       //#given
       const promptAsyncMock = mock(async (_input: PromptAsyncInput) => ({}))

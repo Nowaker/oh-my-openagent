@@ -333,3 +333,44 @@ describe("event handling", () => {
     expect(state.mainSessionStarted).toBe(true)
   })
 })
+
+describe("processEvents - background compaction", () => {
+  it("prints the session's answer and not the summary written beside it", async () => {
+    // given
+    const sessionID = "test-session"
+    const event = (type: string, properties: object) => ({ type, properties: { sessionID, ...properties } })
+    const text = (messageID: string, words: string) =>
+      event("message.part.updated", {
+        part: { id: `prt_${messageID}`, messageID, sessionID, type: "text", text: words },
+      })
+    const written: string[] = []
+    const stdout = spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      written.push(String(chunk))
+      return true
+    })
+
+    // when
+    try {
+      await processEvents(
+        createMockContext(sessionID),
+        toAsyncIterable([
+          event("session.compaction.background.updated", {
+            compaction: { id: "cmp_1", state: "ready", markerID: "msg_2", summaryID: "msg_3" },
+          }),
+          event("message.updated", { info: { id: "msg_2", role: "user", sessionID } }),
+          event("message.updated", { info: { id: "msg_3", role: "assistant", sessionID, summary: true } }),
+          text("msg_3", "What happened so far"),
+          event("message.updated", { info: { id: "msg_4", role: "assistant", sessionID } }),
+          text("msg_4", "The answer"),
+        ]),
+        createEventState(),
+      )
+    } finally {
+      stdout.mockRestore()
+    }
+
+    // then
+    expect(written.join("")).toContain("The answer")
+    expect(written.join("")).not.toContain("What happened so far")
+  })
+})

@@ -13,6 +13,7 @@ import { waitForPromptStart } from "./prompt-start"
 import { loadAgentProfileColors } from "./agent-profile-colors"
 import { suppressRunInput } from "./stdin-suppression"
 import { createTimestampedStdoutController } from "./timestamp-output"
+import { hideBackgroundCompactions } from "../../shared/background-compaction"
 import { createCliPostHog } from "../../shared/posthog"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../../shared/prompt-async-gate"
 import { isAmbiguousPostDispatchPromptFailure } from "../../shared/prompt-failure-classifier"
@@ -62,11 +63,12 @@ export async function run(options: RunOptions): Promise<number> {
   try {
     const resolvedModel = resolveRunModel(options.model)
 
-    const { client, cleanup: serverCleanup } = await createServerConnection({
+    const { client: connected, cleanup: serverCleanup } = await createServerConnection({
       port: options.port,
       attach: options.attach,
       signal: abortController.signal,
     })
+    const client = hideBackgroundCompactions(connected)
 
     const cleanup = () => {
       serverCleanup()

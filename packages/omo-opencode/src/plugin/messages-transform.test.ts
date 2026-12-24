@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect } from "bun:test"
 
 import { createMessagesTransformHandler } from "./messages-transform"
+import { ContextCollector, createContextInjectorMessagesTransformHook } from "../features/context-injector"
 import { createCategorySkillReminderHook } from "../hooks/category-skill-reminder"
 import { createToolPairValidatorHook } from "../hooks/tool-pair-validator/hook"
 import { _resetForTesting, updateSessionAgent } from "../features/claude-code-session-state"
@@ -75,6 +76,44 @@ afterEach(() => {
 })
 
 describe("createMessagesTransformHandler", () => {
+  it("keeps pending context for the turn's next step when the messages are for a background compaction", async () => {
+    //#given
+    const collector = new ContextCollector()
+    collector.register("ses_pending", { id: "note", source: "custom", content: "pending context" })
+    const mailboxCalls: string[] = []
+    const reminderCalls: string[] = []
+    const handler = createMessagesTransformHandler({
+      hooks: {
+        ...makeHooks({
+          teamMailbox: async () => void mailboxCalls.push("poll"),
+          categorySkill: async () => void reminderCalls.push("remind"),
+        }),
+        contextInjectorMessagesTransform: createContextInjectorMessagesTransformHook(collector),
+      },
+    })
+    const request = () => [
+      { info: { role: "user", id: "msg_1", sessionID: "ses_pending" }, parts: [{ type: "text", text: "go" }] },
+    ]
+
+    //#when
+    const summary = request()
+    await handler({ compactionID: "cmp_1" } as never, { messages: summary as never })
+
+    //#then
+    expect(collector.hasPending("ses_pending")).toBe(true)
+    expect(summary[0]?.parts).toHaveLength(1)
+    expect([...mailboxCalls, ...reminderCalls]).toEqual([])
+
+    //#when
+    const step = request()
+    await handler({} as never, { messages: step as never })
+
+    //#then
+    expect(collector.hasPending("ses_pending")).toBe(false)
+    expect(step[0]?.parts[0]?.text).toBe("pending context")
+    expect([...mailboxCalls, ...reminderCalls]).toEqual(["poll", "remind"])
+  })
+
   it("runs all hooks in order when none throw", async () => {
     //#given
     const callOrder: string[] = []

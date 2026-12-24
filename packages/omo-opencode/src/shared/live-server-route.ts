@@ -1,6 +1,7 @@
 import { createOpencodeClient as createOpencodeClientSdk } from "@opencode-ai/sdk"
 import { subagentSessions } from "../features/claude-code-session-state/state"
 import { getServerBasicAuthHeader, injectServerAuthIntoClient } from "./opencode-server-auth"
+import { hideBackgroundCompactions } from "./background-compaction"
 import { log } from "./logger"
 import { registerPromptOriginClient, supportsPromptOrigin } from "./prompt-origin"
 
@@ -241,12 +242,14 @@ function getOrBuildLiveClient(registration: RouteRegistration): unknown {
   if (!registration.serverUrl) {
     return undefined
   }
-  const client = createOpencodeClientSdk({
-    baseUrl: registration.serverUrl.toString(),
-    directory: registration.directory,
-    // The listener's busy log names each request's caller by this header.
-    headers: { "User-Agent": "oh-my-openagent" },
-  })
+  const client = hideBackgroundCompactions(
+    createOpencodeClientSdk({
+      baseUrl: registration.serverUrl.toString(),
+      directory: registration.directory,
+      // The listener's busy log names each request's caller by this header.
+      headers: { "User-Agent": "oh-my-openagent" },
+    }),
+  )
   injectServerAuthIntoClient(client)
   // Capable v1 engines expose only their own bound URL here; a portless engine exposes none.
   if (registration.supportsPromptOrigin) registerPromptOriginClient(client)

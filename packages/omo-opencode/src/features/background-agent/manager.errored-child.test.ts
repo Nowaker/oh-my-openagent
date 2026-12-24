@@ -6,6 +6,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { BackgroundManager } from "./manager"
 import { DEFAULT_STALE_TIMEOUT_MS } from "./constants"
+import { hideBackgroundCompactions } from "../../shared/background-compaction"
 import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import { MIN_SESSION_GONE_POLLS } from "./session-existence"
 import { MIN_ERRORED_IDLE_POLLS, UNANSWERED_PROMPT_IDLE_POLLS } from "./session-stopped-on-error"
@@ -19,6 +20,8 @@ const UNSENDABLE = "This subagent's resubmitted input can no longer be sent as i
 const SLOT = "openai/gpt-6.2-sol"
 
 type Message = { info: Record<string, unknown>; parts: Array<{ type: string; text?: string; ignored?: boolean }> }
+const BACKGROUND_MARKER = { type: "compaction", background: { messageID: "msg_1", messageCreatedAt: 1 } }
+const BACKGROUND_SUMMARY = { type: "text", text: "Summary", metadata: { opencode: { backgroundCompaction: "cmp_1" } } }
 const PARK = {
   at: 1_800_000_000_000,
   state: "paused",
@@ -88,7 +91,7 @@ function setUp(input: {
     worktree: directory,
     serverUrl: new URL("http://localhost:4096"),
     $: {} as PluginInput["$"],
-    client: { session } as unknown as PluginInput["client"],
+    client: hideBackgroundCompactions({ session }) as unknown as PluginInput["client"],
   }
   const manager = new BackgroundManager({ pluginContext, enableParentSessionNotifications: true })
   const notices: string[] = []
@@ -323,6 +326,31 @@ describe("a background child whose run ended on an error", () => {
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(1)
     expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+  })
+
+  test.each([
+    { finish: "stop", ends: "completed" },
+    { finish: "tool-calls", ends: "running" },
+  ])("#given a background compaction stored behind a step that ended on $finish #when the child is idle #then it is $ends, as without one", async ({ finish, ends }) => {
+    // given
+    const sessionID = `ses_background_pair_${finish}`
+    const started = Date.now() - 60_000
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages: [
+      { info: { id: "msg_1", role: "user", time: { created: started + 10 } }, parts: [{ type: "text", text: "work" }] },
+      { info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish, time: { created: started + 20, completed: started + 30 } },
+        parts: [{ type: "text", text: "The child's own words" }] },
+      { info: { id: "msg_3", role: "user", time: { created: started + 40 } }, parts: [BACKGROUND_MARKER] },
+      { info: { id: "msg_4", role: "assistant", parentID: "msg_3", summary: true, finish: "stop", time: { created: started + 40, completed: started + 40 } },
+        parts: [BACKGROUND_SUMMARY] },
+    ] })
+
+    // when
+    await poll(child.manager, 2)
+    await child.manager.shutdown()
+
+    // then
+    expect(child.task.status).toBe(ends as BackgroundTask["status"])
+    expect(child.notices).toHaveLength(ends === "completed" ? 1 : 0)
   })
 
   test("#given a child that wrote its full answer and whose closing compaction then failed #when it stays idle #then it ends COMPLETED", async () => {

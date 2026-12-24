@@ -79,6 +79,23 @@ describe("compaction-todo-preserver", () => {
     expect(updateMock).toHaveBeenCalledWith({ sessionID, todos })
   })
 
+  it("leaves the todos alone after a background compaction, and still restores after an ordinary one", async () => {
+    //#given
+    updateMock.mockClear()
+    const sessionID = "session-compaction-background"
+    const todos: Todo[] = [{ content: "Task 1", status: "pending", priority: "high" }]
+    const hook = createCompactionTodoPreserverHook(createMockContext([todos, []]))
+    await hook.capture(sessionID)
+
+    //#when
+    await hook.event({ event: { type: "session.compacted", properties: { sessionID, background: true } } })
+
+    //#then
+    expect(updateMock).not.toHaveBeenCalled()
+    await hook.event({ event: { type: "session.compacted", properties: { sessionID } } })
+    expect(updateMock).toHaveBeenCalledTimes(1)
+  })
+
   it("skips restore when todos already present", async () => {
     //#given
     updateMock.mockClear()

@@ -1,4 +1,5 @@
 import type { BackgroundManager } from "../../features/background-agent"
+import { isBackgroundCompacted } from "../../shared/background-compaction"
 import {
   clearCompactionAgentConfigCheckpoint,
   setCompactionAgentConfigCheckpoint,
@@ -107,6 +108,7 @@ export function createCompactionContextInjector(options?: {
     }
 
     if (event.type === "session.compacted") {
+      if (isBackgroundCompacted(event)) return
       const sessionID = resolveSessionID(props)
       if (!sessionID) {
         return

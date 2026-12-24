@@ -24,6 +24,7 @@ import {
   createSessionCompactingHandler,
   type CompactionAutocontinueHook,
 } from "../plugin/session-compacting"
+import { hideBackgroundCompactions } from "../shared/background-compaction"
 import { installAgentSortShim, setAgentSortOrder } from "../shared/agent-sort-shim"
 import {
   detectDuplicateOmoPlugin,
@@ -255,11 +256,17 @@ export function createPluginModule(overrides: Partial<PluginModuleDeps> = {}): P
   }
 
   async function finishServerInitialization(
-    input: Parameters<Plugin>[0],
+    pluginInput: Parameters<Plugin>[0],
     startupValidation: ReturnType<typeof validatePluginConfig>,
     ownerIdle: ReturnType<typeof createOwnerIdleParticipant>,
   ): Promise<Hooks> {
     const admission = ownerIdle === undefined ? {} : { reserveOwnerWork: ownerIdle.reserveOwnerWork }
+    // Every registration below is keyed by this client, so it is wrapped before the first one. The copy keeps the
+    // getters: OpenCode's `serverUrl` changes once its server listens.
+    const input: typeof pluginInput = Object.defineProperties({} as typeof pluginInput, {
+      ...Object.getOwnPropertyDescriptors(pluginInput),
+      client: { value: hideBackgroundCompactions(pluginInput.client), enumerable: true },
+    })
     const duplicateOmoPluginCheck = deps.detectDuplicateOmoPlugin(input.directory)
     if (duplicateOmoPluginCheck.detected) {
       console.warn(deps.getDuplicateOmoPluginWarning(duplicateOmoPluginCheck.duplicatePlugins))
@@ -412,7 +419,8 @@ export function createPluginModule(overrides: Partial<PluginModuleDeps> = {}): P
         },
       }
 
-      unregisterContinuationConsumer = registerContinuationConsumer(input.client)
+      // Other plugins look this up by the client OpenCode gave all of them.
+      unregisterContinuationConsumer = registerContinuationConsumer(pluginInput.client)
       if (ownerIdle !== undefined && managers.readOwnerIdleCounts !== undefined) {
         try {
           ownerIdle.register(
