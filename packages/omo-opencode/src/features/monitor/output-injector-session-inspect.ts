@@ -124,6 +124,16 @@ function monitorMessageContainsBatch(message: MonitorSessionMessage, output: Dis
   )
 }
 
+export async function hasStoredMonitorOutput(
+  client: MonitorPromptClient,
+  directory: string,
+  sessionID: string,
+  output: DispatchedMonitorOutput,
+): Promise<boolean> {
+  const messages = await loadMonitorSessionMessages(client, directory, sessionID)
+  return messages.some((message) => monitorMessageContainsBatch(message, output))
+}
+
 export async function hasAcceptedMessageAfterDispatchedMonitorOutput(
   client: MonitorPromptClient,
   directory: string,

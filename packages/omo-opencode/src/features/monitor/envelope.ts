@@ -74,7 +74,7 @@ export function formatMonitorBatch(
   ]
   if (batch.suppressedEvents !== undefined && batch.suppressedEvents > 0) {
     lines.push(
-      `[${batch.suppressedEvents} events suppressed - output rate too high. Consider stopping this monitor with background_cancel(taskId="${record.id}") and restarting it with a more selective filter.]`,
+      `[${batch.suppressedEvents} events suppressed - more output than could be delivered. Consider stopping this monitor with background_cancel(taskId="${record.id}") and restarting it with a more selective filter.]`,
     )
   }
   if (counters.droppedMatched > 0) {

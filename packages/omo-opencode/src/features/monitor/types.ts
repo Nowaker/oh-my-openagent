@@ -26,7 +26,7 @@ export interface OutputBatch {
   batchSeq: number
   lines: OutputLine[]
   stillRunning: boolean
-  /** Events dropped by the rate limit since the previous delivered batch. */
+  /** Events left out around this batch: over the rate limit, or more than the queue of a waiting session holds. */
   suppressedEvents?: number
 }
 
