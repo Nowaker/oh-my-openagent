@@ -39,6 +39,8 @@ const TaskRunRecordSchema = z
     owner: TaskOwnerSchema,
     ownerProcess: OwnerProcessSchema.optional(),
     terminal: z.strictObject({ notification: z.string(), shouldReply: z.boolean() }).readonly().optional(),
+    /** Written by owners that adopt runs at start; a record without it predates that and is left to parent activity. */
+    adoptAtStart: z.literal(true).optional(),
   })
   .refine((record) => record.childSessionId === undefined || record.prompt === undefined, {
     path: ["prompt"],

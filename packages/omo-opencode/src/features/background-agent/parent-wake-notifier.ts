@@ -1,9 +1,11 @@
 import { log } from "../../shared"
 import { settleAfterSessionIdle } from "../../hooks/shared/session-idle-settle"
 import type { ParentWakeReceipt } from "../running-jobs/types"
-import type { ParentWakePromptContext, PendingParentWake } from "./parent-wake-dedupe"
+import { noticeWantsReply, type ParentWakePromptContext, type PendingParentWake } from "./parent-wake-dedupe"
 import { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import { ParentWakeFlushRunner } from "./parent-wake-flush-runner"
+import { OLD_RESULT_AGE_MS } from "./constants"
+import { UnchangedHistory } from "./parent-wake-history-changes"
 import { runNoticesHistoryFloor } from "./parent-wake-history-floor"
 import { ParentWakePendingQueue } from "./parent-wake-pending-queue"
 import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
@@ -28,10 +30,12 @@ export class ParentWakeNotifier {
   private readonly flushRunner: ParentWakeFlushRunner
   private readonly onPendingWakeRequeued?: (sessionID: string) => void
   private readonly receiptChecks = new Map<string, Promise<void>>()
+  private readonly unchangedHistory?: UnchangedHistory
   private closed = false
 
   constructor(deps: ParentWakeNotifierDeps, options: ParentWakeNotifierOptions) {
     this.onPendingWakeRequeued = deps.onPendingWakeRequeued
+    this.unchangedHistory = deps.historyChanges && new UnchangedHistory(deps.historyChanges)
     this.pendingQueue = new ParentWakePendingQueue({
       pendingRetryMs: options.pendingRetryMs,
       enqueueNotificationForParent: deps.enqueueNotificationForParent,
@@ -39,7 +43,7 @@ export class ParentWakeNotifier {
     this.dispatchedTracker = new ParentWakeDispatchedTracker({
       failureRequeueWindowMs: options.failureRequeueWindowMs,
       onReceiptCheckDue: (sessionID) => {
-        void this.reconcileReceipts(sessionID).finally(() => {
+        void this.recheckReceipts(sessionID).finally(() => {
           if (!this.closed) deps.onScheduledFlushSettled?.(sessionID)
         }).catch((error: unknown) => logParentWakeWindowRecoveryError(sessionID, error))
       },
@@ -102,6 +106,16 @@ export class ParentWakeNotifier {
     return this.dispatchedTracker.hasRecentRunReplyDispatch(sessionID)
   }
 
+  /** The timer's check: a history that has not changed since the last complete read cannot settle a receipt. */
+  private recheckReceipts(sessionID: string): Promise<void> {
+    if (this.closed || !this.unchangedHistory?.isUnchanged(sessionID, this.dispatchedTracker.receiptState(sessionID))) {
+      return this.reconcileReceipts(sessionID)
+    }
+    this.dispatchedTracker.noteReceiptCheck(sessionID, false)
+    this.dispatchedTracker.ensureRunWakeTimer(sessionID)
+    return Promise.resolve()
+  }
+
   private reconcileReceipts(sessionID: string): Promise<void> {
     if (this.closed || !this.hasRunReceipts(sessionID)) return Promise.resolve()
     const current = this.receiptChecks.get(sessionID)
@@ -109,8 +123,13 @@ export class ParentWakeNotifier {
     const since = runNoticesHistoryFloor(sessionID, this.dispatchedTracker.runWakeNotices(sessionID))
     const before = this.dispatchedTracker.receiptState(sessionID)
     let retried = false
-    const pass = this.sessionInspector.loadMessages(sessionID, true, undefined, since).then((messages) => {
-      if (!this.closed) retried = this.acceptReceiptRetries(sessionID, messages)
+    const revision = this.unchangedHistory?.beforeRead(sessionID)
+    const pass = this.sessionInspector.loadMessages(sessionID, true, undefined, since).then(async (messages) => {
+      const undoPending = this.dispatchedTracker.hasOldReceipts(sessionID) && await this.sessionInspector.hasPendingUndo(sessionID)
+      if (this.closed) return
+      retried = this.acceptReceiptRetries(sessionID, messages, undoPending)
+      const state = this.dispatchedTracker.receiptState(sessionID)
+      if (revision !== undefined && messages?.complete && state === before) this.unchangedHistory?.checked(sessionID, revision, state)
     }).catch((error: unknown) => {
       this.dispatchedTracker.markReceiptCheckFailed(sessionID)
       logParentWakeWindowRecoveryError(sessionID, error)
@@ -124,8 +143,8 @@ export class ParentWakeNotifier {
     return pass
   }
 
-  private acceptReceiptRetries(sessionID: string, messages: Awaited<ReturnType<ParentWakeSessionInspector["loadMessages"]>>): boolean {
-    const retries = this.dispatchedTracker.reconcileRunWakes(sessionID, messages)
+  private acceptReceiptRetries(sessionID: string, messages: Awaited<ReturnType<ParentWakeSessionInspector["loadMessages"]>>, undoPending: boolean): boolean {
+    const retries = this.dispatchedTracker.reconcileRunWakes(sessionID, messages, undoPending)
     for (const wake of retries) {
       this.requeueWake(sessionID, wake)
       this.schedulePendingParentWakeFlush(sessionID)
@@ -196,7 +215,7 @@ export class ParentWakeNotifier {
           }
           if (wake.dispatchedRunPrompt && wake.dispatchedAt !== undefined) {
             const pending = this.pendingQueue.getWakes().get(sessionID)
-            const shouldReply = wake.shouldReply || (pending?.shouldReply === true && pending.admittedNotifications?.includes(notification) === true)
+            const shouldReply = wake.shouldReply || (pending !== undefined && noticeWantsReply(pending, notification) && pending.admittedNotifications?.includes(notification) === true)
             addReceipt(entry, { notice: notification, part: wake.dispatchedRunPrompt, shouldReply, dispatchedAt: wake.dispatchedAt,
               ...(shouldReply && (!wake.shouldReply || wake.noReplyAdmittedAt !== undefined) ? { admitOnly: true } : {}) })
           }
@@ -230,8 +249,10 @@ export class ParentWakeNotifier {
 
   restoreReceipt(sessionID: string, receipt: ParentWakeReceipt): void {
     if (this.closed) return
+    // A notice sent over a day ago is no longer followed by a reminder, which would wake the parent.
+    const old = Date.now() - receipt.dispatchedAt > OLD_RESULT_AGE_MS
     this.dispatchedTracker.trackWake(sessionID, { promptContext: {}, notifications: [receipt.notice],
-      shouldReply: receipt.shouldReply, dispatchedRunPrompt: receipt.part, holdReason: "admission-unconfirmed",
+      shouldReply: receipt.shouldReply && !old, ...(old ? { oldReceipt: true as const } : {}), dispatchedRunPrompt: receipt.part, holdReason: "admission-unconfirmed",
       ...(receipt.admitOnly ? { noReplyAdmittedAt: receipt.dispatchedAt } : {}),
       queuedAt: receipt.dispatchedAt }, receipt.dispatchedAt)
   }

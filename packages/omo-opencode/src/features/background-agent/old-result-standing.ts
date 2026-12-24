@@ -1,0 +1,53 @@
+import { stripInternalInitiatorMarkers } from "../../shared/internal-initiator-marker"
+import { OLD_RESULTS_LIST_LINE } from "./background-task-notification-template"
+import { identifyRunWakePart, terminalRunIDs } from "./parent-wake-run-notice"
+import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
+
+/**
+ * Where a result stored in its parent stands. "visible": the parent's next request contains it. "read": a compaction cut
+ * it away after a reply had seen it. "listed": the list that named it again was cut away too, and it is named only once.
+ * "unseen": nothing shows that the parent read it. "unknown": the history could not be read in full.
+ */
+export type OldResultStanding = "visible" | "read" | "listed" | "unseen" | "unknown"
+
+type Compaction = { readonly at: number; readonly keptFrom: number }
+
+const role = (row: ParentWakeSessionMessage) => row.info?.role ?? row.role
+const idOf = (row: ParentWakeSessionMessage) => row.info?.id ?? row.id
+const failed = (row: ParentWakeSessionMessage) => (row.info?.error ?? row.error) != null
+
+/** OpenCode's own cut (`compactionCut` in its message-v2.ts): from the kept tail on, or from the compaction without one. */
+function completedCompactions(messages: readonly ParentWakeSessionMessage[]): Compaction[] {
+  const summarized = new Set(messages.flatMap((row) =>
+    role(row) === "assistant" && row.info?.summary === true && row.info.finish && !failed(row) ? [row.info.parentID] : []))
+  return messages.flatMap((row, at) => {
+    const part = role(row) === "user" && summarized.has(idOf(row)) ? row.parts?.find(({ type }) => type === "compaction") : undefined
+    if (!part) return []
+    // A tail older than this history keeps all of it.
+    return [{ at, keptFrom: part.tail_start_id ? Math.max(0, messages.findIndex((item) => idOf(item) === part.tail_start_id)) : at }]
+  })
+}
+
+function wasRead(messages: readonly ParentWakeSessionMessage[], notice: number, compactions: readonly Compaction[]): boolean {
+  const storedAt = messages[notice]?.info?.time?.created
+  const cut = compactions.find(({ at, keptFrom }) => at > notice && keptFrom > notice)
+  return typeof storedAt === "number" && messages.slice(notice + 1, cut?.at).some((row) => {
+    const { created, completed } = row.info?.time ?? {}
+    return role(row) === "assistant" && row.info?.summary !== true && !failed(row) && typeof completed === "number" &&
+      typeof created === "number" && created > storedAt
+  })
+}
+
+export function oldResultStanding(sessionID: string, runID: string, { messages, complete }: ParentWakeHistory): OldResultStanding {
+  if (!complete) return "unknown"
+  const compactions = completedCompactions(messages)
+  const visibleFrom = compactions.at(-1)?.keptFrom ?? 0
+  const notices = messages.flatMap((row, index) => role(row) !== "user" ? [] : (row.parts ?? []).flatMap((part) => {
+    if (part.type !== "text" || !part.text || part.ignored) return []
+    const text = stripInternalInitiatorMarkers(part.text)
+    return terminalRunIDs(text).includes(runID) && identifyRunWakePart(sessionID, text).key === part.metadata?.omoParentWake ? [{ index, text }] : []
+  }))
+  if (notices.some(({ index }) => index >= visibleFrom)) return "visible"
+  if (notices.some(({ index }) => wasRead(messages, index, compactions))) return "read"
+  return notices.some(({ text }) => text.includes(OLD_RESULTS_LIST_LINE)) ? "listed" : "unseen"
+}

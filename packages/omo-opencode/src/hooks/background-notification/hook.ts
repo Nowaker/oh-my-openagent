@@ -19,13 +19,16 @@ interface ChatMessageOutput {
 
 const FORWARDED_EVENT_TYPES = new Set([
   "message.updated",
+  "message.removed",
   "message.part.updated",
   "message.part.delta",
+  "message.part.removed",
   "todo.updated",
   "session.idle",
   "session.error",
   "session.deleted",
   "session.status",
+  "session.updated",
 ])
 
 const FORWARDED_EVENT_PREFIXES = ["session.next."]

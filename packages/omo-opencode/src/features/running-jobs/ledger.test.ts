@@ -176,6 +176,18 @@ describe("sessionFromArgv", () => {
     expect(sessionFromArgv(["opencode", "/dir"])).toBeUndefined()
   })
 
+  test("#given a tab that opens a fork of the session #then it did not open the session itself", () => {
+    expect(sessionFromArgv(["opencode", "-s", "ses_a", "--fork"])).toBeUndefined()
+    expect(sessionFromArgv(["opencode", "--fork", "--session=ses_a"])).toBeUndefined()
+  })
+
+  test("#given a prompt that names a session or a flag #then only what comes before the prompt counts", () => {
+    // ps prints the command line without quotes, so the prompt's words look like arguments of their own.
+    expect(sessionFromArgv(["opencode", "--prompt", "resume", "-s", "ses_quoted"])).toBeUndefined()
+    expect(sessionFromArgv(["opencode", "--prompt=resume", "--session=ses_quoted"])).toBeUndefined()
+    expect(sessionFromArgv(["opencode", "-s", "ses_a", "--prompt", "try", "--fork"])).toBe("ses_a")
+  })
+
   test("#given a plugin in a worker thread, whose argv lacks the process's #when the opened session is read #then it comes from the process command line", () => {
     expect(openedSession(["/usr/bin/bun", "/worker.js"], () => ["opencode", "-s", "ses_tab", "/dir"])).toBe("ses_tab")
     expect(openedSession(["opencode", "-s", "ses_argv"], () => ["opencode"])).toBe("ses_argv")

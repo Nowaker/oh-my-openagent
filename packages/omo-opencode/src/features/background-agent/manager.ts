@@ -58,7 +58,7 @@ import {
   resolvePromptContextFromSessionMessages,
 } from "./compaction-aware-message-resolver"
 import { ConcurrencyManager } from "./concurrency"
-import { DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
+import { DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
 import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, parkIsResubmittable, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
@@ -80,6 +80,8 @@ import {
   recordToolCall,
   resolveCircuitBreakerSettings,
 } from "./loop-detector"
+import { ParentHistoryChanges } from "./parent-wake-history-changes"
+import { terminalRunIDs } from "./parent-wake-run-notice"
 import { ParentWakeNotifier, type ParentWakePromptContext, type UndeliveredParentWake } from "./parent-wake-notifier"
 import { isFailureParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { registerManagerForCleanup, unregisterManagerForCleanup } from "./process-cleanup"
@@ -125,6 +127,8 @@ import {
 import { TaskHistory } from "./task-history"
 import { TaskRecovery } from "./task-recovery"
 import { TaskRunRecovery } from "./task-run-recovery"
+import { openedSession } from "../running-jobs/ledger"
+import type { TaskRunRecord } from "../running-jobs/task-run-store"
 import { TaskRecoveryError } from "./task-recovery-store"
 import { checkAndInterruptStaleTasks, pruneStaleTasksAndNotifications, type SessionStatusMap } from "./task-poller"
 import { toBackgroundTaskSnapshots } from "./task-snapshot"
@@ -370,6 +374,7 @@ export class BackgroundManager {
   private client: OpencodeClient
   private directory: string
   private pollingInterval?: ReturnType<typeof setInterval>
+  private runAdoptionTimer?: ReturnType<typeof setTimeout>
   private pollingInFlight = false
   private concurrencyManager: ConcurrencyManager
   private shutdownTriggered = false
@@ -392,6 +397,7 @@ export class BackgroundManager {
   private idleDeferralTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
   private notificationQueueByParent: Map<string, Promise<void>> = new Map()
   private readonly parentWakeNotifier: ParentWakeNotifier
+  private readonly parentHistoryChanges = new ParentHistoryChanges()
   private parentWakeTextDeltaBuffers: Map<string, string> = new Map()
   private observedOutputSessions: Set<string> = new Set()
   /** The run start (taskOutputSince) a resumed or forked child was last seen to have output since. */
@@ -489,6 +495,7 @@ export class BackgroundManager {
         onPendingWakeRequeued: (sessionID) => this.updateBackgroundTaskMarker(sessionID),
         onScheduledFlushSettled: (sessionID) => this.recordScheduledFlushSettled(sessionID),
         reserveOwnerWork: this.reserveOwnerWork,
+        historyChanges: this.parentHistoryChanges,
       },
       {
         pendingRetryMs: PENDING_PARENT_WAKE_RETRY_MS,
@@ -508,9 +515,25 @@ export class BackgroundManager {
       ownerIdentity: () => this.taskRecovery.ownerIdentity(),
       queue: (sessionID, notice, shouldReply, recoverDisplaced) => this.prepareSessionNotice(sessionID, notice, shouldReply, recoverDisplaced),
       hasPendingWake: (sessionID) => this.hasPendingParentWake(sessionID),
+      owesRun: (sessionID, runID) => this.parentWakeNotifier.listUndeliveredWakes().some((wake) =>
+        wake.sessionID === sessionID && wake.notifications.some((notice) => terminalRunIDs(notice).includes(runID.toLowerCase()))),
       settleReceipts: (sessionID, notice) => this.parentWakeNotifier.settleRunNotice(sessionID, notice),
       reserveOwnerWork: this.reserveOwnerWork,
+      adopt: (record) => this.adoptRecordedRun(record),
+      historyChanges: this.parentHistoryChanges,
     })
+    if (this.enableParentSessionNotifications) {
+      this.runAdoptionTimer = setTimeout(() => {
+        this.runAdoptionTimer = undefined
+        const opened = openedSession()
+        if (!opened) return
+        void this.taskRunRecovery.startup(opened).catch((error: unknown) => {
+          if (!(error instanceof Error)) throw error
+          log("[background-agent] Could not adopt recorded background runs at start:", { error: error.message })
+        })
+      }, RUN_ADOPTION_START_DELAY_MS)
+      this.runAdoptionTimer.unref?.()
+    }
     this.registerProcessCleanup()
   }
 
@@ -1737,6 +1760,44 @@ The fallback retry session is now created and can be inspected directly.
     return existing
   }
 
+  /**
+   * Tracks a run a dead owner left whose child still works or waits in a pause, as that run: the poll then announces
+   * its pause, resumption and result as for any task. The child is never prompted. False when it cannot be taken over.
+   */
+  private async adoptRecordedRun(record: TaskRunRecord): Promise<boolean> {
+    const sessionId = record.childSessionId
+    if (!sessionId || this.shutdownTriggered || this.findBySession(sessionId) || this.tasks.has(record.taskId)) return false
+    using ownerWork = this.reserveOwnerWork?.()
+    const recovered = await this.taskRecovery.recover(sessionId)
+    if (this.shutdownTriggered || !this.taskRecovery.owns(sessionId)) return false
+    const startedAt = new Date(record.startedAt)
+    const task: BackgroundTask = {
+      ...recovered,
+      id: record.taskId,
+      runId: record.runId,
+      parentSessionId: record.parentSessionId,
+      description: record.description,
+      status: "running",
+      startedAt,
+      runOutputSince: record.startedAt,
+      progress: { toolCalls: 0, lastUpdate: new Date() },
+      wake: record.wake,
+    }
+    ensureCurrentAttempt(task)
+    this.addTask(task)
+    subagentSessions.add(sessionId)
+    setSessionAgent(sessionId, task.agent)
+    const pending = this.pendingByParent.get(task.parentSessionId) ?? new Set()
+    pending.add(task.id)
+    this.pendingByParent.set(task.parentSessionId, pending)
+    this.taskHistory.record(task.parentSessionId, {
+      id: task.id, sessionID: sessionId, agent: task.agent, description: task.description, status: "running", startedAt,
+    })
+    this.startPolling()
+    log("[background-agent] Adopted a recorded background run:", { taskId: task.id, sessionID: sessionId, runId: record.runId })
+    return true
+  }
+
   private beginTaskRun(
     task: BackgroundTask,
     run: { runId: string; status: "pending" | "running"; startedAt?: Date },
@@ -2483,6 +2544,7 @@ The fallback retry session is now created and can be inspected directly.
 
   handleEvent(event: Event): void {
     if (this.shutdownTriggered) return
+    this.parentHistoryChanges.record(event)
     const props = event.properties
 
     if (event.type.startsWith(SESSION_NEXT_EVENT_PREFIX)) {
@@ -4582,6 +4644,7 @@ The task was re-queued on a fallback model after a retryable failure.
   }
 
   private async shutdownOwnedWork(abortRunningSessions: boolean): Promise<void> {
+    clearTimeout(this.runAdoptionTimer)
     this.taskRunRecovery.close()
     this.parentWakeNotifier.stopDelivery()
     this.sessionRuntimeRetirementHandler = undefined

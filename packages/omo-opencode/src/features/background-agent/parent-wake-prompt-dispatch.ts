@@ -11,7 +11,7 @@ import { isRecord } from "../../shared/record-type-guard"
 import type { ReserveOwnerWork } from "../running-jobs/owner-idle"
 import { getErrorText } from "./error-classifier"
 import { createEmptyAssistantTurnRetryDedupeKey, createLostDispatchRetryDedupeKey } from "./parent-wake-history-state"
-import { cloneParentWake, isRedundantParentWake, type PendingParentWake } from "./parent-wake-dedupe"
+import { cloneParentWake, isRedundantParentWake, noticeWantsReply, type PendingParentWake } from "./parent-wake-dedupe"
 import {
   isRunWakeNotice,
   isRunRecoveryPointer,
@@ -53,6 +53,8 @@ type ParentWakePromptDispatchInput = {
   readonly hasTrackedRunNotice?: (notice: string, key?: string) => boolean
   readonly readHistory?: () => Promise<ParentWakeHistory | undefined>
   readonly reportNoticeHold?: (notice: string, reason: string) => void
+  /** Everything in the wake was checked against `history` and is held; `retryAt` is when time alone changes that. */
+  readonly reportAllHeld?: (check: { readonly history: ParentWakeHistory; readonly held: readonly string[]; readonly retryAt?: number }) => void
   readonly readSessionRoute?: () => Promise<SessionRoute | undefined>
 }
 
@@ -79,7 +81,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
   }
   try {
     const wake = input.latestWake
-    const noReply = input.forceNoReply === true || !wake.shouldReply
+    const wantsReply = (notice: string) => noticeWantsReply(wake, notice)
     const hasRunNotice = wake.notifications.some(isRunWakeNotice) || (wake.keyedNotices?.length ?? 0) > 0
     const isKeyed = (notice: string) => isRunWakeNotice(notice) || wake.keyedNotices?.includes(notice) === true ||
       (hasRunNotice && !wake.admittedNotifications?.includes(notice))
@@ -99,7 +101,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     for (const notice of wake.notifications) {
       if (!history || !isKeyed(notice)) continue
       const decision = reconcileRunNotice({ sessionID: input.sessionID, notice, history,
-        wantsReply: wake.shouldReply, noReply, tracked: input.hasTrackedRunNotice?.(notice) === true,
+        wantsReply: wantsReply(notice), noReply: input.forceNoReply === true || !wantsReply(notice), tracked: input.hasTrackedRunNotice?.(notice) === true,
         recoverDisplaced: wake.displacedNotices?.includes(notice), isTrackedPart: (key) => input.hasTrackedRunNotice?.(notice, key) === true,
         fallbackPointer: KEYED_FALLBACK_POINTER })
       switch (decision.kind) {
@@ -115,6 +117,9 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
         default: decision satisfies never
       }
     }
+    // Only what is sent now decides whether it starts a turn: a held notice waits for its own.
+    const sending = runParts.length > 0 ? runParts.map(({ notice }) => notice) : legacy
+    const noReply = input.forceNoReply === true || !sending.some(wantsReply)
     const legacyText = legacy.length ? notificationsFor({ ...wake, notifications: legacy }, noReply) : []
     const parts = presentRunWakeParts(runParts, noReply)
     const legacyPart = legacyText.length > 0 && runParts.length === 0 ? createInternalAgentTextPart(legacyText.join("\n\n")) : undefined
@@ -126,12 +131,15 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       input.dropPendingNotices?.(settled)
       if (held.length === 0) return
       input.reportHold?.(holdReason)
-      if (!input.retainPendingWake) input.requeueWake({ ...wake, notifications: held })
+      if (!input.retainPendingWake) input.requeueWake({ ...wake, notifications: held, shouldReply: held.some(wantsReply) })
       input.scheduleFlush(delayMs)
     }
     if (parts.length === 0 && !legacyPart) {
       // Every held notice waits out a failed-reply back-off: check again when the earliest one ends, not every few seconds.
       keepHeld(!heldWithoutRetry && retryAts.length > 0 ? Math.max(0, Math.min(...retryAts) - Date.now()) : undefined)
+      if (history && held.length > 0) {
+        input.reportAllHeld?.({ history, held, ...(retryAts.length > 0 ? { retryAt: Math.min(...retryAts) } : {}) })
+      }
       return
     }
 
@@ -195,7 +203,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
         const promptRecorded = await input.hasRecordedPromptAfterDispatch(dispatchedWake)
         if (promptRecorded) {
           markRetainedNoReplyAdmission(input, dispatchStartedAt, legacy)
-          input.trackDispatchedWake(createTrackedDispatchedWake(input, legacy), dispatchStartedAt)
+          input.trackDispatchedWake(createTrackedDispatchedWake(input, legacy, noReply), dispatchStartedAt)
           log("[background-agent] Treated failed parent wake prompt as accepted after observing session history:", {
             sessionID: input.sessionID,
             error: promptResult.error,
@@ -240,19 +248,20 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     delete wake.gateHistoryLimit
     markRetainedNoReplyAdmission(input, dispatchStartedAt, [...(legacyPart ? legacy : []), ...runParts.map(({ notice }) => notice)])
     trackRunParts()
-    if (legacyPart) input.trackDispatchedWake(createTrackedDispatchedWake(input, legacy), dispatchStartedAt)
+    if (legacyPart) input.trackDispatchedWake(createTrackedDispatchedWake(input, legacy, noReply), dispatchStartedAt)
     keepHeld()
 
     function trackRunParts(): void {
       wake.keyedNotices = [...new Set([...(wake.keyedNotices ?? []), ...runParts.map(({ notice }) => notice)])]
-      if (noReply && input.retainPendingWake && wake.shouldReply && runParts.length > 0) {
-        const receipts = runParts.map(({ notice, part }) => ({ notice, part, shouldReply: true, admitOnly: true,
+      const owedParts = noReply && input.retainPendingWake ? runParts.filter(({ notice }) => wantsReply(notice)) : []
+      if (owedParts.length > 0) {
+        const receipts = owedParts.map(({ notice, part }) => ({ notice, part, shouldReply: true, admitOnly: true,
           dispatchedAt: dispatchStartedAt }) satisfies NonNullable<PendingParentWake["retainedReplyReceipts"]>[number])
         wake.retainedReplyReceipts = [...new Map([...(wake.retainedReplyReceipts ?? []), ...receipts]
           .map((receipt) => [receipt.part.key, receipt])).values()]
       }
       for (const { notice, part } of runParts) {
-        input.trackDispatchedWake({ ...cloneParentWake(wake), notifications: [notice], shouldReply: !noReply,
+        input.trackDispatchedWake({ ...cloneParentWake(wake), notifications: [notice], shouldReply: !noReply && wantsReply(notice),
           noReplyAdmittedAt: undefined, dispatchedRunPrompt: part, holdReason: "admission-unconfirmed" }, dispatchStartedAt)
       }
     }
@@ -293,12 +302,13 @@ function markRetainedNoReplyAdmission(input: ParentWakePromptDispatchInput, disp
 }
 
 function createTrackedDispatchedWake(
-  { latestWake: wake, forceNoReply }: ParentWakePromptDispatchInput,
+  { latestWake: wake }: ParentWakePromptDispatchInput,
   notifications: string[],
+  noReply: boolean,
 ): PendingParentWake {
   return {
     ...cloneParentWake(wake),
     notifications,
-    shouldReply: forceNoReply !== true && wake.shouldReply,
+    shouldReply: !noReply,
   }
 }

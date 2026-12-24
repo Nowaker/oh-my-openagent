@@ -29,6 +29,10 @@ export type PendingParentWake = {
   gateHistoryLimit?: number
   keyedNotices?: readonly string[]
   displacedNotices?: readonly string[]
+  /** The notices of a wake with `shouldReply` that were queued without a reply: they start no turn and get no reminder. */
+  silentNotices?: readonly string[]
+  /** A receipt for a notice sent over a day ago: it is never followed by a reminder. */
+  oldReceipt?: true
 }
 
 export function resolveParentWakePromptContext(promptContext: ParentWakePromptContext): ParentWakePromptContext {
@@ -68,7 +72,22 @@ export function cloneParentWake(wake: PendingParentWake): PendingParentWake {
     ...(wake.gateHistoryLimit !== undefined ? { gateHistoryLimit: wake.gateHistoryLimit } : {}),
     ...(wake.keyedNotices !== undefined ? { keyedNotices: wake.keyedNotices } : {}),
     ...(wake.displacedNotices !== undefined ? { displacedNotices: wake.displacedNotices } : {}),
+    ...(wake.silentNotices !== undefined ? { silentNotices: wake.silentNotices } : {}),
+    ...(wake.oldReceipt ? { oldReceipt: true as const } : {}),
   }
+}
+
+/** Whether the parent owes this notice a turn, rather than only having it stored. */
+export function noticeWantsReply(wake: Pick<PendingParentWake, "shouldReply" | "silentNotices">, notice: string): boolean {
+  return wake.shouldReply && wake.silentNotices?.includes(notice) !== true
+}
+
+/** The merged notices that neither wake wants a reply for. */
+export function silentNoticesOf(
+  notices: readonly string[],
+  wakes: readonly Pick<PendingParentWake, "notifications" | "shouldReply" | "silentNotices">[],
+): readonly string[] {
+  return notices.filter((notice) => !wakes.some((wake) => wake.notifications.includes(notice) && noticeWantsReply(wake, notice)))
 }
 
 export function isRedundantParentWake(latestWake: PendingParentWake, dispatchedWake: PendingParentWake): boolean {
@@ -103,10 +122,10 @@ function parentWakeNotificationsAreCovered(latestWake: PendingParentWake, dispat
   return latestWake.notifications.every((notification) => dispatchedNotifications.has(notification))
 }
 
-export function isFailureParentWake(wake: Pick<PendingParentWake, "shouldReply" | "notifications">): boolean {
+export function isFailureParentWake(wake: Pick<PendingParentWake, "shouldReply" | "notifications" | "silentNotices">): boolean {
   return (
-    wake.shouldReply &&
     wake.notifications.some((notification) =>
+      noticeWantsReply(wake, notification) &&
       getSystemReminderHeaderLines(notification).some(isBackgroundTaskFailureHeader),
     )
   )
