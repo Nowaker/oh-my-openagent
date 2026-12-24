@@ -4,7 +4,7 @@ import {
   isSessionActive as isOpenCodeSessionActive,
   settleAfterSessionIdle,
 } from "../../hooks/shared/session-idle-settle"
-import { isFailureParentWake, isRedundantParentWake, type PendingParentWake } from "./parent-wake-dedupe"
+import { isFailureParentWake, isRedundantParentWake, noticeWantsReply, type PendingParentWake } from "./parent-wake-dedupe"
 import type { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import type { ParentWakePendingQueue } from "./parent-wake-pending-queue"
 import { sendParentWakePrompt } from "./parent-wake-prompt-dispatch"
@@ -107,8 +107,8 @@ export class ParentWakeFlushRunner {
       ? readOnce(() => {
         revision = this.unchangedHistory?.beforeRead(sessionID)
         return this.deps.sessionInspector.loadMessages(sessionID, true, (messages) => latestWake.notifications.every((notice) =>
-          reconcileRunNotice({ sessionID, notice, history: { messages, complete: false }, wantsReply: latestWake.shouldReply,
-            noReply: !latestWake.shouldReply, tracked: false }).kind === "settled"), this.historyFloor(sessionID, latestWake))
+          reconcileRunNotice({ sessionID, notice, history: { messages, complete: false }, wantsReply: noticeWantsReply(latestWake, notice),
+            noReply: !noticeWantsReply(latestWake, notice), tracked: false }).kind === "settled"), this.historyFloor(sessionID, latestWake))
       })
       : undefined
     if (await this.dropAdmittedWakeConsumedByParent(sessionID, latestWake)) {
@@ -243,7 +243,11 @@ export class ParentWakeFlushRunner {
 
   schedulePendingParentWakeFlush(sessionID: string, delayMs?: number): void {
     if (!this.deps.isOpen()) return
-    const delay = delayMs ?? (this.deps.pendingQueue.getTimers().has(sessionID) ? undefined : this.heldRetryDelay(sessionID))
+    const armed = this.deps.pendingQueue.getTimers().has(sessionID)
+    const delay = delayMs ?? (armed ? undefined : this.heldRetryDelay(sessionID))
+    const reason = this.holdReasons.get(sessionID)
+    // A failed reply's back-off can last an hour; a new notice must be able to bring it forward (resetHeldRetry).
+    if (!armed && delayMs !== undefined && delayMs > this.deps.retryMs && reason) this.heldRetries.set(sessionID, { reason, delayMs })
     this.deps.pendingQueue.scheduleFlush(
       sessionID,
       async () => {
@@ -408,8 +412,10 @@ export class ParentWakeFlushRunner {
           if (this.deps.isOpen()) this.deps.dispatchedTracker.trackWake(sessionID, wake, dispatchedAt)
         },
         trackInFlightParts: (parts, dispatchedAt, noReply) => this.deps.dispatchedTracker.markInFlightReceipts(sessionID,
-          parts.map((part) => ({ ...part, dispatchedAt, shouldReply: latestWake.shouldReply,
-            ...(noReply && latestWake.shouldReply ? { admitOnly: true } : {}) }))),
+          parts.map((part) => {
+            const shouldReply = noticeWantsReply(latestWake, part.notice)
+            return { ...part, dispatchedAt, shouldReply, ...(noReply && shouldReply ? { admitOnly: true } : {}) }
+          })),
         requeueWake: (wake) => this.requeueWake(sessionID, wake),
         scheduleFlush: (delayMs) => this.schedulePendingParentWakeFlush(sessionID, delayMs),
         reportHold: (reason) => this.reportHold(sessionID, reason),
@@ -424,8 +430,10 @@ export class ParentWakeFlushRunner {
         dropPendingNotices: (settled) => {
           if (settled.length > 0 && this.deps.pendingQueue.getWake(sessionID) === latestWake && latestWake.notifications === notifications) {
             const remaining = latestWake.notifications.filter((notice) => !settled.includes(notice))
-            if (remaining.length > 0) latestWake.notifications = remaining
-            else this.deps.pendingQueue.deleteWake(sessionID)
+            if (remaining.length > 0) {
+              latestWake.notifications = remaining
+              latestWake.shouldReply = remaining.some((notice) => noticeWantsReply(latestWake, notice))
+            } else this.deps.pendingQueue.deleteWake(sessionID)
           }
         },
         reconcileDispatched: (messages) => {

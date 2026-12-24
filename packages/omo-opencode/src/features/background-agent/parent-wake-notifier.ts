@@ -1,7 +1,7 @@
 import { log } from "../../shared"
 import { settleAfterSessionIdle } from "../../hooks/shared/session-idle-settle"
 import type { ParentWakeReceipt } from "../running-jobs/types"
-import type { ParentWakePromptContext, PendingParentWake } from "./parent-wake-dedupe"
+import { noticeWantsReply, type ParentWakePromptContext, type PendingParentWake } from "./parent-wake-dedupe"
 import { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import { ParentWakeFlushRunner } from "./parent-wake-flush-runner"
 import { OLD_RESULT_AGE_MS } from "./constants"
@@ -210,7 +210,7 @@ export class ParentWakeNotifier {
           }
           if (wake.dispatchedRunPrompt && wake.dispatchedAt !== undefined) {
             const pending = this.pendingQueue.getWakes().get(sessionID)
-            const shouldReply = wake.shouldReply || (pending?.shouldReply === true && pending.admittedNotifications?.includes(notification) === true)
+            const shouldReply = wake.shouldReply || (pending !== undefined && noticeWantsReply(pending, notification) && pending.admittedNotifications?.includes(notification) === true)
             addReceipt(entry, { notice: notification, part: wake.dispatchedRunPrompt, shouldReply, dispatchedAt: wake.dispatchedAt,
               ...(shouldReply && (!wake.shouldReply || wake.noReplyAdmittedAt !== undefined) ? { admitOnly: true } : {}) })
           }

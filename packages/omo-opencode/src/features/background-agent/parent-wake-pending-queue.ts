@@ -3,6 +3,7 @@ import {
   cloneParentWake,
   mergeParentWakeNotifications,
   resolveParentWakePromptContext,
+  silentNoticesOf,
   type ParentWakePromptContext,
   type PendingParentWake,
 } from "./parent-wake-dedupe"
@@ -58,6 +59,7 @@ export class ParentWakePendingQueue {
       const notificationsChanged =
         mergedNotifications.length !== pendingWake.notifications.length ||
         mergedNotifications.some((merged, index) => merged !== pendingWake.notifications[index])
+      pendingWake.silentNotices = silentNoticesOf(mergedNotifications, [pendingWake, { notifications: [notification], shouldReply }])
       pendingWake.notifications = mergedNotifications
       pendingWake.promptContext = resolvedPromptContext
       pendingWake.shouldReply = pendingWake.shouldReply || shouldReply
@@ -86,10 +88,12 @@ export class ParentWakePendingQueue {
       const existingQueuedAt = pendingWake.queuedAt ?? now
       const latestQueuedAt = latestWake.queuedAt ?? now
       pendingWake.queuedAt = Math.min(existingQueuedAt, latestQueuedAt)
-      pendingWake.notifications = pendingWake.notifications.reduce(
+      const mergedNotifications = pendingWake.notifications.reduce(
         (notifications, notification) => mergeParentWakeNotifications(notifications, notification),
         [...latestWake.notifications],
       )
+      pendingWake.silentNotices = silentNoticesOf(mergedNotifications, [pendingWake, latestWake])
+      pendingWake.notifications = mergedNotifications
       pendingWake.shouldReply = pendingWake.shouldReply || latestWake.shouldReply
       pendingWake.promptContext = latestWake.promptContext
       pendingWake.noReplyAdmittedAt ??= latestWake.noReplyAdmittedAt
