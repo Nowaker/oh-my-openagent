@@ -23,13 +23,10 @@ test("a dead owner's result is delivered once although another result's receipt 
   const now = Date.now()
   const [stuck, lost] = [finishedRun(), finishedRun()]
   const part = identifyRunWakePart(parent, stuck.notice)
-  // The parent answered the first result with a tool call, then a newer message took the turn over: its receipt stays held.
+  // The first result's stored notice was changed afterwards, so nothing can prove it was read: its receipt stays held.
   const history = [
-    { info: { id: "msg_1", role: "user", time: { created: now - 60_000 } }, parts: [{ ...runWakePromptPart(part, false), id: "prt_1" }] },
-    { info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", time: { created: now - 59_000, completed: now - 50_000 } },
-      parts: [{ id: "prt_2a", type: "text", text: "Checking" }, { id: "prt_2b", type: "tool", tool: "bash", state: { status: "completed", time: { start: now - 58_000, end: now - 51_000 } } }] },
-    { info: { id: "msg_3", role: "user", time: { created: now - 55_000 } }, parts: [{ id: "prt_3", type: "text", text: "newer message" }] },
-    { info: { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop", time: { created: now - 49_000, completed: now - 48_000 } }, parts: [{ id: "prt_4", type: "text", text: "Done" }] },
+    { info: { id: "msg_1", role: "user", time: { created: now - 60_000 } }, parts: [{ ...runWakePromptPart(part, false), id: "prt_1", text: "changed" }] },
+    { info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: now - 59_000, completed: now - 50_000 } }, parts: [{ id: "prt_2", type: "text", text: "Done" }] },
   ]
   const sent: string[] = []
   const delivered = Promise.withResolvers<void>()

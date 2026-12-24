@@ -8,6 +8,7 @@ import {
   withInternalNoReplyMarker,
 } from "../../shared/internal-initiator-marker"
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
+import { turnCarriedOnToAnswer } from "./parent-wake-turn-carried-on"
 
 export type RunWakePart = {
   readonly key: string
@@ -141,7 +142,8 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
       (latest.info?.error ?? latest.error) == null && latest.parts?.some(isTerminalText) === true &&
       !latest.parts.some(part => part.type === "tool")
   }
-  if (consumed) return "consumed"
+  const [admissionID, ...others] = admitted.keys()
+  if (consumed || (admissionID !== undefined && others.length === 0 && turnCarriedOnToAnswer(messages, admissionID, isTerminalText))) return "consumed"
   const replies = [...admitted.values()].filter(({ noReply, answer }) => !noReply || answer !== undefined)
   if (evidence) {
     evidence.unansweredMessageID = [...admitted.entries()].findLast(([, row]) => !row.noReply && row.answer === undefined)?.[0]

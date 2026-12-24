@@ -436,10 +436,10 @@ test("a later answered input displaces a completed tool-only wake without replay
     expect(submissions).toHaveLength(1)
     const tool = { info: { parentID: "msg_displace_0", role: "assistant", finish: "tool-calls", time: { created: NOW + 1, completed: NOW + 4 } },
       parts: [{ type: "tool", state: { status: "running", time: { start: NOW + 1, end: NOW + 4 } } }] }
-    const latest = inboxInput("msg_latest", NOW + 3)
+    const latest = inboxInput("msg_latest", NOW + 6)
     const latestTool = { info: { parentID: "msg_latest", role: "assistant", finish: "tool-calls",
       time: { created: NOW + 8, completed: NOW + 9 } }, parts: [{ type: "tool", state: { status: "completed" } }] }
-    history.push(tool, inboxInput("msg_distinct", NOW + 2), latest, answer("msg_distinct", NOW + 7),
+    history.push(tool, inboxInput("msg_distinct", NOW + 5), latest, answer("msg_distinct", NOW + 7),
       latestTool, answer("msg_latest", NOW + 11))
     clock.mockReturnValue(NOW + 20_000)
     await notifier.flushPendingParentWake(PARENT)

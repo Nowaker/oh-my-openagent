@@ -18,6 +18,8 @@ export type ParentWakeSessionMessage = {
     readonly finish?: string
     readonly error?: unknown
     readonly summary?: unknown
+    /** Set by OpenCode when a person ended the turn at this step. */
+    readonly ended?: unknown
     readonly time?: {
       readonly created?: unknown
       readonly updated?: unknown
@@ -47,6 +49,8 @@ export type ParentWakeSessionMessage = {
     readonly content?: unknown
     /** On a compaction part: the first message the compaction kept for the model. */
     readonly tail_start_id?: string | null
+    /** On a compaction part: OpenCode compacted by itself, in the middle of a turn or before one. */
+    readonly auto?: unknown
     readonly time?: {
       readonly created?: unknown
       readonly updated?: unknown
@@ -56,6 +60,7 @@ export type ParentWakeSessionMessage = {
     }
     readonly state?: {
       readonly status?: unknown
+      readonly error?: unknown
       readonly time?: {
         readonly created?: unknown
         readonly updated?: unknown
