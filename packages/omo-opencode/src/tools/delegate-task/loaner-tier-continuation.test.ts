@@ -6,11 +6,13 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { BackgroundManager } from "../../features/background-agent"
 import type { ConcurrencyManager } from "../../features/background-agent/concurrency"
+import type { TaskRecovery } from "../../features/background-agent/task-recovery"
 import { TaskRecoveryStore } from "../../features/background-agent/task-recovery-store"
 import type { BackgroundTask } from "../../features/background-agent/types"
 import * as logger from "../../shared/logger"
-import { OMO_INTERNAL_INITIATOR_MARKER } from "../../shared/internal-initiator-marker"
+import { isSyntheticOrInternalOnlyTextParts, OMO_INTERNAL_INITIATOR_MARKER } from "../../shared/internal-initiator-marker"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
+import { registerPromptOriginClient } from "../../shared/prompt-origin"
 import { clearSessionModel } from "../../shared/session-model-state"
 import { executeBackgroundContinuation } from "./background-continuation"
 import type { ExecutorContext } from "./executor-types"
@@ -18,7 +20,13 @@ import { executeSyncContinuation } from "./sync-continuation"
 import { __resetTimingConfig } from "./timing"
 
 type Model = { readonly providerID: string; readonly modelID: string; readonly variant?: string }
-type PromptBody = { readonly model?: Model; readonly variant?: string; readonly parts: ReadonlyArray<{ readonly text: string }> }
+type PromptBody = {
+  readonly agent?: string
+  readonly model?: Model
+  readonly variant?: string
+  readonly promptOptions?: unknown
+  readonly parts: Array<{ type: string; text: string }>
+}
 
 const SOL = "gpt-6.2-sol"
 const TIERS = ["anthropic-prioritized", "anthropic-unrestricted", "openai-prioritized", "openai-unrestricted"]
@@ -41,6 +49,8 @@ interface Child {
   /** The session row's model; undefined when it has none. */
   readonly stored: string | undefined
   readonly agentOverrides?: ExecutorContext["agentOverrides"]
+  /** Whether the engine takes a route for one turn; stock opencode does not. */
+  readonly oneTurnRoutes?: boolean
 }
 
 const cleanups: Array<() => void | Promise<void>> = []
@@ -69,6 +79,7 @@ function createClient(child: Child) {
       get: async () => ({
         data: {
           id: sessionID,
+          parentID: "ses_parent",
           directory: "/tmp",
           ...(child.stored ? { model: { id: modelOn(child.stored).modelID, providerID: child.stored } } : {}),
         },
@@ -89,6 +100,7 @@ function createClient(child: Child) {
       status: async () => ({ data: {} }),
     },
   }
+  if (child.oneTurnRoutes) registerPromptOriginClient(client)
   return { client, bodies, sessionID }
 }
 
@@ -130,7 +142,7 @@ function createManager(child: Child, defaultConcurrency = 5) {
   const model = modelOn(child.current)
   const task: BackgroundTask = {
     id: `bg_${sessionID}`, sessionId: sessionID, agent: "explore", status: "completed", description: "tier child", prompt: "original",
-    parentSessionId: "ses_parent", parentMessageId: "msg_old", completedAt: new Date(), model: { ...model, variant: "high" },
+    parentSessionId: "ses_parent", parentMessageId: "msg_old", completedAt: new Date(), model: { ...model, variant: "high" }, cwd: "/tmp",
     concurrencyGroup: `${model.providerID}/${model.modelID}`,
     fallbackChain: [{ providers: [child.current], model: model.modelID }, { providers: ["google"], model: "gemini-4" }],
   }
@@ -194,8 +206,30 @@ describe.each(runs)("a %s task_id continuation follows the parent's tier", (_nam
   test.each(["anthropic-cybersec", "anthropic-restricted", "anthropic-n-dh-p20"])("a child on %s is never moved", async (providerID) => {
     const child: Child = { parent: "openai-unrestricted", current: providerID, first: providerID, stored: providerID }
     expect((await run(child)).bodies[0]?.model?.providerID).toBe(providerID)
-    const retried: Child = { parent: "openai-unrestricted", current: "anthropic", first: "anthropic", stored: providerID }
-    expect((await run(retried)).bodies[0]?.model?.providerID).toBe("anthropic")
+  })
+
+  test.each(["anthropic-cybersec", "anthropic-restricted", "anthropic-n-dh-p20"])(
+    "a child stored on %s is sent there, whatever OMO last sent it on",
+    async (providerID) => {
+      const { bodies } = await run({ parent: "openai-unrestricted", current: "anthropic", first: "anthropic", stored: providerID })
+      expect(bodies[0]?.model).toEqual(modelOn(providerID))
+      const other = await run({ parent: "openai", current: "openai", first: "anthropic", stored: providerID })
+      expect(other.bodies[0]?.model).toEqual(modelOn(providerID))
+    },
+  )
+
+  test("names its route for this turn only, without the marker that would put it back on the stored one", async () => {
+    const { bodies } = await run({
+      parent: "openai", current: "openai-unrestricted", first: "openai-unrestricted", stored: "openai-unrestricted", oneTurnRoutes: true,
+    })
+    expect(bodies[0]?.promptOptions).toMatchObject({ agent: bodies[0]?.agent, model: modelOn("openai") })
+    expect(bodies[0]?.model).toEqual(modelOn("openai"))
+    expect(bodies[0]?.parts[0]?.text).not.toContain(OMO_INTERNAL_INITIATOR_MARKER)
+  })
+
+  test("sends stock opencode no one-turn route", async () => {
+    const { bodies } = await run({ parent: "openai", current: "openai", first: "openai", stored: "openai" })
+    expect(bodies[0]).not.toHaveProperty("promptOptions")
   })
 
   describe.each(["anthropic-cybersec", "anthropic-restricted"])("under a parent that moved to %s, which has left the tier too", (parent) => {
@@ -252,16 +286,20 @@ describe.each(runs)("a %s task_id continuation follows the parent's tier", (_nam
   })
 })
 
-test("a foreground continuation carries OMO's internal marker, so the session row keeps its model", async () => {
-  const { bodies } = await foreground({ parent: "openai-unrestricted", current: "openai", first: "openai", stored: "openai" })
-  expect(bodies[0]?.parts[0]?.text).toContain(OMO_INTERNAL_INITIATOR_MARKER)
+test("a background continuation still counts as OMO's own prompt, with and without one-turn routes", async () => {
+  const child: Child = { parent: "openai-unrestricted", current: "openai", first: "openai", stored: "openai" }
+  const stock = await background(child)
+  expect(stock.bodies[0]?.parts[0]?.text).toContain(OMO_INTERNAL_INITIATOR_MARKER)
+  const paired = await background({ ...child, oneTurnRoutes: true })
+  expect(paired.bodies[0]?.promptOptions).toMatchObject({ variant: "high" })
+  expect(isSyntheticOrInternalOnlyTextParts(paired.bodies[0]?.parts)).toBe(true)
 })
 
 describe("a background continuation onto another tier", () => {
   const moving: Child = { parent: "openai-unrestricted", current: "openai", first: "openai", stored: "openai" }
 
   test("keeps the variant and takes fallbacks, slot and recovery record along", async () => {
-    const { task, bodies, sessionID } = await background(moving)
+    const { task, bodies, sessionID, internals } = await background(moving)
     expect(bodies[0]?.variant).toBe("high")
     expect(task.model).toMatchObject({ providerID: "openai-unrestricted", modelID: SOL, variant: "high" })
     expect(task.concurrencyGroup).toBe(`openai-unrestricted/${SOL}`)
@@ -269,7 +307,11 @@ describe("a background continuation onto another tier", () => {
       { providers: ["openai-unrestricted"], model: SOL },
       { providers: ["google"], model: "gemini-4" },
     ])
-    expect(new TaskRecoveryStore().read(sessionID)?.model?.providerID).toBe("openai-unrestricted")
+    const record = new TaskRecoveryStore().read(sessionID)
+    expect(record?.model?.providerID).toBe("openai-unrestricted")
+    expect(record?.fallbackChain).toEqual(task.fallbackChain)
+    const recovery = unsafeTestValue<{ taskRecovery: TaskRecovery }>(internals).taskRecovery
+    expect((await recovery.recover(sessionID)).fallbackChain).toEqual(task.fallbackChain)
   })
 
   test("waits for a slot of the new provider, not of the old one", async () => {

@@ -155,11 +155,19 @@ describe("call_omo_agent continuing an existing session", () => {
     expect(await continueChild({ ...child, first: "openai" })).toEqual({ providerID: "openai-unrestricted", modelID: SOL })
   })
 
-  test("keeps the child of a cybersec parent on anthropic-cybersec, as a new one", async () => {
-    const child = { parent: "anthropic-cybersec", first: "anthropic-cybersec", stored: "anthropic-cybersec", newest: "anthropic-cybersec" }
+  test("puts a plain child of a cybersec parent on anthropic-cybersec, like a new one", async () => {
+    const child = { parent: "anthropic-cybersec", first: "anthropic", stored: "anthropic", newest: "anthropic" }
     expect(await continueChild(child, "anthropic/claude-sonnet-5-5")).toEqual({
       providerID: "anthropic-cybersec",
       modelID: "claude-sonnet-5-5",
     })
+  })
+
+  test.each(["anthropic-cybersec", "anthropic-restricted"])("sends a child stored on %s there, not to the configured model", async (stored) => {
+    for (const parent of ["anthropic", "anthropic-unrestricted", "anthropic-cybersec"]) {
+      const child = { parent, first: stored, stored, newest: stored }
+      expect(await continueChild(child)).toEqual({ providerID: stored, modelID: SOL })
+      expect(await continueChild(child, "google/gemini-4")).toEqual({ providerID: stored, modelID: SOL })
+    }
   })
 })

@@ -2,7 +2,7 @@
 
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { describe, test, expect, mock } from "bun:test"
-import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
+import { registerPromptOriginClient } from "../../shared/prompt-origin"
 
 type ExecuteSync = typeof import("./sync-executor").executeSync
 
@@ -204,8 +204,29 @@ describe("executeSync", () => {
     expect(promptInput?.body.agent).toBe("explore")
     expect(promptInput?.body.tools.question).toBe(false)
     expect(promptInput?.body.tools.task).toBe(false)
-    // Marked as OMO's own, so the engine does not take its model for a choice and write it to the session.
-    expect(promptInput?.body.parts).toEqual([createInternalAgentTextPart("find something")])
+    expect(promptInput?.body.parts).toEqual([{ type: "text", text: "find something" }])
+  })
+
+  test.each([
+    ["a new child stores its model as its own", true, undefined],
+    ["a continued child takes its route for this turn only", false, { agent: "explore", model: { providerID: "openai", modelID: "gpt-6-luna-fast" }, variant: "high" }],
+  ])("%s", async (_what, isNew, promptOptions) => {
+    const executeSync = await importExecuteSync()
+    const recorder = createPromptAsyncRecorder()
+    const context = createContext(recorder.promptAsync)
+    Object.assign(context.client.session, { messages: async () => ({ data: [] }), status: async () => ({ data: {} }) })
+    registerPromptOriginClient(context.client)
+    await executeSync(
+      { subagent_type: "explore", description: "route", prompt: "dig", run_in_background: false },
+      createToolContext(),
+      context as never,
+      createDependencies({ createOrGetSession: mock(async () => ({ sessionID: `ses-route-${isNew}`, isNew })) }),
+      undefined,
+      undefined,
+      { providerID: "openai", modelID: "gpt-6-luna-fast", variant: "high" },
+    )
+    expect(recorder.getCapturedInput()?.body).toMatchObject({ parts: [{ type: "text", text: "dig" }] })
+    expect((recorder.getCapturedInput()?.body as { promptOptions?: unknown }).promptOptions).toEqual(promptOptions)
   })
 
   test("removes invisible agent characters before sending the sync prompt", async () => {
