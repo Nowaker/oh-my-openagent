@@ -1,14 +1,15 @@
 import type { HookDeps } from "./types"
 import { HOOK_NAME } from "./constants"
 import { log } from "../../shared/logger"
-import { noteOwnFallbackAbort } from "../shared/own-fallback-abort"
+import { abortForOwnFallback } from "../shared/own-fallback-abort"
 import { releasePromptAsyncReservation } from "../shared/prompt-async-gate"
 
 export function createAbortSessionRequest(deps: HookDeps) {
   const { ctx } = deps
 
   return async (sessionID: string, source: string): Promise<void> => {
-    if (
+    const abort = () => ctx.client.session.abort({ path: { id: sessionID } })
+    const ownFallback =
       source === "session.status.retry-signal" ||
       source === "message.updated.retry-signal" ||
       source === "message.updated.quota-fallback" ||
@@ -16,13 +17,12 @@ export function createAbortSessionRequest(deps: HookDeps) {
       // The watchdog aborts a silent subagent and immediately dispatches a
       // fallback; its abort echo must preserve the prepared state (#6751).
       source === "first-prompt-watchdog"
-    ) {
+    if (ownFallback) {
       deps.internallyAbortedSessions.add(sessionID)
       deps.sessionLastAccess.set(sessionID, Date.now())
-      noteOwnFallbackAbort(sessionID)
     }
     try {
-      await ctx.client.session.abort({ path: { id: sessionID } })
+      await (ownFallback ? abortForOwnFallback(sessionID, abort) : abort())
       releasePromptAsyncReservation(sessionID, `runtime-fallback-abort:${source}`, {
         reservedBy: `runtime-fallback:${source}`,
         reservedByPrefix: "runtime-fallback:",

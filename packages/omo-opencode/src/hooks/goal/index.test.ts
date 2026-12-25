@@ -436,6 +436,55 @@ describe("createGoalHook", () => {
       },
     )
 
+    test.each(["the runtime fallback", "the model fallback"] as const)(
+      "#given an abort by %s that the engine reports only after half a minute #when the session goes idle #then the goal goes on",
+      async (fallback) => {
+        // given
+        const realNow = Date.now
+        const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN])
+        hook.setGoal("s1", "Ship it")
+        try {
+          await switchModel[fallback](async () => {
+            Date.now = () => realNow() + 30_000
+            await hook.event({ event: abortedBy("api") })
+          })
+          releaseAllPromptAsyncReservationsForTesting()
+
+          // when
+          await hook.event({ event: idle })
+        } finally {
+          Date.now = realNow
+        }
+
+        // then
+        expect(prompts).toEqual(["s1"])
+      },
+    )
+
+    test.each([
+      ["fails", () => Promise.reject(new Error("socket hang up")), 60_000],
+      ["never returns", () => new Promise<never>(() => {}), 180_000],
+    ])("#given a fallback's abort call that %s #when the user stops a turn from elsewhere later #then the goal waits for the user", async (_name, abort, waitMs) => {
+      // given
+      const realNow = Date.now
+      const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN])
+      hook.setGoal("s1", "Ship it")
+      const switched = switchModel["the runtime fallback"](abort)
+      if (waitMs === 60_000) await switched
+      try {
+        Date.now = () => realNow() + waitMs
+        await hook.event({ event: abortedBy("api") })
+
+        // when
+        await hook.event({ event: idle })
+      } finally {
+        Date.now = realNow
+      }
+
+      // then
+      expect(prompts).toEqual([])
+    })
+
     test.each([
       ["the user presses ESC while the fallback aborts", [abortedBy("tui")], 0, []],
       ["the user stops the turn from elsewhere after that abort was reported", [abortedBy("api")], 0, [abortedBy("api")]],
