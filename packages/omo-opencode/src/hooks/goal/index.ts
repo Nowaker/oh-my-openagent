@@ -1,4 +1,5 @@
 import type { PluginInput } from "@opencode-ai/plugin"
+import { isWatchReport } from "../../features/background-agent/parent-wake-run-notice"
 import { endedEarly } from "../../features/background-agent/session-stopped-on-error"
 import { createInternalAgentContinuationTextPart, isRecord, log } from "../../shared"
 import { resolveMessageEventSessionID, resolveSessionEventID } from "../../shared/event-session-id"
@@ -51,12 +52,12 @@ function getSessionIDFromEvent(properties: unknown): string | undefined {
 }
 
 /**
- * Whether a stored part shows that a person wrote its message. OMO's own prompts are marked or synthetic text, and a
- * compaction request has a part of its own.
+ * Whether a stored part shows that a person wrote its message. OMO's own prompts are marked or synthetic text, a
+ * compaction request has a part of its own, and Vibeterm's finish notices name the jobs they report on.
  */
 function isWrittenByUser(part: Record<string, unknown>): boolean {
   if (part.type === "file" || part.type === "agent" || part.type === "subtask") return true
-  if (part.type !== "text" || typeof part.text !== "string" || part.ignored === true) return false
+  if (part.type !== "text" || typeof part.text !== "string" || part.ignored === true || isWatchReport(part)) return false
   return isRealUserTextPart({ type: "text", text: part.text, synthetic: part.synthetic === true })
 }
 

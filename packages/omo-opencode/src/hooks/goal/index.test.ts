@@ -284,6 +284,12 @@ describe("createGoalHook", () => {
       })),
     ]
     const written = { type: "text", text: "Carry on" }
+    /** A text as Vibeterm's inbox delivers it, with its block in the metadata too. */
+    const delivered = (fields: readonly string[], body: string) => {
+      const block = ["[vibeterm_metadata]", ...fields, "[/vibeterm_metadata]"].join("\n")
+      const text = `${block}\n\n---\n\n${body}`
+      return { type: "text", text, metadata: { vibeterm: { schema: 1, provenance: { modelText: text, block, entries: [] } } } }
+    }
 
     test("#given session.error reported the user's abort and the history does not show it yet #when the session goes idle #then no continuation is sent", async () => {
       // given
@@ -300,6 +306,7 @@ describe("createGoalHook", () => {
 
     test.each([
       ["text", written],
+      ["a prompt another session sent", delivered(["call: vibeterm_prompt_session", "from_session: ses_other", "delivery_id: dlv_1"], "Carry on")],
       ["only an image", { type: "file", mime: "image/png", url: "data:image/png;base64,AA==" }],
     ])(
       "#given an abort and then a message the user wrote with %s #when the session goes idle #then the continuation is sent",
@@ -319,11 +326,14 @@ describe("createGoalHook", () => {
     )
 
     test.each([
-      ["a message whose parts have not arrived", stored([])],
-      ["a prompt OMO sent", stored([createInternalAgentContinuationTextPart("Continue working toward the goal")])],
-      ["a compaction request", stored([{ type: "compaction", auto: true }])],
-      ["a noReply note", stored([written], { noReply: true })],
-      ["a message stored before it", stored([written], { time: { created: 1 } })],
+      ["a message whose parts have not arrived", () => stored([])],
+      ["a prompt OMO sent", () => stored([createInternalAgentContinuationTextPart("Continue working toward the goal")])],
+      ["a compaction request", () => stored([{ type: "compaction", auto: true }])],
+      ["a noReply note", () => stored([written], { noReply: true })],
+      ["a finish notice", () => stored([delivered(["call: vibeterm_prompt_session", "reason: finished", "job_id: job_1", "session_id: ses_other"], "The session you asked to be told about finished.")])],
+      ["a finish notice for two sessions", () => stored([delivered(["call: vibeterm_prompt_session", "reason: 2 watched sessions to report on", "job_ids: job_1, job_2"], "2 sessions you asked to be told about")])],
+      ["a notice about a compaction", () => stored([delivered(["call: vibeterm_compact_session", "reason: failed", "job_id: job_1", "session_id: ses_other"], "The compaction failed.")])],
+      ["a message stored before it", () => stored([written], { time: { created: 1 } })],
     ])(
       "#given an abort and then %s #when the session goes idle #then no continuation is sent",
       async (_name, events) => {
@@ -331,7 +341,7 @@ describe("createGoalHook", () => {
         const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN])
         hook.setGoal("s1", "Ship it")
         await hook.event({ event: abort })
-        for (const event of events) await hook.event({ event })
+        for (const event of events()) await hook.event({ event })
 
         // when
         await hook.event({ event: idle })

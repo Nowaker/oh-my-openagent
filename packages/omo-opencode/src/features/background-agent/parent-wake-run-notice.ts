@@ -224,15 +224,32 @@ function isIndependentInput(parts: ParentWakeSessionMessage["parts"]): boolean {
   if (parts.length !== 2 || visible.length !== 1 || !main.id) return false
   const receipt = parts.find((part) => part !== main)
   const stamp = receipt?.metadata?.vibetermInboxReceipt
-  const envelope = main.metadata?.vibeterm
-  if (!isPlainRecord(envelope) || envelope.schema !== 1 || !isPlainRecord(envelope.provenance)) return false
-  const { modelText, block, entries, displayText } = envelope.provenance
-  return typeof modelText === "string" && modelText === main.text &&
-    typeof block === "string" && (displayText === undefined || typeof displayText === "string") && boundInboxEntries(block, entries) &&
+  const provenance = inboxProvenance(main)
+  if (!provenance) return false
+  const { modelText, block, entries } = provenance
+  return boundInboxEntries(block, entries) &&
     /^\[vibeterm_metadata\]\r?\n(?:(?!\[\/vibeterm_metadata\]).*\r?\n)*call: vibeterm_prompt_session\r?\n(?:(?!\[\/vibeterm_metadata\]).*\r?\n)*\[\/vibeterm_metadata\]\r?\n\s*\S/.test(modelText) &&
     !!receipt?.id && receipt.id !== main.id && receipt.type === "text" && receipt.text === "" && receipt.synthetic === true && receipt.ignored === true &&
     isPlainRecord(stamp) && stamp.version === 1 && Object.keys(stamp).length === 2 &&
     Array.isArray(stamp.partIds) && stamp.partIds.length === 1 && stamp.partIds[0] === main.id
+}
+
+/** What Vibeterm's inbox stored about a message it delivered, when it belongs to this text. */
+function inboxProvenance(part: { readonly text?: unknown; readonly metadata?: unknown }) {
+  const envelope = isPlainRecord(part.metadata) ? part.metadata.vibeterm : undefined
+  if (!isPlainRecord(envelope) || envelope.schema !== 1 || !isPlainRecord(envelope.provenance)) return undefined
+  const { modelText, block, entries, displayText } = envelope.provenance
+  return typeof modelText === "string" && modelText === part.text && typeof block === "string" &&
+    (displayText === undefined || typeof displayText === "string") ? { modelText, block, entries } : undefined
+}
+
+/**
+ * Whether a message is Vibeterm's own report on sessions its reader asked to be told about. It is delivered like a prompt,
+ * so `isIndependentInput` counts it as one; but it names the jobs it reports on, and no session that sent it.
+ */
+export function isWatchReport(part: { readonly text?: unknown; readonly metadata?: unknown }): boolean {
+  const block = inboxProvenance(part)?.block
+  return block !== undefined && /^job_ids?:/m.test(block) && !/^from_session:/m.test(block)
 }
 
 function boundInboxEntries(block: string, entries: unknown): boolean {
