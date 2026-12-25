@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { disposeCreatedHooks } from "../../create-hooks"
 import { createModelFallbackContinuationController } from "../../plugin/event-model-fallback-state"
 import { createInternalAgentContinuationTextPart } from "../../shared/internal-initiator-marker"
 import { createAbortSessionRequest } from "../runtime-fallback/auto-retry-abort"
@@ -77,6 +78,7 @@ function goalHookWithReads(
   /** The limits the hook read the last turn with; the gate reads without one. */
   const limits: number[] = []
   let reads = 0
+  let cancelledRetries = 0
   const ctx = {
     directory: mkdtempSync(join(tmpdir(), "goal-hook-")),
     client: {
@@ -99,10 +101,12 @@ function goalHookWithReads(
     projectDir: ctx.directory,
     scheduleRetry: (run, delayMs) => {
       retries.push({ delayMs, run })
-      return () => {}
+      return () => {
+        cancelledRetries++
+      }
     },
   })
-  return { hook, prompts, retries, limits, reads: () => reads }
+  return { hook, prompts, retries, limits, reads: () => reads, cancelledRetries: () => cancelledRetries }
 }
 
 describe("createGoalHook", () => {
@@ -483,6 +487,26 @@ describe("createGoalHook", () => {
 
       // then
       expect(retries.map(({ delayMs }) => delayMs)).toEqual([1_000, 5_000, 15_000])
+      expect(prompts).toEqual([])
+    })
+
+    test("#given a retry is waiting #when the plugin is disposed #then it is cancelled, and a later idle or the retry itself does nothing", async () => {
+      // given
+      const { hook, prompts, retries, reads, cancelledRetries } = goalHookWithReads(unreadable(new Set([0])))
+      hook.setGoal("s1", "Ship it")
+      await hook.event({ event: idle })
+      const readsBefore = reads()
+
+      // when
+      disposeCreatedHooks({ goal: hook })
+      const cancelled = cancelledRetries()
+      await hook.event({ event: idle })
+      await retries[0]?.run()
+
+      // then
+      expect(cancelled).toBe(1)
+      expect(reads()).toBe(readsBefore)
+      expect(retries).toHaveLength(1)
       expect(prompts).toEqual([])
     })
 

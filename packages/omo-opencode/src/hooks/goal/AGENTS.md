@@ -40,6 +40,7 @@ interface GoalHook {
   clearGoal(sessionID): boolean
   markComplete(sessionID): Goal | null
   event(input): Promise<void>   // session.idle, session.error, message.updated, message.part.updated, session.deleted
+  dispose(): void               // cancels waiting retries
 }
 ```
 
@@ -49,7 +50,7 @@ interface GoalHook {
 
 A stop by the user (ESC) holds the goal, from the stored turn or from `session.error` with an abort, until the user writes again. `message.updated` has no parts, so a message counts as the user's only once one of its `message.part.updated` events shows text a person wrote, a file, an agent or a subtask; an OMO prompt, a compaction request or a `noReply` note does not release the goal, and neither does an unpause. `/goal` from the TUI is an ordinary command (no `native`), so its stored template text counts as the user writing. A prompt the user queued before the ESC and that runs after it is older than the stop and does not release the goal, and a prompt another session sends with `vibeterm_prompt_session` is plain text, so it counts as the user writing. An abort by OMO's own model fallback, which sends the turn again on another model, is no stop: both fallbacks note the session just before they abort (`hooks/shared/own-fallback-abort.ts`), and `session.error` uses up that note, which expires after 10 s. An abort that names the terminal as its sender is always a stop. The stored turn is read from the newest 20 messages, and from 100 when those hold no assistant message; never without a limit, because the gate gives the check 5 s.
 
-When a history read fails, the gate's or the hook's own, nothing was sent, so the hook tries again after 1, 5 and 15 s on a timer (`scheduleRetry`) and then waits for the next `session.idle`. Each retry checks that the goal is still active.
+When a history read fails, the gate's or the hook's own, nothing was sent, so the hook tries again after 1, 5 and 15 s on a timer (`scheduleRetry`) and then waits for the next `session.idle`. Each retry checks that the goal is still active. `dispose` cancels the waiting retries and sends nothing more.
 
 ## NOTES
 

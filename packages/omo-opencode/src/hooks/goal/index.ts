@@ -27,6 +27,8 @@ export type GoalHook = {
   readonly clearGoal: (sessionID: string) => boolean
   readonly markComplete: (sessionID: string) => Goal | null
   readonly event: (input: { event: { type: string; properties?: unknown } }) => Promise<void>
+  /** Cancels the waiting retries and sends nothing more, so a plugin reload leaves no old hook at work. */
+  readonly dispose: () => void
 }
 
 const HOOK_NAME = "goal"
@@ -76,6 +78,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
       return () => clearTimeout(timer)
     })
   const pendingRetries = new Map<string, () => void>()
+  let disposed = false
 
   function cancelRetry(sessionID: string): void {
     pendingRetries.get(sessionID)?.()
@@ -84,6 +87,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
 
   /** Reads the history again after a failed read, on a timer: the plugin waits for each hook to return. */
   function retryAfterUnreadableHistory(sessionID: string, attempt: number): void {
+    if (disposed) return
     const delayMs = HISTORY_RETRY_DELAYS_MS[attempt]
     if (delayMs === undefined) {
       log(`[${HOOK_NAME}] The history stayed unreadable after ${attempt} retries; the goal waits for the next idle`, {
@@ -130,7 +134,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
   }
 
   function stillActive(sessionID: string): boolean {
-    return controller.getGoal(sessionID)?.status === "active" && !stops.has(sessionID)
+    return !disposed && controller.getGoal(sessionID)?.status === "active" && !stops.has(sessionID)
   }
 
   function noteError(properties: unknown): void {
@@ -240,6 +244,11 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
     resumeGoal: controller.resumeGoal,
     clearGoal: controller.clearGoal,
     markComplete: controller.markComplete,
+
+    dispose: () => {
+      disposed = true
+      for (const sessionID of [...pendingRetries.keys()]) cancelRetry(sessionID)
+    },
 
     event: async (input) => {
       const { event } = input
