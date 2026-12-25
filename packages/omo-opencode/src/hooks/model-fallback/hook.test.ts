@@ -66,6 +66,30 @@ describe("model fallback hook", () => {
     })
   })
 
+  test.each([
+    ["offers it", "openai", "low"],
+    ["doesn't", "openai-restricted", undefined],
+  ])("sets the configured effort when exactly this provider %s", async (_name, providerID, variant) => {
+    const sessionID = `ses_offered_${providerID}`
+    const all = [
+      { id: "openai", models: { "gpt-6.2-sol": { variants: { low: {} } } } },
+      { id: "openai-restricted", models: { "gpt-6.2-sol": { variants: { high: {} } } } },
+    ]
+    const hook = createModelFallbackHook({ client: { provider: { list: async () => ({ data: { all } }) } } })
+    setSessionFallbackChain(hook, sessionID, [{ providers: [providerID], model: "gpt-6.2-sol", variant: "low" }])
+    expect(setPendingModelFallback(hook, sessionID, "Sisyphus - Ultraworker", "anthropic", "claude-opus-5-5")).toBe(
+      true,
+    )
+    const output = {
+      message: { model: { providerID: "anthropic", modelID: "claude-opus-5-5", variant: "high" } },
+      parts: [{ type: "text", text: "continue" }],
+    }
+
+    await hook["chat.message"]({ sessionID }, output)
+
+    expect(output.message.model).toEqual({ providerID, modelID: "gpt-6.2-sol", ...(variant && { variant }) })
+  })
+
   test("runs a configured fallback model at its reasoning, the key the config loader turns a variant into", async () => {
     // given
     const sessionID = "ses_model_fallback_reasoning"
