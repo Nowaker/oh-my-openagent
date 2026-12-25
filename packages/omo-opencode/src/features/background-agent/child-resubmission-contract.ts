@@ -28,6 +28,11 @@ export function pauseAction(pause: {
   return resubmittableRecoveries.has(kind) ? "resubmit-recovery" : "relaunch"
 }
 
+/** What a parent can do instead of waiting for a parked child that cannot be resubmitted now, and what it costs. */
+export function relaunchInstead(taskID: string): string {
+  return `If you do not want to wait, cancel it with \`background_cancel(taskId="${taskID}")\` and relaunch it; work it has already done may then run again.`
+}
+
 /** The `source.client` Portal writes when a person pauses a session there. */
 const PORTAL = "portal"
 

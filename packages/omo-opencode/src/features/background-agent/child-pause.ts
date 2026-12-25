@@ -1,6 +1,6 @@
 import { isRecord } from "@oh-my-opencode/utils"
 import { log } from "../../shared/logger"
-import { pauseAction, pauseHolder, type PauseAction, type PauseHolder } from "./child-resubmission-contract"
+import { pauseAction, pauseHolder, relaunchInstead, type PauseAction, type PauseHolder } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
 import { isActiveSessionStatus } from "./session-status-classifier"
 import type { BackgroundTask } from "./types"
@@ -144,10 +144,13 @@ function header(task: BackgroundTask, title: string): string {
 const RESUBMIT = "call background_output with this task ID and resubmit: { provider, model, variant? }. This keeps the same agent, child and task."
 const RELAUNCH = "cancel it with background_cancel and relaunch it."
 
-function pausedEnding(pause: ChildPause, resubmittable: boolean): string {
+function pausedEnding(taskID: string, pause: ChildPause, resubmittable: boolean): string {
   switch (pause.action) {
     case "park":
-      return `It unpauses on its own once that pool can route again.${resubmittable ? ` To move it to a different route now, ${RESUBMIT}` : ""}`
+      // `resubmittable` is false too when the stored pause could not be read, so this does not say that it never will be.
+      return resubmittable
+        ? `It unpauses on its own once that pool can route again. To move it to a different route now, ${RESUBMIT}`
+        : `This task can't be moved to another route right now. It unpauses on its own once that pool can route again. ${relaunchInstead(taskID)}`
     case "resubmit-recovery":
       // The engine refuses an exact resubmission on the route a never-dispatched recovery was already sent on.
       return `To continue it for a route other than ${pause.route ?? "the one it was sent on"}, ${RESUBMIT}`
@@ -174,7 +177,7 @@ export function childPausedNotice(
   pause: ChildPause,
   { resubmittable = false, answerReady = false }: { readonly resubmittable?: boolean; readonly answerReady?: boolean } = {},
 ): string {
-  const ends = pausedEnding(pause, resubmittable)
+  const ends = pausedEnding(task.id, pause, resubmittable)
   const answer = answerReady
     ? `It had finished its answer when it was paused. You can read it now with \`background_output(task_id="${task.id}", full_session=true, from_end=true, message_limit=5)\`; the task reports it as its result once the pause ends.\n\n`
     : ""

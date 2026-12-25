@@ -289,7 +289,12 @@ describe("BackgroundManager polling a child session that is paused", () => {
     // then
     for (const notice of Object.values(notices)) expect(notice).toContain("It unpauses on its own once that pool can route again.")
     expect(notices["first-step"]).toContain("resubmit: { provider, model, variant? }")
-    for (const name of ["later-step", "newer-pause", "unreadable"]) expect(notices[name]).not.toContain("resubmit:")
+    expect(notices["first-step"]).not.toContain("background_cancel")
+    // Without a resubmit, cancelling and relaunching is the only thing the parent can do besides waiting.
+    for (const name of ["later-step", "newer-pause", "unreadable"]) {
+      expect(notices[name]).not.toContain("resubmit:")
+      expect(notices[name]).toContain(`background_cancel(taskId="bg_${name}")`)
+    }
   })
 
   test("#given a recovery pause #when polled #then a resendable one says to resubmit, and one with no evidence ends the task", async () => {
