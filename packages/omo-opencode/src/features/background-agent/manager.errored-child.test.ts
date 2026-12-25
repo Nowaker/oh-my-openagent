@@ -63,6 +63,8 @@ function setUp(input: {
   messages: Message[]
   resumed: boolean
   todos?: unknown[]
+  /** When the run started; without it, at its first message. A second read of the clock could date it after its own messages. */
+  started?: number
 }) {
   const calls: string[] = []
   /** The `limit` of each history read, undefined for a read of the whole history. */
@@ -110,7 +112,7 @@ function setUp(input: {
     releases++
     release(model)
   }
-  const started = Date.now() - 60_000
+  const started = input.started ?? input.messages[0]?.info.time?.created ?? Date.now() - 60_000
   const task: BackgroundTask = {
     id: `bg_${input.sessionID}`,
     sessionId: input.sessionID,
@@ -796,7 +798,7 @@ describe("a background child whose run ended on an error", () => {
     const sessionID = "ses_resume_not_stored"
     const started = Date.now() - 60_000
     const error = { name: "ContextOverflowError", data: { message: TOO_LARGE } }
-    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, messages: childHistory(started - 1_000, "partial", error) })
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: true, started, messages: childHistory(started - 1_000, "partial", error) })
 
     // when
     await poll(child.manager, MIN_ERRORED_IDLE_POLLS + 2)
