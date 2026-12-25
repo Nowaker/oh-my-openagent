@@ -185,6 +185,80 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(wakes[0]?.notification.includes(`background_output(task_id="${task.id}"`)).toBe(ready)
   })
 
+  const endedStep = (started: number) => [
+    { info: { id: "msg_1", role: "user", time: { created: started + 10 } }, parts: [{ type: "text", text: "Review the diff" }] },
+    {
+      info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", ended: "cancel", time: { created: started + 20, completed: started + 30 } },
+      parts: [{ type: "text", text: "Reading the first file" }, { type: "tool", tool: "read", state: { status: "completed", input: {}, output: "ok" } }],
+    },
+  ]
+
+  test.each([
+    ["before its pause was announced", false],
+    ["after its pause was announced", true],
+  ])("#given a person cancels a paused child %s #when polled #then the task ends although the pause is still there, with a note", async (_name, announcedFirst) => {
+    // given
+    const started = Date.now() - 60_000
+    const paused = { at: started + 25, state: "paused", mode: "soft", source: { kind: "tui" } }
+    const ended = endedStep(started)
+    const running = [ended[0]!, { ...ended[1]!, info: { ...ended[1]!.info, ended: undefined } }]
+    const state = { status: { type: "idle", paused } as Record<string, unknown>, messages: announcedFirst ? running : ended }
+    const sessionID = `ses-cancelled-paused-${announcedFirst}`
+    const { manager, wakes } = createManager({ status: state.status, messages: () => state.messages }, sessionID)
+    const task = createRunningTask(sessionID, { startedAt: new Date(started) })
+    manager["tasks"].set(task.id, task)
+    if (announcedFirst) {
+      await poll(manager, 2)
+      expect(task.status).toBe("running")
+      state.messages = ended
+      manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...ended[1]!.info, sessionID } } })
+    }
+
+    // when
+    await poll(manager)
+    const status = task.status
+    await manager.shutdown()
+
+    // then
+    expect(status).toBe("completed")
+    expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual([
+      ...(announcedFirst ? ["[BACKGROUND TASK PAUSED]"] : []),
+      "[BACKGROUND TASK COMPLETED]",
+    ])
+    expect(wakes.at(-1)?.notification).toMatch(/<note>.+<\/note>/)
+  })
+
+  test("#given a prompt or a resubmission stored after the turn a person ended #when the paused child is polled #then the task goes on", async () => {
+    // given
+    const started = Date.now() - 60_000
+    const paused = { at: started + 25, state: "paused", mode: "soft", source: { kind: "tui" } }
+    const waiting = [
+      ["prompt", {}],
+      ["resubmission", { resubmittedFrom: "msg_1" }],
+    ] as const
+    for (const [name, mark] of waiting) {
+      const sessionID = `ses-ended-then-${name}`
+      const messages = [
+        ...endedStep(started),
+        { info: { id: "msg_3", role: "user", ...mark, time: { created: started + 40 } }, parts: [{ type: "text", text: "Go on with the second file" }] },
+      ]
+      const { manager, wakes } = createManager({ status: { type: "idle", paused }, messages }, sessionID)
+      const task = createRunningTask(sessionID, { startedAt: new Date(started) })
+      manager["tasks"].set(task.id, task)
+
+      // when
+      await poll(manager)
+      manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...messages[1]!.info, sessionID } } })
+      await poll(manager, 2)
+      const status = task.status
+      await manager.shutdown()
+
+      // then
+      expect([name, status]).toEqual([name, "running"])
+      expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK PAUSED]"])
+    }
+  })
+
   test("#given a parked child with no progress for hours #when polled #then the inactivity timeout leaves it alone", async () => {
     // given
     const longAgo = new Date(Date.now() - 3 * 3_600_000)

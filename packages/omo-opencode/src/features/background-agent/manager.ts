@@ -413,6 +413,11 @@ export class BackgroundManager {
   private readonly newestPrompts = new Map<string, string>()
   /** The whole history of a child whose newest messages decided nothing, by the ids of those newest messages. */
   private readonly wholeHistories = new WeakMap<BackgroundTask, { newest: string; history: Promise<ChildHistory | "unreadable"> }>()
+  /**
+   * Tasks whose child stored that a person ended its turn, or whose last turn could not be read under a pause. The poll
+   * reads a child whose pause is announced only for these.
+   */
+  private readonly pausedTurnUnread = new WeakSet<BackgroundTask>()
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -2596,6 +2601,7 @@ The fallback retry session is now created and can be inspected directly.
       // moment before it is busy, and its next step is stored before it has a finish.
       // A compaction summary ends with "stop" whatever the turn behind it did, so the mark ignores it, as readLastTurn does.
       const compactionSummary = role === "assistant" && info.summary === true
+      if (role === "assistant" && !compactionSummary && endedEarly(info)) this.pausedTurnUnread.add(task)
       if (role === "user" && info.noReply !== true && typeof info.id === "string") this.newestPrompts.set(sessionID, info.id)
       const answersNewest = typeof info.parentID !== "string" || (this.newestPrompts.get(sessionID) ?? info.parentID) === info.parentID
       const parts = info.id !== undefined && this.toolCallSteps.get(sessionID) === info.id ? [{ type: "tool" }] : []
@@ -3346,12 +3352,11 @@ The task was re-queued on a fallback model after a retryable failure.
     return { messages, complete }
   }
 
-  /** Whether a child's current run has its whole answer, which a pause keeps the parent from hearing about. */
-  private async hasFinishedAnswer(task: BackgroundTask, sessionID: string): Promise<boolean> {
+  /** How the last turn of a paused child's current run stands, which the pause keeps the parent from hearing about. */
+  private async readPausedTurn(task: BackgroundTask, sessionID: string): Promise<LastTurn | undefined | "unreadable"> {
     const history = await this.readChildHistory(sessionID)
-    if (history === "unreadable") return false
-    const turn = readLastTurn(history.messages, { since: taskOutputSince(task), apart: this.directPrompts.get(task) })
-    return turn?.kind === "answered" && !turn.ended
+    if (history === "unreadable") return history
+    return readLastTurn(history.messages, { since: taskOutputSince(task), apart: this.directPrompts.get(task) })
   }
 
   /** Reads a child's whole history once, then again only when its newest messages are others or an event changes one. */
@@ -4484,15 +4489,26 @@ The task was re-queued on a fallback model after a retryable failure.
               await this.failCrashedTask(task, pause.reason ?? fallback)
               continue
             }
-            if (task.pausedAt !== pause.at) {
-              const park = pause.action === "park" ? await readStoredPark(this.client, task, pause) : undefined
+            const announced = task.pausedAt === pause.at
+            if (!announced || this.pausedTurnUnread.has(task)) {
+              const park = !announced && pause.action === "park" ? await readStoredPark(this.client, task, pause) : undefined
               // The park is over, or a pause such as a person's has replaced it; the next poll tells what is true then.
               if (park === "replaced") continue
-              const answerReady = await this.hasFinishedAnswer(task, sessionID)
+              this.pausedTurnUnread.delete(task)
+              const turn = await this.readPausedTurn(task, sessionID)
+              if (turn === "unreadable" || !isCurrent()) this.pausedTurnUnread.add(task)
               // Recorded only once it is announced: a resume handoff released mid-read leaves it for the next poll.
               if (!isCurrent()) continue
+              const answered = turn !== "unreadable" && turn?.kind === "answered" ? turn : undefined
+              // Nothing goes on from a turn a person ended, also once the pause ends. A prompt after it still waits, and
+              // then the turn is not the last word.
+              if (answered?.ended) {
+                await this.tryCompleteTask(task, "polling (paused, its turn ended by a person)")
+                continue
+              }
+              if (announced) continue
               task.pausedAt = pause.at
-              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady }), task.wake !== "none")
+              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady: answered !== undefined }), task.wake !== "none")
             }
             continue
           }
