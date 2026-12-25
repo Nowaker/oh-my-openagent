@@ -41,18 +41,18 @@ const pauseRefusal = {
 const holderRefusal = { person: "user-paused", parent: "parent-paused", unrecorded: "held" } as const
 
 /** The task fields a resubmission needs: a tracked task, or one an owner restart left only in its durable record. */
-export type ResubmitTarget = Pick<BackgroundTask, "id" | "sessionId" | "parentSessionId" | "cwd">
+export type ResubmitTarget = Pick<BackgroundTask, "id" | "sessionId" | "parentSessionId" | "cwd"> & { readonly untracked?: true }
 
 export function createChildResubmitter(client: OpencodeClient) {
   const store = new TaskRecoveryStore()
   const recorded = (taskId: string): ResubmitTarget | undefined => {
     const record = store.findByTask(taskId)
-    return record && { id: record.taskId, sessionId: record.sessionId, parentSessionId: record.parentSessionId, cwd: record.cwd }
+    return record && { id: record.taskId, sessionId: record.sessionId, parentSessionId: record.parentSessionId, cwd: record.cwd, untracked: true }
   }
   const resubmit = async (task: ResubmitTarget, input: ResubmitSelection, caller: string): Promise<string> => {
     /** `action` is the pause that was read, if one was. */
     const refused = (code: keyof typeof messages, action?: PauseAction) => {
-      const left = leavesRelaunch.has(code) ? afterRefusal(action, task.id) : undefined
+      const left = leavesRelaunch.has(code) ? afterRefusal(action, task.untracked ? undefined : task.id) : undefined
       return left ? `${refusal(code)} Nothing was sent. ${left}` : refusal(code)
     }
     const child = task.sessionId

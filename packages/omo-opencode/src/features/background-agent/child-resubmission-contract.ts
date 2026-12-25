@@ -48,8 +48,10 @@ const PARK_GOES_ON = "A parked child goes on by itself once its pool can route a
 /**
  * What is left to the parent once a resubmission was refused as something another route does not help with. It depends on
  * what holds the child: a recovery never goes on by itself, and a child under any other pause, or none, is not to be cancelled.
+ * Without a `taskID` this owner does not track the task: background_cancel cannot stop it, and a second child could run beside it.
  */
-export function afterRefusal(action: PauseAction | undefined, taskID: string): string | undefined {
+export function afterRefusal(action: PauseAction | undefined, taskID?: string): string | undefined {
+  if (taskID === undefined) return action === "park" ? PARK_GOES_ON : undefined
   if (action === "park") return `${PARK_GOES_ON} ${relaunchInstead(taskID)}`
   if (action === "resubmit-recovery") return `It does not go on by itself: ${cancel(taskID)} and relaunch it. ${RELAUNCH_COST}`
   return undefined

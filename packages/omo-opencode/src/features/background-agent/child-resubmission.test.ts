@@ -35,7 +35,7 @@ test("a task this owner no longer tracks, as after an owner restart, is found fr
     }))
   writeFileSync(join(store.root, `${"f".repeat(64)}.json`), "{ torn write")
   const resubmit = createChildResubmitter(unsafeTestValue({}))
-  expect(resubmit.recorded("bg_task")).toEqual({ id: "bg_task", sessionId: "ses_child", parentSessionId: "ses_parent", cwd: home })
+  expect(resubmit.recorded("bg_task")).toEqual({ id: "bg_task", sessionId: "ses_child", parentSessionId: "ses_parent", cwd: home, untracked: true })
   expect(resubmit.recorded("bg_missing")).toBeUndefined()
 }))
 
@@ -179,7 +179,12 @@ async function parkedChild(home: string, input: { client?: string; evidence?: ob
     },
   }))
   const task = unsafeTestValue<BackgroundTask>({ id: "bg_task", sessionId: child, parentSessionId: parent })
-  return { ask: (caller = parent) => resubmit(task, { provider: "openai", model: "next-model" }, caller), posts: () => posts }
+  const selection = { provider: "openai", model: "next-model" }
+  return {
+    ask: (caller = parent) => resubmit(task, selection, caller),
+    askUntracked: () => resubmit(resubmit.recorded(task.id) ?? task, selection, parent),
+    posts: () => posts,
+  }
 }
 
 const EVIDENCE = { kind: "first-step-no-effects", retryUserID: "msg_retry", refusedAssistantID: "msg_refused" }
@@ -200,6 +205,14 @@ test.each([
     expect(isRetryableModelError({ message: reply })).toBe(false)
     expect(await ask("ses_stranger")).not.toContain(CANCEL)
   }))
+
+test("a parked child known only from its record, which background_cancel cannot stop, is refused without the advice to cancel it", () => inScratchHome(async (home) => {
+  const { askUntracked } = await parkedChild(home, {})
+  const reply = await askUntracked()
+  expect(reply).toContain("Resubmission refused (unsafe)")
+  expect(reply).not.toContain("background_cancel")
+  expect(reply).not.toContain("provider=")
+}))
 
 test.each([
   ["parked", undefined],
