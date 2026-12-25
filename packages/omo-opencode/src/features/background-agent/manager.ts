@@ -58,7 +58,7 @@ import {
   resolvePromptContextFromSessionMessages,
 } from "./compaction-aware-message-resolver"
 import { ConcurrencyManager } from "./concurrency"
-import { DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
+import { ABORT_TIMEOUT_MS, DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
 import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
@@ -435,6 +435,9 @@ export class BackgroundManager {
   private readonly taskRunRecovery: TaskRunRecovery
   private readonly resumingSessions = new Set<string>()
   private readonly abortingSessions = new Map<string, number>()
+  /** Cancels that timed out while their abort is still unanswered. Each promise resolves once that is settled. */
+  private readonly lateCancels = new Map<BackgroundTask, Promise<void>>()
+  private readonly abortTimeoutMs: number = ABORT_TIMEOUT_MS
   private readonly launchingTasks = new Set<BackgroundTask>()
   private readonly resumeHandoffs = new Map<string, Promise<void>>()
   /** Prompts whose answer would be a run of its own once the current run has ended, by message ID. */
@@ -542,7 +545,11 @@ export class BackgroundManager {
     this.registerProcessCleanup()
   }
 
-  private async abortSessionWithLogging(sessionID: string, reason: string): Promise<boolean> {
+  private async abortSessionWithLogging(
+    sessionID: string,
+    reason: string,
+    onTimeout?: () => (aborted: boolean) => void,
+  ): Promise<boolean> {
     if (this.resumeHandoffs.has(sessionID) || !this.taskRecovery.owns(sessionID)) return false
     try {
       const aborted = await abortWithTimeout({ session: { abort: async (request) => {
@@ -554,7 +561,7 @@ export class BackgroundManager {
           if (remaining === 0) this.abortingSessions.delete(sessionID)
           else this.abortingSessions.set(sessionID, remaining)
         }
-      } } }, sessionID)
+      } } }, sessionID, this.abortTimeoutMs, onTimeout)
       if (!aborted) {
         log(`[background-agent] Session abort did not complete during ${reason}:`, {
           sessionID,
@@ -3032,6 +3039,7 @@ The fallback retry session is now created and can be inspected directly.
     errorMessage: string | undefined
   }): Promise<void> {
     const { task, errorInfo, errorMessage, errorName } = args
+    if (this.lateCancels.has(task) && (await this.lateCancelEnded(task))) return
 
     if (!task.fallbackChain && task.sessionId) {
       const sessionFallbackChain = this.modelFallbackControllerAccessor?.getSessionFallbackChain(task.sessionId)
@@ -3599,6 +3607,11 @@ The task was re-queued on a fallback model after a retryable failure.
       skipNotification?: boolean
       /** Runs once the task is cancelled for good, also when the cleanup after it then fails. */
       onCancelled?: () => void
+      /**
+       * Lets a cancel that failed because its abort timed out take effect when the abort succeeds after all. This is what
+       * the parent is told then.
+       */
+      lateNotice?: string
     },
   ): Promise<boolean> {
     const task = this.tasks.get(taskId)
@@ -3633,7 +3646,8 @@ The task was re-queued on a fallback model after a retryable failure.
     const wasRunning = task.status === "running"
     if (wasRunning && abortSession && task.sessionId) {
       const { runId, sessionId } = task
-      const aborted = await this.abortSessionWithLogging(sessionId, `task cancellation (${source})`)
+      const late = options?.lateNotice === undefined ? undefined : this.prepareLateCancel(task, sessionId, options.lateNotice, options.onCancelled)
+      const aborted = await this.abortSessionWithLogging(sessionId, `task cancellation (${source})`, late)
       if (!aborted || task.runId !== runId || task.sessionId !== sessionId) return false
 
       clearDelegatedChildSessionBootstrap(task.sessionId)
@@ -3708,6 +3722,50 @@ The task was re-queued on a fallback model after a retryable failure.
     }
 
     return true
+  }
+
+  /**
+   * What a cancel needs in case its abort answers only after the timeout. It then still counts, unless the child has got
+   * a new run or a new prompt since: the abort was not meant for that.
+   */
+  private prepareLateCancel(task: BackgroundTask, sessionId: string, notice: string, onCancelled?: () => void) {
+    const { runId, currentAttemptID } = task
+    const newestPrompt = this.newestPrompts.get(sessionId)
+    return () => {
+      // From the timeout on, whatever ends the child's turn waits for the abort's answer.
+      const settled = Promise.withResolvers<void>()
+      this.lateCancels.set(task, settled.promise)
+      return (aborted: boolean) => {
+        const sameRun = task.status === "running" && task.runId === runId && task.sessionId === sessionId &&
+          task.currentAttemptID === currentAttemptID && this.newestPrompts.get(sessionId) === newestPrompt &&
+          !this.resumingSessions.has(sessionId) && !this.resumeHandoffs.has(sessionId) &&
+          this.taskRecovery.owns(sessionId) && !this.shutdownTriggered
+        log("[background-agent] A cancel's abort answered after its timeout:", { taskId: task.id, sessionID: sessionId, aborted, sameRun })
+        if (aborted && sameRun) {
+          clearDelegatedChildSessionBootstrap(sessionId)
+          SessionCategoryRegistry.remove(sessionId)
+          void this.cancelTask(task.id, { source: "late abort", abortSession: false, reason: notice, onCancelled }).catch((error) => {
+            log("[background-agent] Cleanup after a late cancel failed:", { taskId: task.id, error: String(error) })
+          })
+        }
+        if (this.lateCancels.get(task) === settled.promise) this.lateCancels.delete(task)
+        settled.resolve()
+      }
+    }
+  }
+
+  /**
+   * Whether a cancel whose abort is unanswered ended this run after all. OpenCode ends the turn just before it answers, so
+   * without this wait the run would first be reported as finished or failed.
+   */
+  private async lateCancelEnded(task: BackgroundTask): Promise<boolean> {
+    const pending = this.lateCancels.get(task)
+    if (!pending) return false
+    const { runId } = task
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([pending, new Promise<void>((resolve) => { timer = setTimeout(resolve, this.abortTimeoutMs) })])
+    clearTimeout(timer)
+    return task.status !== "running" || task.runId !== runId
   }
 
   /**
@@ -3827,6 +3885,7 @@ The task was re-queued on a fallback model after a retryable failure.
       log("[background-agent] Task already completed, skipping:", { taskId: task.id, status: task.status, source })
       return false
     }
+    if (this.lateCancels.has(task) && (await this.lateCancelEnded(task))) return false
 
     // Reserve a notification-preparation slot for the parent BEFORE flipping the
     // child to a terminal status. The instant status becomes "completed",

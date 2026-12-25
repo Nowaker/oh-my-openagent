@@ -13,6 +13,9 @@ import { BACKGROUND_CANCEL_DESCRIPTION } from "./constants"
  */
 type CancelledTask = { backgroundTaskId: string; sessionId?: string; statusBefore: BackgroundTask["status"] }
 
+const LATE_CANCEL_NOTICE =
+  "The cancel you asked for took effect after all. background_cancel reported it as failed, or left it out of its list, because OpenCode confirmed it only after the timeout."
+
 /** Stops one monitor, or explains why it is not running; undefined when no monitor has that id. */
 async function cancelMonitor(monitorManager: MonitorManager | undefined, id: string): Promise<string | undefined> {
   const record = monitorManager?.get(id)
@@ -75,6 +78,7 @@ export function createBackgroundCancel(
             source: "background_cancel",
             abortSession: status === "running",
             skipNotification: true,
+            lateNotice: LATE_CANCEL_NOTICE,
             onCancelled: () => {
               cancelledTasks.push({ backgroundTaskId: id, ...(sessionId && { sessionId }), statusBefore: status })
             },
