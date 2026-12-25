@@ -135,13 +135,13 @@ describe("createRunningJobsLedger", () => {
     const root = mkdtempSync(join(tmpdir(), "omo-running-jobs-wiring-"))
     roots.push(root)
     const shellJobsRoot = join(root, "shell-jobs")
-    const handle = (id: string, ready: boolean, version = 1) => {
+    const handle = (id: string, ready: boolean, version = 2) => {
       mkdirSync(join(shellJobsRoot, id), { recursive: true })
       writeFileSync(join(shellJobsRoot, id, "handle.json"), JSON.stringify({ version, ready }))
     }
     handle("bash_runs", true)
     handle("bash_starting", false)
-    handle("bash_unknown_format", true, 2)
+    handle("bash_unknown_format", true, 1)
     const notices: string[] = []
     const backgroundManager = {
       listUnfinishedTasks: () => [],
@@ -169,7 +169,7 @@ describe("createRunningJobsLedger", () => {
   test("#given a ledger that knows surviving commands #then other plugins of this process can see that", () => {
     const root = mkdtempSync(join(tmpdir(), "omo-running-jobs-wiring-"))
     roots.push(root)
-    const announced = Symbol.for("oh-my-openagent.shell-jobs.v1")
+    const announced = Symbol.for("oh-my-openagent.shell-jobs.v2")
     Reflect.deleteProperty(globalThis, announced)
     createRunningJobsLedger({
       root, argv: [], bashBackgroundManager: { listAll: () => [] },
