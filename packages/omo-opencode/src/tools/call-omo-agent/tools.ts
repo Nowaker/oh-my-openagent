@@ -18,7 +18,7 @@ import { createOrGetSession } from "./session-creator"
 import { processMessages } from "./message-processor"
 import { waitForCompletion } from "./completion-poller"
 import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
-import { keepEngineCatalog } from "../../shared/engine-catalog"
+import { readEngineCatalog } from "../../shared/engine-catalog"
 import { loadEngineModels } from "../../shared/engine-models"
 import { placeLaunch } from "../../shared/launch-placement"
 import {
@@ -214,14 +214,10 @@ export function createCallOmoAgent(
         return `Error: session_id is not supported in background mode. Use run_in_background=false to continue an existing session.`
       }
 
-      const catalog = await ctx.client.config?.providers?.().catch((error: unknown) => {
-        log("[call_omo_agent] Could not read configured models", { agent: normalizedAgent, error: String(error) })
-        return undefined
-      })
-      if (!catalog?.data) return `Error: Could not read configured models for agent "${normalizedAgent}".`
-      keepEngineCatalog(ctx.client, catalog)
+      const catalog = await readEngineCatalog(ctx.client)
+      if (!catalog) return `Error: Could not read configured models for agent "${normalizedAgent}".`
       const availableModels = new Set(
-        catalog.data.providers.flatMap(({ id, models }) => Object.keys(models).map((modelID) => `${id}/${modelID}`)),
+        [...catalog].flatMap(([id, models]) => [...models.keys()].map((modelID) => `${id}/${modelID}`)),
       )
       const resolved = await resolveModelAndFallbackChain({
         client: ctx.client,

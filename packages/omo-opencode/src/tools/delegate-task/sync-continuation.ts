@@ -150,13 +150,14 @@ export async function executeSyncContinuation(
     retirementAllowed = true
     resumeAgent = resumeContext.resumeAgent ?? saved?.agent
     resumeModel = resumeContext.resumeModel ?? getSessionModel(continuationID) ?? saved?.model
-    const sameSavedModel =
-      resumeModel?.providerID === saved?.model?.providerID && resumeModel?.modelID === saved?.model?.modelID
+    const isSavedModel = (model: ResumeModel | undefined) =>
+      model?.providerID === saved?.model?.providerID && model?.modelID === saved?.model?.modelID
+    const sameSavedModel = isSavedModel(resumeModel)
     const placement = await placeContinuation({
       client,
       sessionID: continuationID,
       parent: parentContext.model,
-      current: resumeModel,
+      current: resumeModel && { ...resumeModel, variant: resumeContext.resumeVariant ?? saved?.model?.variant },
       agent: resumeAgent,
       category: args.category ?? SessionCategoryRegistry.get(continuationID),
       pins: executorCtx,
@@ -164,14 +165,17 @@ export async function executeSyncContinuation(
     resumeModel = placement.model && { providerID: placement.model.providerID, modelID: placement.model.modelID }
     placementNote = placement.note
     placeSessionFallbackChain(executorCtx.modelFallbackControllerAccessor, continuationID, placement)
-    const modelConfig =
-      placement.stored ??
-      (resumeModel
-        ? { ...saved?.model, ...resumeModel, variant: sameSavedModel ? saved?.model?.variant : undefined }
-        : undefined)
+    const { stored } = placement
+    const modelConfig = resumeModel
+      ? {
+          ...(stored && !isSavedModel(stored) ? {} : saved?.model),
+          ...resumeModel,
+          variant: stored ? stored.variant : sameSavedModel ? saved?.model?.variant : undefined,
+        }
+      : undefined
     const lowered = applySessionPromptParams(continuationID, modelConfig)
-    resumeVariant = placement.stored
-      ? placement.stored.variant
+    resumeVariant = stored
+      ? stored.variant
       : (resumeContext.resumeVariant ?? (modelConfig?.reasoning !== undefined ? lowered.variant : modelConfig?.variant))
     const promptModel =
       modelConfig?.reasoning !== undefined ? { ...modelConfig, reasoningEffort: lowered.reasoningEffort } : modelConfig

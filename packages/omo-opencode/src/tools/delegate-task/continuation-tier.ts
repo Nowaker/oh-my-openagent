@@ -23,10 +23,10 @@ const CHILD_READ_TIMEOUT_MS = 5_000
 type StoredModel = ModelRef & { readonly variant?: string }
 type PinConfig = Pick<ExecutorContext, "agentOverrides" | "userCategories" | "providerModels">
 
-export interface ContinuationPlacement<T extends ModelRef> {
+export interface ContinuationPlacement<T extends StoredModel> {
   /** The model to continue on; the one passed in when nothing moves. */
   readonly model: T | StoredModel | undefined
-  /** Set when `model` is the child's stored one, which brings its own variant and none of the caller's settings. */
+  /** Set when `model` is the child's stored one, whose variant replaces the caller's. */
   readonly stored?: StoredModel
   readonly moved: boolean
   /** The child's fallback chain, taken along to where the child goes. */
@@ -61,7 +61,7 @@ export interface ContinuationPlacement<T extends ModelRef> {
  *   on plain accounts, where it can park, although its parent is on a tier. The
  *   next continuation puts it right.
  */
-export async function placeContinuation<T extends ModelRef>(input: {
+export async function placeContinuation<T extends StoredModel>(input: {
   readonly client: Pick<OpencodeClient, "session" | "config">
   readonly sessionID: string
   readonly parent: ModelRef | undefined
@@ -81,11 +81,12 @@ export async function placeContinuation<T extends ModelRef>(input: {
       : undefined
     const placeChain = (chain: FallbackEntry[] | undefined) =>
       context ? inheritProviderFallbackChain(stored, chain, context) : chain
-    if (input.current?.providerID === stored.providerID) return { ...unchanged, placeChain }
-    log("[loaner-tier] continued child sent on its stored route", {
-      sessionID, from: input.current?.providerID, to: stored.providerID,
-    })
-    return { model: stored, stored, moved: true, placeChain }
+    const { current } = input
+    const sameModel = current?.providerID === stored.providerID && current.modelID === stored.modelID
+    if (sameModel && (current.variant ?? "default") === (stored.variant ?? "default")) return { ...unchanged, placeChain }
+    log("[loaner-tier] continued child sent on its stored route", { sessionID, from: current, to: stored })
+    // The same model keeps the settings OMO has for it; another one brings none of them.
+    return { model: sameModel ? { ...current, variant: stored.variant } : stored, stored, moved: true, placeChain }
   }
   if (!parent) return unchanged
 
