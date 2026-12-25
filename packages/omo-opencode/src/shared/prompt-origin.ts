@@ -1,5 +1,6 @@
 import { z } from "zod"
 import packageJson from "../../../../package.json" with { type: "json" }
+import { type InternalInitiatorTextPartLike, moveInternalMarkerToMetadata } from "./internal-initiator-marker"
 import { PUBLISHED_PACKAGE_NAME } from "./plugin-identity"
 
 const promptOriginSchema = z.object({
@@ -28,13 +29,44 @@ export function parseStoredPromptOrigin(value: unknown): PromptOrigin | undefine
   return promptOriginSchema.safeParse(value).data
 }
 
-export function promptOriginDispatchOptions(promptOrigin: PromptOrigin | undefined) {
+type RoutedBody = {
+  readonly agent?: string
+  readonly model?: { readonly providerID: string; readonly modelID: string }
+  readonly variant?: string
+  readonly parts?: readonly InternalInitiatorTextPartLike[]
+}
+
+/**
+ * The route of a prompt named for its own turn. The engine runs the turn on it and does not store it as the session's
+ * choice, so the model stored with a child stays the one it was launched with or the one somebody else gave it.
+ */
+function oneTurnRoute({ agent, model, variant, parts }: RoutedBody): object {
+  if (!model) return {}
+  return {
+    promptOptions: {
+      ...(agent ? { agent } : {}),
+      model: { providerID: model.providerID, modelID: model.modelID },
+      ...(variant ? { variant } : {}),
+    },
+    ...(parts ? { parts: parts.map(moveInternalMarkerToMetadata) } : {}),
+  }
+}
+
+/**
+ * Applies only to an engine that takes prompt origins, the Vibeterm fork; stock opencode gets the prompt as it is.
+ * `oneTurnRoute` is for work given to a child that already has a stored profile. A launch goes without it, because the
+ * engine gives a new session its agent and model from that prompt.
+ */
+export function promptOriginDispatchOptions(
+  promptOrigin: PromptOrigin | undefined,
+  options: { readonly oneTurnRoute?: boolean } = {},
+) {
   if (promptOrigin === undefined) return {}
 
   return {
     mapInputForClient<TInput extends { readonly body?: object }>(client: unknown, input: TInput): TInput {
       if (input.body === undefined || !supportsPromptOrigin(client)) return input
-      return { ...input, body: { ...input.body, promptOrigin } }
+      return { ...input, body: { ...input.body, ...(options.oneTurnRoute ? oneTurnRoute(input.body) : {}), promptOrigin } }
     },
   }
 }

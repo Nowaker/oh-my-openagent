@@ -24,7 +24,6 @@ import { applySessionPromptParams } from "../../shared/session-prompt-params-hel
 import { buildPromptGenerationParams, buildSyncPromptTools } from "./sync-prompt-sender"
 import { SyncResumeStore } from "./sync-resume-store"
 import { placeContinuation, placeSessionFallbackChain } from "./continuation-tier"
-import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import { withNote } from "../../shared/provider-inheritance"
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 
@@ -233,12 +232,12 @@ export async function executeSyncContinuation(
           ...buildPromptGenerationParams(promptModel),
           system: systemContent,
           tools,
-          // Without the marker the engine takes this prompt's model for a choice and writes it to the session.
-          parts: [createInternalAgentTextPart(effectivePrompt)],
+          parts: [{ type: "text", text: effectivePrompt }],
         },
       },
       {
         promptOrigin: createPromptOrigin("subagent"),
+        oneTurnRoute: true,
         queueBehavior: "defer",
         checkToolState: false,
       },

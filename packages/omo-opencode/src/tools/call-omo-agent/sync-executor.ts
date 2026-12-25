@@ -16,7 +16,6 @@ import {
 } from "../../shared/delegated-child-session-bootstrap"
 import type { FallbackEntry } from "../../shared/model-requirements"
 import type { DelegatedModelConfig } from "../../shared/model-resolution-types"
-import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import { createPromptOrigin, promptOriginDispatchOptions } from "../../shared/prompt-origin"
 import { applySessionPromptParams } from "../../shared/session-prompt-params-helpers"
 import { deleteSessionTools, setSessionTools } from "../../shared/session-tools-store"
@@ -214,7 +213,7 @@ export async function executeSync(
         sessionID,
         source: "call-omo-agent:sync",
         settleMs: 0,
-        ...promptOriginDispatchOptions(createPromptOrigin("subagent")),
+        ...promptOriginDispatchOptions(createPromptOrigin("subagent"), { oneTurnRoute: !session.isNew }),
         queueBehavior: "defer",
         // A child created for this call has no earlier turn whose open tool call the prompt could cut into.
         checkToolState: !session.isNew,
@@ -223,8 +222,7 @@ export async function executeSync(
           body: {
             agent: promptAgent,
             tools: promptTools,
-            // Without the marker the engine takes this prompt's model for a choice and writes it to the session.
-            parts: [createInternalAgentTextPart(args.prompt)],
+            parts: [{ type: "text", text: args.prompt }],
             ...(model ? { model: { providerID: model.providerID, modelID: model.modelID } } : {}),
             ...(model?.variant ? { variant: model.variant } : {}),
             ...buildPromptGenerationParams(model),

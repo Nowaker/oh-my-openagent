@@ -1,3 +1,5 @@
+import { isRecord } from "./record-type-guard"
+
 export const OMO_INTERNAL_INITIATOR_MARKER = "<!-- OMO_INTERNAL_INITIATOR -->"
 
 export const OMO_INTERNAL_NOREPLY_MARKER = "<!-- OMO_INTERNAL_NOREPLY -->"
@@ -11,6 +13,7 @@ export type InternalInitiatorTextPartLike = {
   type?: string
   text?: string
   synthetic?: boolean
+  metadata?: unknown
 }
 
 export type InternalInitiatorMessageLike = {
@@ -33,8 +36,31 @@ export function isTextPartLike(
   return part.type === "text" && typeof part.text === "string"
 }
 
+/** A text part OMO wrote itself, marked in its text or, after `moveInternalMarkerToMetadata`, in its metadata. */
+export function isInternalInitiatorPart(part: InternalInitiatorTextPartLike): boolean {
+  return isTextPartLike(part) && (hasInternalInitiatorMarker(part.text) || hasInternalMetadata(part.metadata))
+}
+
+export function hasInternalMetadata(metadata: unknown): boolean {
+  return isRecord(metadata) && metadata.omoInternal === true
+}
+
+/**
+ * Marks an internal part in its metadata instead of its text. The Vibeterm fork of opencode runs a prompt whose text
+ * carries the marker on the profile stored with the session, whatever model the prompt names. A prompt that has to run
+ * on the model it names therefore carries no marker there, and OMO still tells it from a person's.
+ */
+export function moveInternalMarkerToMetadata<T extends InternalInitiatorTextPartLike>(part: T): T {
+  if (!isTextPartLike(part) || !hasInternalInitiatorMarker(part.text)) return part
+  return {
+    ...part,
+    text: part.text.replace(INTERNAL_INITIATOR_MARKER_PATTERN, "\n").trimEnd(),
+    metadata: { ...(isRecord(part.metadata) ? part.metadata : {}), omoInternal: true },
+  }
+}
+
 export function isSyntheticOrInternalTextPart(part: InternalInitiatorTextPartLike): boolean {
-  return isTextPartLike(part) && (part.synthetic === true || hasInternalInitiatorMarker(part.text))
+  return isTextPartLike(part) && (part.synthetic === true || isInternalInitiatorPart(part))
 }
 
 export function isRealUserTextPart(

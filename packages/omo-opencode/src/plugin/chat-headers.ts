@@ -1,5 +1,5 @@
 import { isRecord } from "@oh-my-opencode/utils"
-import { OMO_INTERNAL_INITIATOR_MARKER } from "../shared"
+import { isInternalInitiatorPart, type InternalInitiatorTextPartLike } from "../shared"
 import type { PluginContext } from "./types"
 
 type ChatHeadersInput = {
@@ -76,13 +76,7 @@ async function hasInternalMarker(
       return false
     }
 
-    const hasMarker = data.parts.some((part) => {
-      if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string") {
-        return false
-      }
-
-      return part.text.includes(OMO_INTERNAL_INITIATOR_MARKER)
-    })
+    const hasMarker = data.parts.some((part) => isRecord(part) && isInternalInitiatorPart(part as InternalInitiatorTextPartLike))
 
     internalMarkerCache.set(cacheKey, hasMarker)
     if (internalMarkerCache.size > INTERNAL_MARKER_CACHE_LIMIT) {

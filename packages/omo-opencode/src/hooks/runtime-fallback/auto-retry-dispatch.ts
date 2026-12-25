@@ -10,7 +10,7 @@ import {
   OMO_RUNTIME_FALLBACK_RETRY_MARKER,
   RUNTIME_FALLBACK_RETRY_CONTINUATION_TEXT,
 } from "../../shared/runtime-fallback-retry-marker"
-import { hasInternalInitiatorMarker } from "../../shared/internal-initiator-marker"
+import { isInternalInitiatorPart } from "../../shared/internal-initiator-marker"
 import {
   dispatchInternalPrompt,
   isInternalPromptDispatchAccepted,
@@ -100,7 +100,7 @@ export function createAutoRetryDispatcher(
       const retryParts =
         fetchedParts.length > 0
           ? fetchedParts.map((part) =>
-              hasInternalInitiatorMarker(part.text) && !hasRuntimeFallbackRetryMarker(part.text)
+              isInternalInitiatorPart(part) && !hasRuntimeFallbackRetryMarker(part.text)
                 ? { ...part, text: `${part.text}\n${OMO_RUNTIME_FALLBACK_RETRY_MARKER}` }
                 : part,
             )
@@ -139,7 +139,11 @@ export function createAutoRetryDispatcher(
       // Our own abort leaves a dangling assistant turn with no terminal error, which
       // the gate's assistant-active check would treat as blocking forever. Skip it.
       const wasInternallyAborted = internallyAbortedSessions.has(sessionID)
-      const originDispatch = promptOriginDispatchOptions(usingFetchedUserParts ? originalRetryMetadata.promptOrigin : undefined)
+      // Only work OMO gave a child carries an origin. Its fallback is no choice of the child's own model.
+      const originDispatch = promptOriginDispatchOptions(
+        usingFetchedUserParts ? originalRetryMetadata.promptOrigin : undefined,
+        { oneTurnRoute: true },
+      )
       const reserveDispatch = deps.options?.reserveOwnerWork
       let retryingUnknownHistory = false
       const stageModel = () => {

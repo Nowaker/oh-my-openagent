@@ -2173,7 +2173,7 @@ The fallback retry session is now created and can be inspected directly.
       sessionID,
       source: "background-agent-resume",
       settleMs: 0,
-      ...promptOriginDispatchOptions(createPromptOrigin("subagent")),
+      ...promptOriginDispatchOptions(createPromptOrigin("subagent"), { oneTurnRoute: true }),
       checkToolState: !recovered,
       shouldDispatch: ready,
       input: {
