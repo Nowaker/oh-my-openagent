@@ -1,12 +1,11 @@
-import { describe, expect, test, beforeEach, afterEach, spyOn, setDefaultTimeout } from "bun:test"
+import { describe, expect, test, beforeEach, spyOn, setDefaultTimeout } from "bun:test"
 
 // Set in-file, never via preload: bun applies a preload setDefaultTimeout only to the FIRST test
 // file of a run, so every later file silently reverts to the built-in 5000ms. This suite timed out
 // at exactly 5000ms on a loaded windows runner while its work is event-driven, not slow.
 setDefaultTimeout(30_000)
-import * as sharedModule from "../shared"
-import * as dbOverrideModule from "./ultrawork-db-model-override"
 import * as sessionStateModule from "../features/claude-code-session-state"
+import { markUltraworkMessage, type UltraworkMessageMode } from "../hooks/keyword-detector/ultrawork-message"
 import { ProviderPinRegistry } from "../shared/provider-pin-registry"
 import { unsafeTestValue } from "../../../../test-support/unsafe-test-value"
 
@@ -286,309 +285,127 @@ describe("resolveUltraworkOverride", () => {
 })
 
 describe("applyUltraworkModelOverrideOnMessage", () => {
-  let logSpy: ReturnType<typeof spyOn>
-  let dbOverrideSpy: ReturnType<typeof spyOn>
+  const OPUS = { providerID: "anthropic", modelID: "claude-opus-5-5" }
+  const SOL = { providerID: "openai", modelID: "gpt-6.2-sol" }
 
   beforeEach(async () => {
-    logSpy = spyOn(sharedModule, "log")
-    logSpy.mockImplementation(() => {})
-    dbOverrideSpy = spyOn(dbOverrideModule, "scheduleDeferredModelOverride")
-    dbOverrideSpy.mockImplementation(() => {})
     await loadFreshUltraworkModelOverrideModule()
   })
 
-  afterEach(() => {
-    logSpy?.mockRestore()
-    dbOverrideSpy?.mockRestore()
-  })
-
-  function createMockTui() {
-    return {
-      showToast: async () => {},
-    }
+  function createClient(offered: Record<string, string[]>) {
+    const all = Object.entries(offered).map(([route, variants]) => {
+      const [id, model] = route.split("/")
+      return { id, models: { [model!]: { variants: Object.fromEntries(variants.map((variant) => [variant, {}])) } } }
+    })
+    return { provider: { list: async () => ({ data: { all } }) } }
   }
 
-  function createOutput(
-    text: string,
-    options?: {
-      existingModel?: { providerID: string; modelID: string; variant?: string }
-      agentName?: string
-      messageId?: string
-    },
-  ) {
-    return {
-      message: {
-        ...(options?.existingModel ? { model: options.existingModel } : {}),
-        ...(options?.agentName ? { agent: options.agentName } : {}),
-        ...(options?.messageId ? { id: options.messageId } : {}),
-      } as Record<string, unknown>,
-      parts: [{ type: "text", text }],
-    }
+  type Run = {
+    text?: string
+    mode?: UltraworkMessageMode
+    ultrawork: { model?: string; variant?: string }
+    model?: { providerID: string; modelID: string; variant?: string }
+    picked?: string
+    offered?: Record<string, string[]>
+    agent?: string
   }
 
-  function createConfig(agentName: string, ultrawork: { model?: string; variant?: string }) {
-    return unsafeTestValue<Parameters<typeof applyUltraworkModelOverrideOnMessage>[0]>({
-      agents: {
-        [agentName]: { ultrawork },
-      },
-    })
+  /** Runs the hook on one message and returns the model it leaves in it. */
+  async function run({ text = "ulw do something", mode, ultrawork, model, picked, offered, agent = "sisyphus" }: Run) {
+    const message: Record<string, unknown> = { id: "msg_123", ...(model && { model: { ...model } }) }
+    if (mode) markUltraworkMessage(message, mode)
+    const toasts: unknown[] = []
+    await applyUltraworkModelOverrideOnMessage(
+      unsafeTestValue<Parameters<typeof applyUltraworkModelOverrideOnMessage>[0]>({
+        agents: { sisyphus: { ultrawork } },
+      }),
+      agent,
+      { message, parts: [{ type: "text", text }] },
+      { showToast: async (toast: unknown) => void toasts.push(toast) },
+      "ses_ultrawork",
+      offered && createClient(offered),
+      picked,
+    )
+    return { model: message["model"], toasts: toasts.length }
   }
 
-  test("should schedule deferred DB override without variant when SDK unavailable", () => {
-    //#given
-    const config = createConfig("sisyphus", { model: "anthropic/claude-opus-4-7", variant: "max" })
-    const output = createOutput("ultrawork do something", { messageId: "msg_123" })
-    const tui = createMockTui()
+  const ALL = ["low", "medium", "high", "xhigh", "max"]
+  const both = { "anthropic/claude-opus-5-5": ALL, "openai/gpt-6.2-sol": ALL }
 
-    //#when - no client passed, SDK validation unavailable
-    applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui)
-
-    //#then - variant should NOT be applied without SDK validation
-    expect(dbOverrideSpy).toHaveBeenCalledWith(
-      "msg_123",
-      { providerID: "anthropic", modelID: "claude-opus-4-7" },
-      undefined,
-    )
-  })
-
-  test("should NOT override variant when SDK unavailable even if config specifies variant", () => {
-    //#given
-    const config = createConfig("sisyphus", {
-      model: "anthropic/claude-opus-4-7",
-      variant: "extended",
+  test("sets the model and the effort together in the message", async () => {
+    const ultrawork = { model: "openai/gpt-6.2-sol", variant: "high" }
+    expect(await run({ ultrawork, model: { ...OPUS, variant: "low" }, offered: both })).toEqual({
+      model: { ...SOL, variant: "high" },
+      toasts: 1,
     })
-    const picked = { providerID: "anthropic", modelID: "claude-sonnet-4-6", variant: "max" }
-    const output = createOutput("ultrawork do something", { existingModel: picked, messageId: "msg_123" })
-    const tui = createMockTui()
-
-    //#when - no client, SDK unavailable
-    applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui)
-
-    //#then - existing variant preserved, not overridden to "extended"
-    expect(dbOverrideSpy).toHaveBeenCalledWith(
-      "msg_123",
-      { providerID: "anthropic", modelID: "claude-opus-4-7" },
-      undefined,
-    )
-    expect(output.message["model"]).toEqual(picked)
   })
 
-  test("should NOT mutate output.message.model when message ID present", () => {
-    //#given
-    const sonnetModel = { providerID: "anthropic", modelID: "claude-sonnet-4-6" }
-    const config = createConfig("sisyphus", { model: "anthropic/claude-opus-4-7" })
-    const output = createOutput("ultrawork do something", {
-      existingModel: sonnetModel,
-      messageId: "msg_123",
+  test("finds the agent's settings by its display name", async () => {
+    const ultrawork = { variant: "max" }
+    const { model } = await run({ ultrawork, model: OPUS, offered: both, agent: "Sisyphus - Ultraworker" })
+    expect(model).toEqual({ ...OPUS, variant: "max" })
+  })
+
+  test("leaves a message without the keyword alone", async () => {
+    const ultrawork = { model: "openai/gpt-6.2-sol", variant: "high" }
+    expect(await run({ text: "do something", ultrawork, model: OPUS, offered: both })).toEqual({
+      model: OPUS,
+      toasts: 0,
     })
-    const tui = createMockTui()
-
-    //#when
-    applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui)
-
-    //#then
-    expect(output.message.model).toEqual(sonnetModel)
-  })
-
-  test("should fall back to direct model mutation without variant when no message ID and no SDK", () => {
-    //#given
-    const config = createConfig("sisyphus", { model: "anthropic/claude-opus-4-7", variant: "max" })
-    const output = createOutput("ultrawork do something")
-    const tui = createMockTui()
-
-    //#when
-    applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui)
-
-    //#then - model is set but variant is NOT applied without SDK validation
-    expect(output.message.model).toEqual({ providerID: "anthropic", modelID: "claude-opus-4-7" })
-    expect(dbOverrideSpy).not.toHaveBeenCalled()
-  })
-
-  test("should not apply variant-only override when no SDK available", () => {
-    //#given
-    const config = createConfig("sisyphus", { variant: "high" })
-    const output = createOutput("ultrawork do something")
-    const tui = createMockTui()
-
-    //#when - variant-only override, no SDK = no-op
-    applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui)
-
-    //#then - nothing applied since no model and variant requires SDK
-    expect(output.message.model).toBeUndefined()
-    expect(dbOverrideSpy).not.toHaveBeenCalled()
-  })
-
-  test("should not apply override when no keyword detected", () => {
-    //#given
-    const config = createConfig("sisyphus", { model: "anthropic/claude-opus-4-7" })
-    const output = createOutput("just do something normal", { messageId: "msg_123" })
-    const tui = createMockTui()
-
-    //#when
-    applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui)
-
-    //#then
-    expect(dbOverrideSpy).not.toHaveBeenCalled()
-  })
-
-  test("should log the model transition with deferred DB tag", () => {
-    //#given
-    const config = createConfig("sisyphus", { model: "anthropic/claude-opus-4-7" })
-    const existingModel = { providerID: "anthropic", modelID: "claude-sonnet-4-6" }
-    const output = createOutput("ultrawork do something", {
-      existingModel,
-      messageId: "msg_123",
-    })
-    const tui = createMockTui()
-
-    //#when
-    applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui)
-
-    //#then
-    expect(logSpy).toHaveBeenCalledWith(
-      expect.stringContaining("deferred DB"),
-      expect.objectContaining({ agent: "sisyphus" }),
-    )
-  })
-
-  test("should call showToast on override", () => {
-    //#given
-    const config = createConfig("sisyphus", { model: "anthropic/claude-opus-4-7" })
-    const output = createOutput("ultrawork do something", { messageId: "msg_123" })
-    let toastCalled = false
-    const tui = {
-      showToast: async () => {
-        toastCalled = true
-      },
-    }
-
-    //#when
-    applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui)
-
-    //#then
-    expect(toastCalled).toBe(true)
-  })
-
-  test("should resolve display name to config key with deferred path", () => {
-    //#given
-    const config = createConfig("sisyphus", { model: "anthropic/claude-opus-4-7", variant: "max" })
-    const output = createOutput("ulw do something", { messageId: "msg_123" })
-    const tui = createMockTui()
-
-    //#when
-    applyUltraworkModelOverrideOnMessage(config, "Sisyphus - Ultraworker", output, tui)
-
-    //#then
-    expect(dbOverrideSpy).toHaveBeenCalledWith(
-      "msg_123",
-      { providerID: "anthropic", modelID: "claude-opus-4-7" },
-      undefined,
-    )
-  })
-
-  test("should skip override trigger when current model already matches ultrawork model", () => {
-    //#given
-    const config = createConfig("sisyphus", { model: "anthropic/claude-opus-4-7", variant: "max" })
-    const output = createOutput("ultrawork do something", {
-      existingModel: { providerID: "anthropic", modelID: "claude-opus-4-7" },
-      messageId: "msg_123",
-    })
-    let toastCalled = false
-    const tui = {
-      showToast: async () => {
-        toastCalled = true
-      },
-    }
-
-    //#when
-    applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui)
-
-    //#then
-    expect(dbOverrideSpy).not.toHaveBeenCalled()
-    expect(toastCalled).toBe(false)
-  })
-
-  test("should apply validated variant when SDK confirms model supports it", async () => {
-    //#given
-    const config = createConfig("sisyphus", { model: "anthropic/claude-opus-4-7", variant: "max" })
-    const output = createOutput("ultrawork do something", { messageId: "msg_123" })
-    const tui = createMockTui()
-    const mockClient = {
-      provider: {
-        list: async () => ({
-          data: { all: [{ id: "anthropic", models: { "claude-opus-4-7": { variants: { max: {} } } } }] },
-        }),
-      },
-    }
-
-    //#when
-    await applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui, undefined, mockClient)
-
-    //#then - SDK confirmed max exists, so variant is applied
-    expect(dbOverrideSpy).toHaveBeenCalledWith(
-      "msg_123",
-      { providerID: "anthropic", modelID: "claude-opus-4-7" },
-      "max",
-    )
-  })
-
-  test("should NOT apply variant when SDK confirms model does NOT have it", async () => {
-    //#given
-    const config = createConfig("sisyphus", { model: "anthropic/claude-haiku-4-5", variant: "max" })
-    const output = createOutput("ultrawork do something", { messageId: "msg_123" })
-    const tui = createMockTui()
-    const mockClient = {
-      provider: {
-        list: async () => ({
-          data: { all: [{ id: "anthropic", models: { "claude-haiku-4-5": { variants: { high: {} } } } }] },
-        }),
-      },
-    }
-
-    //#when
-    await applyUltraworkModelOverrideOnMessage(config, "sisyphus", output, tui, undefined, mockClient)
-
-    //#then - SDK says haiku has no max variant, so variant is NOT applied
-    expect(dbOverrideSpy).toHaveBeenCalledWith(
-      "msg_123",
-      { providerID: "anthropic", modelID: "claude-haiku-4-5" },
-      undefined,
-    )
   })
 
   test.each([
-    ["variant only", { variant: "max" }],
-    ["the model already in use", { model: "anthropic/claude-opus-4-7", variant: "max" }],
-  ])("should set the variant OpenCode sends when ultrawork names %s", async (_name, ultrawork) => {
-    //#given
-    const output = createOutput("ultrawork do something", {
-      existingModel: { providerID: "anthropic", modelID: "claude-opus-4-7", variant: "low" },
-      messageId: "msg_123",
-    })
-    const mockClient = {
-      provider: {
-        list: async () => ({
-          data: { all: [{ id: "anthropic", models: { "claude-opus-4-7": { variants: { max: {} } } } }] },
-        }),
-      },
-    }
+    ["the catalog can't be read", undefined],
+    ["the model doesn't offer it", { "openai/gpt-6.2-sol": ["low"] }],
+    ["only another provider offers it", { "openai-fast/gpt-6.2-sol": ALL }],
+  ])("switches the model without the configured effort when %s", async (_name, offered) => {
+    const ultrawork = { model: "openai/gpt-6.2-sol", variant: "high" }
+    expect((await run({ ultrawork, model: { ...OPUS, variant: "low" }, offered })).model).toEqual(SOL)
+  })
 
-    //#when
-    await applyUltraworkModelOverrideOnMessage(
-      createConfig("sisyphus", ultrawork),
-      "sisyphus",
-      output,
-      createMockTui(),
-      undefined,
-      mockClient,
-    )
-
-    //#then - the message is not saved yet, so no database write is needed
-    expect(output.message["model"]).toEqual({
-      providerID: "anthropic",
-      modelID: "claude-opus-4-7",
-      variant: "max",
+  // The effort in the message without a pick is the agent's own, which the settings for ultrawork replace either way.
+  test.each<[string, Run["mode"], string | undefined, string, string]>([
+    ["nothing picked, raised", "asked", undefined, "max", "max"],
+    ["nothing picked, lowered", "asked", undefined, "low", "low"],
+    ["nothing picked, mode goes on", "replayed", undefined, "max", "max"],
+    ["Default picked", "asked", "default", "max", "max"],
+    ["a lower pick is raised", "asked", "low", "high", "high"],
+    ["a higher pick stays", "asked", "max", "high", "max"],
+    ["a higher pick stays while the mode goes on", "replayed", "max", "high", "max"],
+    ["a lower pick stays while the mode goes on", "replayed", "low", "high", "low"],
+    ["a pick that can't be compared stays", "asked", "thinking", "max", "thinking"],
+    ["a configured effort that can't be compared changes nothing", "asked", "low", "thinking", "low"],
+    ["none counts as off", "asked", "none", "low", "low"],
+  ])("same model, %s", async (_name, mode, picked, configured, expected) => {
+    const { model } = await run({
+      mode,
+      picked,
+      ultrawork: { variant: configured },
+      model: { ...OPUS, variant: picked && picked !== "default" ? picked : "medium" },
+      offered: { "anthropic/claude-opus-5-5": [...ALL, "none", "thinking"] },
     })
-    expect(dbOverrideSpy).not.toHaveBeenCalled()
+    expect(model).toEqual({ ...OPUS, variant: expected })
+  })
+
+  test.each<[string, Run["mode"], string, string | undefined, string[], string | undefined]>([
+    ["a lower pick is raised", "asked", "low", "high", ALL, "high"],
+    ["a higher pick goes along", "asked", "max", "low", ALL, "max"],
+    ["a pick goes along without a configured effort", "asked", "medium", undefined, ALL, "medium"],
+    ["a pick it doesn't offer takes the next higher one", "asked", "medium", "low", ["low", "high", "max"], "high"],
+    ["a pick goes along while the mode goes on", "replayed", "low", "high", ALL, "low"],
+    ["it offers nothing as high as the pick", "asked", "max", "high", ["low", "high"], undefined],
+    ["it can't take the pick while the mode goes on", "replayed", "medium", "high", ["low", "high"], undefined],
+    ["the pick can't be compared", "asked", "thinking", "high", ALL, undefined],
+    ["it offers no efforts", "asked", "low", "high", [], undefined],
+  ])("another model, %s", async (_name, mode, picked, configured, offered, expected) => {
+    const { model } = await run({
+      mode,
+      picked,
+      ultrawork: { model: "openai/gpt-6.2-sol", variant: configured },
+      model: { ...OPUS, variant: picked },
+      offered: { "openai/gpt-6.2-sol": offered },
+    })
+    // Without an effort at least as high as the pick the message keeps its own model.
+    expect(model).toEqual(expected === undefined ? { ...OPUS, variant: picked } : { ...SOL, variant: expected })
   })
 })

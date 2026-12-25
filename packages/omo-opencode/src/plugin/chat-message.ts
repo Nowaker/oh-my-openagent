@@ -141,6 +141,7 @@ export function createChatMessageHandler(args: {
       pluginContext.client.tui,
       input.sessionID,
       pluginContext.client,
+      input.variant,
     )
   }
 }

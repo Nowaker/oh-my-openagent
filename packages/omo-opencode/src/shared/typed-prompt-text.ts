@@ -85,6 +85,14 @@ export function typedPromptText(sessionID: string | undefined, parts: readonly P
   return typed.join("\n")
 }
 
+/** Whether a message is only attachments. Those are a person's: a machine's delivery always brings a text. */
+export function isAttachmentOnlyPrompt(parts: readonly PromptPart[]): boolean {
+  return (
+    parts.some(({ type }) => type !== "text") &&
+    !parts.some(({ type, text, synthetic }) => type === "text" && synthetic !== true && text?.trim())
+  )
+}
+
 /**
  * Drops code and dotted names such as `ultrawork.variant`, where a keyword is only mentioned. A capital letter after the
  * dot starts a sentence instead, as in "please ulw.Fix it".

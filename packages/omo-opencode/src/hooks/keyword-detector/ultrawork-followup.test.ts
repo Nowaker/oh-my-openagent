@@ -11,7 +11,7 @@ import {
   subagentSessions,
   updateSessionAgent,
 } from "../../features/claude-code-session-state"
-import { resolveUltraworkOverride } from "../../plugin/ultrawork-model-override"
+import { applyUltraworkModelOverrideOnMessage, resolveUltraworkOverride } from "../../plugin/ultrawork-model-override"
 import { stopContinuation } from "../../plugin/stop-continuation"
 import { createEventHookDispatcher, createEventHookRunner } from "../../plugin/event-hook-dispatcher"
 import { createKeywordDetectorHook } from "./hook"
@@ -276,6 +276,32 @@ describe("explicit ULW session follow-ups", () => {
     })
     expect(await send("unrelated request", "other-session")).toEqual({ active: false, override: null })
   })
+
+  test.each([
+    ["a person's follow-up", { type: "text", text: "go on" }, "ulw-model"],
+    ["another session's message", vibetermDelivery("vibeterm_prompt_session", "go on"), "session-model"],
+    ["a notice", vibetermDelivery("vibeterm_bash_exit", "exited 0"), "session-model"],
+  ])(
+    "#given activation #when %s arrives #then the guidance goes on, but only a person's message takes the mode's model",
+    async (_name, part, modelID) => {
+      await send("ulw implement auth")
+      const output = {
+        message: { id: "msg_next", model: { providerID: "test", modelID: "session-model", variant: "low" } },
+        parts: [part] as Array<{ type: string; text: string }>,
+      }
+      await hook["chat.message"]({ sessionID: "main-session", agent: "sisyphus" }, output)
+      await applyUltraworkModelOverrideOnMessage(
+        unsafeTestValue<Parameters<typeof applyUltraworkModelOverrideOnMessage>[0]>(config),
+        "sisyphus",
+        output,
+        {},
+        "main-session",
+      )
+      expect(output.parts.some(({ text }) => text.includes("<ultrawork-mode>"))).toBe(true)
+      expect(output.message.model.modelID).toBe(modelID)
+      if (modelID === "session-model") expect(output.message.model.variant).toBe("low")
+    },
+  )
 
   test.each(["command", "owner", "deleted", "disposed"])(
     "#given activation #when cleared by %s #then follow-ups are ordinary",

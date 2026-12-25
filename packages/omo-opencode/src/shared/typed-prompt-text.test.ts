@@ -1,9 +1,33 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { vibetermDelivery } from "../../../../test-support/vibeterm-delivery"
 import { _resetForTesting, subagentSessions } from "../features/claude-code-session-state"
-import { AGENT_TEXT_METADATA, removeCodeAndDottedNames, typedPromptText } from "./typed-prompt-text"
+import {
+  AGENT_TEXT_METADATA,
+  isAttachmentOnlyPrompt,
+  removeCodeAndDottedNames,
+  typedPromptText,
+} from "./typed-prompt-text"
 
 afterEach(_resetForTesting)
+
+test.each([
+  ["an image", [{ type: "file" }], true],
+  [
+    "an image with the text OpenCode adds for it",
+    [{ type: "file" }, { type: "text", text: "Read it", synthetic: true }],
+    true,
+  ],
+  ["an image and an empty text", [{ type: "file" }, { type: "text", text: "" }], true],
+  ["an image and words", [{ type: "file" }, { type: "text", text: "look" }], false],
+  [
+    "a machine's delivery with a file",
+    [vibetermDelivery("vibeterm_prompt_session", "see the file"), { type: "file" }],
+    false,
+  ],
+  ["no attachment", [{ type: "text", text: "", synthetic: true }], false],
+])("isAttachmentOnlyPrompt: %s", (_name, parts, expected) => {
+  expect(isAttachmentOnlyPrompt(parts)).toBe(expected)
+})
 
 describe("typedPromptText", () => {
   test("keeps what a person typed, and leaves out synthetic and ignored text", () => {

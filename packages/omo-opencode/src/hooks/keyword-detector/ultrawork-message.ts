@@ -1,10 +1,13 @@
-const ultraworkMessages = new WeakSet<object>()
+/** "asked": the person's own words in this message ask for ultrawork. "replayed": an earlier message of theirs did. */
+export type UltraworkMessageMode = "asked" | "replayed"
 
-/** Remembers that a message runs in ultrawork mode, whether its own words asked for it or an earlier prompt did. */
-export function markUltraworkMessage(message: object): void {
-  ultraworkMessages.add(message)
+const ultraworkMessages = new WeakMap<object, UltraworkMessageMode>()
+
+/** Remembers that a message a person typed runs in ultrawork mode. */
+export function markUltraworkMessage(message: object, mode: UltraworkMessageMode): void {
+  ultraworkMessages.set(message, mode)
 }
 
-export function isUltraworkMessage(message: object): boolean {
-  return ultraworkMessages.has(message)
+export function getUltraworkMessageMode(message: object): UltraworkMessageMode | undefined {
+  return ultraworkMessages.get(message)
 }
