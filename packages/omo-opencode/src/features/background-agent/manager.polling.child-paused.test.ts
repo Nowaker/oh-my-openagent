@@ -32,7 +32,7 @@ function createPluginContext(client: object): PluginInput {
 type Wake = { readonly notification: string; readonly shouldReply: boolean }
 
 function createManager(
-  state: { status: Record<string, unknown>; storedPause?: () => unknown; session?: () => unknown; messages?: unknown[] | (() => unknown[]) },
+  state: { status: Record<string, unknown>; storedPause?: () => unknown; session?: () => unknown; messages?: unknown[] | (() => unknown[]); todos?: () => unknown[]; goal?: boolean },
   sessionID: string,
   config?: object,
 ) {
@@ -47,7 +47,7 @@ function createManager(
         aborted.push(sessionID)
         return {}
       },
-      todo: async () => ({ data: [] }),
+      todo: async () => ({ data: state.todos?.() ?? [] }),
       messages: async () => ({ data: typeof state.messages === "function" ? state.messages() : (state.messages ?? []) }),
     },
   }
@@ -55,6 +55,7 @@ function createManager(
     pluginContext: createPluginContext(client),
     config: config as never,
     enableParentSessionNotifications: true,
+    hasActiveGoal: () => state.goal === true,
   })
   const wakes: Wake[] = []
   manager["queuePendingParentWake"] = (_parent: string, notification: string, _context: unknown, shouldReply: boolean) => {
@@ -308,6 +309,28 @@ describe("BackgroundManager polling a child session that is paused", () => {
     // then
     expect(alone.wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK SILENT]"])
     expect(waiting.wakes).toEqual([])
+  })
+
+  test.each([
+    ["with an open todo", { todos: () => [{ id: "todo_1", content: "Finish", status: "in_progress", priority: "high" }] }],
+    ["whose todos cannot be read", { todos: () => { throw new Error("database is locked") } }],
+    ["with an active goal", { goal: true }],
+    ["whose prompt still waits", { messages: [{ info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "Review the diff" }] }] }],
+  ])("#given an idle child without a result for hours %s #when polled #then its parent is not told", async (_name, over) => {
+    // given
+    const longAgo = new Date(Date.now() - 3 * 3_600_000)
+    const { manager, wakes } = createManager({ status: { type: "idle" }, ...over }, "ses-idle-may-go-on")
+    const task = createRunningTask("ses-idle-may-go-on", { startedAt: longAgo, progress: { toolCalls: 1, lastUpdate: longAgo } })
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await poll(manager, 3)
+    const status = task.status
+    await manager.shutdown()
+
+    // then
+    expect(status).toBe("running")
+    expect(wakes).toEqual([])
   })
 
   test("#given an idle child without a result for hours #when its history cannot be read #then its parent is told only after it could be", async () => {

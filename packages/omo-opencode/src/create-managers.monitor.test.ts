@@ -1,6 +1,9 @@
 /// <reference types="bun-types" />
 
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 
 import { OhMyOpenCodeConfigSchema } from "./config/schema/oh-my-opencode-config"
@@ -15,6 +18,7 @@ import type {
   MonitorStartOpts,
 } from "./features/monitor"
 import type { createMonitorManager } from "./features/monitor"
+import { createGoalController } from "./hooks/goal/controller"
 import { createModelCacheState } from "./plugin-state"
 
 type CleanupRegistration = {
@@ -29,6 +33,7 @@ const monitorShutdown = mock(async () => {
 let createMonitorManagerOptions: Parameters<typeof createMonitorManager>[0] | undefined
 
 let hasRunningCommand: ((sessionID: string) => boolean) | undefined
+let hasActiveGoal: ((sessionID: string) => boolean) | undefined
 
 class MockBackgroundManager {
   private readonly onShutdown?: () => void | Promise<void>
@@ -36,9 +41,11 @@ class MockBackgroundManager {
   constructor(config: {
     readonly onShutdown?: () => void | Promise<void>
     readonly hasRunningCommand?: (sessionID: string) => boolean
+    readonly hasActiveGoal?: (sessionID: string) => boolean
   }) {
     this.onShutdown = config.onShutdown
     hasRunningCommand = config.hasRunningCommand
+    hasActiveGoal = config.hasActiveGoal
   }
 
   async shutdown(): Promise<void> {
@@ -239,6 +246,32 @@ describe("createManagers monitor", () => {
       expect(asked()).toEqual([true, true, false])
     } finally {
       listRunning.mockRestore()
+    }
+  })
+
+  it("#given sessions with a goal #when the background manager asks #then only an active one counts that the user has not stopped, and none with goals off", () => {
+    const directory = mkdtempSync(join(tmpdir(), "omo-goal-"))
+    try {
+      const goals = createGoalController({ projectDir: directory })
+      for (const sessionID of ["ses_active", "ses_paused", "ses_stopped"]) goals.setGoal(sessionID, "Finish the review")
+      goals.pauseGoal("ses_paused")
+      goals.saveStop("ses_stopped", 1)
+      const asked = (config: object) => {
+        createManagers({
+          ctx: createContext(directory),
+          pluginConfig: OhMyOpenCodeConfigSchema.parse(config),
+          tmuxConfig: createTmuxConfig(),
+          modelCacheState: createModelCacheState(),
+          backgroundNotificationHookEnabled: false,
+          deps: createDeps(),
+        })
+        return ["ses_active", "ses_paused", "ses_stopped", "ses_none"].map((sessionID) => hasActiveGoal?.(sessionID))
+      }
+      expect(asked({ goal: { enabled: true } })).toEqual([true, false, false, false])
+      expect(asked({ goal: { enabled: true }, disabled_hooks: ["goal"] })).toEqual([false, false, false, false])
+      expect(asked({ goal: { enabled: false } })).toEqual([false, false, false, false])
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
     }
   })
 

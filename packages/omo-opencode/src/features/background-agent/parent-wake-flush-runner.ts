@@ -71,6 +71,9 @@ export class ParentWakeFlushRunner {
   /** `recheck` marks a flush a timer starts: it may skip the read of a history that has not changed. */
   async flushPendingParentWake(sessionID: string, recheck = false): Promise<void> {
     if (!this.deps.isOpen()) return
+    const { isOutdatedNotice } = this.deps.notifierDeps
+    const pendingWake = this.deps.pendingQueue.getWake(sessionID)
+    if (pendingWake && isOutdatedNotice) this.dropNotices(sessionID, pendingWake, pendingWake.notifications.filter(isOutdatedNotice))
     if (!this.deps.pendingQueue.hasWake(sessionID)) {
       this.forgetHolds(sessionID)
       this.newestMessages.delete(sessionID)
@@ -374,11 +377,6 @@ export class ParentWakeFlushRunner {
   ): Promise<void> {
     if (!this.deps.isOpen() || this.deps.dispatchedTracker.hasInFlight(sessionID) ||
       this.deps.pendingQueue.getWake(sessionID) !== latestWake) return
-    const { isOutdatedNotice } = this.deps.notifierDeps
-    if (isOutdatedNotice && !this.dropNotices(sessionID, latestWake, latestWake.notifications.filter(isOutdatedNotice))) {
-      this.forgetHolds(sessionID)
-      return
-    }
     // Mark the dispatch in-flight BEFORE the pending entry is deleted so there is
     // never an observable instant where neither the pending queue, the dispatched
     // tracker, nor this marker reports an owed wake. The dispatch await below can
@@ -455,17 +453,16 @@ export class ParentWakeFlushRunner {
     this.heldRetries.delete(sessionID)
   }
 
-  /** Takes notices out of a pending wake; false when none is left and the wake is gone with them. */
-  private dropNotices(sessionID: string, wake: PendingParentWake, dropped: readonly string[]): boolean {
-    if (dropped.length === 0) return true
+  /** Takes notices out of a pending wake, which goes with its last one. */
+  private dropNotices(sessionID: string, wake: PendingParentWake, dropped: readonly string[]): void {
+    if (dropped.length === 0) return
     const remaining = wake.notifications.filter((notice) => !dropped.includes(notice))
     if (remaining.length === 0) {
       this.deps.pendingQueue.deleteWake(sessionID)
-      return false
+      return
     }
     wake.shouldReply = remaining.some((notice) => noticeWantsReply(wake, notice))
     wake.notifications = remaining
-    return true
   }
 
   private reportHold(sessionID: string, reason: string): void {

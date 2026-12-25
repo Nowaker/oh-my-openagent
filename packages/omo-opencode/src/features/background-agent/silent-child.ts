@@ -1,6 +1,5 @@
 import type { BackgroundTaskConfig } from "../../config/schema"
 import { isRecord, log } from "../../shared"
-import { withSdkCallTimeout } from "../../tools/background-task/with-sdk-call-timeout"
 import { childNoticeHeader, readChildPause } from "./child-pause"
 import { DEFAULT_MESSAGE_STALENESS_TIMEOUT_MS, DEFAULT_STALE_TIMEOUT_MS, TASK_TTL_MS } from "./constants"
 import type { OpencodeClient } from "./opencode-client"
@@ -15,14 +14,25 @@ const NEWEST_MESSAGES = 10
 /** Polls this far apart mean that the machine slept or its clock moved, not that the child was silent. */
 const POLL_GAP_MS = 5 * 60_000
 const READ_DEADLINE_MS = 5_000
-/** A child whose check failed is read again after this long, so that reads that hang cannot pile up. */
+/** A child whose check failed is read again after this long. */
 const CHECK_INTERVAL_MS = 60_000
 const TITLE = "BACKGROUND TASK SILENT"
 
 type StageNode = { readonly name: string; readonly detail?: string; readonly since?: number }
 
+/** What one poll saw of a busy or idle child. */
+export type SilentChildObservation = {
+  readonly task: BackgroundTask
+  readonly sessionID: string
+  readonly status: unknown
+  /** Set for an idle child with a result, or with a waiting turn, open todos or a goal that may prompt it again. */
+  readonly mayGoOn?: boolean
+  /** Whether the task still is in the run, session and attempt the poll read, in this process. */
+  readonly isCurrent: () => boolean
+}
+
 type Silence = {
-  readonly runId: string | undefined
+  readonly isCurrent: () => boolean
   readonly stage: string
   lastUpdate: number | undefined
   since: number
@@ -55,13 +65,17 @@ function readStage(status: unknown): { path: StageNode[]; also: StageNode[] } {
   return { path: stageNodes(stage.path), also: stageNodes(stage.also) }
 }
 
-const withDeadline = <T>(read: Promise<T>): Promise<T> => withSdkCallTimeout(read, READ_DEADLINE_MS)
-
 /** Whether the child's newest step has an unfinished tool call; undefined when its messages cannot be read. */
-async function hasOpenTool(client: OpencodeClient, sessionID: string, directory: string): Promise<boolean | undefined> {
+async function hasOpenTool(
+  client: OpencodeClient,
+  sessionID: string,
+  directory: string,
+  signal: AbortSignal,
+): Promise<boolean | undefined> {
   const { data, error } = await client.session.messages({
     path: { id: sessionID },
     query: { directory, limit: NEWEST_MESSAGES },
+    signal,
   })
   if (error || !data) return undefined
   const step = data.findLast(({ info }) => info.role === "assistant")
@@ -94,7 +108,7 @@ export function childSilentNotice(task: BackgroundTask, since: number, status: u
   const cancel = `\`background_cancel(taskId="${task.id}")\``
   const [doing, advice] = isIdle(status)
     ? [
-        "nothing; it is idle without having finished, and no subagent, command or monitor of its own is running",
+        "nothing; it is idle without a result, and no subagent, command or monitor of its own is running",
         `The task still counts as running and takes a slot; nothing was stopped. You decide: leave it, or read what it has with \`background_output(task_id="${task.id}", full_session=true, from_end=true, message_limit=5)\` and end it with ${cancel}, which frees the slot.`,
       ]
     : [
@@ -122,25 +136,41 @@ function readWork(status: unknown): { idle: boolean; stage: string; atWork: bool
 
 /**
  * Watches running tasks for silence. From outside nobody can prove that a silent child hangs, so none is stopped: its
- * parent is told, once per silence. New output, a new stage or work that may be silent ends the silence. So does work an
- * idle child still waits for.
+ * parent is told, once per silence. New output, a new stage or work that may be silent ends the silence. So does
+ * whatever may still set an idle child going.
  */
 export function createSilentChildWatch(deps: {
   client: OpencodeClient
   directory: string
   config: BackgroundTaskConfig | undefined
   tasks: () => Iterable<BackgroundTask>
-  /** Whether this process still runs the task. */
-  isRunning: (task: BackgroundTask) => boolean
   /** Whether a session has a running subagent, command or monitor of its own, or a notice still on its way to it. */
   hasOwnWork: (sessionID: string) => boolean
   /** The statuses of all sessions now, where an idle one may be missing; undefined when they cannot be read. */
-  readStatuses: () => Promise<SessionStatusMap | undefined>
+  readStatuses: (signal: AbortSignal) => Promise<SessionStatusMap | undefined>
   /** Reads what a notice to the parent needs, and returns what queues it. */
-  prepareNotice: (task: BackgroundTask) => Promise<(notice: string) => void>
+  prepareNotice: (task: BackgroundTask, signal: AbortSignal) => Promise<(notice: string) => void>
 }) {
   const silences = new WeakMap<BackgroundTask, Silence>()
   const checks = new Map<BackgroundTask, Promise<void>>()
+  const openReads = new Set<AbortController>()
+  let closed = false
+
+  /** Runs one read, and ends its request at the deadline or on close. The wait ends then too, should the server ignore it. */
+  const bounded = async <T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    if (closed) throw new Error("shutting down")
+    const abort = new AbortController()
+    const stopped = Promise.withResolvers<never>()
+    abort.signal.addEventListener("abort", () => stopped.reject(abort.signal.reason), { once: true })
+    const deadline = setTimeout(() => abort.abort(new Error(`no answer in ${READ_DEADLINE_MS} ms`)), READ_DEADLINE_MS)
+    openReads.add(abort)
+    try {
+      return await Promise.race([read(abort.signal), stopped.promise])
+    } finally {
+      clearTimeout(deadline)
+      openReads.delete(abort)
+    }
+  }
 
   const limitOf = (idle: boolean, silence: Silence): number =>
     idle
@@ -152,15 +182,14 @@ export function createSilentChildWatch(deps: {
   /** Whether nothing the manager has seen since ended this silence. */
   const goesOn = (task: BackgroundTask, silence: Silence): boolean =>
     silences.get(task) === silence &&
-    deps.isRunning(task) &&
-    task.runId === silence.runId &&
+    !closed &&
+    silence.isCurrent() &&
     task.pausedAt === undefined &&
     task.progress?.lastUpdate.getTime() === silence.lastUpdate
 
   /** Takes one status into the child's silence, and returns the silence once it is over the limit and untold. */
-  const track = (task: BackgroundTask, sessionID: string, status: unknown): Silence | undefined => {
+  const track = ({ task, sessionID, status, mayGoOn, isCurrent }: SilentChildObservation): Silence | undefined => {
     const now = Date.now()
-    const { runId } = task
     const lastUpdate = task.progress?.lastUpdate.getTime()
     const { idle, stage, atWork } = readWork(status)
 
@@ -168,13 +197,13 @@ export function createSilentChildWatch(deps: {
     const slept = silence !== undefined && Math.abs(now - silence.seenAt) > POLL_GAP_MS
     if (
       !silence ||
-      silence.runId !== runId ||
+      !silence.isCurrent() ||
       silence.lastUpdate !== lastUpdate ||
       (silence.stage !== stage && (idle || silence.lastError === undefined))
     ) {
-      const newStageOnly = silence !== undefined && silence.lastUpdate === lastUpdate
+      const newStageOnly = silence?.isCurrent() === true && silence.lastUpdate === lastUpdate
       const since = slept || newStageOnly ? now : (lastUpdate ?? task.startedAt?.getTime() ?? now)
-      silence = { runId, stage, lastUpdate, since, seenAt: now }
+      silence = { isCurrent, stage, lastUpdate, since, seenAt: now }
       silences.set(task, silence)
     } else if (slept) {
       silence.since = now
@@ -182,8 +211,8 @@ export function createSilentChildWatch(deps: {
     silence.seenAt = now
     silence.lastError = readRetryError(status) ?? silence.lastError
 
-    if (atWork || (idle && deps.hasOwnWork(sessionID))) {
-      silences.set(task, { runId, stage, lastUpdate, since: now, seenAt: now })
+    if (atWork || (idle && (mayGoOn || deps.hasOwnWork(sessionID)))) {
+      silences.set(task, { isCurrent, stage, lastUpdate, since: now, seenAt: now })
       return undefined
     }
     const limit = limitOf(idle, silence)
@@ -191,20 +220,22 @@ export function createSilentChildWatch(deps: {
   }
 
   /** Makes sure that the silence is real, and tells the parent. */
-  const check = async (task: BackgroundTask, sessionID: string, silence: Silence, idle: boolean): Promise<void> => {
+  const check = async (seen: SilentChildObservation, silence: Silence): Promise<void> => {
+    const { task, sessionID } = seen
+    const idle = isIdle(seen.status)
     if (!idle) {
       // The stage misses tools the engine runs outside its usual wrapper, and an opencode without stages shows none.
-      const openTool = await withDeadline(hasOpenTool(deps.client, sessionID, deps.directory))
-      if (openTool === undefined) return
+      const openTool = await bounded((signal) => hasOpenTool(deps.client, sessionID, deps.directory, signal))
+      if (openTool === undefined || !goesOn(task, silence)) return
       if (openTool) {
-        if (silences.get(task) === silence) {
-          const now = Date.now()
-          silences.set(task, { ...silence, since: now, seenAt: now, lastError: undefined })
-        }
+        const now = Date.now()
+        silences.set(task, { ...silence, since: now, seenAt: now, lastError: undefined })
         return
       }
     }
-    const stored = await withDeadline(getSessionActivityFromClient(deps.client, sessionID, deps.directory))
+    const stored = await bounded((signal) =>
+      getSessionActivityFromClient(deps.client, sessionID, deps.directory, signal),
+    )
     if (stored.type === "unavailable" || !goesOn(task, silence)) return
     if (
       stored.type === "activity" &&
@@ -215,13 +246,13 @@ export function createSilentChildWatch(deps: {
       silence.lastUpdate = stored.activity.getTime()
       silence.since = Math.max(silence.since, silence.lastUpdate)
     }
-    const queue = await withDeadline(deps.prepareNotice(task))
+    const queue = await bounded((signal) => deps.prepareNotice(task, signal))
 
     // The status is older than the reads by now.
-    const statuses = await withDeadline(deps.readStatuses())
+    const statuses = await bounded(deps.readStatuses)
     if (!statuses || !goesOn(task, silence)) return
     const status = statuses[sessionID] ?? { type: "idle" }
-    if (readChildPause(status) || readWork(status).idle !== idle || track(task, sessionID, status) !== silence) return
+    if (readChildPause(status) || readWork(status).idle !== idle || track({ ...seen, status }) !== silence) return
     silence.notice = childSilentNotice(task, silence.since, status, silence.lastError)
     log("[background-agent] A child has been silent for its whole limit; telling its parent:", {
       taskId: task.id,
@@ -233,17 +264,19 @@ export function createSilentChildWatch(deps: {
 
   return {
     /**
-     * Takes the status of a busy or idle child as one poll read it. What has to be read before the parent is told runs
-     * beside the poll, one check per child at a time, so a read that hangs holds up nothing else.
+     * Takes what one poll saw. What has to be read before the parent is told runs beside the poll, one check per child
+     * at a time, so a read that hangs holds up nothing else.
      */
-    observe(task: BackgroundTask, sessionID: string, status: unknown): void {
-      const silence = track(task, sessionID, status)
+    observe(seen: SilentChildObservation): void {
+      const { task, sessionID } = seen
+      if (closed || !seen.isCurrent()) return
+      const silence = track(seen)
       const now = Date.now()
       if (!silence || checks.has(task) || now - (silence.checkedAt ?? 0) < CHECK_INTERVAL_MS) return
       silence.checkedAt = now
       checks.set(
         task,
-        check(task, sessionID, silence, isIdle(status))
+        check(seen, silence)
           .catch((error: unknown) => {
             log("[background-agent] Could not check a silent child:", {
               taskId: task.id,
@@ -263,6 +296,12 @@ export function createSilentChildWatch(deps: {
         if (silence?.notice === notice) return !goesOn(task, silence)
       }
       return true
+    },
+
+    /** Ends the open checks and their requests; nothing is told any more. */
+    close(): void {
+      closed = true
+      for (const read of openReads) read.abort(new Error("shutting down"))
     },
 
     /** The checks still running. */

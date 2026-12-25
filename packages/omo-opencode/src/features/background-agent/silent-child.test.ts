@@ -14,7 +14,7 @@ type Messages = unknown[] | "unreadable"
 type World = {
   messages: Messages
   updated: number | "unreadable"
-  beforeReply?: () => void
+  beforeReply?: (request: Request) => void
   /** The path end of the reads of ses-1 that never answer. */
   hangs?: string
   /** What the status read before the notice finds, when it is not what the poll saw. */
@@ -49,7 +49,7 @@ function watchChild(over: Partial<BackgroundTask> = {}, config: object = {}, has
     baseUrl: "http://127.0.0.1:1",
     fetch: async (request: Request) => {
       const { pathname } = new URL(request.url)
-      world.beforeReply?.()
+      world.beforeReply?.(request)
       if (world.hangs && pathname.includes("ses-1") && pathname.endsWith(world.hangs))
         return new Promise<Response>(() => {})
       if (pathname.endsWith("/message"))
@@ -81,7 +81,6 @@ function watchChild(over: Partial<BackgroundTask> = {}, config: object = {}, has
     client: unsafeTestValue<OpencodeClient>(client),
     directory: "/work",
     tasks: () => [task],
-    isRunning: ({ status }) => status === "running",
     hasOwnWork,
     readStatuses: async () => {
       const status = world.statusNow ?? polled
@@ -95,12 +94,18 @@ function watchChild(over: Partial<BackgroundTask> = {}, config: object = {}, has
     prepareNotice,
   })
   let now = START
+  /** What a poll sees of a task in its present run and attempt. */
+  const observe = (status: unknown, of = task, mayGoOn = false) => {
+    const { runId, currentAttemptID } = of
+    const isCurrent = () => of.status === "running" && of.runId === runId && of.currentAttemptID === currentAttemptID
+    watch.observe({ task: of, sessionID: of.sessionId ?? "", status, mayGoOn, isCurrent })
+  }
   /** Polls after another minute. */
   const poll = (status: unknown) => {
     now += MINUTE
     setSystemTime(now)
     polled = status
-    watch.observe(task, "ses-1", status)
+    observe(status)
   }
   /** Polls once a minute for that many minutes, each time until the child is checked. */
   const pass = async (minutes: number, status: unknown | ((now: number) => unknown)) => {
@@ -112,7 +117,7 @@ function watchChild(over: Partial<BackgroundTask> = {}, config: object = {}, has
   const sleep = (minutes: number) => {
     now += minutes * MINUTE
   }
-  return { world, task, watch, notices, prepareNotice, poll, pass, sleep, now: () => now }
+  return { world, task, watch, notices, prepareNotice, observe, poll, pass, sleep, now: () => now }
 }
 
 beforeEach(() => {
@@ -274,6 +279,19 @@ describe("an idle child that has not finished", () => {
     expect(child.notices[1]).not.toContain("Last error")
   })
 
+  test("nothing is told while something may set it going again, and the silence starts when that ends", async () => {
+    const child = watchChild()
+    for (let minute = 1; minute <= 300; minute++) {
+      child.sleep(1)
+      setSystemTime(child.now())
+      child.observe(IDLE, child.task, true)
+    }
+    await child.pass(30, IDLE)
+    expect(child.notices).toEqual([])
+    await child.pass(5, IDLE)
+    expect(child.notices).toHaveLength(1)
+  })
+
   test("nothing is told while work of its own runs, and the silence starts when that ends", async () => {
     let running = true
     const child = watchChild({}, {}, () => running)
@@ -319,6 +337,12 @@ describe("what cannot be told for sure", () => {
         task.runId = "run-2"
       },
     ],
+    [
+      "the task starts another attempt",
+      (task: BackgroundTask) => {
+        task.currentAttemptID = "attempt-2"
+      },
+    ],
   ])("nothing is told when %s while the child is read", async (_name, change) => {
     const child = watchChild({ runId: "run-1" })
     await child.pass(30, busy(WAITING))
@@ -342,11 +366,14 @@ describe("a read that never answers", () => {
       const child = watchChild()
       const other: BackgroundTask = { ...child.task, id: "bg_2", sessionId: "ses-2" }
       await child.pass(30, busy(WAITING))
-      child.watch.observe(other, "ses-2", busy(WAITING))
+      child.observe(busy(WAITING), other)
       const asked = Promise.withResolvers<void>()
       let reads = 0
       child.world.hangs = path
-      child.world.beforeReply = () => {
+      let signal: AbortSignal | undefined
+      child.world.beforeReply = (request) => {
+        if (!request.url.includes("ses-1")) return
+        signal = request.signal
         reads++
         if (reads === (path === "/message" ? 1 : 2)) asked.resolve()
       }
@@ -354,15 +381,17 @@ describe("a read that never answers", () => {
       child.poll(busy(WAITING))
       const check = child.watch.checks.get(child.task)
       await asked.promise
-      child.watch.observe(child.task, "ses-1", busy(WAITING))
+      child.observe(busy(WAITING))
       expect(child.watch.checks.get(child.task)).toBe(check)
 
-      child.watch.observe(other, "ses-2", busy(WAITING))
+      child.observe(busy(WAITING), other)
       await child.watch.checks.get(other)
       expect(child.notices.map((notice) => notice.includes("bg_2"))).toEqual([true])
 
+      expect(signal?.aborted).toBe(false)
       jest.advanceTimersByTime(5_000)
       await check
+      expect(signal?.aborted).toBe(true)
       expect(child.notices).toHaveLength(1)
 
       child.world.hangs = undefined
@@ -370,6 +399,30 @@ describe("a read that never answers", () => {
       expect(child.notices.map((notice) => notice.includes("bg_1"))).toEqual([false, true])
     },
   )
+})
+
+test("a check that is still open ends with its request when the watch closes, and nothing is told any more", async () => {
+  const child = watchChild()
+  await child.pass(30, busy(WAITING))
+  const asked = Promise.withResolvers<AbortSignal>()
+  child.world.hangs = "/message"
+  child.world.beforeReply = (request) => asked.resolve(request.signal)
+  child.poll(busy(WAITING))
+  const signal = await asked.promise
+  const check = child.watch.checks.get(child.task)
+  child.watch.close()
+  await check
+  expect(signal.aborted).toBe(true)
+  child.world.hangs = undefined
+  await child.pass(5, busy(WAITING))
+  expect(child.notices).toEqual([])
+})
+
+test("what a poll saw of an earlier attempt is not taken for the present one", () => {
+  const child = watchChild()
+  setSystemTime(START + 40 * MINUTE)
+  child.watch.observe({ task: child.task, sessionID: "ses-1", status: busy(WAITING), isCurrent: () => false })
+  expect(child.watch.checks.size).toBe(0)
 })
 
 describe("a child that goes on while it is checked", () => {
@@ -403,9 +456,11 @@ describe("a notice that still waits for the parent", () => {
     ["has new output", ({ task }) => (task.progress = { toolCalls: 2, lastUpdate: new Date() })],
     ["ended", ({ task }) => (task.status = "cancelled")],
     ["was resumed", ({ task }) => (task.runId = "run-2")],
+    ["was started on another model", ({ task }) => (task.currentAttemptID = "attempt-2")],
     ["was paused", ({ task }) => (task.pausedAt = Date.now())],
     ["entered a new stage", ({ poll }) => poll(busy(["session.turn", "llm.request"], Date.now()))],
     ["became idle", ({ poll }) => poll({ type: "idle" })],
+    ["became idle with open todos", ({ observe, task }) => observe({ type: "idle" }, task, true)],
   ])("is outdated once the child %s", async (_name, change) => {
     const child = watchChild()
     await child.pass(31, busy(WAITING))

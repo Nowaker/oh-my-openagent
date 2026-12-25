@@ -18,10 +18,10 @@ export function getBackgroundOutputFetchTimeoutMs(): number {
   return backgroundOutputFetchTimeoutMsForTesting ?? DEFAULT_BACKGROUND_OUTPUT_FETCH_TIMEOUT_MS
 }
 
-class SdkCallTimeoutError extends Error {
+class BackgroundOutputFetchTimeoutError extends Error {
   constructor(timeoutMs: number) {
-    super(`The SDK call timed out after ${timeoutMs}ms`)
-    this.name = "SdkCallTimeoutError"
+    super(`[background-output] session.messages timed out after ${timeoutMs}ms`)
+    this.name = "BackgroundOutputFetchTimeoutError"
   }
 }
 
@@ -31,7 +31,7 @@ export function withSdkCallTimeout<T>(operation: Promise<T>, timeoutMs: number):
   }
   let timeoutID: ReturnType<typeof globalThis.setTimeout> | undefined
   const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutID = globalThis.setTimeout(() => reject(new SdkCallTimeoutError(timeoutMs)), timeoutMs)
+    timeoutID = globalThis.setTimeout(() => reject(new BackgroundOutputFetchTimeoutError(timeoutMs)), timeoutMs)
   })
   return Promise.race([operation, timeoutPromise]).finally(() => {
     if (timeoutID !== undefined) clearTimeout(timeoutID)

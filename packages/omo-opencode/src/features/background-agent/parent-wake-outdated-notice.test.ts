@@ -13,7 +13,7 @@ afterEach(() => {
   releaseAllPromptAsyncReservationsForTesting()
 })
 
-function createNotifier(isOutdatedNotice: (notice: string) => boolean) {
+function createNotifier(isOutdatedNotice: (notice: string) => boolean, parentStatus = "idle") {
   const sent: string[] = []
   const send: Session["promptAsync"] = async (input) => {
     sent.push(JSON.stringify(input))
@@ -26,7 +26,7 @@ function createNotifier(isOutdatedNotice: (notice: string) => boolean) {
           messages: async () => ({
             data: [{ info: { role: "assistant", finish: "stop", time: { created: Date.now() - 10_000 } } }],
           }),
-          status: async () => ({ data: {} }),
+          status: async () => ({ data: { [PARENT]: { type: parentStatus } } }),
           promptAsync: send,
         },
       },
@@ -56,6 +56,15 @@ describe("a notice that no longer holds when its parent can take it", () => {
     await notifier.flushPendingParentWake(PARENT)
     expect(sent).toEqual([])
     expect(notifier.listUndeliveredWakes()).toEqual([])
+  })
+
+  test("alone, it isn't held back for a busy parent either", async () => {
+    const { notifier, sent } = createNotifier((notice) => notice === SILENT, "busy")
+    notifier.queuePendingParentWake(PARENT, SILENT, {}, true, 60_000)
+    await notifier.flushPendingParentWake(PARENT)
+    expect(sent).toEqual([])
+    expect(notifier.listUndeliveredWakes()).toEqual([])
+    expect(notifier.getPendingParentWakeTimers().has(PARENT)).toBe(false)
   })
 
   test("beside a notice queued without a reply, that one is sent without a reply", async () => {

@@ -27,6 +27,7 @@ export async function getSessionActivityFromClient(
   client: OpencodeClient,
   sessionID: string,
   directory?: string,
+  signal?: AbortSignal,
 ): Promise<SessionActivityLookup> {
   if (typeof client.session.get !== "function") return { type: "missing" }
 
@@ -34,6 +35,7 @@ export async function getSessionActivityFromClient(
     const response = await client.session.get({
       path: { id: sessionID },
       ...(directory ? { query: { directory } } : {}),
+      ...(signal ? { signal } : {}),
     })
     if (isRecord(response) && response.error !== undefined && response.error !== null) {
       log("[background-agent] Failed to read session activity:", { sessionID, error: response.error })

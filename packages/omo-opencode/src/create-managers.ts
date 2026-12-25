@@ -13,6 +13,7 @@ import { SkillMcpManager } from "./features/skill-mcp-manager"
 import { cleanupSessionTeamRuns } from "./features/team-mode/team-runtime/session-cleanup"
 import { lookupTeamSession } from "./features/team-mode/team-session-registry"
 import { TuiStateMirror } from "./features/tui-sidebar/mirror-manager"
+import { createGoalController } from "./hooks/goal/controller"
 import { createModelFallbackControllerAccessor } from "./hooks/model-fallback"
 import { initTaskToastManager } from "./features/task-toast-manager"
 import { selectTmuxManagerEnvironmentPredicate, TmuxSessionManager } from "./features/tmux-subagent"
@@ -173,6 +174,10 @@ export function createManagers(args: {
   const bashBackgroundManager = new BashBackgroundManager({
     cancelJob: (request) => cancelBackgroundJob(ctx.client, ctx.directory, request),
   })
+  const goals =
+    pluginConfig.goal?.enabled && !pluginConfig.disabled_hooks?.includes("goal")
+      ? createGoalController({ projectDir: ctx.directory })
+      : undefined
   backgroundManager = new deps.BackgroundManagerClass({
     pluginContext: ctx,
     config: pluginConfig.background_task,
@@ -181,6 +186,10 @@ export function createManagers(args: {
     hasRunningCommand: (sessionID) =>
       bashBackgroundManager.list(sessionID).length > 0 ||
       monitorManager?.listRunning().some((monitor) => monitor.parentSessionId === sessionID) === true,
+    hasActiveGoal: (sessionID) => {
+      const goal = goals?.getGoal(sessionID)
+      return goal?.status === "active" && goal.stoppedAt === undefined
+    },
     onSubagentSessionCreated: async (event: SubagentSessionCreatedEvent) => {
       log("[create-managers] onSubagentSessionCreated callback received", {
         sessionID: event.sessionID,
