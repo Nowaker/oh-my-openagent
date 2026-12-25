@@ -1,7 +1,7 @@
 import type { DelegatedModelConfig, OpencodeClient } from "./types"
 import type { ParentContext } from "./executor-types"
 import { resolvePromptContextFromSessionMessages } from "../../features/background-agent/compaction-aware-message-resolver"
-import { log, normalizeSDKResponse } from "../../shared"
+import { isRecord, log, normalizeSDKResponse } from "../../shared"
 
 type PromptContextMessage = Parameters<typeof resolvePromptContextFromSessionMessages>[0][number]
 
@@ -12,23 +12,35 @@ export function isForkSubagent(subagentType: string | undefined): boolean {
   return subagentType === FORK_SUBAGENT_TYPE
 }
 
+/** The model a session's last turn ran on, by its newest `limit` messages; throws when they cannot be read. */
+export async function readSessionModel(
+  client: OpencodeClient,
+  sessionID: string,
+  limit?: number,
+): Promise<ParentContext["model"]> {
+  const response = await client.session.messages({
+    path: { id: sessionID },
+    ...(limit !== undefined ? { query: { limit } } : {}),
+  })
+  if (isRecord(response) && response.error)
+    throw new Error(`The session's messages could not be read: ${JSON.stringify(response.error)}`)
+  const messages = normalizeSDKResponse(response, [] as PromptContextMessage[])
+  const model = resolvePromptContextFromSessionMessages(Array.isArray(messages) ? messages : [], sessionID)?.model
+  if (!model?.providerID || !model.modelID) return undefined
+  return {
+    providerID: model.providerID,
+    modelID: model.modelID,
+    ...(model.variant ? { variant: model.variant } : {}),
+  }
+}
+
 /**
  * The model the parent's last turn ran on, read from its messages: a fork that misses it would run on its agent's
  * configured model instead of the parent's.
  */
 export async function readParentModel(client: OpencodeClient, sessionID: string): Promise<ParentContext["model"]> {
   try {
-    const messages = normalizeSDKResponse(
-      await client.session.messages({ path: { id: sessionID } }),
-      [] as PromptContextMessage[],
-    )
-    const model = resolvePromptContextFromSessionMessages(Array.isArray(messages) ? messages : [], sessionID)?.model
-    if (!model?.providerID || !model.modelID) return undefined
-    return {
-      providerID: model.providerID,
-      modelID: model.modelID,
-      ...(model.variant ? { variant: model.variant } : {}),
-    }
+    return await readSessionModel(client, sessionID)
   } catch (error) {
     log("[task] Could not read the parent's model for a fork:", { sessionID, error: String(error) })
     return undefined

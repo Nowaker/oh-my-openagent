@@ -9,6 +9,14 @@ import { normalizeArgs, validateArgs } from "./look-at-arguments"
 import { prepareLookAtInput } from "./look-at-input-preparer"
 import { runLookAtSession } from "./look-at-session-runner"
 import { getMissingLookAtFilePath } from "./missing-file-error"
+import {
+  acceptsTaskModelPicks,
+  passOverPick,
+  resolveTaskModelPick,
+  type TaskModelTarget,
+  withUnusedPickNote,
+} from "../delegate-task/task-model-default"
+import { whyModelCannotRead } from "./model-input-support"
 
 export { normalizeArgs, validateArgs } from "./look-at-arguments"
 
@@ -18,6 +26,8 @@ export type LookAtOptions = {
   /** Reload `provider_models` per call so config edits apply without rebuilding tools. */
   readonly loadProviderModels?: () => ProviderModelsConfig | undefined
 }
+
+const PICK_TARGET: TaskModelTarget = { kind: "agent", name: MULTIMODAL_LOOKER_AGENT }
 
 const providerArgSchema = {
   provider: tool.schema
@@ -30,7 +40,7 @@ const providerArgSchema = {
 
 export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): ToolDefinition {
   const providerPinsConfigured = hasProviderModelPins(options.providerModels)
-  return tool({
+  const definition = tool({
     description: providerPinsConfigured ? LOOK_AT_DESCRIPTION + LOOK_AT_PROVIDER_DESCRIPTION : LOOK_AT_DESCRIPTION,
     args: {
       ...(providerPinsConfigured ? providerArgSchema : {}),
@@ -75,13 +85,20 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
       log(`[look_at] Analyzing ${sourceDescription}, goal: ${args.goal}`)
 
       try {
-        return await runLookAtSession({
+        let pick = provider ? undefined : await resolveTaskModelPick(toolContext, PICK_TARGET, ctx.client)
+        if (pick?.kind === "used") {
+          const reason = await whyModelCannotRead(ctx.client, pick.model, preparedInput.inputParts)
+          if (reason) pick = passOverPick(PICK_TARGET, reason, pick.picked)
+        }
+        const result = await runLookAtSession({
           ctx,
           toolContext,
           goal: args.goal,
           inputParts: preparedInput.inputParts,
           ...(provider && pinned ? { providerPin: { provider, model: pinned.model } } : {}),
+          ...(pick?.kind === "used" ? { pickedModel: pick.model } : {}),
         })
+        return withUnusedPickNote(result, pick, `${MULTIMODAL_LOOKER_AGENT}'s own setting`)
       } catch (error) {
         const missingFilePath = getMissingLookAtFilePath(error, args)
         if (missingFilePath) {
@@ -97,4 +114,5 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
       }
     },
   })
+  return acceptsTaskModelPicks(definition)
 }

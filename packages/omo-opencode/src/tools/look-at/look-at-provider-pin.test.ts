@@ -23,7 +23,9 @@ const PROVIDER_MODELS: ProviderModelsConfig = {
   anthropic: { categories: { quick: { model: "anthropic/claude-haiku-5-5" } } },
 }
 
-function createHarness(options?: { providerModels?: ProviderModelsConfig }) {
+const SOL = { variants: { high: {} }, capabilities: { input: { text: true, image: true, pdf: false } } }
+
+function createHarness(options?: { providerModels?: ProviderModelsConfig }, parentProvider = "anthropic") {
   const bodies: PromptBody[] = []
   const pinnedDuringPrompt: Array<string | undefined> = []
   const sessionID = `ses_look_${bodies.length}_${Math.random().toString(36).slice(2)}`
@@ -41,9 +43,20 @@ function createHarness(options?: { providerModels?: ProviderModelsConfig }) {
             ],
           }),
         },
+        config: {
+          providers: async () => ({
+            data: {
+              providers: [
+                { id: "openai", models: { "gpt-6.2-sol": SOL, "gpt-6.2-new": { variants: { high: {} } } } },
+                { id: "openai-prioritized", models: { "gpt-6.2-sol": SOL } },
+              ],
+            },
+          }),
+        },
         session: {
           get: async () => ({ data: { directory: "/project" } }),
           create: async () => ({ data: { id: sessionID } }),
+          message: async () => ({ data: { info: { role: "assistant", providerID: parentProvider } } }),
           prompt: async (input: { body: PromptBody }) => {
             bodies.push(input.body)
             pinnedDuringPrompt.push(ProviderPinRegistry.get(sessionID))
@@ -111,5 +124,79 @@ describe("look_at provider override", () => {
     expect(result).toContain('provider "anthropic"')
     expect(result).toContain('agent "multimodal-looker"')
     expect(result).toContain("provider_models.anthropic.agents.multimodal-looker")
+  })
+})
+
+describe("look_at with a model picked for multimodal-looker", () => {
+  const look = async (resolve: () => Promise<unknown>, providerID = "anthropic", args: object = {}) => {
+    const harness = createHarness({ providerModels: PROVIDER_MODELS }, providerID)
+    const asked: unknown[] = []
+    const result = await harness.tool.execute(
+      unsafeTestValue({ file_path: "/test/cat.png", goal: "what is it", ...args }),
+      unsafeTestValue({
+        ...toolContext,
+        taskModelDefault: {
+          version: 2,
+          resolve: (target: unknown) => {
+            asked.push(target)
+            return resolve()
+          },
+        },
+      }),
+    )
+    return { ...harness, asked, result }
+  }
+  const pick = async () => ({ model: "openai/gpt-6.2-sol", variant: "high" })
+  const SETTING = { providerID: "anthropic", modelID: "claude-opus-5-5" }
+
+  test.each(["openai", "openai-prioritized"])("runs on the pick on %s", async (providerID) => {
+    const { tool, bodies, asked, result } = await look(async () => ({
+      model: `${providerID}/gpt-6.2-sol`,
+      variant: "high",
+    }))
+    expect(tool).toMatchObject({ taskModelDefault: 2 })
+    expect(asked).toEqual([{ kind: "agent", name: "multimodal-looker" }])
+    expect(bodies[0]).toMatchObject({ model: { providerID, modelID: "gpt-6.2-sol" }, variant: "high" })
+    expect(result).toBe("a cat")
+  })
+
+  test("runs on its setting and says so when the pick cannot be used", async () => {
+    const { bodies, result } = await look(() => Promise.reject(new Error("database is locked")))
+    expect(bodies[0]?.model).toEqual({ providerID: "anthropic", modelID: "claude-opus-5-5" })
+    expect(result).toStartWith("a cat\n\n")
+    expect(result).toContain("database is locked")
+  })
+
+  test.each([
+    ["the pick cannot read a PDF", "openai/gpt-6.2-sol", ["/test/report.pdf"], "cannot read pdf input"],
+    ["it can read one of two files", "openai/gpt-6.2-sol", ["/test/cat.png", "/test/report.pdf"], "cannot read pdf input"],
+    ["nothing says what it can read", "openai/gpt-6.2-new", ["/test/cat.png"], "could not be found out"],
+  ])("runs on its setting and says so when %s", async (_name, model, file_paths, reason) => {
+    const { bodies, result } = await look(async () => ({ model, variant: "high" }), "anthropic", {
+      file_path: undefined,
+      file_paths,
+    })
+    expect(bodies.map((body) => body.model)).toEqual([SETTING])
+    expect(result).toContain(`${model} high, was not used: `)
+    expect(result).toContain(reason)
+  })
+
+  test("runs on the pick for a file every model gets as text", async () => {
+    const { bodies } = await look(async () => ({ model: "openai/gpt-6.2-new", variant: "high" }), "anthropic", {
+      file_path: "/test/notes.txt",
+    })
+    expect(bodies[0]?.model).toEqual({ providerID: "openai", modelID: "gpt-6.2-new" })
+  })
+
+  test("doesn't ask with a provider, and leaves its pin alone whatever the file is", async () => {
+    const { asked, bodies } = await look(pick, "anthropic", { provider: "openai", file_path: "/test/report.pdf" })
+    expect(asked).toEqual([])
+    expect(bodies[0]?.model).toEqual({ providerID: "openai", modelID: "gpt-6.1-sol" })
+  })
+
+  test("keeps a parent's cybersec route, whatever is picked", async () => {
+    const { bodies, result } = await look(pick, "anthropic-cybersec")
+    expect(bodies[0]?.model).toEqual(SETTING)
+    expect(result).toBe("a cat")
   })
 })

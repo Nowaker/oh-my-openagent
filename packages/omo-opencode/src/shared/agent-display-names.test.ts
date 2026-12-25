@@ -70,6 +70,15 @@ describe("getAgentDisplayName", () => {
 })
 
 describe("getAgentConfigKey", () => {
+  it("resolves a name given in the settings to the agent it renames", () => {
+    const overrides = { Oracle: { displayName: "Orakel" }, "My-Reviewer": { displayName: "Prüfer" }, explore: {} }
+    expect(getAgentConfigKey("orakel", overrides)).toBe("oracle")
+    expect(getAgentConfigKey("Prüfer", overrides)).toBe("my-reviewer")
+    expect(getAgentConfigKey("oracle", overrides)).toBe("oracle")
+    expect(getAgentConfigKey("Atlas - Plan Executor", overrides)).toBe("atlas")
+    expect(getAgentConfigKey("Orakel")).toBe("orakel")
+  })
+
   it("resolves display name to config key", () => {
     // given display name "Sisyphus - ultraworker"
     // when getAgentConfigKey called

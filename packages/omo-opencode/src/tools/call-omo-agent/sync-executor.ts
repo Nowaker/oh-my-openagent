@@ -21,6 +21,7 @@ import { applySessionPromptParams } from "../../shared/session-prompt-params-hel
 import { deleteSessionTools, setSessionTools } from "../../shared/session-tools-store"
 import type { BackgroundManager } from "../../features/background-agent"
 import { handOffSyncTask, startForegroundHandoffTimer } from "../delegate-task/sync-foreground-handoff"
+import { SyncResumeStore } from "../delegate-task/sync-resume-store"
 import { formatDuration } from "../delegate-task/time-formatter"
 import { DEFAULT_CALL_OMO_AGENT_WAIT_MS, waitForCompletion } from "./completion-poller"
 import { processMessages, readEarlierMessages, readSyncReply, type SyncReply } from "./message-processor"
@@ -122,6 +123,15 @@ function promptErrorText(error: unknown): string {
   return JSON.stringify(error)
 }
 
+/** Keeps with the child that its model was picked, for whoever continues it. A call without the record works all the same. */
+function recordPickedModel(record: Omit<Parameters<SyncResumeStore["write"]>[0], "version">): void {
+  try {
+    new SyncResumeStore().write({ version: 1, ...record })
+  } catch (error) {
+    log("[call_omo_agent] Could not record that a child runs on a picked model", { sessionID: record.sessionId, error: String(error) })
+  }
+}
+
 export async function executeSync(
   args: CallOmoAgentArgs,
   toolContext: {
@@ -178,6 +188,7 @@ export async function executeSync(
     const promptTools = buildSyncPromptTools(normalizedSubagentType)
     setSessionAgent(sessionID, promptAgent)
     setSessionTools(sessionID, promptTools)
+    if (model?.picked) recordPickedModel({ sessionId: sessionID, agent: promptAgent, model, tools: promptTools })
     registerDelegatedChildSessionBootstrap({
       sessionID,
       promptText: args.prompt,

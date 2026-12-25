@@ -1,10 +1,12 @@
 import type { DelegateTaskArgs } from "./types"
 import type { ExecutorContext } from "./executor-types"
+import { getAgentConfigKey } from "../../shared/agent-display-names"
 import { log } from "../../shared/logger"
 import { resolveSubagentAgentMatch } from "./subagent-agent-match"
-import { resolvePinnedSubagentModel } from "./provider-pinned-resolution"
+import { applyParamsToPick, resolvePinnedSubagentModel } from "./provider-pinned-resolution"
 import { resolveSubagentModel } from "./subagent-model-resolution"
 import { validateSubagentRequest } from "./subagent-request-preflight"
+import { fallbacksAfterPick, resolveTaskModelPick } from "./task-model-default"
 import type { ResolveSubagentExecutionOptions, ResolveSubagentExecutionResult } from "./subagent-resolution-types"
 
 export type { ResolveSubagentExecutionOptions, ResolveSubagentExecutionResult }
@@ -37,12 +39,25 @@ export async function resolveSubagentExecution(
       }
       return { agentToUse, categoryModel: pinned.categoryModel }
     }
-    const { categoryModel, fallbackChain } = await resolveSubagentModel(
+    const pick = await resolveTaskModelPick(
+      options.pickCall,
+      { kind: "agent", name: getAgentConfigKey(agentToUse, executorCtx.agentOverrides) },
+      executorCtx.client,
+    )
+    const { categoryModel, fallbackChain, agentCategoryConfig } = await resolveSubagentModel(
       agentToUse,
       agentMatch.matchedAgent,
       executorCtx,
+      { peek: pick?.kind === "used" },
     )
-    return { agentToUse, categoryModel, fallbackChain }
+    if (pick?.kind === "used") {
+      return {
+        agentToUse,
+        categoryModel: applyParamsToPick(pick.model, agentCategoryConfig),
+        fallbackChain: fallbacksAfterPick(pick.model, { model: categoryModel, fallbackChain }),
+      }
+    }
+    return { agentToUse, categoryModel, fallbackChain, ...(pick ? { unusedPick: pick } : {}) }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
     log("[delegate-task] Failed to resolve subagent execution", {

@@ -19,17 +19,17 @@ interface RunLookAtSessionInput {
   inputParts: LookAtInputPart[]
   /** look_at(provider): the provider's multimodal-looker pin, used instead of the registered or dynamic model. */
   providerPin?: { readonly provider: ModelProvider; readonly model: PinnedModel }
+  /** The model a person picked for multimodal-looker, used the same way. */
+  pickedModel?: { readonly providerID: string; readonly modelID: string; readonly variant?: string }
 }
 
 export async function runLookAtSession(input: RunLookAtSessionInput): Promise<string> {
   const { ctx, toolContext, goal, inputParts, providerPin } = input
+  const model = providerPin?.model ?? input.pickedModel
   const fileParts = inputParts.filter((part): part is LookAtFilePart => part.type === "file")
   const prompt = buildLookAtPrompt(goal, fileParts)
-  const { agentModel, agentVariant } = providerPin
-    ? {
-        agentModel: { providerID: providerPin.model.providerID, modelID: providerPin.model.modelID },
-        agentVariant: providerPin.model.variant,
-      }
+  const { agentModel, agentVariant } = model
+    ? { agentModel: { providerID: model.providerID, modelID: model.modelID }, agentVariant: model.variant }
     : await resolveMultimodalLookerAgentMetadata(ctx)
 
   log(`[look_at] Creating session with parent: ${toolContext.sessionID}`)

@@ -25,6 +25,7 @@ const SyncResumeSchema = z
           .strict()
           .optional(),
         tools: z.record(z.string(), z.boolean()).optional(),
+        picked: z.literal(true).optional(),
       })
       .strict()
       .optional(),
