@@ -58,7 +58,7 @@ import {
   resolvePromptContextFromSessionMessages,
 } from "./compaction-aware-message-resolver"
 import { ConcurrencyManager } from "./concurrency"
-import { DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
+import { POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
 import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
@@ -363,6 +363,8 @@ export interface BackgroundManagerConfig {
   enableParentSessionNotifications?: boolean
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor
   log?: typeof log
+  /** Whether a session has a monitor or a background command of its own running; this manager knows only its tasks. */
+  readonly hasRunningCommand?: (sessionID: string) => boolean
   readonly reserveOwnerWork?: () => Disposable
 }
 
@@ -427,8 +429,6 @@ export class BackgroundManager {
   private modelFallbackControllerAccessor?: ModelFallbackControllerAccessor
   private logger: typeof log
   private loggedSessionStatusUnavailable = false
-  /** When the poll's status read began failing, until it succeeds again. */
-  private statusUnreadableSince: number | undefined
   readonly taskHistory = new TaskHistory()
   private cachedCircuitBreakerSettings?: CircuitBreakerSettings
   private readonly scheduledFlushSettledCounts = new Map<string, number>()
@@ -488,6 +488,10 @@ export class BackgroundManager {
       client: this.client,
       directory: this.directory,
       config: this.config,
+      hasOwnWork: (sessionID) =>
+        this.hasActiveChildTasks(sessionID) ||
+        this.hasPendingParentWake(sessionID) ||
+        options.hasRunningCommand?.(sessionID) === true,
       tell: (task, notice) => this.queueChildStateNotice(task, notice, task.wake !== "none"),
     })
     this.tmuxEnabled = options?.tmuxConfig?.enabled ?? false
@@ -4265,9 +4269,9 @@ The task was re-queued on a fallback model after a retryable failure.
     return false
   }
 
-  private pruneStaleTasksAndNotifications(allStatuses?: SessionStatusMap, holdPaused?: (task: BackgroundTask) => boolean): void {
+  private pruneStaleTasksAndNotifications(allStatuses?: SessionStatusMap): void {
     pruneStaleTasksAndNotifications({
-      holdPaused,
+      owns: (sessionID) => this.taskRecovery.owns(sessionID),
       tasks: this.tasks,
       notifications: this.notifications,
       taskTtlMs: this.config?.taskTtlMs,
@@ -4345,9 +4349,8 @@ The task was re-queued on a fallback model after a retryable failure.
     })
   }
 
-  private async checkAndInterruptStaleTasks(allStatuses: SessionStatusMap | undefined, holdPaused?: (task: BackgroundTask) => boolean): Promise<void> {
+  private async checkAndInterruptStaleTasks(allStatuses: SessionStatusMap | undefined): Promise<void> {
     await checkAndInterruptStaleTasks({
-      holdPaused,
       tasks: Array.from(this.tasks.values()).filter((task) =>
         (!task.sessionId || !this.resumeHandoffs.has(task.sessionId)) && this.taskRecovery.owns(task.sessionId)),
       client: this.client,
@@ -4456,21 +4459,9 @@ The task was re-queued on a fallback model after a retryable failure.
         }
       }
 
-      if (allStatuses === undefined) this.statusUnreadableSince ??= Date.now()
-      else this.statusUnreadableSince = undefined
-      // The checks below run before the loop that sees a child unpaused and restarts its activity clock, so they leave a
-      // child last seen paused to it. Two exceptions, which they end: a status unreadable for longer than the stale
-      // timeout, with their notice, and a child this process no longer owns, which the loop never looks at. Its notice is
-      // left to the process that owns it.
-      const unreadableSince = this.statusUnreadableSince
-      const holdPaused = (task: BackgroundTask): boolean =>
-        unreadableSince === undefined
-          ? this.taskRecovery.owns(task.sessionId)
-          : Date.now() - unreadableSince < (this.config?.staleTimeoutMs || DEFAULT_STALE_TIMEOUT_MS)
+      this.pruneStaleTasksAndNotifications(allStatuses)
 
-      this.pruneStaleTasksAndNotifications(allStatuses, holdPaused)
-
-      await this.checkAndInterruptStaleTasks(allStatuses, holdPaused)
+      await this.checkAndInterruptStaleTasks(allStatuses)
 
       for (const task of this.tasks.values()) {
         if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) continue

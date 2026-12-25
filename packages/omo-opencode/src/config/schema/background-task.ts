@@ -21,7 +21,7 @@ export const BackgroundTaskConfigSchema = z.object({
   staleTimeoutMs: killLimitMs(60000).optional(),
   /** The same for a running background task that has not reported any progress since it started, in milliseconds (default: 3600000 = 60 minutes, minimum: 60000 = 1 minute, 0 = never). */
   messageStalenessTimeoutMs: killLimitMs(60000).optional(),
-  /** Drop a queued or running background task whose last activity (or start, without progress) is this old, in milliseconds (default: 1800000 = 30 minutes, minimum: 300000 = 5 minutes, 0 = never). Pending parent notifications older than this are dropped with it. */
+  /** Drop a background task that has waited in the queue for this long; tell the parent, once per silence, that a running one has been idle this long without finishing and without work of its own. In milliseconds (default: 1800000 = 30 minutes, minimum: 300000 = 5 minutes, 0 = never). Pending parent notifications older than this are dropped with it. */
   taskTtlMs: killLimitMs(300000).optional(),
   /** Timeout for tasks whose session has completely disappeared from the status registry (default: 60000 = 1 minute, minimum: 10000 = 10 seconds). When a session is gone (likely crashed), this shorter timeout is used instead of the normal stale timeout. */
   sessionGoneTimeoutMs: z.number().min(10000).optional(),

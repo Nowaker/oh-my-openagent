@@ -34,7 +34,7 @@ const retry = (attempt: number, since: number) => ({
 })
 
 /** Watches one child through the real SDK client, on a server that answers from `world`. */
-function watchChild(over: Partial<BackgroundTask> = {}, config: object = {}) {
+function watchChild(over: Partial<BackgroundTask> = {}, config: object = {}, hasOwnWork: () => boolean = () => false) {
   const world: World = { messages: [], updated: START }
   const client = createOpencodeClient({
     baseUrl: "http://127.0.0.1:1",
@@ -67,6 +67,7 @@ function watchChild(over: Partial<BackgroundTask> = {}, config: object = {}) {
   const watch = createSilentChildWatch({
     client: unsafeTestValue<OpencodeClient>(client),
     directory: "/work",
+    hasOwnWork,
     config: { staleTimeoutMs: LIMIT, messageStalenessTimeoutMs: LIMIT, ...config },
     tell,
   })
@@ -210,6 +211,48 @@ describe("a child that may be silent", () => {
     await child.pass(1, busy(WAITING))
     expect(child.notices).toEqual([])
     await child.pass(35, busy(WAITING))
+    expect(child.notices).toHaveLength(1)
+  })
+})
+
+describe("an idle child that has not finished", () => {
+  const IDLE = { type: "idle" }
+
+  test("its parent is told once at taskTtlMs that it still takes a slot, whatever the two other limits are", async () => {
+    const child = watchChild({}, { taskTtlMs: 60 * MINUTE, staleTimeoutMs: 5 * MINUTE })
+    await child.pass(60, IDLE)
+    expect(child.notices).toEqual([])
+    await child.pass(100, IDLE)
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toContain("[BACKGROUND TASK SILENT]")
+    expect(child.notices[0]).toContain("takes a slot")
+    expect(child.task.status).toBe("running")
+  })
+
+  test("taskTtlMs 0 turns the notice off", async () => {
+    const child = watchChild({}, { taskTtlMs: 0 })
+    await child.pass(300, IDLE)
+    expect(child.notices).toEqual([])
+  })
+
+  test("it is told anew after a silence in failed requests", async () => {
+    const child = watchChild()
+    await child.pass(40, (now: number) => retry(now / MINUTE, now))
+    await child.pass(30, IDLE)
+    expect(child.notices).toHaveLength(1)
+    await child.pass(5, IDLE)
+    expect(child.notices).toHaveLength(2)
+    expect(child.notices[1]).not.toContain("Last error")
+  })
+
+  test("nothing is told while work of its own runs, and the silence starts when that ends", async () => {
+    let running = true
+    const child = watchChild({}, {}, () => running)
+    await child.pass(300, IDLE)
+    running = false
+    await child.pass(30, IDLE)
+    expect(child.notices).toEqual([])
+    await child.pass(5, IDLE)
     expect(child.notices).toHaveLength(1)
   })
 })

@@ -29,8 +29,8 @@ export function pruneStaleTasksAndNotifications(args: {
   hasPendingRemovalTimer?: (taskId: string) => boolean
   hasAttachedSyncSession?: (sessionID: string) => boolean
   isHandoffReserved?: (sessionID: string) => boolean
-  /** Whether the pause last seen on a child still holds it, though its status shows none now; default true. */
-  holdPaused?: (task: BackgroundTask) => boolean
+  /** Whether this process still runs the task's session; default true. */
+  owns?: (sessionID: string) => boolean
 }): void {
   const { tasks, notifications, onTaskPruned } = args
   const effectiveTtl = args.taskTtlMs ?? TASK_TTL_MS
@@ -72,16 +72,18 @@ export function pruneStaleTasksAndNotifications(args: {
       continue
     }
 
-    const sessionStatus = task.sessionId ? args.sessionStatuses?.[task.sessionId]?.type : undefined
-    if (task.status === "running" && sessionStatus !== undefined && isActiveSessionStatus(sessionStatus)) {
-      continue
+    if (task.status === "running") {
+      // A running task is never given up for silence. One whose session another process has taken over is: that process
+      // delivers its result, and nothing else would free the slot here.
+      if (!task.sessionId || args.owns?.(task.sessionId) !== false || args.sessionStatuses === undefined) continue
+      const status = args.sessionStatuses[task.sessionId]
+      if ((status !== undefined && isActiveSessionStatus(status.type)) || readChildPause(status)) continue
     }
-    if (task.status === "running" && task.sessionId && readChildPause(args.sessionStatuses?.[task.sessionId])) continue
-    if (task.status === "running" && task.pausedAt !== undefined && args.holdPaused?.(task) !== false) continue
 
-    const lastActivity =
-      task.status === "running" && task.progress?.lastUpdate ? task.progress.lastUpdate.getTime() : undefined
-    const timestamp = task.status === "pending" ? task.queuedAt?.getTime() : (lastActivity ?? task.startedAt?.getTime())
+    const timestamp =
+      task.status === "pending"
+        ? task.queuedAt?.getTime()
+        : (task.progress?.lastUpdate.getTime() ?? task.startedAt?.getTime())
 
     if (!timestamp) continue
 
@@ -178,7 +180,7 @@ async function interruptGoneTask(args: {
 }
 
 /**
- * Ends the tasks whose session is gone and hands every busy child to `watchSilence`. A child that is silent, idle or
+ * Ends the tasks whose session is gone and hands every other child to `watchSilence`. A child that is silent, idle or
  * whose status cannot be read is never stopped here.
  */
 export async function checkAndInterruptStaleTasks(args: {
@@ -191,8 +193,6 @@ export async function checkAndInterruptStaleTasks(args: {
   sessionStatuses?: SessionStatusMap
   onTaskInterrupted?: (task: BackgroundTask) => void
   watchSilence?: (task: BackgroundTask, sessionID: string, status: unknown) => Promise<void>
-  /** Whether the pause last seen on a child still holds it, though its status shows none now; default true. */
-  holdPaused?: (task: BackgroundTask) => boolean
   abortSession?: (sessionId: string) => Promise<boolean>
   isHandoffReserved?: (sessionId: string) => boolean
 }): Promise<void> {
@@ -219,13 +219,15 @@ export async function checkAndInterruptStaleTasks(args: {
     const isCurrent = () => !args.isHandoffReserved?.(sessionID) && task.status === "running" && task.sessionId === sessionID &&
       task.runId === runId && task.currentAttemptID === attemptId
 
-    // A paused child (a person, another session, a Meridian park) is waiting; the parent was told why.
+    // A paused child (a person, another session, a Meridian park) is waiting; the parent was told why. The poll takes one
+    // up that was unpaused since, and restarts its clock.
     const status = sessionStatuses[sessionID]
     if (readChildPause(status)) continue
-    if (task.pausedAt !== undefined && args.holdPaused?.(task) !== false) continue
+    if (task.pausedAt !== undefined) continue
     if (status !== undefined) {
       task.consecutiveMissedPolls = 0
-      if (task.teamRunId === undefined && isActiveSessionStatus(status.type)) await args.watchSilence?.(task, sessionID, status)
+      if (task.teamRunId === undefined && (status.type === "idle" || isActiveSessionStatus(status.type)))
+        await args.watchSilence?.(task, sessionID, status)
       continue
     }
 
@@ -240,7 +242,11 @@ export async function checkAndInterruptStaleTasks(args: {
 
     const existence = await checkSessionExistence(client, sessionID, directory)
     if (!isCurrent()) continue
-    if (existence === "exists") task.consecutiveMissedPolls = 0
+    if (existence === "exists") {
+      task.consecutiveMissedPolls = 0
+      // opencode lists no idle session, so one that is missing from the statuses and still exists is idle.
+      if (task.teamRunId === undefined) await args.watchSilence?.(task, sessionID, { type: "idle" })
+    }
     if (existence !== "missing") continue
 
     interruptions.push(

@@ -5,6 +5,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 
 import { OhMyOpenCodeConfigSchema } from "./config/schema/oh-my-opencode-config"
 import { createManagers } from "./create-managers"
+import { BASH_BACKGROUND_STARTED_EVENT } from "./features/bash-background"
 import type {
   MonitorManager,
   MonitorManagerEvent,
@@ -27,11 +28,17 @@ const monitorShutdown = mock(async () => {
 })
 let createMonitorManagerOptions: Parameters<typeof createMonitorManager>[0] | undefined
 
+let hasRunningCommand: ((sessionID: string) => boolean) | undefined
+
 class MockBackgroundManager {
   private readonly onShutdown?: () => void | Promise<void>
 
-  constructor(config: { readonly onShutdown?: () => void | Promise<void> }) {
+  constructor(config: {
+    readonly onShutdown?: () => void | Promise<void>
+    readonly hasRunningCommand?: (sessionID: string) => boolean
+  }) {
     this.onShutdown = config.onShutdown
+    hasRunningCommand = config.hasRunningCommand
   }
 
   async shutdown(): Promise<void> {
@@ -201,6 +208,38 @@ describe("createManagers monitor", () => {
       pluginContext: { client: ctx.client, directory: ctx.directory },
       config: pluginConfig.monitor,
     })
+  })
+
+  it("#given a session's monitor or background command runs #when the background manager asks #then only that session has one", () => {
+    const { bashBackgroundManager } = createManagers({
+      ctx: createContext("/tmp/project"),
+      pluginConfig: OhMyOpenCodeConfigSchema.parse({ monitor: { enabled: true } }),
+      tmuxConfig: createTmuxConfig(),
+      modelCacheState: createModelCacheState(),
+      backgroundNotificationHookEnabled: false,
+      deps: createDeps(),
+    })
+    const asked = () => ["ses_monitor", "ses_bash", "ses_other"].map((sessionID) => hasRunningCommand?.(sessionID))
+    expect(asked()).toEqual([false, false, false])
+
+    const listRunning = spyOn(monitorManager, "listRunning").mockReturnValue([
+      { parentSessionId: "ses_monitor" } as MonitorRecord,
+    ])
+    try {
+      void bashBackgroundManager?.handleEvent({
+        type: BASH_BACKGROUND_STARTED_EVENT,
+        properties: {
+          id: "bash_1",
+          sessionID: "ses_bash",
+          command: "sleep 9",
+          outputPath: "/tmp/out",
+          timeoutMs: null,
+        },
+      })
+      expect(asked()).toEqual([true, true, false])
+    } finally {
+      listRunning.mockRestore()
+    }
   })
 
   it("#given monitor is enabled #when process cleanup runs #then the monitor and job ledger each shut down once", async () => {

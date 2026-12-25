@@ -170,11 +170,17 @@ export function createManagers(args: {
   }
   deps.registerManagerForCleanupFn(managerCleanupTarget)
 
+  const bashBackgroundManager = new BashBackgroundManager({
+    cancelJob: (request) => cancelBackgroundJob(ctx.client, ctx.directory, request),
+  })
   backgroundManager = new deps.BackgroundManagerClass({
     pluginContext: ctx,
     config: pluginConfig.background_task,
     tmuxConfig,
     ...admission,
+    hasRunningCommand: (sessionID) =>
+      bashBackgroundManager.list(sessionID).length > 0 ||
+      monitorManager?.listRunning().some((monitor) => monitor.parentSessionId === sessionID) === true,
     onSubagentSessionCreated: async (event: SubagentSessionCreatedEvent) => {
       log("[create-managers] onSubagentSessionCreated callback received", {
         sessionID: event.sessionID,
@@ -233,9 +239,6 @@ export function createManagers(args: {
     modelFallbackControllerAccessor,
   })
 
-  const bashBackgroundManager = new BashBackgroundManager({
-    cancelJob: (request) => cancelBackgroundJob(ctx.client, ctx.directory, request),
-  })
   const runningJobsLedger = createRunningJobsLedger({
     backgroundManager,
     ...(monitorManager ? { monitorManager } : {}),

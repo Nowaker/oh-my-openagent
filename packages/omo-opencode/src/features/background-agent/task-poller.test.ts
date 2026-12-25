@@ -264,6 +264,27 @@ describe("checkAndInterruptStaleTasks", () => {
     expect(mockClient.session.get).toHaveBeenCalledWith({ path: { id: "ses-1" } })
   })
 
+  it("should hand a session that is missing from the statuses but still exists to the silence watch as idle", async () => {
+    //#given
+    const silentSince = new Date(Date.now() - 120_000)
+    const task = createRunningTask({ progress: { toolCalls: 1, lastUpdate: silentSince }, consecutiveMissedPolls: 2 })
+    const watchSilence = mock(() => Promise.resolve())
+
+    //#when
+    await checkAndInterruptStaleTasks({
+      tasks: [task],
+      client: mockClient as never,
+      config: { sessionGoneTimeoutMs: 60_000 },
+      concurrencyManager: mockConcurrencyManager as never,
+      notifyParentSession: mockNotify,
+      sessionStatuses: {},
+      watchSilence,
+    })
+
+    //#then
+    expect(watchSilence.mock.calls).toEqual([[task, "ses-1", { type: "idle" }]])
+  })
+
   it("should NOT cancel or reset missed polls when session.get returns a transient error response", async () => {
     //#given - repeated missing polls but lookup failed with a retryable transport error
     const task = createRunningTask({
@@ -515,7 +536,7 @@ describe("pruneStaleTasksAndNotifications", () => {
     }
   }
 
-  it("should prune tasks that exceeded TTL", () => {
+  it("should prune queued tasks that exceeded TTL", () => {
     //#given
     const tasks = new Map<string, BackgroundTask>()
     const oldTask: BackgroundTask = {
@@ -525,8 +546,8 @@ describe("pruneStaleTasksAndNotifications", () => {
       description: "old",
       prompt: "old",
       agent: "explore",
-      status: "running",
-      startedAt: new Date(Date.now() - 31 * 60 * 1000),
+      status: "pending",
+      queuedAt: new Date(Date.now() - 31 * 60 * 1000),
     }
     tasks.set("old-task", oldTask)
 
@@ -544,109 +565,44 @@ describe("pruneStaleTasksAndNotifications", () => {
     expect(pruned).toContain("old-task")
   })
 
-  it("#given running task with recent progress #when startedAt exceeds TTL #then should NOT prune", () => {
+  it.each([
+    ["busy", { "ses-1": { type: "busy" } }, true, false],
+    ["idle, so missing from the statuses", {}, true, false],
+    ["not readable", undefined, true, false],
+    ["run by another process, which delivers its result", {}, false, true],
+    ["run by another process, but not readable", undefined, false, false],
+    ["run by another process, but busy here", { "ses-1": { type: "busy" } }, false, false],
+  ])("#given a running task silent for hours #when its session is %s #then it is given up only for another owner", (_name: string, sessionStatuses: never, owned: boolean, givenUp: boolean) => {
     //#given
-    const tasks = new Map<string, BackgroundTask>()
-    const activeTask: BackgroundTask = {
-      id: "active-task",
+    const silentSince = new Date(Date.now() - 5 * 60 * 60 * 1000)
+    const task: BackgroundTask = {
+      id: "silent-task",
+      sessionId: "ses-1",
       parentSessionId: "parent",
       parentMessageId: "msg",
-      description: "active",
-      prompt: "active",
+      description: "silent",
+      prompt: "silent",
       agent: "oracle",
       status: "running",
-      startedAt: new Date(Date.now() - 45 * 60 * 1000),
-      progress: {
-        toolCalls: 10,
-        lastUpdate: new Date(Date.now() - 5 * 60 * 1000),
-      },
+      startedAt: silentSince,
+      progress: { toolCalls: 10, lastUpdate: silentSince },
     }
-    tasks.set("active-task", activeTask)
-
     const pruned: string[] = []
-    const notifications = new Map<string, BackgroundTask[]>()
 
     //#when
     pruneStaleTasksAndNotifications({
-      tasks,
-      notifications,
+      tasks: new Map([[task.id, task]]),
+      notifications: new Map<string, BackgroundTask[]>(),
+      sessionStatuses,
+      owns: () => owned,
       onTaskPruned: (taskId) => pruned.push(taskId),
     })
 
     //#then
-    expect(pruned).toEqual([])
+    expect(pruned).toEqual(givenUp ? ["silent-task"] : [])
   })
 
-  it("#given running task with stale progress #when lastUpdate exceeds TTL #then should prune", () => {
-    //#given
-    const tasks = new Map<string, BackgroundTask>()
-    const staleTask: BackgroundTask = {
-      id: "stale-task",
-      parentSessionId: "parent",
-      parentMessageId: "msg",
-      description: "stale",
-      prompt: "stale",
-      agent: "oracle",
-      status: "running",
-      startedAt: new Date(Date.now() - 60 * 60 * 1000),
-      progress: {
-        toolCalls: 10,
-        lastUpdate: new Date(Date.now() - 35 * 60 * 1000),
-      },
-    }
-    tasks.set("stale-task", staleTask)
-
-    const pruned: string[] = []
-    const notifications = new Map<string, BackgroundTask[]>()
-
-    //#when
-    pruneStaleTasksAndNotifications({
-      tasks,
-      notifications,
-      onTaskPruned: (taskId) => pruned.push(taskId),
-    })
-
-    //#then
-    expect(pruned).toContain("stale-task")
-  })
-
-  it("#given running task with stale progress and active session #when lastUpdate exceeds TTL #then should NOT prune", () => {
-    //#given
-    const tasks = new Map<string, BackgroundTask>()
-    const activeTask: BackgroundTask = {
-      id: "active-status-task",
-      sessionId: "ses-active-status",
-      parentSessionId: "parent",
-      parentMessageId: "msg",
-      description: "active status",
-      prompt: "active status",
-      agent: "oracle",
-      status: "running",
-      startedAt: new Date(Date.now() - 60 * 60 * 1000),
-      progress: {
-        toolCalls: 10,
-        lastUpdate: new Date(Date.now() - 35 * 60 * 1000),
-      },
-    }
-    tasks.set("active-status-task", activeTask)
-
-    const pruned: string[] = []
-    const notifications = new Map<string, BackgroundTask[]>()
-
-    //#when
-    pruneStaleTasksAndNotifications({
-      tasks,
-      notifications,
-      sessionStatuses: { "ses-active-status": { type: "busy" } },
-      onTaskPruned: (taskId) => pruned.push(taskId),
-    })
-
-    //#then
-    expect(pruned).toEqual([])
-    expect(tasks.has("active-status-task")).toBe(true)
-  })
-
-  it("#given custom taskTtlMs #when task exceeds custom TTL #then should prune", () => {
+  it("#given custom taskTtlMs #when a queued task exceeds custom TTL #then should prune", () => {
     //#given
     const tasks = new Map<string, BackgroundTask>()
     const task: BackgroundTask = {
@@ -656,8 +612,8 @@ describe("pruneStaleTasksAndNotifications", () => {
       description: "custom",
       prompt: "custom",
       agent: "explore",
-      status: "running",
-      startedAt: new Date(Date.now() - 61 * 60 * 1000),
+      status: "pending",
+      queuedAt: new Date(Date.now() - 61 * 60 * 1000),
     }
     tasks.set("custom-ttl-task", task)
 
@@ -706,7 +662,7 @@ describe("pruneStaleTasksAndNotifications", () => {
     expect(notifications.get("parent")).toHaveLength(1)
   })
 
-  it("#given custom taskTtlMs #when task within custom TTL #then should NOT prune", () => {
+  it("#given custom taskTtlMs #when a queued task within custom TTL #then should NOT prune", () => {
     //#given
     const tasks = new Map<string, BackgroundTask>()
     const task: BackgroundTask = {
@@ -716,8 +672,8 @@ describe("pruneStaleTasksAndNotifications", () => {
       description: "within",
       prompt: "within",
       agent: "explore",
-      status: "running",
-      startedAt: new Date(Date.now() - 45 * 60 * 1000),
+      status: "pending",
+      queuedAt: new Date(Date.now() - 45 * 60 * 1000),
     }
     tasks.set("within-ttl-task", task)
 

@@ -7276,8 +7276,8 @@ describe("BackgroundManager.pruneStaleTasksAndNotifications - removes pruned tas
       id: "task-stale-toast",
       sessionId: "session-stale-toast",
       parentSessionId: "parent-session",
-      status: "running",
-      startedAt: new Date(Date.now() - 31 * 60 * 1000),
+      status: "pending",
+      queuedAt: new Date(Date.now() - 31 * 60 * 1000),
     })
     getTaskMap(manager).set(staleTask.id, staleTask)
 
@@ -7318,8 +7318,8 @@ describe("BackgroundManager.pruneStaleTasksAndNotifications - removes pruned tas
       id: "task-stale-notify-cleanup",
       sessionId: "session-stale-notify-cleanup",
       parentSessionId: "parent-stale-notify-cleanup",
-      status: "running",
-      startedAt: new Date(Date.now() - 31 * 60 * 1000),
+      status: "pending",
+      queuedAt: new Date(Date.now() - 31 * 60 * 1000),
     })
     getTaskMap(manager).set(staleTask.id, staleTask)
     getPendingByParent(manager).set(staleTask.parentSessionId, new Set([staleTask.id]))

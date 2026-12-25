@@ -553,7 +553,7 @@ describe("a background child whose run ended on an error", () => {
     expect(child.notices[2]).toContain("[BACKGROUND TASK COMPLETED]")
   })
 
-  test("#given a parked child whose status read has failed for longer than the stale timeout #when the poll runs #then the inactivity timeout ends it with a notice", async () => {
+  test("#given a parked child whose status read has failed for hours #when the poll runs #then it is still not given up", async () => {
     // given
     const sessionID = "ses_park_unreadable_for_good"
     let reads = 0
@@ -565,16 +565,14 @@ describe("a background child whose run ended on an error", () => {
     child.task.startedAt = longAgo
     child.task.progress = { toolCalls: 0, lastUpdate: longAgo }
     await poll(child.manager, 1)
-    child.manager["statusUnreadableSince"] = Date.now() - DEFAULT_STALE_TIMEOUT_MS - 1
 
     // when
     await poll(child.manager, 1)
-    await child.noticeCount(2)
     await child.manager.shutdown()
 
     // then
-    expect(child.task.status).not.toBe("running")
-    expect(child.notices).toHaveLength(2)
+    expect(child.task.status).toBe("running")
+    expect(child.notices).toHaveLength(1)
   })
 
   test("#given a child whose messages cannot be read on session.idle #when the idle event fires #then it is left to the poll, which reads the error", async () => {

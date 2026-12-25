@@ -282,6 +282,31 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(busy.wakes.map((wake) => [wake.notification.split("\n")[1], wake.shouldReply])).toEqual([["[BACKGROUND TASK SILENT]", true]])
   })
 
+  test("#given an idle child without a result for hours #when polled #then its parent is told once, unless a child of its own still runs", async () => {
+    // given
+    const longAgo = new Date(Date.now() - 3 * 3_600_000)
+    const over = { startedAt: longAgo, progress: { toolCalls: 1, lastUpdate: longAgo } }
+    const alone = createManager({ status: { type: "idle" } }, "ses-idle")
+    const aloneTask = createRunningTask("ses-idle", over)
+    alone.manager["tasks"].set(aloneTask.id, aloneTask)
+    const waiting = createManager({ status: { type: "idle" } }, "ses-waiting")
+    const waitingTask = createRunningTask("ses-waiting", over)
+    waiting.manager["tasks"].set(waitingTask.id, waitingTask)
+    const ownChild = createRunningTask("ses-own-child", { parentSessionId: "ses-waiting" })
+    waiting.manager["tasks"].set(ownChild.id, ownChild)
+    waiting.manager["tasksByParentSession"].set("ses-waiting", new Set([ownChild.id]))
+
+    // when
+    await poll(alone.manager, 3)
+    await poll(waiting.manager, 3)
+    await alone.manager.shutdown()
+    await waiting.manager.shutdown()
+
+    // then
+    expect(alone.wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK SILENT]"])
+    expect(waiting.wakes).toEqual([])
+  })
+
   test("#given a task launched with wake none #when its child parks #then the notice waits for the parent's next turn", async () => {
     // given
     const { manager, wakes } = createManager({ status: { type: "idle", paused: PARK } }, "ses-quiet")

@@ -119,7 +119,8 @@ describe("task history cleanup", () => {
     const staleTask = createTask({
       id: "task-stale",
       parentSessionId: "parent-1",
-      startedAt: new Date(Date.now() - 31 * 60 * 1000),
+      status: "pending",
+      queuedAt: new Date(Date.now() - 31 * 60 * 1000),
     })
     const liveTask = createTask({
       id: "task-live",
