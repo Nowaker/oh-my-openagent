@@ -332,6 +332,7 @@ describe("createGoalHook", () => {
       ["a noReply note", () => stored([written], { noReply: true })],
       ["a finish notice", () => stored([delivered(["call: vibeterm_prompt_session", "reason: finished", "job_id: job_1", "session_id: ses_other"], "The session you asked to be told about finished.")])],
       ["a finish notice for two sessions", () => stored([delivered(["call: vibeterm_prompt_session", "reason: 2 watched sessions to report on", "job_ids: job_1, job_2"], "2 sessions you asked to be told about")])],
+      ["several notices delivered as one", () => stored([delivered(["call: vibeterm_coalesced_notices", "coalesce_key: vibeterm-held-target", "batch_id: b_1", "notices: 2", "items:", "  - notice_id: n_1", "    wake: now"], "2 notices from vibeterm-held-target")])],
       ["a notice about a compaction", () => stored([delivered(["call: vibeterm_compact_session", "reason: failed", "job_id: job_1", "session_id: ses_other"], "The compaction failed.")])],
       ["a message stored before it", () => stored([written], { time: { created: 1 } })],
     ])(

@@ -244,12 +244,14 @@ function inboxProvenance(part: { readonly text?: unknown; readonly metadata?: un
 }
 
 /**
- * Whether a message is Vibeterm's own report on sessions its reader asked to be told about. It is delivered like a prompt,
- * so `isIndependentInput` counts it as one; but it names the jobs it reports on, and no session that sent it.
+ * Whether a message is a notice Vibeterm wrote itself, which nobody asked anything with. A report on a watched session is
+ * delivered like a prompt, so `isIndependentInput` counts it as one; but it names the jobs it reports on, and no session
+ * that sent it. Several notices delivered as one have a call of their own.
  */
-export function isWatchReport(part: { readonly text?: unknown; readonly metadata?: unknown }): boolean {
+export function isVibetermNotice(part: { readonly text?: unknown; readonly metadata?: unknown }): boolean {
   const block = inboxProvenance(part)?.block
-  return block !== undefined && /^job_ids?:/m.test(block) && !/^from_session:/m.test(block)
+  if (block === undefined) return false
+  return /^call: vibeterm_coalesced_notices$/m.test(block) || (/^job_ids?:/m.test(block) && !/^from_session:/m.test(block))
 }
 
 function boundInboxEntries(block: string, entries: unknown): boolean {
