@@ -1,10 +1,12 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { isAgentRegistered, resolveRegisteredAgentName } from "../../features/claude-code-session-state"
+import { lastTurnEndedEarly } from "../../features/background-agent/session-stopped-on-error"
 import { OwnerWorkAdmissionError, type ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 import { stripAgentListSortPrefix } from "../../shared/agent-display-names"
 import { log } from "../../shared/logger"
 import { createInternalAgentContinuationTextPart, resolveInheritedPromptTools } from "../../shared"
 import { isAmbiguousPostDispatchPromptFailure } from "../../shared/prompt-failure-classifier"
+import { readLastTurnMessages } from "../shared/last-turn-messages"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../shared/prompt-async-gate"
 import { CONTINUATION_COOLDOWN_MS } from "./idle-constants"
 import { HOOK_NAME } from "./hook-name"
@@ -19,7 +21,7 @@ import {
 import { readBoulderState } from "../../features/boulder-state"
 
 export type BoulderContinuationResult =
-  "injected" | "skipped_active_session" | "skipped_background_tasks" | "skipped_agent_unavailable" | "failed"
+  "injected" | "skipped_active_session" | "skipped_background_tasks" | "skipped_agent_unavailable" | "skipped_ended_turn" | "failed"
 
 const ACTIVE_BACKGROUND_TASK_STATUSES = new Set(["pending", "running"])
 
@@ -105,6 +107,7 @@ export async function injectBoulderContinuation(input: {
       ? { providerID: promptContext.model.providerID, modelID: promptContext.model.modelID }
       : undefined
     const launchVariant = promptContext.model?.variant
+    let endedByPerson = false
 
     const promptResult = await dispatchInternalPrompt({
       mode: "async",
@@ -115,7 +118,14 @@ export async function injectBoulderContinuation(input: {
       queueBehavior: "defer",
       ...(input.reserveDispatch ? { reserveDispatch: input.reserveDispatch } : {}),
       semanticDedupeHoldMs: CONTINUATION_COOLDOWN_MS,
-      shouldDispatch: () => continuationPermitCurrent(ctx, sessionID, permit),
+      // The engine can store that a person ended the turn after the session went idle, so this is read last. A history
+      // that cannot be read sends nothing either; the retry reads it again.
+      shouldDispatch: async () => {
+        if (!(await continuationPermitCurrent(ctx, sessionID, permit))) return false
+        const messages = await readLastTurnMessages(ctx, sessionID)
+        endedByPerson = messages !== "unreadable" && lastTurnEndedEarly(messages) !== undefined
+        return messages !== "unreadable" && !endedByPerson
+      },
       input: {
         path: { id: sessionID },
         body: {
@@ -140,6 +150,10 @@ export async function injectBoulderContinuation(input: {
         return "injected"
       }
       throw promptResult.error
+    }
+    if (endedByPerson) {
+      log(`[${HOOK_NAME}] Skipped injection: a person ended the last turn`, { sessionID })
+      return "skipped_ended_turn"
     }
     if (!isInternalPromptDispatchAccepted(promptResult)) {
       log(`[${HOOK_NAME}] Boulder continuation skipped by promptAsync gate`, {

@@ -47,6 +47,13 @@ describe("atlas hook compaction agent filtering", () => {
         session: {
           prompt: promptMock,
           promptAsync: promptMock,
+          messages: async () => ({
+            data: [
+              { info: { id: "msg_000", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "Go on" }] },
+              { info: { id: "msg_001", role: "assistant", agent: "atlas", finish: "stop", time: { created: 2, completed: 3 } }, parts: [{ type: "text", text: "Done" }] },
+              { info: { id: "msg_002", role: "assistant", agent: "compaction", summary: true, finish: "stop", time: { created: 4, completed: 5 } }, parts: [{ type: "text", text: "Summary" }] },
+            ],
+          }),
         },
       },
       _promptMock: promptMock,

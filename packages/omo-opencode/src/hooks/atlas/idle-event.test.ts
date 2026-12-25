@@ -10,7 +10,7 @@ import { releaseAllPromptAsyncReservationsForTesting, releasePromptAsyncReservat
 import { handleCompletedBoulderIdle } from "./idle-completion-nudge"
 import { scheduleRetryWithTimer } from "./idle-continuation"
 import { handleAtlasSessionIdle } from "./idle-event"
-import type { SessionState } from "./types"
+import type { AtlasRetryScheduler, SessionState } from "./types"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 
 describe("handleAtlasSessionIdle completion nudge", () => {
@@ -433,6 +433,92 @@ describe("handleAtlasSessionIdle completion nudge", () => {
     expect(promptAsyncMock).not.toHaveBeenCalled()
     expect(getState(SESSION_ID).pendingRetryTimer).toBeUndefined()
     expect(readBoulderState(testDirectory)?.status).toBe("active")
+  })
+
+  it("#given a person ended the last turn between two steps #when session idles #then the plan waits, without a retry, until a later turn has answered", async () => {
+    // given
+    const planPath = join(testDirectory, "plan.md")
+    writeFileSync(planPath, "## TODOs\n- [ ] 1. Parse input\n")
+    writeBoulderState(testDirectory, createBoulderState(planPath, SESSION_ID, "atlas"))
+    const user = (id: string, created: number) => ({ info: { id, role: "user", time: { created } }, parts: [{ type: "text", text: "Go on" }] })
+    const messages: unknown[] = [
+      user("msg_1", 1),
+      {
+        info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", ended: "cancel", time: { created: 2, completed: 3 } },
+        parts: [{ type: "tool", tool: "read", state: { status: "completed", input: {}, output: "ok" } }],
+      },
+    ]
+    const promptAsyncMock = mock(async () => ({ data: {} }))
+    const ctx = unsafeTestValue<PluginInput>({
+      directory: testDirectory,
+      client: { session: { promptAsync: promptAsyncMock, messages: async () => ({ data: [...messages] }) } },
+    })
+    const sessionState: SessionState = { promptFailureCount: 0 }
+    const idle = () =>
+      handleAtlasSessionIdle({ ctx, sessionID: SESSION_ID, getState: () => sessionState, options: { directory: testDirectory, idleSettleMs: 0 } })
+
+    // when
+    await idle()
+
+    // then
+    expect(promptAsyncMock).not.toHaveBeenCalled()
+    expect(sessionState.pendingRetryTimer).toBeUndefined()
+
+    // when the person prompts again, and that turn is answered
+    messages.push(user("msg_3", 4), {
+      info: { id: "msg_4", role: "assistant", parentID: "msg_3", finish: "stop", time: { created: 5, completed: 6 } },
+      parts: [{ type: "text", text: "Done" }],
+    })
+    await idle()
+
+    // then
+    expect(promptAsyncMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("#given the last turn cannot be read #when session idles #then nothing is sent until a retry can read it", async () => {
+    // given
+    const planPath = join(testDirectory, "plan.md")
+    writeFileSync(planPath, "## TODOs\n- [ ] 1. Parse input\n")
+    writeBoulderState(testDirectory, createBoulderState(planPath, SESSION_ID, "atlas"))
+    let readable = false
+    const promptAsyncMock = mock(async () => ({ data: {} }))
+    const ctx = unsafeTestValue<PluginInput>({
+      directory: testDirectory,
+      client: {
+        session: {
+          promptAsync: promptAsyncMock,
+          // Only the read of the last turn asks for a number of messages.
+          messages: async (request: { query?: { limit?: number } }) =>
+            request.query?.limit === undefined || readable ? { data: [] } : { error: { name: "UnknownError" } },
+        },
+      },
+    })
+    const sessionState: SessionState = { promptFailureCount: 0 }
+    const retries: Array<() => Promise<void>> = []
+    const retryScheduler: AtlasRetryScheduler = (callback) => {
+      retries.push(callback)
+      return { cancel: () => {} }
+    }
+
+    // when
+    await handleAtlasSessionIdle({
+      ctx,
+      sessionID: SESSION_ID,
+      getState: () => sessionState,
+      options: { directory: testDirectory, idleSettleMs: 0, retryScheduler },
+    })
+
+    // then
+    expect(promptAsyncMock).not.toHaveBeenCalled()
+    expect(retries).toHaveLength(1)
+
+    // when
+    readable = true
+    await retries[0]?.()
+
+    // then
+    expect(promptAsyncMock).toHaveBeenCalledTimes(1)
+    expect(retries).toHaveLength(1)
   })
 
   it("#given pending background task #when session idles #then continuation waits for retry instead of prompting", async () => {
