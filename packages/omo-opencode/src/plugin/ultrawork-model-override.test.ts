@@ -85,7 +85,7 @@ describe("resolveUltraworkOverride", () => {
     }
   }
 
-  function createConfig(agentName: string, ultrawork: { model?: string; variant?: string }) {
+  function createConfig(agentName: string, ultrawork: { model?: string; reasoning?: string; variant?: string }) {
     return unsafeTestValue<Parameters<typeof resolveUltraworkOverride>[0]>({
       agents: {
         [agentName]: { ultrawork },
@@ -129,6 +129,11 @@ describe("resolveUltraworkOverride", () => {
 
     //#then
     expect(result).toBeNull()
+  })
+
+  test("should return null for a slash command that names the keyword, as the keyword detector skips it too", () => {
+    const config = createConfig("sisyphus", { variant: "max" })
+    expect(resolveUltraworkOverride(config, "sisyphus", createOutput("/review the ultrawork docs"))).toBeNull()
   })
 
   test("should return null when agent name is undefined", () => {
@@ -191,6 +196,20 @@ describe("resolveUltraworkOverride", () => {
 
     //#then
     expect(result).toEqual({ variant: "max" })
+  })
+
+  test.each([
+    ["alone", { reasoning: "max" }, { variant: "max" }],
+    ["over the deprecated variant", { reasoning: "max", variant: "low" }, { variant: "max" }],
+    [
+      "with a model",
+      { model: "anthropic/claude-opus-4-7", reasoning: "max" },
+      { providerID: "anthropic", modelID: "claude-opus-4-7", variant: "max" },
+    ],
+  ])("should take the effort from the documented reasoning key %s", (_name, ultrawork, expected) => {
+    expect(
+      resolveUltraworkOverride(createConfig("sisyphus", ultrawork), "sisyphus", createOutput("ultrawork do something")),
+    ).toEqual(expected)
   })
 
   test("should handle model string with multiple slashes", () => {

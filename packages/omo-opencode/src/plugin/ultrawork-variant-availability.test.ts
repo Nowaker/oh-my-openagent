@@ -67,6 +67,26 @@ describe("resolveValidUltraworkVariant", () => {
   })
 })
 
+test("#given a client whose methods need their own object, as the SDK's do #when variant exists #then returns variant", async () => {
+  // given
+  class Provider {
+    readonly answer = { data: { all: [{ id: "anthropic", models: { "claude-opus-4-7": { variants: { max: {} } } } }] } }
+    async list() {
+      return this.answer
+    }
+  }
+
+  // when
+  const result = await resolveValidUltraworkVariant(
+    { provider: new Provider() },
+    { providerID: "anthropic", modelID: "claude-opus-4-7" },
+    "max",
+  )
+
+  // then
+  expect(result).toBe("max")
+})
+
 describe("applyUltraworkModelOverrideOnMessage variant guard", () => {
   function createClient(models: Record<string, Record<string, unknown>>) {
     return {

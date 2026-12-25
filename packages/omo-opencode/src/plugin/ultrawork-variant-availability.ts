@@ -33,12 +33,12 @@ export async function resolveValidUltraworkVariant(
     return undefined
   }
 
-  const providerList = (client as ProviderListClient | null | undefined)?.provider?.list
-  if (typeof providerList !== "function") {
+  const provider = (client as ProviderListClient | null | undefined)?.provider
+  if (typeof provider?.list !== "function") {
     return undefined
   }
 
-  const response = await providerList()
+  const response = await provider.list()
   const data = normalizeSDKResponse<ProviderListData>(response, {})
   const providerEntry = data.all?.find((entry) => entry.id === model.providerID)
   const variants = providerEntry?.models?.[model.modelID]?.variants

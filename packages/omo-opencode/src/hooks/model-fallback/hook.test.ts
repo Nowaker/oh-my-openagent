@@ -66,6 +66,25 @@ describe("model fallback hook", () => {
     })
   })
 
+  test("runs a configured fallback model at its reasoning, the key the config loader turns a variant into", async () => {
+    // given
+    const sessionID = "ses_model_fallback_reasoning"
+    setSessionFallbackChain(modelFallback, sessionID, [
+      { providers: ["openai"], model: "gpt-6.2-sol", reasoning: "low" },
+    ])
+    setPendingModelFallback(modelFallback, sessionID, "sisyphus", "anthropic", "claude-opus-5-5")
+    const output: ChatMessageOutput = {
+      message: { model: { providerID: "anthropic", modelID: "claude-opus-5-5", variant: "high" } },
+      parts: [{ type: "text", text: "continue" }],
+    }
+
+    // when
+    await modelFallback["chat.message"]({ sessionID }, output)
+
+    // then
+    expect(output.message["model"]).toEqual({ providerID: "openai", modelID: "gpt-6.2-sol", variant: "low" })
+  })
+
   test("does not arm a fallback for a session pinned to a provider", () => {
     // given
     ProviderPinRegistry.register("ses_model_fallback_pinned", "openai")

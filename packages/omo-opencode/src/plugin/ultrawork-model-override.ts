@@ -2,6 +2,7 @@ import type { OhMyOpenCodeConfig } from "../config"
 import type { AgentOverrides } from "../config/schema/agent-overrides"
 import { getSessionAgent } from "../features/claude-code-session-state"
 import { ULTRAWORK_PATTERN } from "../hooks/keyword-detector/constants"
+import { looksLikeSlashCommand } from "../hooks/keyword-detector/detector"
 import { isUltraworkMessage } from "../hooks/keyword-detector/ultrawork-message"
 import { log } from "../shared"
 import { getAgentConfigKey } from "../shared/agent-display-names"
@@ -56,7 +57,10 @@ export function resolveUltraworkOverride(
   sessionID?: string,
 ): UltraworkOverrideResult | null {
   if (sessionID && ProviderPinRegistry.has(sessionID)) return null
-  if (!isUltraworkMessage(output.message) && !detectUltrawork(typedPromptText(sessionID, output.parts))) return null
+  if (!isUltraworkMessage(output.message)) {
+    const typed = typedPromptText(sessionID, output.parts)
+    if (looksLikeSlashCommand(typed) || !detectUltrawork(typed)) return null
+  }
 
   const messageAgentName = typeof output.message["agent"] === "string" ? (output.message["agent"] as string) : undefined
   const sessionAgentName = sessionID ? getSessionAgent(sessionID) : undefined
@@ -66,11 +70,8 @@ export function resolveUltraworkOverride(
   const agentConfigKey = getAgentConfigKey(rawAgentName)
   const agentConfig = pluginConfig.agents[agentConfigKey as keyof AgentOverrides]
   const ultraworkConfig = agentConfig?.ultrawork
-  if (!ultraworkConfig?.model && !ultraworkConfig?.variant) return null
-
-  if (!ultraworkConfig.model) {
-    return { variant: ultraworkConfig.variant }
-  }
+  const variant = ultraworkConfig?.reasoning ?? ultraworkConfig?.variant
+  if (!ultraworkConfig?.model) return variant ? { variant } : null
 
   const modelParts = ultraworkConfig.model.split("/")
   if (modelParts.length < 2) return null
@@ -78,7 +79,7 @@ export function resolveUltraworkOverride(
   return {
     providerID: modelParts[0],
     modelID: modelParts.slice(1).join("/"),
-    variant: ultraworkConfig.variant,
+    variant,
   }
 }
 
