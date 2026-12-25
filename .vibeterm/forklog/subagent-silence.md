@@ -4,6 +4,7 @@
 - The reads behind the notice run beside the poll, after its completions and errors, at most one check per subagent at a time. Each read is aborted after 5 seconds, and at shutdown; a check that failed is repeated after a minute, so a read that never answers holds up nobody else. What a poll saw counts only for the run, session and attempt it read.
 - The status is read once more right before the notice is queued. A notice that still waits for the parent is dropped when the subagent has gone on or ended meanwhile.
 - An idle subagent is reported only when it has no result and the poll has ruled out a waiting prompt, open todos and a goal, from what it could read.
+- A session counts as gone only when the server answers that it was not found (HTTP 404 or a `NotFoundError` body). Before, a server that could not be reached counted as gone, and that very body did not, because it carries neither a status nor a message at its top.
 
 Accepted limits:
 
