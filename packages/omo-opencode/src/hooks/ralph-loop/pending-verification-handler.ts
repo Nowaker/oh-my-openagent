@@ -91,8 +91,8 @@ type LoopStateController = {
 }
 
 function showCompletionToastBestEffort(ctx: PluginInput, state: RalphLoopState): void {
-  const showToast = ctx.client.tui?.showToast
-  if (!showToast) {
+  const { tui } = ctx.client
+  if (!tui?.showToast) {
     return
   }
 
@@ -111,7 +111,7 @@ function showCompletionToastBestEffort(ctx: PluginInput, state: RalphLoopState):
   }
 
   try {
-    void Promise.resolve(showToast(toastBody)).catch(logToastError)
+    void Promise.resolve(tui.showToast(toastBody)).catch(logToastError)
   } catch (error) {
     if (error instanceof Error) {
       logToastError(error)
