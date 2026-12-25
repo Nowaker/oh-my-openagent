@@ -1,6 +1,6 @@
 import { isRecord } from "@oh-my-opencode/utils"
 import { log } from "../../shared/logger"
-import { pauseAction, pauseHolder, relaunchInstead, type PauseAction, type PauseHolder } from "./child-resubmission-contract"
+import { LOANER_TIER_UNAVAILABLE, pauseAction, pauseHolder, relaunchInstead, type PauseAction, type PauseHolder } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
 import { isActiveSessionStatus } from "./session-status-classifier"
 import type { BackgroundTask } from "./types"
@@ -46,7 +46,9 @@ export function readChildPause(status: unknown, parentSessionID?: string): Child
   const tool = text(source.tool)
   const setter = text(source.sessionID)
   const by = action === "park"
-    ? `Meridian, which has no account that can serve ${route ?? "its model"}`
+    ? client === LOANER_TIER_UNAVAILABLE
+      ? `Meridian, whose loaner tier has no account for ${route ?? "its model"} right now`
+      : `Meridian, which has no account that can serve ${route ?? "its model"}`
     : action !== "other"
       ? "opencode, which recovered an interrupted resubmission"
       : client === START_QUEUE

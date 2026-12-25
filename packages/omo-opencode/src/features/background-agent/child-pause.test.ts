@@ -8,6 +8,15 @@ const status = (source: object, extra: object = {}) => ({
   paused: { at: 1, state: "paused", mode: "soft", source, ...extra },
 })
 
+test("#given parks of the same route for an empty loaner tier and for no account at all #when they are read #then each names the route, and the first does not claim the second", () => {
+  const error = { model: { providerID: "anthropic", modelID: "claude-opus-5-6" } }
+  const by = (client: string) => readChildPause(status({ kind: "api", client }, { error }), PARENT)?.by
+
+  expect(by("loaner_tier_unavailable")).toContain("anthropic/claude-opus-5-6")
+  expect(by("no_routable_account")).toContain("anthropic/claude-opus-5-6")
+  expect(by("loaner_tier_unavailable")).not.toBe(by("no_routable_account"))
+})
+
 describe("readChildPause holder", () => {
   test.each([
     ["the TUI", { kind: "tui" }, {}, "person"],

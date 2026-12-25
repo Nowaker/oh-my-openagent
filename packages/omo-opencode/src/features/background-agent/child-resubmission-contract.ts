@@ -2,8 +2,10 @@ import { z } from "zod"
 
 export type ResubmitSelection = { readonly provider: string; readonly model: string; readonly variant?: string }
 
+/** The `source.client` of a park for an empty loaner tier: other accounts may still serve the model. */
+export const LOANER_TIER_UNAVAILABLE = "loaner_tier_unavailable"
 /** The `source.client` of opencode's own parks: Meridian has no account that can serve the step, or none in its loaner tier. */
-const PARKS: ReadonlySet<string | undefined> = new Set(["no_routable_account", "loaner_tier_unavailable"])
+const PARKS: ReadonlySet<string | undefined> = new Set(["no_routable_account", LOANER_TIER_UNAVAILABLE])
 /** The `source.client` opencode writes when it recovers an interrupted exact resubmission. */
 const RECOVERY = "parked-child-recovery"
 const resubmittableRecoveries: ReadonlySet<string | undefined> = new Set(["never-dispatched", "source-changed"])
