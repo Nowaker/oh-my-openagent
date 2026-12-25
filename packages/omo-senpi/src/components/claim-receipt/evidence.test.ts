@@ -409,6 +409,18 @@ describe("claim-receipt evidence timeline", () => {
       expect(checks(entries)).toEqual([["lsp", "passed", 1]])
     })
 
+    it("#then a report with a type error is a failed lsp check, one with only a warning is not", () => {
+      const report = (diagnostic: string) => [
+        toolCall("l1", "lsp_diagnostics", { filePath: "src" }),
+        toolResult("l1", "lsp_diagnostics", {
+          text: `Files scanned: 6\nFiles with errors: 0\nTotal diagnostics: 1\n\n${diagnostic}`,
+        }),
+      ]
+      expect(checks(report("src/a.ts: error[ts] (2322) at 2:2: Wrong type"))).toEqual([["lsp", "failed", 1]])
+      expect(checks(report("src/a.ts: error at 2:2: Wrong type"))).toEqual([["lsp", "failed", 1]])
+      expect(checks(report("src/a.ts: warning[ts] (6133) at 2:2: Unused"))).toEqual([["lsp", "passed", 1]])
+    })
+
     it("#then a report that left files out is never a pass and leaves the check before it standing", () => {
       const report = (rest: string) => [
         ...evalRun("t1", { code: "await tool.bash({ command: 'bun run typecheck' })" }, [
