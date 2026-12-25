@@ -117,6 +117,7 @@ export function killProcessTree(proc: ChildProcess, signal: NodeJS.Signals): voi
   if (process.platform === "win32" && proc.pid) {
     const result = spawnSync("taskkill", ["/pid", String(proc.pid), "/f", "/t"], {
       stdio: "ignore",
+      timeout: 2_000,
       windowsHide: true,
     })
     if (!result.error && result.status === 0) return

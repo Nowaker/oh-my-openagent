@@ -8,13 +8,12 @@ import { DEFAULT_MAX_DIAGNOSTICS } from "../lsp/constants.js"
 import { effectiveExtension } from "../lsp/effective-extension.js"
 import { LspInvalidPathError, LspServerLookupError } from "../lsp/errors.js"
 import { unclaimedExtensionLookup } from "../lsp/server-resolution.js"
-import type { BunProjectChecksOptions } from "../lsp/bun-project-checks.js"
 import { aggregateDiagnosticsForDirectory } from "../lsp/directory-diagnostics.js"
 import { filterDiagnosticsBySeverity } from "../lsp/formatters.js"
 import { inferExtensionFromDirectory } from "../lsp/infer-extension.js"
 import { UNCONFIRMED_DIAGNOSTICS_PREFIX } from "../lsp/unconfirmed.js"
 import { missingDependencyResult } from "../missing-dependency-result.js"
-import { runBunDirectoryDiagnostics } from "./bun-directory-diagnostics.js"
+import { type BunDirectoryDiagnosticsOptions, runBunDirectoryDiagnostics } from "./bun-directory-diagnostics.js"
 import { diagnosticsText } from "./diagnostics-text.js"
 import { clientOptions, requireString, severityFilter } from "./parameters.js"
 import { text } from "./result.js"
@@ -23,7 +22,7 @@ import type { LspDiagnosticsDetails, ToolExecutionResult } from "./types.js"
 export async function executeLspDiagnostics(
   params: Record<string, unknown>,
   signal?: AbortSignal,
-  bunOptions: BunProjectChecksOptions = {},
+  bunOptions: BunDirectoryDiagnosticsOptions = {},
 ): Promise<ToolExecutionResult> {
   const filePath = requireString(params, "filePath")
   const severity = severityFilter(params)
@@ -76,6 +75,7 @@ export async function executeLspDiagnostics(
         totalDiagnostics: output.totalDiagnostics,
         truncated: false,
         fileFailures: [...output.fileFailures],
+        ...(output.notChecked === undefined ? {} : { notChecked: [...output.notChecked] }),
         ...(output.unconfirmed ? { unconfirmed: true } : {}),
       }
       return text(output.output, details)

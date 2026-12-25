@@ -82,6 +82,11 @@ export class LspClientRespawnBudgetExceededError extends Error {
   }
 }
 
+/** The memory check refused to let a language server or `bun check` start; the message is its reason. */
+export class LspStartRefusedError extends Error {
+  override readonly name = "LspStartRefusedError"
+}
+
 export function isLspDeadConnectionError(err: unknown): err is LspConnectionClosedError | LspProcessExitedError {
   return err instanceof LspConnectionClosedError || err instanceof LspProcessExitedError
 }

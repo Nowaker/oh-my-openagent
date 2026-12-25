@@ -10,7 +10,8 @@ import {
   MAX_RESIDENT_CLIENTS,
   REAPER_INTERVAL_MS,
 } from "./constants.js"
-import { LspClientRespawnBudgetExceededError } from "./errors.js"
+import { LspClientRespawnBudgetExceededError, LspStartRefusedError } from "./errors.js"
+import { type MemoryCheck, memoryCheckFromEnvironment } from "./memory-check.js"
 import { installProcessSignalCleanup } from "./process-signal-cleanup.js"
 import { realTimerProvider, repeatEvery, type TimerProvider } from "./timer-provider.js"
 import type { ResolvedServer } from "./types.js"
@@ -38,6 +39,8 @@ export interface LspManagerOptions {
   reaperIntervalMs?: number
   clientFactory?: (root: string, server: ResolvedServer) => LspClient
   now?: () => number
+  /** Asked before a server starts; defaults to the command the environment names, if any. */
+  memoryCheck?: MemoryCheck
   /** Schedules the reaper. */
   timers?: TimerProvider
 }
@@ -61,6 +64,7 @@ export class LspManager {
 
   private readonly idleTimeoutMs: number
   private readonly initTimeoutMs: number
+  private readonly memoryCheck: MemoryCheck | undefined
   private readonly maxResidentClients: number
   private readonly clientFactory: (root: string, server: ResolvedServer) => LspClient
   private readonly now: () => number
@@ -69,6 +73,7 @@ export class LspManager {
   constructor(options: LspManagerOptions = {}) {
     this.idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS
     this.initTimeoutMs = options.initTimeoutMs ?? INIT_TIMEOUT_MS
+    this.memoryCheck = options.memoryCheck ?? memoryCheckFromEnvironment()
     this.maxResidentClients = options.maxResidentClients ?? MAX_RESIDENT_CLIENTS
     this.clientFactory = options.clientFactory ?? ((root, server) => new LspClient(root, server))
     this.now = options.now ?? (() => Date.now())
@@ -141,6 +146,17 @@ export class LspManager {
     }
   }
 
+  /** Throws the memory check's reason when it refuses this start. */
+  private async checkMemoryForStart(
+    root: string,
+    server: ResolvedServer,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    if (this.memoryCheck === undefined) return
+    const reason = await awaitWithSignal(this.memoryCheck(root, server.command), signal)
+    if (reason !== undefined) throw new LspStartRefusedError(reason)
+  }
+
   /**
    * Frees capacity for one new client by stopping the least recently used idle client.
    *
@@ -174,6 +190,7 @@ export class LspManager {
   /** Every await here happens before the acquisition counts or while it counts as a waiter (client-startup.ts). */
   async getClient(root: string, server: ResolvedServer, signal?: AbortSignal): Promise<LspClient> {
     const key = lspClientKey(root, server)
+    let mayStart = this.memoryCheck === undefined
     for (;;) {
       if (this.disposed) {
         throw new Error("LspManager has been disposed")
@@ -190,9 +207,16 @@ export class LspManager {
         continue
       }
       if (managed === undefined) {
+        if (!mayStart) {
+          await this.checkMemoryForStart(root, server, signal)
+          mayStart = true
+          // The pool may have changed meanwhile, so it is looked at again before anything starts.
+          continue
+        }
         this.evictForAdmission()
         this.ensureRespawnAllowed(key, root, server.id)
         managed = this.startClient(key, root, server, true)
+        mayStart = this.memoryCheck === undefined
       }
 
       const { initPromise } = managed
@@ -242,6 +266,7 @@ export class LspManager {
     this.discard(managed)
   }
 
+  /** Has no caller today and does not ask the memory check; one that is added has to. */
   warmupClient(root: string, server: ResolvedServer): void {
     if (this.disposed) return
     const key = lspClientKey(root, server)

@@ -67,6 +67,13 @@ When an MCP host omits the variables, the standalone default remains the Codex-c
 
 The shared daemon runtime itself is configured only through `OMO_LSP_DAEMON_DIR`, or the paired `OMO_LSP_DAEMON_CLI` plus `OMO_LSP_DAEMON_VERSION` override. OpenCode source mode uses the paired override to run `packages/lsp-daemon/src/cli.ts` with Bun; dist mode resolves the daemon package `./cli` export.
 
+`OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND` (optional) names one executable that decides whether there is memory for a new process. The daemon reads it when it starts, so a changed value applies from its next start.
+
+- It is asked before a language server starts and before a directory's `bun check`, with the workspace root and then the command about to start as arguments, for example `<executable> /project /project/node_modules/.bin/tsc --lsp --stdio`.
+- Exit code 75 with a reason on stdout refuses the start: diagnostics answer `Not confirmed clean: <reason>`, other tools fail with the reason. Any other exit code, no reason, more than 4 KB of output, no answer within 2 seconds, or a missing executable allows it. One that is too slow or too talkative is ended together with everything it started.
+- When a directory's files need several servers and only some may start, the files of the others are listed as `Not checked: <n> files, <reason>`. They count neither as clean nor as files with errors.
+- A server that is already running keeps answering and is not asked about.
+
 Examples:
 
 ```bash

@@ -408,6 +408,35 @@ describe("claim-receipt evidence timeline", () => {
       ]
       expect(checks(entries)).toEqual([["lsp", "passed", 1]])
     })
+
+    it("#then a report that left files out is never a pass and leaves the check before it standing", () => {
+      const report = (rest: string) => [
+        ...evalRun("t1", { code: "await tool.bash({ command: 'bun run typecheck' })" }, [
+          hostBash("bun run typecheck", "TYPECHECK_EXIT=0"),
+        ]),
+        toolCall("l1", "lsp_diagnostics", { filePath: "src" }),
+        toolResult("l1", "lsp_diagnostics", {
+          text: `Files scanned: 4\nNot checked: 2 files, 1.1 GB free\n${rest}`,
+        }),
+      ]
+      const kinds = (rest: string) => checks(report(rest)).map(([kind, outcome]) => [kind, outcome])
+      expect(kinds("Total diagnostics: 0")).toEqual([["typecheck", "passed"]])
+      expect(kinds("Files with errors: 0\nTotal diagnostics: 0")).toEqual([["typecheck", "passed"]])
+      expect(kinds("Total diagnostics: 1\n\nsrc/a.ts: error[ts] (2322) at 2:2: Wrong type")).toEqual([
+        ["typecheck", "passed"],
+      ])
+      expect(kinds("Files with errors: 1\nTotal diagnostics: 0")).toEqual([
+        ["typecheck", "passed"],
+        ["lsp", "failed"],
+      ])
+    })
+
+    it("#then the same words in a test run's output change nothing", () => {
+      const run = evalRun("t1", { code: "await tool.bash({ command: 'bun test' })" }, [
+        hostBash("bun test", "Not checked: 2 files, excluded by configuration\n 12 pass\n 0 fail"),
+      ])
+      expect(checks(run)).toEqual([["test", "passed", 1]])
+    })
   })
 
   describe("#given file edits", () => {

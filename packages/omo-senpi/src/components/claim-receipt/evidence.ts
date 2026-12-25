@@ -27,6 +27,9 @@ export interface Timeline {
 }
 
 type Rec = Record<string, unknown>
+/** lsp_diagnostics left files out because their language server was not started, so its result is no pass. */
+const LSP_FILES_NOT_CHECKED = /^Not checked: [1-9]\d* files?,/m
+
 type CommandKind = Exclude<CheckKind, "lsp" | "lookup">
 const LOOKUP_TOOLS: ReadonlySet<string> = new Set([
   "read",
@@ -135,6 +138,7 @@ class TimelineBuilder {
   lsp(text: string, isError: boolean, at: number, entryId: string): void {
     if (isError) return
     const outcome = judgeOutput(text)
+    if (outcome === "passed" && LSP_FILES_NOT_CHECKED.test(text)) return
     if (outcome !== "unknown") this.checks.push({ at, entryId, kind: "lsp", outcome })
   }
 

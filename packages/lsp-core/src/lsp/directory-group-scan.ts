@@ -13,7 +13,7 @@ export interface GroupScanOptions {
   readonly timers?: TimerProvider
   /** Checks one file and records its own outcome; it must not throw. */
   readonly checkFile: (client: LspClient, file: string) => Promise<void>
-  readonly onGroupUnavailable: (group: ServedFileGroup, error: string) => void
+  readonly onGroupUnavailable: (group: ServedFileGroup, error: Error) => void
 }
 
 /**
@@ -48,7 +48,7 @@ export async function scanServedGroups(options: GroupScanOptions): Promise<void>
       } catch (error) {
         if (signal?.aborted) return
         firstError ??= error
-        options.onGroupUnavailable(group, error instanceof Error ? error.message : String(error))
+        options.onGroupUnavailable(group, error instanceof Error ? error : new Error(String(error)))
         continue
       }
       startedGroups += 1

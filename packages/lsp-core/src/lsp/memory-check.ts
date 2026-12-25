@@ -1,0 +1,69 @@
+import { spawn, type ChildProcess } from "node:child_process"
+
+import { createSpawnCommand, killProcessTree } from "./process.js"
+import { realTimerProvider, type TimerProvider } from "./timer-provider.js"
+
+/** Names one executable that is asked before a language server or `bun check` starts. Unset or empty: nothing is asked. */
+export const MEMORY_CHECK_COMMAND_ENV = "OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND"
+/** The exit code that refuses a start (EX_TEMPFAIL). Any other one allows it, so a crash of the command never refuses. */
+export const MEMORY_CHECK_REFUSED_EXIT_CODE = 75
+export const MEMORY_CHECK_TIMEOUT_MS = 2_000
+export const MEMORY_CHECK_MAX_OUTPUT_BYTES = 4_096
+
+/** Why there is too little memory to start `command` for `root`, or undefined when it may start. Never rejects. */
+export type MemoryCheck = (root: string, command: readonly string[]) => Promise<string | undefined>
+
+/**
+ * Asks `executable`, called with the workspace root and then the command about to start. It refuses with
+ * exit code 75 and the reason on stdout, which becomes one line. A missing, broken, silent, slow or
+ * talkative executable refuses nothing; the last two are ended with everything they started.
+ */
+export function createMemoryCheck(executable: string, timers: TimerProvider = realTimerProvider): MemoryCheck {
+  return (root, command) =>
+    new Promise((resolve) => {
+      let child: ChildProcess
+      try {
+        const prepared = createSpawnCommand([executable, root, ...command])
+        child = spawn(prepared.command, prepared.args, {
+          stdio: ["ignore", "pipe", "ignore"],
+          shell: prepared.shell,
+          windowsHide: true,
+          detached: process.platform !== "win32",
+        })
+      } catch {
+        // An executable or argument that spawn itself rejects, such as one with a NUL byte.
+        resolve(undefined)
+        return
+      }
+      const allow = () => {
+        timers.clearTimeout(timer)
+        resolve(undefined)
+      }
+      const end = () => {
+        // Closed first, so output that is still buffered does not end it a second time.
+        child.stdout?.destroy()
+        killProcessTree(child, "SIGKILL")
+        allow()
+      }
+      const timer = timers.setTimeout(end, MEMORY_CHECK_TIMEOUT_MS)
+      const output: Buffer[] = []
+      let outputBytes = 0
+      child.stdout?.on("data", (chunk: Buffer) => {
+        outputBytes += chunk.length
+        if (outputBytes > MEMORY_CHECK_MAX_OUTPUT_BYTES) end()
+        else output.push(chunk)
+      })
+      child.stdout?.on("error", allow)
+      child.once("error", allow)
+      child.once("close", (exitCode) => {
+        timers.clearTimeout(timer)
+        const reason = Buffer.concat(output).toString("utf8").replace(/\s+/g, " ").trim()
+        resolve(exitCode === MEMORY_CHECK_REFUSED_EXIT_CODE && reason.length > 0 ? reason : undefined)
+      })
+    })
+}
+
+export function memoryCheckFromEnvironment(env: NodeJS.ProcessEnv = process.env): MemoryCheck | undefined {
+  const executable = env[MEMORY_CHECK_COMMAND_ENV]
+  return executable ? createMemoryCheck(executable) : undefined
+}

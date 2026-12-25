@@ -6,7 +6,7 @@ import { DEFAULT_MAX_DIAGNOSTICS, DEFAULT_MAX_DIRECTORY_FILES } from "./constant
 import { scanServedGroups } from "./directory-group-scan.js"
 import { groupFilesByClient } from "./directory-server-groups.js"
 import { effectiveExtension } from "./effective-extension.js"
-import { LspInvalidPathError, LspServerLookupError } from "./errors.js"
+import { LspInvalidPathError, LspServerLookupError, LspStartRefusedError } from "./errors.js"
 import { filterDiagnosticsBySeverity, formatDiagnostic } from "./formatters.js"
 import { getLspManager, type LspManager } from "./manager.js"
 import type { TimerProvider } from "./timer-provider.js"
@@ -30,7 +30,9 @@ export interface DirectoryDiagnosticsResult {
   readonly output: string
   readonly totalDiagnostics: number
   readonly fileFailures: readonly DirectoryDiagnosticsFileFailure[]
-  /** Nothing was found, but only a linter looked at TypeScript code. */
+  /** Files no server looked at because the memory check refused its start: neither clean nor in error. */
+  readonly notChecked?: readonly DirectoryDiagnosticsFileFailure[]
+  /** Nothing was found, but only a linter looked at TypeScript code, or some files were not checked. */
   readonly unconfirmed?: true
 }
 
@@ -131,6 +133,7 @@ export async function aggregateDiagnosticsForDirectory(
   const manager = options.manager ?? getLspManager()
   const allDiagnostics: FileDiagnostic[] = []
   const fileErrors: DirectoryDiagnosticsFileFailure[] = []
+  const refused: { readonly files: readonly string[]; readonly reason: string }[] = []
   const maxConcurrency = Math.max(1, options.maxConcurrency ?? DIRECTORY_DIAGNOSTICS_MAX_CONCURRENCY)
   for (const group of groups.unserved) {
     const error = formatServerLookupError(group.lookup).split("\n")[0] ?? "No LSP server"
@@ -145,7 +148,8 @@ export async function aggregateDiagnosticsForDirectory(
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.timers === undefined ? {} : { timers: options.timers }),
     onGroupUnavailable: (group, error) => {
-      fileErrors.push(...group.files.map((file) => ({ file, error })))
+      if (error instanceof LspStartRefusedError) refused.push({ files: group.files, reason: error.message })
+      else fileErrors.push(...group.files.map((file) => ({ file, error: error.message })))
     },
     checkFile: async (client, file) => {
       try {
@@ -168,14 +172,27 @@ export async function aggregateDiagnosticsForDirectory(
   const wasDiagCapped = allDiagnostics.length > DEFAULT_MAX_DIAGNOSTICS
 
   const linters = [...new Set(groups.served.map(({ server }) => server.id))].filter((id) => onlyLints(id, extension))
-  const unconfirmed = linters.length > 0 && allDiagnostics.length === 0 && fileErrors.length === 0
+  const nothingFound = allDiagnostics.length === 0 && fileErrors.length === 0
+  const onlyLinted = nothingFound && linters.length > 0
+  const notChecked = refused.flatMap(({ files, reason }) => files.map((file) => ({ file, error: reason })))
+  const incomplete = notChecked.length > 0
+  const unconfirmed = onlyLinted || (nothingFound && incomplete)
+  const checkedCount = filesToProcess.length - notChecked.length
+  const doubts = [
+    ...(incomplete ? [`only ${checkedCount} of ${filesToProcess.length} files were checked.`] : []),
+    ...(onlyLinted ? [typesNotChecked(linters.join(", "))] : []),
+  ]
 
   const lines: string[] = [
-    ...(unconfirmed ? [`${UNCONFIRMED_DIAGNOSTICS_PREFIX}${typesNotChecked(linters.join(", "))}`, ""] : []),
+    ...(unconfirmed ? [`${UNCONFIRMED_DIAGNOSTICS_PREFIX}${doubts.join(" ")}`, ""] : []),
     `Directory: ${absDir}`,
     `Extension: ${extension}`,
-    `Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${maxFiles})` : ""}`,
-    ...(unconfirmed ? [] : [`Files with errors: ${fileErrors.length}`]),
+    `Files scanned: ${checkedCount}${wasCapped ? ` (capped at ${maxFiles})` : ""}`,
+    // One line per refused server. "Files with errors: 0" beside it would read as a check that passed.
+    ...refused.map(
+      ({ files, reason }) => `Not checked: ${files.length} file${files.length === 1 ? "" : "s"}, ${reason}`,
+    ),
+    ...(unconfirmed || (incomplete && fileErrors.length === 0) ? [] : [`Files with errors: ${fileErrors.length}`]),
     `Total diagnostics: ${allDiagnostics.length}`,
   ]
 
@@ -186,7 +203,9 @@ export async function aggregateDiagnosticsForDirectory(
     }
   }
 
-  if (linters.length > 0 && !unconfirmed) lines.push("", typesNotChecked(linters.join(", ")))
+  if (incomplete) lines.push("", "Files not checked:", ...notChecked.map(({ file }) => `  ${file}`))
+
+  if (linters.length > 0 && !onlyLinted) lines.push("", typesNotChecked(linters.join(", ")))
 
   if (displayDiagnostics.length > 0) {
     lines.push("")
@@ -202,6 +221,7 @@ export async function aggregateDiagnosticsForDirectory(
     output: lines.join("\n"),
     totalDiagnostics: allDiagnostics.length,
     fileFailures: fileErrors,
+    ...(incomplete ? { notChecked } : {}),
     ...(unconfirmed ? { unconfirmed } : {}),
   }
 }
