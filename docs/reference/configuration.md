@@ -508,7 +508,7 @@ Control parallel agent execution and concurrency limits. `background_task` (came
 | `providerConcurrency`       | -         | Per-provider limits (key = provider name)                             |
 | `modelConcurrency`          | -         | Per-model limits (key = `provider/model`). Overrides provider limits. |
 | `maxDepth`                  | -         | Maximum nested subagent depth (min: 1)                                |
-| `staleTimeoutMs`            | `2700000` | Cancel a running background task with no activity for this long (min: 60000, `0`: never) |
+| `staleTimeoutMs`            | `2700000` | Cancel a running background task with no activity for this long (min: 60000, `0`: never). A task that runs a tool, is paused or waits for a permission or an answer is never inactive |
 | `messageStalenessTimeoutMs` | `3600000` | Cancel a running background task that never reported progress this long after start (min: 60000, `0`: never) |
 | `taskTtlMs`                 | `1800000` | Drop a queued or running task whose last activity is this old, with its pending notices (min: 300000, `0`: never) |
 | `sessionGoneTimeoutMs`      | `60000`   | Timeout when a task session disappears (min: 10000)                   |

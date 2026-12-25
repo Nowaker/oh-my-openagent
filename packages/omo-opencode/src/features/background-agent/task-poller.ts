@@ -1,6 +1,7 @@
 import { log } from "../../shared"
 import type { BackgroundTaskConfig } from "../../config/schema"
 import type { BackgroundTask } from "./types"
+import { isSilentChildAtWork } from "./child-at-work"
 import { readChildPause } from "./child-pause"
 import type { ConcurrencyManager } from "./concurrency"
 import type { OpencodeClient } from "./opencode-client"
@@ -123,7 +124,14 @@ export function pruneStaleTasksAndNotifications(args: {
   }
 }
 
-export type SessionStatusMap = Record<string, { type: string; paused?: unknown }>
+export type SessionStatusMap = Record<string, { type: string; paused?: unknown; message?: unknown }>
+
+/** The error of a child stopped while OpenCode retried its model request: the parent may start the work elsewhere. */
+function retryingError(status: SessionStatusMap[string] | undefined, staleMinutes: number): string | undefined {
+  if (status?.type !== "retry") return undefined
+  const lastError = typeof status.message === "string" ? status.message.replace(/\s+/g, " ").trim() : ""
+  return `Stale timeout (no activity for ${staleMinutes}min). The child was stopped while retrying a failed model request; last error: ${lastError || "not reported"}. You may start the task again on another model or provider.`
+}
 
 async function interruptStaleTask(args: {
   task: BackgroundTask
@@ -133,6 +141,7 @@ async function interruptStaleTask(args: {
   notifyParentSession: (task: BackgroundTask) => Promise<void>
   onTaskInterrupted: (task: BackgroundTask) => void
   sessionID: string
+  sessionStatus?: SessionStatusMap[string]
   reason: string
   staleMinutes: number
   timeoutConfigKey: "messageStalenessTimeoutMs" | "sessionGoneTimeoutMs" | "staleTimeoutMs"
@@ -183,7 +192,9 @@ async function interruptStaleTask(args: {
   if (!isCurrent()) return
 
   task.status = "cancelled"
-  task.error = `Stale timeout (${reason} for ${staleMinutes}min${errorSuffix}). This is a FINAL cancellation - do NOT create a replacement task. If the timeout is too short, increase 'background_task.${timeoutConfigKey}' in .omo/omo.jsonc.`
+  task.error =
+    retryingError(args.sessionStatus, staleMinutes) ??
+    `Stale timeout (${reason} for ${staleMinutes}min${errorSuffix}). This is a FINAL cancellation - do NOT create a replacement task. If the timeout is too short, increase 'background_task.${timeoutConfigKey}' in .omo/omo.jsonc.`
   task.completedAt = new Date()
 
   if (task.concurrencyKey) {
@@ -271,6 +282,8 @@ export async function checkAndInterruptStaleTasks(args: {
       if (runtime <= effectiveTimeout) continue
 
       if (shouldRefreshFromSessionActivity) {
+        if (await isSilentChildAtWork(task, { client, sessionID, directory, status: sessionStatuses?.[sessionID] })) continue
+        if (!isCurrent()) continue
         const activityRefresh = await refreshTaskActivityFromSession(task, getSessionActivity, isCurrent)
         if (!isCurrent()) continue
         if (activityRefresh.type === "unavailable") continue
@@ -302,6 +315,7 @@ export async function checkAndInterruptStaleTasks(args: {
           attemptId,
           abortSession: args.abortSession,
           isHandoffReserved: args.isHandoffReserved,
+          sessionStatus: sessionStatuses?.[sessionID],
           reason,
           staleMinutes,
           timeoutConfigKey: sessionGone ? "sessionGoneTimeoutMs" : "messageStalenessTimeoutMs",
@@ -322,6 +336,8 @@ export async function checkAndInterruptStaleTasks(args: {
     if (timeSinceLastUpdate <= effectiveStaleTimeout) continue
 
     if (shouldRefreshFromSessionActivity) {
+      if (await isSilentChildAtWork(task, { client, sessionID, directory, status: sessionStatuses?.[sessionID] })) continue
+      if (!isCurrent()) continue
       const activityRefresh = await refreshTaskActivityFromSession(task, getSessionActivity, isCurrent)
       if (!isCurrent()) continue
       if (activityRefresh.type === "unavailable") continue
@@ -361,6 +377,7 @@ export async function checkAndInterruptStaleTasks(args: {
         attemptId,
         abortSession: args.abortSession,
         isHandoffReserved: args.isHandoffReserved,
+        sessionStatus: sessionStatuses?.[sessionID],
         reason,
         staleMinutes,
         timeoutConfigKey: sessionGone ? "sessionGoneTimeoutMs" : "staleTimeoutMs",
