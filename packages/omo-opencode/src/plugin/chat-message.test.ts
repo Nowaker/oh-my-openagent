@@ -168,10 +168,27 @@ describe("createChatMessageHandler - synthetic/internal messages", () => {
     expect(getSessionAgent("test-session")).toBeUndefined()
   })
 
-  test("does not acknowledge unrelated synthetic continuations as fallback retries", async () => {
+  test.each([
+    {
+      prompt: "a continuation of OMO's own",
+      text: `go on\n${OMO_INTERNAL_INITIATOR_MARKER}`,
+      asked: ["runtimeFallback"],
+    },
+    {
+      prompt: "a note that starts no turn",
+      text: `note\n${OMO_INTERNAL_INITIATOR_MARKER}\n<!-- OMO_INTERNAL_NOREPLY -->`,
+      asked: [],
+    },
+    { prompt: "somebody else's synthetic text", text: "note", asked: [] },
+  ])("asks only the runtime fallback for the model of $prompt: $asked", async ({ text, asked }) => {
     // given
     const hookCalls: string[] = []
     const args = createMockHandlerArgs({ shouldOverride: true })
+    args.hooks.keywordDetector = {
+      "chat.message": async () => {
+        hookCalls.push("keywordDetector")
+      },
+    }
     args.hooks.runtimeFallback = {
       "chat.message": async () => {
         hookCalls.push("runtimeFallback")
@@ -183,7 +200,7 @@ describe("createChatMessageHandler - synthetic/internal messages", () => {
       parts: [
         {
           type: "text",
-          text: `todo continuation\n${OMO_INTERNAL_INITIATOR_MARKER}`,
+          text,
           synthetic: true,
         },
       ],
@@ -194,7 +211,7 @@ describe("createChatMessageHandler - synthetic/internal messages", () => {
 
     // then
     expect(args._appliedSessions).toEqual([])
-    expect(hookCalls).toEqual([])
+    expect(hookCalls).toEqual(asked)
     expect(getSessionAgent("test-session")).toBeUndefined()
   })
 

@@ -2,11 +2,16 @@ import type { HookDeps } from "./types"
 import { parseModelString } from "@oh-my-opencode/model-core"
 import { HOOK_NAME } from "./constants"
 import { log } from "../../shared/logger"
-import { createFallbackState, isModelInCooldown, stringifyRuntimeModelWithVariant } from "./fallback-state"
+import {
+  areRuntimeModelsEquivalent,
+  createFallbackState,
+  isModelInCooldown,
+  stringifyRuntimeModelWithVariant,
+} from "./fallback-state"
 import { buildRetryModelPayload } from "./retry-model-payload"
 import { resolveRuntimeModelSettings } from "./runtime-model-settings"
 import { getSessionAgent } from "../../features/claude-code-session-state"
-import { hasInternalInitiatorMarker } from "../../shared/internal-initiator-marker"
+import { hasInternalInitiatorMarker, isInternalTurnPromptParts } from "../../shared/internal-initiator-marker"
 import {
   hasRuntimeFallbackRetryMarker,
   isRuntimeFallbackRetryTextParts,
@@ -106,9 +111,18 @@ export function createChatMessageHandler(deps: HookDeps) {
 
     sessionLastAccess.set(sessionID, Date.now())
 
-    const requestedModel = stringifyRuntimeModelWithVariant(input.model, output.message.variant ?? input.variant)
+    const namedModel = stringifyRuntimeModelWithVariant(input.model, output.message.variant ?? input.variant)
+    const isRetry = isRuntimeFallbackRetryTextParts(output.parts)
+    const isOwnPrompt = !isRetry && isInternalTurnPromptParts(output.parts)
+    // A prompt of OMO's own names the model it last saw in the session, which can be the one that failed. That is
+    // nobody's choice of a model, so it counts as naming none.
+    const namesFailedModel = [state.originalModel, ...state.failedModels.keys()].some((model) =>
+      areRuntimeModelsEquivalent(namedModel, model),
+    )
+    const requestedModel = isOwnPrompt && namesFailedModel ? undefined : namedModel
+    if (isOwnPrompt && requestedModel && requestedModel !== state.currentModel) return
 
-    if (requestedModel && state.pendingFallbackModel === requestedModel) {
+    if (!isOwnPrompt && requestedModel && state.pendingFallbackModel === requestedModel) {
       state.pendingFallbackModel = undefined
       state.pendingFallbackPromptMayHaveBeenAccepted = false
       clearModelLessRetryKeys(sessionID)
@@ -120,7 +134,7 @@ export function createChatMessageHandler(deps: HookDeps) {
     // this dispatch would otherwise be misread as a manual model change and
     // reset originalModel to the fallback model, enabling a backward hop to
     // the just-failed primary (issue #6751). Never reset on marked dispatches.
-    if (isRuntimeFallbackRetryTextParts(output.parts)) {
+    if (isRetry) {
       if (requestedModel && requestedModel !== state.currentModel) {
         log(`[${HOOK_NAME}] Ignoring model mismatch on marked fallback retry dispatch`, {
           sessionID,

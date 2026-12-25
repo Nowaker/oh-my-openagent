@@ -516,4 +516,59 @@ describe("createChatMessageHandler runtime fallback model override", () => {
     expect(state.attemptCount).toBe(0)
     expect(state.fallbackIndex).toBe(-1)
   })
+
+  const FAILED = { providerID: "openai", modelID: "gpt-5.4" }
+  const FALLBACK = { providerID: "google", modelID: "gemini-2.5-pro" }
+  const OTHER = { providerID: "anthropic", modelID: "claude-opus-4-7" }
+
+  test.each([
+    { names: "no model", model: undefined, runsOn: FALLBACK },
+    { names: "the model that failed", model: FAILED, runsOn: FALLBACK },
+    { names: "the fallback model", model: FALLBACK, runsOn: FALLBACK },
+    { names: "another model on purpose", model: OTHER, runsOn: OTHER },
+  ])(
+    "#given a session on its fallback model #when OMO's own prompt names $names #then it runs on $runsOn.modelID and the fallback stays",
+    async ({ model, runsOn }) => {
+      // given
+      const deps = createDeps()
+      const sessionID = "session-own-prompt"
+      const state = createFallbackState("openai/gpt-5.4")
+      state.currentModel = "google/gemini-2.5-pro"
+      state.fallbackIndex = 0
+      state.attemptCount = 1
+      state.failedModels.set("openai/gpt-5.4", Date.now())
+      deps.sessionStates.set(sessionID, state)
+      const message = { model: model ?? FAILED }
+
+      // when
+      await createChatMessageHandler(deps)(
+        { sessionID, ...(model && { model }) },
+        { message, parts: [{ type: "text", text: `go on\n${OMO_INTERNAL_INITIATOR_MARKER}` }] },
+      )
+
+      // then
+      expect(message.model).toEqual(runsOn)
+      expect(deps.sessionStates.get(sessionID)).toBe(state)
+      expect(state.currentModel).toBe("google/gemini-2.5-pro")
+    },
+  )
+
+  test("#given a fallback retry that is still pending #when OMO's own prompt names its model #then the retry stays pending", async () => {
+    // given
+    const deps = createDeps()
+    const sessionID = "session-own-prompt-pending"
+    const state = createFallbackState("openai/gpt-5.4")
+    state.currentModel = "google/gemini-2.5-pro"
+    state.pendingFallbackModel = "google/gemini-2.5-pro"
+    deps.sessionStates.set(sessionID, state)
+
+    // when
+    await createChatMessageHandler(deps)(
+      { sessionID, model: FALLBACK },
+      { message: { model: FALLBACK }, parts: [{ type: "text", text: `go on\n${OMO_INTERNAL_INITIATOR_MARKER}` }] },
+    )
+
+    // then
+    expect(state.pendingFallbackModel).toBe("google/gemini-2.5-pro")
+  })
 })

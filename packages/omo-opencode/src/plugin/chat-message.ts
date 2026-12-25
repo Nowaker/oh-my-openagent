@@ -1,5 +1,6 @@
 import type { OhMyOpenCodeConfig } from "../config"
 
+import { isInternalTurnPromptParts } from "../shared/internal-initiator-marker"
 import { updateSessionAgent } from "../features/claude-code-session-state"
 import { detectSlashCommand, extractPromptText } from "../hooks/auto-slash-command/detector"
 import { isRuntimeFallbackRetryTextParts, isSyntheticOrInternalOnlyTextParts, log } from "../shared"
@@ -82,7 +83,9 @@ export function createChatMessageHandler(args: {
   return async (input: ChatMessageInput, output: ChatMessageHandlerOutput): Promise<void> => {
     const nativeGoalCommand = consumeNativeGoalCommandMarker(output.parts)
     if (isSyntheticOrInternalOnlyTextParts(output.parts)) {
-      if (isRuntimeFallbackRetryTextParts(output.parts)) {
+      // Only a chat.message hook can give a prompt the fallback model: one of OMO's own that names no model runs on the
+      // agent's pinned one, which may be the model that just failed.
+      if (isRuntimeFallbackRetryTextParts(output.parts) || isInternalTurnPromptParts(output.parts)) {
         await hooks.runtimeFallback?.["chat.message"]?.(input, output)
       }
       log("[chat-message] Skipping synthetic/internal-only message", {

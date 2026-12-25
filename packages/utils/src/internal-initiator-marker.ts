@@ -50,6 +50,15 @@ export function isSyntheticOrInternalOnlyTextParts(
   return textParts.length > 0 && textParts.every(isSyntheticOrInternalTextPart)
 }
 
+/** Whether OMO wrote this prompt itself to start a turn, such as a continuation; its no-reply notes start none. */
+export function isInternalTurnPromptParts(parts: readonly InternalInitiatorTextPartLike[] | undefined): boolean {
+  const textParts = (parts ?? []).filter(isTextPartLike)
+  return (
+    textParts.length > 0 &&
+    textParts.every((part) => hasInternalInitiatorMarker(part.text) && !hasInternalNoReplyMarker(part.text))
+  )
+}
+
 export function isSyntheticOrInternalUserMessage(message: InternalInitiatorMessageLike): boolean {
   const role = message.info?.role ?? message.role
   return role === "user" && isSyntheticOrInternalOnlyTextParts(message.parts)
