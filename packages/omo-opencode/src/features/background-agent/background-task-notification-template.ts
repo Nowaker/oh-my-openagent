@@ -112,6 +112,11 @@ function remainingLine(allComplete: boolean, remainingCount: number): string {
     : `${remainingCount} other background task${remainingCount === 1 ? " is" : "s are"} still running; each one reports on its own. Do not poll.`
 }
 
+/** Whether the parent has to decide about a failed task; not when a person ended it, which its note says to respect. */
+function needsDecision({ statusText, result }: BackgroundTaskNotificationInput): boolean {
+  return statusText !== "COMPLETED" && !result?.ended
+}
+
 const FAILURE_HINT =
   "**ACTION REQUIRED:** This task did not complete. Check the error and decide whether to retry, cancel related tasks, or continue."
 
@@ -172,7 +177,7 @@ export function buildBackgroundTaskNotificationText(input: BackgroundTaskNotific
   const continueHint = task.sessionId
     ? ` Continue this child with \`task(task_id="${task.sessionId}", prompt="...")\`.`
     : ""
-  const failureHint = statusText === "COMPLETED" ? "" : `\n${FAILURE_HINT}`
+  const failureHint = needsDecision(input) ? `\n${FAILURE_HINT}` : ""
 
   return `<system-reminder>
 ${headers.join("\n")}
@@ -234,6 +239,6 @@ ${headers.join("\n")}
 ${TASK_NOTIFICATION_PREAMBLE}
 ${envelope.join("\n")}
 ${timelines.map((timeline) => `${timeline}\n`).join("")}${remainingLine(last?.allComplete ?? true, last?.remainingCount ?? 0)}
-${readMore} Continue a child with \`task(task_id="<its session-id>", prompt="...")\`.${failures.length > 0 ? `\n${FAILURE_HINT}` : ""}
+${readMore} Continue a child with \`task(task_id="<its session-id>", prompt="...")\`.${members.some(needsDecision) ? `\n${FAILURE_HINT}` : ""}
 </system-reminder>`
 }

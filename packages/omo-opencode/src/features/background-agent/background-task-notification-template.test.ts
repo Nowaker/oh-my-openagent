@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
+import { buildBackgroundTaskNotificationText, buildTaskGroupNotificationText } from "./background-task-notification-template"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 
 function headerLines(notification: string): string[] {
@@ -53,6 +53,30 @@ describe("buildBackgroundTaskNotificationText", () => {
       // then
       expect(tag(notification, "note")).toBeTruthy()
       expect(tag(notification, "result")).toBeUndefined()
+    })
+  })
+
+  describe("#given a fork a person ended before it had an answer, which counts as failed", () => {
+    const member = (id: string, ended?: "cancel") => ({
+      task: { id, sessionId: `ses_${id}`, description: "Fork", status: "error" as const, error: "The fork ended without an answer" },
+      duration: "5s",
+      statusText: "ERROR" as const,
+      allComplete: true,
+      remainingCount: 0,
+      ...(ended && { result: { text: "", truncated: false, ended } }),
+    })
+
+    test("#when building its notice, alone or in a group #then it keeps its note and status, and only another failure asks for a decision", () => {
+      // when
+      const alone = buildBackgroundTaskNotificationText(member("bg_1", "cancel"))
+      const group = buildTaskGroupNotificationText("grp_1", [member("bg_1", "cancel")])
+      const withFailure = buildTaskGroupNotificationText("grp_1", [member("bg_1", "cancel"), member("bg_2")])
+
+      // then
+      expect(tag(alone, "status")).toBe("error")
+      for (const notification of [alone, group, withFailure]) expect(tag(notification, "note")).toBeTruthy()
+      for (const notification of [alone, group]) expect(notification).not.toContain("ACTION REQUIRED")
+      expect(withFailure).toContain("ACTION REQUIRED")
     })
   })
 
