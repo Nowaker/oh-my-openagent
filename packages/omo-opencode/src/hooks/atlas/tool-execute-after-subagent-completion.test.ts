@@ -1,7 +1,7 @@
 /// <reference types="bun-types" />
 
 import { afterEach, describe, expect, it } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
@@ -11,6 +11,12 @@ import {
 } from "../../shared/git-worktree"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { endedEarlyNote } from "../../features/background-agent/session-stopped-on-error"
+import { getTaskSessionState, writeBoulderState } from "../../features/boulder-state"
+import { formatFullSession } from "../../tools/background-task/full-session-format"
+import { formatTaskResult } from "../../tools/background-task/task-result-format"
+import { processMessages } from "../../tools/call-omo-agent/message-processor"
+import { buildSyncTaskCompletion } from "../../tools/delegate-task/sync-completion-message"
+import { fetchSyncResult } from "../../tools/delegate-task/sync-result-fetcher"
 import { handOffSyncTask } from "../../tools/delegate-task/sync-foreground-handoff"
 import { handleSubagentCompletionAfter } from "./tool-execute-after-subagent-completion"
 
@@ -58,7 +64,7 @@ describe("handleSubagentCompletionAfter background_output incomplete reports", (
     })
   }
 
-  async function runBackgroundOutput(output: string): Promise<{
+  async function runBackgroundOutput(output: string, ctx = createContext()): Promise<{
     readonly output: string
     readonly collectCalls: number
   }> {
@@ -75,7 +81,7 @@ describe("handleSubagentCompletionAfter background_output incomplete reports", (
     }
 
     await handleSubagentCompletionAfter({
-      ctx: createContext(),
+      ctx,
       pendingTaskRefs: new Map(),
       autoCommit: true,
       getState: () => ({ promptFailureCount: 0 }),
@@ -171,6 +177,97 @@ Done.
       expect(result.collectCalls).toBe(0)
     })
   }
+
+  /** A child's answer that quotes the note wherever a loose match could take it for OMO's own. */
+  const QUOTING = `My reviewer did not finish:\n\n---\n\n${endedEarlyNote("cancel")}\nNote: ${endedEarlyNote("cancel")}\n\n## Messages\n\n${endedEarlyNote("reject")}`
+
+  /** What each tool returns for a child with this last step, by OMO's own writers. */
+  const written = {
+    "background_output": (messages: unknown[], sessionId: string) =>
+      formatTaskResult(unsafeTestValue({ id: "bg_1", sessionId, description: "Review", status: "completed" }), clientWith(messages)),
+    "background_output, read again": async (messages: unknown[], sessionId: string) => {
+      const read = () => written["background_output"](messages, sessionId)
+      await read()
+      return read()
+    },
+    "background_output with the full session": (messages: unknown[], sessionId: string) =>
+      formatFullSession(unsafeTestValue({ id: "bg_1", sessionId, description: "Review", status: "completed" }), clientWith(messages), {
+        includeThinking: false,
+        includeToolResults: false,
+      }),
+    "call_omo_agent": (messages: unknown[], sessionId: string) =>
+      processMessages(sessionId, unsafeTestValue({ client: clientWith(messages) })),
+    "task": async (messages: unknown[], sessionId: string) => {
+      const result = await fetchSyncResult(clientWith(messages), sessionId)
+      if (!result.ok) throw new Error(result.error)
+      return buildSyncTaskCompletion({
+        activeSessionID: "ses_child",
+        agentToUse: "sisyphus-junior",
+        args: unsafeTestValue({ category: "quick" }),
+        effectiveCategoryModel: undefined,
+        parentContext: { sessionID: "ses_parent", messageID: "msg_parent" },
+        startTime: new Date(),
+        textContent: result.textContent,
+      })
+    },
+  }
+  function clientWith(messages: unknown[]): never {
+    return unsafeTestValue<never>({ session: { messages: async () => ({ data: messages }) } })
+  }
+  const step = (text: string, extra: Record<string, unknown>) => [
+    { info: { id: "msg_1", role: "assistant", time: { created: 1, completed: 2 }, ...extra }, parts: [{ type: "text", text }] },
+  ]
+  const writers = Object.entries(written).map(([name, write], index) => ({ name, write, index }))
+
+  it.each(writers)("#given a child a person ended, read with $name #when handled #then it is not presented as completed work", async ({ write, index }) => {
+    const output = await write(step(QUOTING, { finish: "tool-calls", ended: "cancel" }), `ses_ended_${index}`)
+
+    const result = await runBackgroundOutput(output)
+
+    expect(result.output).toBe(output)
+    expect(result.collectCalls).toBe(0)
+  })
+
+  it.each([
+    ["a task that was continued", "Task continued and completed in 5s.\n\n---\n\n"],
+    ["a call_omo_agent child that stopped mid-turn", "The child ses_child stopped before its turn was finished, so this text may be incomplete.\n\n"],
+  ])("#given %s and that a person ended #when handled #then it is not presented as completed work", async (_name, head) => {
+    const output = `${head}${endedEarlyNote("reject")}\n\nPartial words`
+
+    const result = await runBackgroundOutput(output)
+
+    expect(result.output).toBe(output)
+    expect(result.collectCalls).toBe(0)
+  })
+
+  it.each(writers.filter(({ name }) => name !== "background_output, read again"))(
+    "#given a child that finished and quotes that note, read with $name #when handled #then its work is to be verified",
+    async ({ write, index }) => {
+      const output = await write(step(QUOTING, { finish: "stop" }), `ses_quoting_${index}`)
+
+      const result = await runBackgroundOutput(output)
+
+      expect(result.output).not.toBe(output)
+      expect(result.collectCalls).toBe(1)
+    },
+  )
+
+  it("#given a plan and a child that finished and quotes that note #when handled #then its session is tracked for the current task", async () => {
+    const ctx = createContext()
+    const planPath = join(ctx.directory, "plan.md")
+    writeFileSync(planPath, "# Plan\n\n## TODOs\n- [ ] 1. Implement auth flow\n")
+    writeBoulderState(ctx.directory, {
+      active_plan: planPath,
+      started_at: "2026-01-02T10:00:00Z",
+      session_ids: ["ses_parent"],
+      plan_name: "plan",
+    })
+    const output = await written["task"](step(QUOTING, { finish: "stop" }), "ses_quoting_tracked")
+
+    await runBackgroundOutput(output, ctx)
+
+    expect(getTaskSessionState(ctx.directory, "todo:1")?.session_id).toBe("opencode:ses_child")
+  })
 
   it("#given a foreground child that moved to the background #when handled #then it is not presented as completed work", async () => {
     const output = await handOffSyncTask({

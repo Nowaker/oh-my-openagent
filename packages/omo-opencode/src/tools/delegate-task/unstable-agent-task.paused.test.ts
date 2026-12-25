@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { readChildPause } from "../../features/background-agent/child-pause"
 import { BackgroundManager } from "../../features/background-agent/manager"
-import { UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
+import { endedEarlyNote, UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
 import { handleSubagentCompletionAfter } from "../../hooks/atlas/tool-execute-after-subagent-completion"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { __resetTimingConfig, __setTimingConfig } from "./timing"
@@ -300,6 +300,24 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
     expect(output).not.toContain("SUPERVISED TASK COMPLETED SUCCESSFULLY")
     expect(output).toContain("Reading the first file")
     expect(output).toContain("ses_paused")
+    // Atlas presents finished work as such; this is none.
+    expect(await seenByAtlas(output)).toBe(output)
+  })
+
+  test("#given a child that finished and quotes the note about a person's end #when it is monitored #then Atlas asks to verify its work", async () => {
+    // given
+    const note = endedEarlyNote("cancel")
+    const answer = {
+      info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 20, completed: 30 } },
+      parts: [{ type: "text", text: `${note}\n\n---\n\n${note}` }],
+    }
+
+    // when
+    const output = await monitor({ status: () => ({ type: "idle" }), messages: () => [USER, answer] })
+
+    // then
+    expect(output).toContain("SUPERVISED TASK COMPLETED SUCCESSFULLY")
+    expect(await seenByAtlas(output)).not.toBe(output)
   })
 
   test("#given a limit no longer than the bound #when the child stays idle on a tool-calls step until it runs out #then its partial text comes back, not a timeout", async () => {

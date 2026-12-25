@@ -74,9 +74,26 @@ export function endedEarlyNote(ended: EndedEarly): string {
   return `The child was ended by a person before its answer: ${how}. Any text is what it had written until then and may be incomplete. Do not restart it unless you are asked to.`
 }
 
-/** Whether a text for the parent carries that note. */
-export function hasEndedEarlyNote(text: string): boolean {
-  return text.includes(endedEarlyNote("cancel")) || text.includes(endedEarlyNote("reject"))
+/** What OMO writes before a child's text: the heads of `background_output`, `task` and `call_omo_agent` results. */
+const RESULT_HEADS = [
+  /^Task Result\n[\s\S]*?\nSession ID: [^\n]*\n\n---\n\n/,
+  /^Task (?:continued and )?completed in [\s\S]*?\n\n---\n\n/,
+  /^SUPERVISED TASK STOPPED BEFORE ITS TURN WAS FINISHED\n\n/,
+  /^The child \S+ stopped before its turn was finished, so this text may be incomplete\.\n\n/,
+]
+const FULL_SESSION_HEAD = /^# Full Session Output\n[\s\S]*?\n\n## Messages(?:\n|$)/
+
+/**
+ * Whether a tool's output carries that note where OMO writes it: right after the head, or as the last line of a full
+ * session's head. A child can quote the note anywhere in its text, for example about a child of its own. Only an answer
+ * that opens with the exact sentence cannot be told apart.
+ */
+export function hasEndedEarlyNote(output: string): boolean {
+  const notes = [endedEarlyNote("cancel"), endedEarlyNote("reject")]
+  const session = FULL_SESSION_HEAD.exec(output)
+  if (session) return notes.some((note) => session[0].trimEnd().endsWith(`\nNote: ${note}\n\n## Messages`))
+  const head = RESULT_HEADS.map((pattern) => pattern.exec(output)?.[0]).find((match) => match !== undefined) ?? ""
+  return notes.some((note) => output.startsWith(note, head.length))
 }
 
 type StepPart = { readonly type?: unknown; readonly metadata?: unknown; readonly state?: unknown }
