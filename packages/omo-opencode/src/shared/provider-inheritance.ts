@@ -65,6 +65,14 @@ export function isClaudeProvider(providerID: string | undefined): boolean {
   return providerID !== undefined && (isClaudeOnlyRoute(providerID) || plainProvider(providerID) === "anthropic")
 }
 
+/**
+ * Whether a provider names accounts of its own for Claude or ChatGPT work: cybersec, restricted, or one pinned account.
+ * Plain and tier providers do not; they differ only in how far they open the shared pool.
+ */
+export function isAccountRoute(providerID: string): boolean {
+  return /^(?:anthropic|openai)-/.test(providerID) && loanerTier(providerID) === undefined
+}
+
 /** Whether children of a parent on this model inherit its provider or its tier. */
 export function inheritsProvider(model: { readonly providerID?: string } | undefined): boolean {
   return isClaudeOnlyRoute(model?.providerID) || loanerTier(model?.providerID) !== undefined

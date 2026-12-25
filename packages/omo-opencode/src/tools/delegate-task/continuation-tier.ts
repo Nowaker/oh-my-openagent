@@ -6,6 +6,9 @@ import { log } from "../../shared/logger"
 import type { FallbackEntry } from "../../shared/model-requirements"
 import { parseModelString } from "../../shared/model-string-parser"
 import {
+  inheritProviderFallbackChain,
+  isAccountRoute,
+  isClaudeOnlyRoute,
   keptPlainNote,
   loanerTier,
   plainProvider,
@@ -17,11 +20,14 @@ import { isRecord } from "../../shared/record-type-guard"
 
 const CHILD_READ_TIMEOUT_MS = 5_000
 
+type StoredModel = ModelRef & { readonly variant?: string }
 type PinConfig = Pick<ExecutorContext, "agentOverrides" | "userCategories" | "providerModels">
 
 export interface ContinuationPlacement<T extends ModelRef> {
   /** The model to continue on; the one passed in when nothing moves. */
-  readonly model: T | ModelRef | undefined
+  readonly model: T | StoredModel | undefined
+  /** Set when `model` is the child's stored one, which brings its own variant and none of the caller's settings. */
+  readonly stored?: StoredModel
   readonly moved: boolean
   /** The child's fallback chain, taken along to where the child goes. */
   readonly placeChain: (chain: FallbackEntry[] | undefined) => FallbackEntry[] | undefined
@@ -34,12 +40,17 @@ export interface ContinuationPlacement<T extends ModelRef> {
  * someone else put the child where it is.
  *
  * Someone else did when the tier of the session row's model differs from the
- * tier of the child's first message. OMO's own prompts carry its internal
- * marker, and the engine never writes the row from those, while a prompt or an
- * unpause that names a model does. A child whose configured pin names its tier
- * stays as well. Only the tier part counts; the model stays OMO's. A parent that
- * moved to `anthropic-cybersec` or `anthropic-restricted` has left the tier like
- * any other: its child goes back to plain, and never on to that provider.
+ * tier of the child's first message. The engine writes the row from the child's
+ * launch and from a prompt or an unpause that names a model. It does not write it
+ * from OMO's continuations and fallback retries, which name their route for one
+ * turn (`../../shared/prompt-origin`), nor from OMO's notices. A child whose
+ * configured pin names its tier stays as well. Only the tier part counts; the
+ * model stays OMO's. A parent that moved to `anthropic-cybersec` or
+ * `anthropic-restricted` has left the tier like any other: its child goes back to
+ * plain, and never on to that provider.
+ *
+ * A child stored on cybersec, restricted or a pinned account is sent there, on
+ * its stored model, wherever OMO last sent it or would send it by its config.
  *
  * What this cannot see:
  * - someone who puts the child back on its first tier leaves no trace, and
@@ -62,11 +73,23 @@ export async function placeContinuation<T extends ModelRef>(input: {
 }): Promise<ContinuationPlacement<T>> {
   const { client, sessionID, parent } = input
   const unchanged = { model: input.current, moved: false, placeChain: (chain: FallbackEntry[] | undefined) => chain }
+  const row = await readStoredModel(client, sessionID)
+  const stored = row === "unreadable" ? undefined : row
+  if (stored && isAccountRoute(stored.providerID)) {
+    const context = isClaudeOnlyRoute(stored.providerID)
+      ? { sessionID, agent: input.agent, listed: await loadEngineModels(client) }
+      : undefined
+    const placeChain = (chain: FallbackEntry[] | undefined) =>
+      context ? inheritProviderFallbackChain(stored, chain, context) : chain
+    if (input.current?.providerID === stored.providerID) return { ...unchanged, placeChain }
+    log("[loaner-tier] continued child sent on its stored route", {
+      sessionID, from: input.current?.providerID, to: stored.providerID,
+    })
+    return { model: stored, stored, moved: true, placeChain }
+  }
   if (!parent) return unchanged
 
   const parentTier = loanerTier(parent.providerID)
-  const row = await readStoredModel(client, sessionID)
-  const stored = row === "unreadable" ? undefined : row
   const current = input.current ?? stored
   const family = current && plainProvider(current.providerID)
   if (!current || !family) return unchanged
@@ -143,13 +166,15 @@ function isPinnedTo(providerID: string, input: { readonly agent?: string; readon
 async function readStoredModel(
   client: Pick<OpencodeClient, "session">,
   sessionID: string,
-): Promise<ModelRef | undefined | "unreadable"> {
+): Promise<StoredModel | undefined | "unreadable"> {
   try {
     const response = await client.session.get({ path: { id: sessionID }, signal: AbortSignal.timeout(CHILD_READ_TIMEOUT_MS) })
     if (!isRecord(response) || !isRecord(response.data)) return "unreadable"
     const model = isRecord(response.data.model) ? response.data.model : undefined
     const modelID = model?.id ?? model?.modelID
-    return typeof model?.providerID === "string" && typeof modelID === "string" ? { providerID: model.providerID, modelID } : undefined
+    if (typeof model?.providerID !== "string" || typeof modelID !== "string") return undefined
+    const variant = typeof model.variant === "string" && model.variant !== "default" ? model.variant : undefined
+    return { providerID: model.providerID, modelID, ...(variant ? { variant } : {}) }
   } catch (error) {
     log("[loaner-tier] Could not read a continued child's session", { sessionID, error: String(error) })
     return "unreadable"

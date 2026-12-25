@@ -18,18 +18,16 @@ import { createOrGetSession } from "./session-creator"
 import { processMessages } from "./message-processor"
 import { waitForCompletion } from "./completion-poller"
 import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
-import { rememberEngineModels } from "../../shared/engine-models"
+import { keepEngineCatalog } from "../../shared/engine-catalog"
+import { loadEngineModels } from "../../shared/engine-models"
+import { placeLaunch } from "../../shared/launch-placement"
 import {
-  inheritProviderFallbackChain,
-  inheritProviderModel,
   isClaudeOnlyRoute,
   loanerTier,
   plainProvider,
   providerOnTier,
   replaceProviders,
-  unlistedModelNote,
   withNote,
-  type ModelListed,
 } from "../../shared/provider-inheritance"
 import { placeContinuation, readChildModel } from "../delegate-task/continuation-tier"
 import { resolveParentContext } from "../delegate-task/parent-context-resolver"
@@ -114,7 +112,7 @@ type ResolvedRoute = {
 
 /**
  * The child follows its parent's provider and tier (`../../shared/provider-inheritance`); a continued session only
- * unless someone else moved it (`../delegate-task/continuation-tier`).
+ * unless someone else moved it or it is stored on accounts of its own (`../delegate-task/continuation-tier`).
  */
 async function followParent(
   client: PluginInput["client"],
@@ -122,18 +120,20 @@ async function followParent(
   agent: string,
   continuedSessionID: string | undefined,
   resolved: ResolvedRoute,
-  config: { agentOverrides?: AgentOverrides; userCategories?: CategoriesConfig; listed: ModelListed },
+  config: { agentOverrides?: AgentOverrides; userCategories?: CategoriesConfig },
 ): Promise<ResolvedRoute> {
   const providers = [resolved.model?.providerID, ...(resolved.fallbackChain ?? []).flatMap((entry) => entry.providers)]
-  if (!providers.some((provider) => provider !== undefined && plainProvider(provider) !== undefined)) return resolved
+  if (!continuedSessionID && !providers.some((provider) => provider !== undefined && plainProvider(provider) !== undefined)) {
+    return resolved
+  }
   const { model: parent } = await resolveParentContext(toolCtx, client)
-  // The configured model is the child's, but where a continued child runs now is what its last message says.
-  const tier = continuedSessionID && loanerTier((await readChildModel(client, continuedSessionID, "desc"))?.providerID)
-  // Under a cybersec or restricted parent only a child on a tier is placed; any other follows like a new one.
-  if (continuedSessionID && (tier || !isClaudeOnlyRoute(parent?.providerID))) {
+  if (continuedSessionID) {
+    // The configured model is the child's, but where a continued child runs now is what its last message says.
+    const tier = loanerTier((await readChildModel(client, continuedSessionID, "desc"))?.providerID)
+    const listed = await loadEngineModels(client)
     const onLastTier = (provider: string, model: string): string => {
       const target = plainProvider(provider) === provider ? providerOnTier(provider, tier) : provider
-      return target === provider || config.listed(model, target) ? target : provider
+      return target === provider || listed(model, target) ? target : provider
     }
     const { model, fallbackChain } = resolved
     const placement = await placeContinuation({
@@ -145,19 +145,17 @@ async function followParent(
       category: undefined,
       pins: config,
     })
-    return {
-      model: placement.model,
-      fallbackChain: placement.placeChain(fallbackChain && replaceProviders(fallbackChain, onLastTier)),
-      note: placement.note,
+    // Under a cybersec or restricted parent only a child on a tier or on accounts of its own is placed; any other
+    // follows like a new one.
+    if (tier || placement.moved || !isClaudeOnlyRoute(parent?.providerID)) {
+      return {
+        model: placement.model,
+        fallbackChain: placement.placeChain(fallbackChain && replaceProviders(fallbackChain, onLastTier)),
+        note: placement.note,
+      }
     }
   }
-  const context = { sessionID: toolCtx.sessionID, agent, listed: config.listed }
-  const model = inheritProviderModel(parent, resolved.model, context)
-  return {
-    model,
-    fallbackChain: inheritProviderFallbackChain(parent, resolved.fallbackChain, context),
-    note: unlistedModelNote(parent, resolved.model, model),
-  }
+  return placeLaunch({ client, parent, ...resolved, sessionID: toolCtx.sessionID, agent })
 }
 
 export function createCallOmoAgent(
@@ -221,6 +219,7 @@ export function createCallOmoAgent(
         return undefined
       })
       if (!catalog?.data) return `Error: Could not read configured models for agent "${normalizedAgent}".`
+      keepEngineCatalog(ctx.client, catalog)
       const availableModels = new Set(
         catalog.data.providers.flatMap(({ id, models }) => Object.keys(models).map((modelID) => `${id}/${modelID}`)),
       )
@@ -237,7 +236,7 @@ export function createCallOmoAgent(
         normalizedAgent,
         args.session_id,
         resolved,
-        { agentOverrides, userCategories, listed: rememberEngineModels(availableModels) },
+        { agentOverrides, userCategories },
       )
       if (!resolvedModel) {
         return `Error: No configured model is available for agent "${normalizedAgent}".`

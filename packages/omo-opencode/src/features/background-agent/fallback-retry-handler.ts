@@ -10,6 +10,8 @@ import {
   hasMoreFallbacks,
   selectFallbackProvider,
 } from "../../shared/model-error-classifier"
+import { engineLists, isInheritedRoute, listedByEngine } from "../../shared/engine-models"
+import { inheritProviderFallbackChain } from "../../shared/provider-inheritance"
 import { transformModelForProvider } from "../../shared/provider-model-id-transform"
 import { abortWithTimeout } from "./abort-with-timeout"
 import { ensureCurrentAttempt, scheduleRetryAttempt } from "./attempt-lifecycle"
@@ -81,7 +83,12 @@ export async function tryFallbackRetry(args: {
     onRetrying,
   } = args
   const deps = { ...defaultFallbackRetryHandlerDeps, ...args.deps }
-  const fallbackChain = task.fallbackChain
+  // The retry is a new child, so an entry that is still plain follows the parent like one.
+  const fallbackChain = inheritProviderFallbackChain(task.parentModel, task.fallbackChain, {
+    sessionID: task.sessionId ?? task.id,
+    agent: task.agent,
+    listed: listedByEngine,
+  })
   const canUseProviderExhaustionFallback = deps.isProviderExhaustionFallbackEligible(errorInfo)
   const canRetry =
     (deps.shouldRetryError(errorInfo) || canUseProviderExhaustionFallback) &&
@@ -98,8 +105,12 @@ export async function tryFallbackRetry(args: {
 
   const isReachable = (entry: FallbackEntry): boolean => {
     if (!connectedSet) return true
-    return entry.providers.some((provider) => connectedSet.has(provider.toLowerCase()))
+    return entry.providers.some((provider) => isInheritedRoute(provider) || connectedSet.has(provider.toLowerCase()))
   }
+  /* Every opencode process rewrites the shared cache with its own list, so for a tier or cybersec only this engine's
+     list counts. Before it is known the entry stays: placement put it there because it was listed. */
+  const servesRoute = (provider: string, model: string): boolean =>
+    engineLists(deps.transformModelForProvider(provider, model), provider) !== false
 
   let selectedAttemptCount = attemptCount
   let nextFallback: FallbackEntry | undefined
@@ -117,13 +128,18 @@ export async function tryFallbackRetry(args: {
       })
       continue
     }
-    const servingProviders = filterProvidersServingModel({
-      providers: candidate.providers,
-      model: candidate.model,
-      connectedSet,
-      modelsByProvider: providerModelsCache?.models,
-      transformModelForProvider: deps.transformModelForProvider,
-    })
+    const cacheServes = new Set(
+      filterProvidersServingModel({
+        providers: candidate.providers.filter((provider) => !isInheritedRoute(provider)),
+        model: candidate.model,
+        connectedSet,
+        modelsByProvider: providerModelsCache?.models,
+        transformModelForProvider: deps.transformModelForProvider,
+      }),
+    )
+    const servingProviders = candidate.providers.filter((provider) =>
+      isInheritedRoute(provider) ? servesRoute(provider, candidate.model) : cacheServes.has(provider),
+    )
     if (!isReachable({ ...candidate, providers: servingProviders })) {
       deps.log("[background-agent] Skipping fallback no connected provider serves:", {
         taskId: task.id,
@@ -133,7 +149,8 @@ export async function tryFallbackRetry(args: {
       })
       continue
     }
-    const candidateProviderID = deps.selectFallbackProvider(servingProviders, task.model?.providerID)
+    const candidateProviderID =
+      servingProviders.find(isInheritedRoute) ?? deps.selectFallbackProvider(servingProviders, task.model?.providerID)
     const candidateModelID = deps.transformModelForProvider(candidateProviderID, candidate.model)
     const isNoOpFallback =
       !!task.model &&
@@ -186,6 +203,7 @@ export async function tryFallbackRetry(args: {
     variant: nextFallback.variant,
   }
   task.attemptCount = selectedAttemptCount
+  task.fallbackChain = fallbackChain
   const failedAttemptID = ensureCurrentAttempt(task, previousModel).attemptId
   const nextAttempt = failedAttemptID
     ? scheduleRetryAttempt(task, failedAttemptID, nextModel, errorInfo.message)

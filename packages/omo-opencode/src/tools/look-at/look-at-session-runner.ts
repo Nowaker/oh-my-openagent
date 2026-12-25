@@ -11,8 +11,8 @@ import { waitForLookAtSessionResult } from "./session-poller"
 import type { ModelProvider } from "../../config/schema/provider-models"
 import type { PinnedModel } from "../../shared/provider-model-pin"
 import { ProviderPinRegistry } from "../../shared/provider-pin-registry"
-import { loadEngineModels } from "../../shared/engine-models"
-import { inheritProviderModel, inheritsProvider, plainProvider, unlistedModelNote, withNote } from "../../shared/provider-inheritance"
+import { placeLaunch } from "../../shared/launch-placement"
+import { plainProvider, withNote } from "../../shared/provider-inheritance"
 import { resolveParentContext } from "../delegate-task/parent-context-resolver"
 
 interface RunLookAtSessionInput {
@@ -91,13 +91,7 @@ async function inheritParentProvider(
 ): Promise<{ readonly model: typeof model; readonly note?: string }> {
   if (!model || plainProvider(model.providerID) !== model.providerID) return { model }
   const { model: parent } = await resolveParentContext(toolContext, ctx.client)
-  if (!inheritsProvider(parent)) return { model }
-  const placed = inheritProviderModel(parent, model, {
-    sessionID: toolContext.sessionID,
-    agent: MULTIMODAL_LOOKER_AGENT,
-    listed: await loadEngineModels(ctx.client),
-  })
-  return { model: placed, note: unlistedModelNote(parent, model, placed) }
+  return placeLaunch({ client: ctx.client, parent, model, sessionID: toolContext.sessionID, agent: MULTIMODAL_LOOKER_AGENT })
 }
 
 type LookAtDispatch = {

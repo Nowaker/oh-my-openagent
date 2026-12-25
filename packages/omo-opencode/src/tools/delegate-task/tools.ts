@@ -3,14 +3,8 @@ import { tool, type ToolDefinition } from "@opencode-ai/plugin"
 import type { DelegatedModelConfig, ToolContextWithMetadata, DelegateTaskToolOptions } from "./types"
 import { log } from "../../shared/logger"
 import { parseModelString } from "../../shared/model-string-parser"
-import { loadEngineModels } from "../../shared/engine-models"
-import {
-  inheritProviderFallbackChain,
-  inheritProviderModel,
-  inheritsProvider,
-  unlistedModelNote,
-  withNote,
-} from "../../shared/provider-inheritance"
+import { placeLaunch } from "../../shared/launch-placement"
+import { withNote } from "../../shared/provider-inheritance"
 import { buildSystemContent } from "./prompt-builder"
 import {
   resolveSkillContent,
@@ -292,24 +286,23 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         fallbackChain = resolution.fallbackChain
       }
 
-      let placementNote: string | undefined
-      if (inheritsProvider(parentContext.model)) {
-        /* With no resolved model the child runs on the engine's default model,
-           so that is the one that would leave the parent's provider. */
-        const derived = categoryModel ?? parseModelString(systemDefaultModel ?? "")
-        const inheritanceContext = {
-          sessionID: parentContext.sessionID,
-          agent: agentToUse,
-          listed: await loadEngineModels(options.client),
-        }
-        const inherited = inheritProviderModel(parentContext.model, derived, inheritanceContext)
-        placementNote = unlistedModelNote(parentContext.model, derived, inherited)
-        if (inherited && inherited !== derived) {
-          categoryModel = inherited
-          actualModel = `${inherited.providerID}/${inherited.modelID}`
-        }
-        fallbackChain = inheritProviderFallbackChain(parentContext.model, fallbackChain, inheritanceContext)
+      /* With no resolved model the child runs on the engine's default model,
+         so that is the one that would leave the parent's provider. */
+      const derived = categoryModel ?? parseModelString(systemDefaultModel ?? "")
+      const placement = await placeLaunch({
+        client: options.client,
+        parent: parentContext.model,
+        model: derived,
+        fallbackChain,
+        sessionID: parentContext.sessionID,
+        agent: agentToUse,
+      })
+      const placementNote = placement.note
+      if (placement.model && placement.model !== derived) {
+        categoryModel = placement.model
+        actualModel = `${categoryModel.providerID}/${categoryModel.modelID}`
       }
+      fallbackChain = placement.fallbackChain
 
       const systemContent = buildSystemContent({
         skillContent,

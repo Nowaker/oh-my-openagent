@@ -161,15 +161,18 @@ export async function executeSyncContinuation(
       category: args.category ?? SessionCategoryRegistry.get(continuationID),
       pins: executorCtx,
     })
-    resumeModel = placement.model
+    resumeModel = placement.model && { providerID: placement.model.providerID, modelID: placement.model.modelID }
     placementNote = placement.note
     placeSessionFallbackChain(executorCtx.modelFallbackControllerAccessor, continuationID, placement)
-    const modelConfig = resumeModel
-      ? { ...saved?.model, ...resumeModel, variant: sameSavedModel ? saved?.model?.variant : undefined }
-      : undefined
+    const modelConfig =
+      placement.stored ??
+      (resumeModel
+        ? { ...saved?.model, ...resumeModel, variant: sameSavedModel ? saved?.model?.variant : undefined }
+        : undefined)
     const lowered = applySessionPromptParams(continuationID, modelConfig)
-    resumeVariant =
-      resumeContext.resumeVariant ?? (modelConfig?.reasoning !== undefined ? lowered.variant : modelConfig?.variant)
+    resumeVariant = placement.stored
+      ? placement.stored.variant
+      : (resumeContext.resumeVariant ?? (modelConfig?.reasoning !== undefined ? lowered.variant : modelConfig?.variant))
     const promptModel =
       modelConfig?.reasoning !== undefined ? { ...modelConfig, reasoningEffort: lowered.reasoningEffort } : modelConfig
     const tools = { ...saved?.tools, ...buildSyncPromptTools(resumeAgent ?? "continue") }

@@ -3,6 +3,7 @@ import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, 
 import { join } from "node:path"
 import { z } from "zod"
 import { getDataDir } from "../../shared/data-path"
+import type { FallbackEntry } from "../../shared/model-requirements"
 import { resubmissionRequest } from "./child-resubmission-contract"
 
 export const TaskOwnerSchema = z
@@ -19,6 +20,20 @@ export const OwnerProcessSchema = z
     start: z.string().min(1),
   })
   .strict()
+
+const thinkingSchema = z.object({ type: z.enum(["enabled", "disabled"]), budgetTokens: z.number().optional() })
+
+const fallbackEntrySchema = z.object({
+  providers: z.array(z.string()),
+  model: z.string(),
+  variant: z.string().optional(),
+  reasoning: z.string().optional(),
+  reasoningEffort: z.custom<FallbackEntry["reasoningEffort"]>((value) => typeof value === "string").optional(),
+  temperature: z.number().optional(),
+  top_p: z.number().optional(),
+  maxTokens: z.number().optional(),
+  thinking: thinkingSchema.optional(),
+})
 
 export const TaskRecoverySchema = z
   .object({
@@ -46,11 +61,12 @@ export const TaskRecoverySchema = z
         temperature: z.number().optional(),
         top_p: z.number().optional(),
         maxTokens: z.number().optional(),
-        thinking: z.object({ type: z.enum(["enabled", "disabled"]), budgetTokens: z.number().optional() }).optional(),
+        thinking: thinkingSchema.optional(),
         tools: z.record(z.string(), z.boolean()).optional(),
       })
       .strict()
       .optional(),
+    fallbackChain: z.array(fallbackEntrySchema).optional(),
     sessionPermission: z
       .array(z.object({ permission: z.string(), action: z.enum(["allow", "deny"]), pattern: z.string() }))
       .optional(),
