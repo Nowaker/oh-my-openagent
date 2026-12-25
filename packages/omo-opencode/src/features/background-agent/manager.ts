@@ -275,13 +275,6 @@ function settleLastTurn(task: BackgroundTask, lastTurn: LastTurn | undefined): A
   return lastTurn
 }
 
-/** The last step of the child's current run, if it is one the engine goes on from: the turn has neither an answer nor an error yet. */
-function cutOffStep(task: BackgroundTask, messages: ChildHistory["messages"]): ChildHistoryMessage | undefined {
-  const since = taskOutputSince(task) ?? 0
-  const step = messages.findLast((message) => message.info?.role === "assistant" && !isCompaction(message) && (message.info.time?.created ?? 0) >= since)
-  return isUnfinishedStep(step) ? step : undefined
-}
-
 const TERMINAL_BACKGROUND_TASK_STATUSES = new Set<BackgroundTask["status"]>([
   "completed",
   "error",
@@ -2465,10 +2458,10 @@ The fallback retry session is now created and can be inspected directly.
 
     // One answer at a time: the run it starts also reports an answer that arrives while it is being confirmed.
     if (info.role !== "assistant" || typeof info.parentID !== "string" || this.directChildTurns.has(task)) return
-    const cutOff = this.directPrompts.get(task)?.get(info.parentID)?.cutOff
-    if (cutOff && !goesOnAfter(cutOff, info)) return
-    const prompt = this.forgetAnsweredPrompts(task, info.parentID)
-    if (!prompt) return
+    const prompt = this.directPrompts.get(task)?.get(info.parentID)
+    if (!prompt || (prompt.cutOff && !goesOnAfter(prompt.cutOff, info))) return
+    // The prompt of a turn that was given up stays remembered until its next run has begun, should this attempt not get there.
+    if (!prompt.cutOff) this.forgetAnsweredPrompts(task, info.parentID)
     const candidate = { messageID: info.parentID, startedAt: new Date(prompt.created), previousRunId: task.runId, prompt }
     this.directChildTurns.set(task, candidate)
     void this.confirmDirectChildTurn(task, sessionID, candidate)
@@ -2551,7 +2544,13 @@ The fallback retry session is now created and can be inspected directly.
         task.runId !== candidate.previousRunId || !this.canObserveDirectChildTurn(task, sessionID)) return
 
     const runId = crypto.randomUUID()
-    await this.beginDurableRun({ ...task, runId, startedAt: candidate.startedAt })
+    try {
+      await this.beginDurableRun({ ...task, runId, startedAt: candidate.startedAt })
+    } catch (error) {
+      if (!candidate.prompt.cutOff) throw error
+      // Its parent was told that the turn did not go on, so the run is followed also without a record that outlives this process.
+      log("[background-agent] Could not record the run of a turn that goes on after all:", { sessionID, error })
+    }
     if (
       this.directChildTurns.get(task) !== candidate ||
       task.runId !== candidate.previousRunId ||
@@ -3660,7 +3659,9 @@ The task was re-queued on a fallback model after a retryable failure.
 
       // A turn given up as not resumed may still go on, after another pause for example, and only a known task reports its answer.
       const givenUp = task.status === "interrupt" && [...(this.directPrompts.get(task)?.values() ?? [])].some(({ cutOff }) => cutOff !== undefined)
-      if (givenUp && Date.now() - (task.completedAt?.getTime() ?? 0) < GIVEN_UP_RUN_KEPT_MS) {
+      const kept = givenUp && Date.now() - (task.completedAt?.getTime() ?? 0) < GIVEN_UP_RUN_KEPT_MS
+      // Nor is a task dropped while an answer is being taken up as its next run.
+      if (kept || this.directChildTurns.has(task)) {
         this.scheduleTaskRemoval(taskId, rescheduleCount)
         return
       }
@@ -4718,21 +4719,17 @@ The task was re-queued on a fallback model after a retryable failure.
             continue
           }
 
-          const cutOff = task.unpausedFrom === undefined ? undefined : cutOffStep(task, history.messages)
-          if (task.unpausedFrom !== undefined && cutOff) {
-            const lastTurn = readLastTurn(history.messages, { since: taskOutputSince(task), apart: this.directPrompts.get(task) })
-            if (settleLastTurn(task, lastTurn) === "wait") continue
-            // A prompt that never started may be lost, but nothing says so: the silence notice covers it.
-            if (lastTurn?.kind === "waiting") observed = { status: { type: "idle" } }
-            else await this.interruptNotResumed(task, sessionID, task.unpausedFrom, history, cutOff, isCurrent)
-            continue
-          }
-
           // Output written before an error is not a result: only an answered last turn completes, once its waits
           // (settleLastTurn) are over.
           const lastTurn = readLastTurn(history.messages, { ignoreAborts: true, apart: this.directPrompts.get(task) })
           const turn = settleLastTurn(task, lastTurn)
           if (turn === "wait") continue
+          // Nothing went on from the step the pause cut the turn off at. With a prompt behind it, the run settles as any other.
+          const cutOff = lastTurn?.kind === "unfinished" ? history.messages.find(({ info }) => info?.id === lastTurn.id) : undefined
+          if (task.unpausedFrom !== undefined && cutOff) {
+            await this.interruptNotResumed(task, sessionID, task.unpausedFrom, history, cutOff, isCurrent)
+            continue
+          }
           if (turn?.kind === "errored") {
             log("[background-agent] Session stopped on an error after some output and was not resumed, marking task as error:", {
               taskId: task.id,

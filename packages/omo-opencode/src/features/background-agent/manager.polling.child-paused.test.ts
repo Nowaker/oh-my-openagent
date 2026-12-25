@@ -830,18 +830,31 @@ describe("a child whose pause ended, until it is seen running", () => {
     expect(heads(wakes)).toEqual([PAUSED, PAUSED, RESUMED])
   })
 
-  test("#given a prompt the pause held that has not started #when polled for longer than a slow start takes #then nothing is told and the task is not ended", async () => {
-    const { manager, wakes, aborted, state, task } = await pausedChild("ses-held-prompt", [...cutOff, prompt("msg_3", 60)])
+  test("#given a prompt the pause held that has not started #when it is still waiting after the whole wait #then the run before it settles without an abort, and the prompt's answer is a result of its own", async () => {
+    const sessionID = "ses-held-prompt"
+    const held = [...cutOff, prompt("msg_3", 60)]
+    const { manager, wakes, aborted, told, state, task } = await pausedChild(sessionID, held)
 
     state.status = { type: "idle" }
-    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS + 5)
-    const waiting = { heads: heads(wakes), status: task.status, aborted: [...aborted] }
-    state.status = { type: "busy" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+    const waiting = { heads: heads(wakes), status: task.status }
     await poll(manager)
+    await told(2)
+    const settled = { status: task.status, aborted: [...aborted] }
+
+    const reopen = nextRun(manager)
+    const answer = step("msg_4", "msg_3", 40_000, "stop")
+    state.messages = [...held, answer]
+    update(manager, sessionID, answer)
+    await reopen
+    await poll(manager)
+    await told(3)
+    await poll(manager, 2)
     await manager.shutdown()
 
-    expect(waiting).toEqual({ heads: [PAUSED], status: "running", aborted: [] })
-    expect(heads(wakes)).toEqual([PAUSED, RESUMED])
+    expect(waiting).toEqual({ heads: [PAUSED], status: "running" })
+    expect(settled).toEqual({ status: "completed", aborted: [] })
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK COMPLETED]", "[BACKGROUND TASK COMPLETED]"])
   })
 
   test("#given a subagent of its own still runs #when the unpaused child stays idle #then it is not ended before that one is gone for the whole wait", async () => {
@@ -1004,6 +1017,60 @@ describe("a child whose pause ended, until it is seen running", () => {
     expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
   })
 
+  test.each([
+    ["within the day", 0],
+    ["over a day later", 25 * 3_600_000],
+  ])("#given a late step whose run is still being recorded #when the ended task's removal is due %s #then the task is kept and its parent gets the one result", async (_name, age) => {
+    const sessionID = `ses-removal-in-confirmation-${age}`
+    const { manager, wakes, told, state, task } = await pausedChild(sessionID, cutOff)
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await told(2)
+    task.completedAt = new Date(Date.now() - age)
+
+    const identity = manager["taskRecovery"].ownerIdentity.bind(manager["taskRecovery"])
+    const asked = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    manager["taskRecovery"].ownerIdentity = async () => {
+      asked.resolve()
+      await release.promise
+      return identity()
+    }
+    const reopen = nextRun(manager)
+    state.messages = answered
+    update(manager, sessionID, answered[2]!)
+    await asked.promise
+    removeEnded(manager, task)
+    const known = manager["tasks"].has(task.id)
+    release.resolve()
+    await reopen
+    await poll(manager)
+    await told(3)
+    await manager.shutdown()
+
+    expect(known).toBe(true)
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+  })
+
+  test("#given a late answer whose run cannot be recorded #when it arrives #then its parent still gets it", async () => {
+    const sessionID = "ses-record-fails"
+    const { manager, wakes, told, state } = await pausedChild(sessionID, cutOff)
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await told(2)
+
+    manager["taskRecovery"].ownerIdentity = async () => { throw new Error("no space left on device") }
+    const reopen = nextRun(manager).catch(() => {})
+    state.messages = answered
+    update(manager, sessionID, answered[2]!)
+    await reopen
+    await poll(manager)
+    await told(3)
+    await manager.shutdown()
+
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+  })
+
   test("#given a run ended because nothing went on over a day ago #when its removal is due #then it is dropped", async () => {
     const { manager, told, state, task } = await pausedChild("ses-given-up-long-ago", cutOff)
     state.status = { type: "idle" }
@@ -1082,7 +1149,7 @@ describe("a child whose pause ended, until it is seen running", () => {
   })
 
   test.each([
-    ["a prompt is stored", { messages: [...cutOff, prompt("msg_3", 40_000)] }, UNANSWERED_PROMPT_IDLE_POLLS + 5, "running", []],
+    ["a prompt is stored", { messages: [...cutOff, prompt("msg_3", 40_000)] }, UNANSWERED_PROMPT_IDLE_POLLS - 1, "running", []],
     ["the child starts and finishes", { messages: answered }, 1, "completed", ["[BACKGROUND TASK COMPLETED]"]],
   ] as const)("#given %s during the last status request, which answers idle #when polls go on #then the task is not interrupted and the child is not aborted", async (name, change, polls, expected, results) => {
     const { manager, wakes, aborted, told, state, task } = await pausedChild(`ses-last-look-${name.length}`, cutOff)
