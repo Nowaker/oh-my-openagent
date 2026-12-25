@@ -250,14 +250,13 @@ describe("executeUnstableAgentTask cleanup", () => {
   async function monitor(input: {
     task: { id: string; sessionId: string; status: string; error?: string }
     status?: () => Promise<unknown>
-    messages?: () => Promise<unknown>
+    messages?: (request?: { query?: unknown }) => Promise<unknown>
     manager?: object
     abort?: AbortSignal
     syncPollTimeoutMs?: number
   }) {
     const { executeUnstableAgentTask } = require("./unstable-agent-task")
     const cancelled: string[] = []
-    const settled: boolean[] = []
     const result: string = await executeUnstableAgentTask(
       createArgs(),
       { ...createToolContext(), ...(input.abort ? { abort: input.abort } : {}) },
@@ -270,7 +269,6 @@ describe("executeUnstableAgentTask cleanup", () => {
             input.task.status = "cancelled"
             return true
           },
-          awaitResult: () => (reported: boolean) => settled.push(reported),
           ...input.manager,
         },
         client: {
@@ -287,7 +285,7 @@ describe("executeUnstableAgentTask cleanup", () => {
       undefined,
       "gpt-test",
     )
-    return { result, cancelled, settled }
+    return { result, cancelled }
   }
   const ANSWER = {
     info: { id: "msg_2", role: "assistant", finish: "stop", time: { created: 2, completed: 3 } },
@@ -301,42 +299,35 @@ describe("executeUnstableAgentTask cleanup", () => {
       call.abort()
       return { data: { ses_1: { type: "busy" } } }
     }
-    const { result, cancelled, settled } = await monitor({ task: running(), status, abort: call.signal, syncPollTimeoutMs: 1 })
+    const { result, cancelled } = await monitor({ task: running(), status, abort: call.signal, syncPollTimeoutMs: 1 })
     expect(result).toContain("Task aborted")
     expect(cancelled).toEqual(["bg_1"])
-    expect(settled).toEqual([true])
   })
 
-  test("reports a failure the manager knows of rather than an answer read before it", async () => {
+  test.each([
+    ["the poll's read", (query: unknown) => query !== undefined, 1],
+    ["the last read, for the result", (query: unknown) => query === undefined, 5_000],
+  ] as const)("reports a failure that comes during %s, not the answer", async (_name, isThatRead, syncPollTimeoutMs) => {
     const task: { id: string; sessionId: string; status: string; error?: string } = running()
-    const messages = async () => {
-      Object.assign(task, { status: "error", error: "quota exceeded" })
+    const messages = async (request?: { query?: unknown }) => {
+      if (isThatRead(request?.query)) Object.assign(task, { status: "error", error: "quota exceeded" })
       return { data: [ANSWER] }
     }
-    const { result, settled } = await monitor({ task, messages, syncPollTimeoutMs: 1 })
+    const { result } = await monitor({ task, messages, syncPollTimeoutMs })
     expect(result).toContain("SUPERVISED TASK FAILED (error)")
     expect(result).toContain("quota exceeded")
-    expect(settled).toEqual([true])
   })
 
-  test("tells the manager who reports: the call that returns the answer, or the manager when the call moves on", async () => {
-    const answered = await monitor({ task: running() })
-    expect(answered.result).toContain("THE_ANSWER")
-    expect(answered.settled).toEqual([true])
-
-    const busy = async () => ({ data: { ses_1: { type: "busy" } } })
-    const movedOn = await monitor({ task: running(), status: busy, syncPollTimeoutMs: 1 })
-    expect(movedOn.result).toContain("CONTINUES IN THE BACKGROUND")
-    expect(movedOn.settled).toEqual([false])
-  })
-
-  test("does not take a child's turn for its answer while a subagent of its own still runs", async () => {
-    const { result, settled } = await monitor({
-      task: running(),
-      manager: { hasActiveChildTasks: () => true },
-      syncPollTimeoutMs: 50,
-    })
-    expect(result).toContain("CONTINUES IN THE BACKGROUND")
-    expect(settled).toEqual([false])
-  })
+  test.each(["running", "completed"])(
+    "does not take a child's turn for its answer while a subagent of its own still runs (task %s)",
+    async (status) => {
+      const { result, cancelled } = await monitor({
+        task: { ...running(), status },
+        manager: { hasActiveChildTasks: () => true },
+        syncPollTimeoutMs: 50,
+      })
+      expect(result).toContain("CONTINUES IN THE BACKGROUND")
+      expect(cancelled).toEqual([])
+    },
+  )
 })

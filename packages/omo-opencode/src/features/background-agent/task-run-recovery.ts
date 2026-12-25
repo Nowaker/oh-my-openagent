@@ -16,8 +16,6 @@ import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 import { readParentWakeSessionMessages } from "./parent-wake-session-inspector"
 import { isOnlyUnreadWake, type ParentWakeSessionMessage } from "./parent-wake-session-message"
 import { MAX_SEPARATE_OLD_RESULTS, OLD_RESULT_AGE_MS, RUN_ADOPTION_RETRIES } from "./constants"
-import { CHILD_HISTORY_WINDOW, readLastTurn } from "./session-stopped-on-error"
-import { readTaskNotificationResult } from "./task-notification-result"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import { probeTaskOwner } from "./task-worker-ownership"
 import type { BackgroundTask } from "./types"
@@ -287,13 +285,7 @@ export class TaskRunRecovery {
         continue
       }
       if (this.closed) return
-      const terminal = record.terminal ?? (previous === "stopped" ? await this.endOfStoppedRun(record) : interrupted(record))
-      if (this.closed) return
-      if (!terminal) {
-        unfinished = true
-        this.retry(parentSessionId, startup)
-        continue
-      }
+      const terminal = record.terminal ?? { notification: interruptedNotice(record), shouldReply: true }
       if (previous === "working") {
         unfinished = true
         if (!(await this.store.claim(record, await this.deps.ownerIdentity())) || this.closed) continue
@@ -423,40 +415,6 @@ export class TaskRunRecovery {
     return lastActive
   }
 
-  /**
-   * How a run ended whose child stopped after its owner died: with the answer the child reached, which nobody else will
-   * report, or else interrupted. Undefined while its history cannot be read and the next pass may tell.
-   */
-  private async endOfStoppedRun(record: TaskRunRecord): Promise<TaskRunRecord["terminal"]> {
-    const { childSessionId, startedAt } = record
-    if (!childSessionId) return interrupted(record)
-    const directory = record.childDirectory ?? record.directory
-    const { data: messages } = await this.deps.client.session
-      .messages({ path: { id: childSessionId }, query: { directory, limit: CHILD_HISTORY_WINDOW } })
-      .catch(() => ({ data: undefined }))
-    if (!Array.isArray(messages)) {
-      const failed = (this.failedChildReads.get(record.runId) ?? 0) + 1
-      this.failedChildReads.set(record.runId, failed)
-      return failed < MAX_CHILD_READS ? undefined : interrupted(record)
-    }
-    if (readLastTurn(messages, { since: startedAt })?.kind !== "answered") return interrupted(record)
-    const result = await readTaskNotificationResult(this.deps.client, childSessionId, directory, { since: startedAt })
-    if (!result) return interrupted(record)
-    const answer = messages.findLast(({ info }) => info.role === "assistant")?.info
-    const endedAt = answer?.role === "assistant" ? answer.time.completed : undefined
-    return {
-      notification: buildBackgroundTaskNotificationText({
-        task: { id: record.taskId, runId: record.runId, sessionId: childSessionId, description: record.description, status: "completed" },
-        duration: formatDuration(new Date(startedAt), endedAt === undefined ? undefined : new Date(endedAt)),
-        statusText: "COMPLETED",
-        allComplete: true,
-        remainingCount: 0,
-        result,
-      }),
-      shouldReply: record.wake !== "none",
-    }
-  }
-
   private hold(record: TaskRunRecord, notice: string, reason: string): void {
     this.holds.set(record.runId, { sessionID: record.parentSessionId, queuedAt: record.startedAt,
       notifications: [notice], holdReason: reason, holds: [{ notice, reason }] })
@@ -535,10 +493,6 @@ function storedResultForRun(sessionID: string, runID: string, history: readonly 
     }
   }
   return legacyGroup ? { kind: "legacy-group" } : undefined
-}
-
-function interrupted(record: TaskRunRecord): NonNullable<TaskRunRecord["terminal"]> {
-  return { notification: interruptedNotice(record), shouldReply: true }
 }
 
 function interruptedNotice(record: TaskRunRecord): string {

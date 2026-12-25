@@ -403,8 +403,6 @@ export class BackgroundManager {
   private completedTaskArchive: Map<string, BackgroundTask> = new Map()
   private readonly taskGroups = new TaskGroupCollector()
   private readonly notifiedRuns = new WeakMap<BackgroundTask, Set<string>>()
-  /** Tasks whose result a foreground call waits for, by ID, each with the notice kept back for that call. */
-  private readonly awaitedResults = new Map<string, { notice?: TaskNotice }>()
   private idleDeferralTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
   private notificationQueueByParent: Map<string, Promise<void>> = new Map()
   private readonly parentWakeNotifier: ParentWakeNotifier
@@ -1588,45 +1586,6 @@ The fallback retry session is now created and can be inspected directly.
       if (this.completionTimers.has(task.id)) return
       this.scheduleTaskRemoval(task.id)
     }
-  }
-
-  /**
-   * Keeps a task's notice back while a foreground call waits for the same result, so that only one of the two reports it.
-   * The call says at the end whether it did. If not, the manager reports, at once when the task has ended meanwhile.
-   */
-  awaitResult(taskId: string): (reported: boolean) => void {
-    const waiting: { notice?: TaskNotice } = {}
-    this.awaitedResults.set(taskId, waiting)
-    return (reported) => {
-      if (this.awaitedResults.get(taskId) !== waiting) return
-      this.awaitedResults.delete(taskId)
-      const task = this.tasks.get(taskId)
-      if (!task) return
-      const { notice } = waiting
-      if (reported) {
-        this.settleReportedRun(task, notice?.task.runId ?? task.runId)
-        return
-      }
-      if (!notice) return
-      this.enqueueTaskNotice(task, notice).catch((error: unknown) => {
-        log("[background-agent] Error delivering a notice kept back for a foreground call:", { taskId, error })
-      })
-    }
-  }
-
-  /** Ends a run whose result its caller has: no notice follows, now or after a restart. */
-  private settleReportedRun(task: BackgroundTask, runId: string | undefined): void {
-    if (runId === undefined) return
-    this.notifiedRuns.set(task, (this.notifiedRuns.get(task) ?? new Set<string>()).add(runId))
-    this.taskRunRecovery.discard({ runId, parentSessionId: task.parentSessionId })
-    // A run started since then is not this one's to end.
-    if (task.runId !== runId) return
-    void this.tryCompleteTask(task, "result returned by a foreground call").finally(() => {
-      if (task.runId !== runId || !TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) return
-      this.clearNotificationsForTask(task.id)
-      this.cleanupPendingByParent(task)
-      this.scheduleTaskRemoval(task.id)
-    })
   }
 
   private resolveTaskAttemptBySession(
@@ -4067,12 +4026,6 @@ The task was re-queued on a fallback model after a retryable failure.
         taskId: task.id,
         status: task.status,
       })
-      return
-    }
-    const awaited = this.awaitedResults.get(task.id)
-    if (awaited) {
-      awaited.notice = notice
-      log("[background-agent] Kept a task's notice back for the foreground call that waits for it:", { taskId: task.id, status: task.status })
       return
     }
     runs.add(task.runId)

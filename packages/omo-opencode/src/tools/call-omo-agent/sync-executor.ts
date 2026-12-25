@@ -141,7 +141,7 @@ export async function executeSync(
   let createdSessionForExecution = false
   let appliedFallbackChain = false
   let handedOff = false
-  /** This call's prompt may be running in the child. */
+  /** This call's prompt was sent, so the child's turn is this call's to stop. */
   let prompted = false
   let handoffTimer: ReturnType<typeof startForegroundHandoffTimer> | undefined
 
@@ -220,7 +220,6 @@ export async function executeSync(
         return `Error: Failed to send prompt: prompt is not available on this OpenCode client.\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
       }
 
-      prompted = true
       const promptDispatch = dispatchInternalPrompt({
         mode: "sync",
         client: ctx.client,
@@ -231,6 +230,11 @@ export async function executeSync(
         queueBehavior: "defer",
         // A child created for this call has no earlier turn whose open tool call the prompt could cut into.
         checkToolState: !session.isNew,
+        // The gate reads status and history first. An abort during that must keep the prompt from being sent afterwards.
+        shouldDispatch: () => !toolContext.abort?.aborted,
+        onDispatchStarted: () => {
+          prompted = true
+        },
         input: {
           path: { id: sessionID },
           body: {
@@ -249,7 +253,8 @@ export async function executeSync(
           log("[call_omo_agent] Prompt of a child the call no longer waits for failed:", { sessionID, error: String(error) })
         })
         if (toolContext.abort?.aborted) {
-          return `Task aborted.\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
+          const what = prompted ? "Task aborted." : "Task aborted before its prompt was sent. The child did no work for it."
+          return `${what}\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
         }
         stillPrompting = true
       } else {

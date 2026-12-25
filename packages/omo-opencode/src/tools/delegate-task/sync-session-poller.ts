@@ -1,5 +1,6 @@
 import type { ToolContextWithMetadata, OpencodeClient } from "./types"
 import type { SessionMessage } from "./executor-types"
+import { answerInTime } from "./answer-in-time"
 import { getTimingConfig, resolveSyncPollBudgetMs } from "./timing"
 import { getTerminalSessionError, isSessionComplete } from "./sync-session-turns"
 import { log } from "../../shared/logger"
@@ -128,8 +129,12 @@ export async function pollSyncSession(
   /** Whether the child ended since the last poll: null or an error as the poll itself returns them, else undefined. */
   const readEnd = async (): Promise<string | null | undefined> => {
     try {
-      const statuses = normalizeSDKResponse(await client.session.status(), {} as Record<string, { type: string }>)
-      const messages = await fetchSessionMessages(client, input.sessionID)
+      const read = await answerInTime(
+        Promise.all([client.session.status(), fetchSessionMessages(client, input.sessionID)]),
+      )
+      if (!read) return undefined
+      const statuses = normalizeSDKResponse(read[0], {} as Record<string, { type: string }>)
+      const messages = read[1]
       if (!hasMessagesAfterAnchor(messages, input.anchorMessageID, input.anchorMessageCount)) return undefined
       const sessionError = getTerminalSessionError(messages)
       if (sessionError) return sessionError

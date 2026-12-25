@@ -73,7 +73,7 @@ export async function handOffSyncTask(input: {
   const task = await adopting.catch((error: unknown) => {
     if (!input.abort?.aborted) input.leaveRunning?.()
     throw new Error(
-      `The task ran for ${formatDuration(input.startTime)} and could not be moved to the background: ${error instanceof Error ? error.message : String(error)}. ${input.abort?.aborted ? "The call was aborted." : `Its session ${sessionID} goes on, but no notification will report its result.`}`,
+      `The task ran for ${formatDuration(input.startTime)} and could not be moved to the background: ${error instanceof Error ? error.message : String(error)}. ${input.abort?.aborted ? "The call was aborted." : `It goes on in session ${sessionID}, but no notification will report its result, and it has no background task to cancel. Stop it by interrupting that session, for example with \`vibeterm_abort_turn(session="${sessionID}")\` where that tool exists; once it has ended, read or continue it with \`task(task_id="${sessionID}", prompt="...")\`.`}`,
       { cause: error },
     )
   })

@@ -2,6 +2,7 @@
 
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { describe, test, expect, mock } from "bun:test"
+import { getActiveReservation } from "@oh-my-opencode/utils/prompt-async-gate/reservations"
 
 type ExecuteSync = typeof import("./sync-executor").executeSync
 
@@ -181,7 +182,7 @@ describe("executeSync", () => {
 
   describe("#given a prompt that blocks for the child's whole turn", () => {
     /** Runs the call against a prompt that never returns, and records what happens to the child. */
-    async function callBlocked(input: { limitMs: number; managed?: boolean; isNew?: boolean; abort?: AbortController }) {
+    async function callBlocked(input: { limitMs: number; managed?: boolean; isNew?: boolean; abort?: AbortController; abortDuring?: "gate" | "prompt" }) {
       const executeSync = await importExecuteSync()
       // The prompt never settles, so its session stays reserved and must not be used twice.
       const sessionID = `ses-blocked-${crypto.randomUUID()}`
@@ -198,14 +199,17 @@ describe("executeSync", () => {
       const session = {
         prompt: () => {
           prompting = true
-          input.abort?.abort()
+          if (input.abortDuring !== "gate") input.abort?.abort()
           return new Promise(() => {})
         },
         abort: async ({ path }: { path: { id: string } }) => {
           stopped.push(path.id)
           return {}
         },
-        status: async () => ({ data: prompting ? { [sessionID]: { type: "busy" } } : {} }),
+        status: async () => {
+          if (input.abortDuring === "gate") input.abort?.abort()
+          return { data: prompting ? { [sessionID]: { type: "busy" } } : {} }
+        },
         messages: async () => ({ data: [] }),
       }
       const result = await executeSync(
@@ -221,7 +225,9 @@ describe("executeSync", () => {
           ...(input.managed === false ? {} : { handoff: { manager: unsafeTestValue(manager), ms: undefined } }),
         },
       ).catch((error: Error) => `threw: ${error.message}`)
-      return { result, adopted, stopped, sessionID }
+      // The gate goes on after the call has answered, and lets go of the session once it has decided.
+      while (input.abortDuring === "gate" && getActiveReservation(sessionID)) await new Promise(setImmediate)
+      return { result, adopted, stopped, sessionID, prompting }
     }
 
     test("#when the wait's limit passes #then the child moves to the background, without foregroundHandoffMs", async () => {
@@ -241,6 +247,14 @@ describe("executeSync", () => {
       expect(result).toContain("Task aborted.")
       expect(adopted).toEqual([])
       expect(stopped).toEqual([sessionID])
+    })
+
+    test("#when the call is aborted while the gate still checks a used child #then nothing is sent and the child is left alone", async () => {
+      const abort = new AbortController()
+      const { result, stopped, prompting } = await callBlocked({ limitMs: 0, isNew: false, abort, abortDuring: "gate" })
+      expect(result).toContain("aborted before its prompt was sent")
+      expect(prompting).toBe(false)
+      expect(stopped).toEqual([])
     })
   })
 

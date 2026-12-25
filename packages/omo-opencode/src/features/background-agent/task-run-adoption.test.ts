@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
@@ -292,54 +292,3 @@ test("a startup pass that keeps failing gives up after its retries and leaves th
   expect(seen).toEqual({ adopted: [], notices: [] })
   expect(new TaskRunStore().read(parent, record.runId)).toEqual(record)
 }))
-
-describe("a run whose child stopped after its owner died", () => {
-  const answer = (created: number, text = "THE_ANSWER") => ({
-    info: { id: `msg_${created}`, role: "assistant", finish: "stop", time: { created, completed: created + 1 } },
-    parts: [{ type: "text", text }],
-  })
-
-  async function recover(child: () => unknown, over: Partial<TaskRunRecord> = {}) {
-    using retries = heldRetries()
-    const startedAt = Date.now() - 60_000
-    new TaskRunStore().write(run("ses_ended", { startedAt, ...over }))
-    const sent: Array<{ notice: string; shouldReply: boolean }> = []
-    const recovering = new TaskRunRecovery({
-      client: unsafeTestValue({ session: {
-        status: async () => ({ data: {} }),
-        get: async ({ path }: { path: { id: string } }) => ({ data: { id: path.id, time: {} } }),
-        messages: async ({ path }: { path: { id: string } }) => path.id === parent ? { data: [] } : child(),
-      } }),
-      directory,
-      ownerIdentity: async () => newOwner,
-      queue: async (_sessionID, notice, shouldReply) => { sent.push({ notice, shouldReply }) },
-      hasPendingWake: () => sent.length > 0,
-      adopt: async () => true,
-    })
-    await recovering.startup(parent)
-    if (sent.length === 0) await runRetries(recovering, retries)
-    recovering.close()
-    return sent
-  }
-
-  test.each([[undefined, true], ["none", false]] as const)("is reported with the answer in the history (wake %s)", (wake, shouldReply) => inScratchData(async () => {
-    const sent = await recover(() => ({ data: [answer(Date.now() - 1_000)] }), wake ? { wake } : {})
-    expect(sent).toHaveLength(1)
-    expect(sent[0]?.notice).toContain("[BACKGROUND TASK COMPLETED]")
-    expect(sent[0]?.notice).toContain("THE_ANSWER")
-    expect(sent[0]?.shouldReply).toBe(shouldReply)
-  }))
-
-  test("is reported interrupted when the only answer is from before the run", () => inScratchData(async () => {
-    const sent = await recover(() => ({ data: [answer(Date.now() - 3_600_000, "OLD_ANSWER")] }))
-    expect(sent).toHaveLength(1)
-    expect(sent[0]?.notice).toContain("INTERRUPTED")
-    expect(sent[0]?.notice).not.toContain("OLD_ANSWER")
-  }))
-
-  test("is looked at again when its history cannot be read at first", () => inScratchData(async () => {
-    let reads = 0
-    const sent = await recover(() => reads++ === 0 ? { error: { name: "UnknownError" } } : { data: [answer(Date.now() - 1_000)] })
-    expect(sent.map(({ notice }) => notice.includes("THE_ANSWER"))).toEqual([true])
-  }))
-})

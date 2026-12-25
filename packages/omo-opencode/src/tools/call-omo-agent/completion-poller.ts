@@ -9,6 +9,7 @@ import {
   messagesOfRun,
   UNFINISHED_STEP_IDLE_MS,
 } from "../../features/background-agent/session-stopped-on-error"
+import { answerInTime } from "../delegate-task/answer-in-time"
 import type { SyncReply } from "./message-processor"
 
 /** How long a foreground call_omo_agent waits in total when `background_task.syncPollTimeoutMs` is unset. */
@@ -58,7 +59,17 @@ export async function waitForCompletion(
 
     await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
 
-    const statusResult = await ctx.client.session.status()
+    // A read without an answer says nothing about the child, and must not keep the wait beyond its limit.
+    const unread = () => {
+      over = undefined
+      stablePolls = 0
+      lastMark = undefined
+    }
+    const statusResult = await answerInTime(ctx.client.session.status())
+    if (statusResult === undefined) {
+      unread()
+      continue
+    }
     const allStatuses = normalizeSDKResponse(statusResult, {} as Record<string, { type: string }>)
     const sessionStatus = allStatuses[sessionID]
 
@@ -73,7 +84,13 @@ export async function waitForCompletion(
       continue
     }
 
-    const messagesCheck = await ctx.client.session.messages({ path: { id: sessionID }, query: { limit: CHILD_HISTORY_WINDOW } })
+    const messagesCheck = await answerInTime(
+      ctx.client.session.messages({ path: { id: sessionID }, query: { limit: CHILD_HISTORY_WINDOW } }),
+    )
+    if (messagesCheck === undefined) {
+      unread()
+      continue
+    }
     if (messagesCheck.error) {
       if (syncReply) {
         log(`[call_omo_agent] History read failed; using the completed sync prompt reply`, { sessionID })
