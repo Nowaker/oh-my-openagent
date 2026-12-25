@@ -1,4 +1,5 @@
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
+import { isOpenToolCall } from "./session-stopped-on-error"
 
 /** What a rejected permission or a dismissed question leaves on its tool call; rows from before `ended` have only this. */
 const PERSON_REFUSED = /The user (?:rejected permission|dismissed this question)/
@@ -63,7 +64,8 @@ export function turnCarriedOnToAnswer(messages: readonly ParentWakeSessionMessag
   return false
 }
 
+/** A step the turn goes on from: it ended on its tool calls, or on "stop" with some made, as some providers report it. */
 function isToolStep(row: ParentWakeSessionMessage): boolean {
   const finish = row.info?.finish ?? row.finish
-  return finish === "tool-calls" || finish === "tool_calls"
+  return finish === "tool-calls" || finish === "tool_calls" || (finish === "stop" && row.parts?.some(isOpenToolCall) === true)
 }

@@ -31,10 +31,12 @@ const decide = (history: readonly Row[]) => reconcileRunNotice({ sessionID: PARE
 
 describe("a notice whose turn went on under a newer message", () => {
   const start = [noticeRow(), step("msg_a", "msg_notice", 10, 20), user("msg_new", 15)]
+  const stopWithTool = [noticeRow(), step("msg_a", "msg_notice", 10, 20, { finish: "stop" }), user("msg_new", 15)]
 
   test.each<[string, Row[]]>([
     ["the turn answers the newer message", [...start, answer("msg_b", "msg_new", 21)]],
     ["it takes more steps first", [...start, step("msg_b", "msg_new", 21, 30), answer("msg_c", "msg_new", 31)]],
+    ["its steps ended with stop although they made tool calls", [...stopWithTool, step("msg_b", "msg_new", 21, 30, { finish: "stop" }), answer("msg_c", "msg_new", 31)]],
     ["a second message takes over in the same way", [...start, step("msg_b", "msg_new", 21, 30), user("msg_newer", 25), answer("msg_c", "msg_newer", 31)]],
     ["the newer message is itself a notice", [...start.slice(0, 2), user("msg_new", 15, [{ ...runWakePromptPart(identifyRunWakePart(PARENT,
       noticeOf("0c7d2b1e-3c55-4a8f-9d55-0b1f4ee2a9a1")), false), id: "prt_other" }]), answer("msg_b", "msg_new", 21)]],
@@ -53,6 +55,7 @@ describe("a notice whose turn went on under a newer message", () => {
     ["the person dismissed a question", [noticeRow(), step("msg_a", "msg_notice", 10, 20, {}, dismissed), user("msg_new", 15), answer("msg_b", "msg_new", 21)]],
     ["the step is marked as ended by a rejection", [noticeRow(), step("msg_a", "msg_notice", 10, 20, { ended: "reject" }), user("msg_new", 15), answer("msg_b", "msg_new", 21)]],
     ["the turn is still running", [...start, step("msg_b", "msg_new", 21, 30)]],
+    ["nothing follows a step that ended with stop although it made a tool call", stopWithTool],
     ["the answer failed", [...start, answer("msg_b", "msg_new", 21, { error: { name: "APIError" } })]],
     ["nothing replied to the notice", [noticeRow(), user("msg_new", 15), answer("msg_b", "msg_new", 21)]],
     ["the person compacted the session", [...start.slice(0, 2), ...compaction(21, false), user("msg_new", 40), answer("msg_b", "msg_new", 41)]],
