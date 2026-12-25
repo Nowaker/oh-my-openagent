@@ -1,12 +1,12 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { isAgentRegistered, resolveRegisteredAgentName } from "../../features/claude-code-session-state"
-import { lastTurnEndedEarly } from "../../features/background-agent/session-stopped-on-error"
+import { endedEarly } from "../../features/background-agent/session-stopped-on-error"
 import { OwnerWorkAdmissionError, type ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 import { stripAgentListSortPrefix } from "../../shared/agent-display-names"
 import { log } from "../../shared/logger"
 import { createInternalAgentContinuationTextPart, resolveInheritedPromptTools } from "../../shared"
 import { isAmbiguousPostDispatchPromptFailure } from "../../shared/prompt-failure-classifier"
-import { readLastTurnMessages } from "../shared/last-turn-messages"
+import { lastTurnMessage, readLastTurnMessages } from "../shared/last-turn-messages"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../shared/prompt-async-gate"
 import { CONTINUATION_COOLDOWN_MS } from "./idle-constants"
 import { HOOK_NAME } from "./hook-name"
@@ -123,7 +123,7 @@ export async function injectBoulderContinuation(input: {
       shouldDispatch: async () => {
         if (!(await continuationPermitCurrent(ctx, sessionID, permit))) return false
         const messages = await readLastTurnMessages(ctx, sessionID)
-        endedByPerson = messages !== "unreadable" && lastTurnEndedEarly(messages) !== undefined
+        endedByPerson = messages !== "unreadable" && endedEarly(lastTurnMessage(messages)?.info) !== undefined
         return messages !== "unreadable" && !endedByPerson
       },
       input: {

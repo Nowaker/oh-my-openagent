@@ -658,6 +658,10 @@ describe("createGoalHook", () => {
       { info: { id: "msg_c2", role: "assistant", parentID: "msg_c1", summary: true, finish: "stop", time: { created: 5, completed: 6 } },
         parts: [{ type: "text", text: "Summary" }] },
     ]
+    const [request, summary] = compacted
+    const failedSummary = (error: object) => ({ ...summary, info: { ...summary?.info, id: "msg_c0", finish: undefined, error } })
+    const escaped = failedSummary({ name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } })
+    const refused = failedSummary({ name: "APIError", data: { message: "Overloaded" } })
     const answered = { ...FINISHED_TURN, info: { ...FINISHED_TURN.info, id: "msg_a", time: { created: 7, completed: 8 } } }
     const notes = Array.from({ length: 20 }, (_, index) => ({
       info: { id: `msg_n${index}`, role: "user", noReply: true, time: { created: 10 + index } },
@@ -670,6 +674,10 @@ describe("createGoalHook", () => {
       ["the user stopped before a compaction", [USER_TURN, ABORTED_TURN, ...compacted], [], [20]],
       ["the user stopped, with only a compaction's summary in the first read", [USER_TURN, ABORTED_TURN, ...compacted, ...notes.slice(2)], [], [20, 100]],
       ["finished after one the user stopped", [USER_TURN, ABORTED_TURN, ...compacted, answered], ["s1"], [20]],
+      ["finished before a compaction the user cut off", [USER_TURN, FINISHED_TURN, request, escaped], [], [20]],
+      ["finished after a compaction the user cut off", [USER_TURN, FINISHED_TURN, request, escaped, answered], ["s1"], [20]],
+      ["finished before a compaction the user cut off and then repeated", [USER_TURN, FINISHED_TURN, request, escaped, ...compacted], [], [20]],
+      ["finished before a compaction the provider refused", [USER_TURN, FINISHED_TURN, request, refused], ["s1"], [20]],
       ["finished with room to spare in the first read", [USER_TURN, FINISHED_TURN, ...notes.slice(2)], ["s1"], [20]],
     ])(
       "#given a last turn that %s #when the session goes idle #then it decides on that turn, never with an unlimited read",

@@ -172,7 +172,7 @@ describe("todo-continuation-enforcer", () => {
       id: string
       role: "user" | "assistant"
       finish?: string
-      error?: { name: string; data?: { message: string } }
+      error?: { name: string; data?: { message: string; requester?: string } }
       ended?: string
       agent?: string
       summary?: boolean
@@ -1543,6 +1543,83 @@ describe("todo-continuation-enforcer", () => {
     mockMessages.push(
       { info: { id: "msg-6", role: "user", agent: "sisyphus" } },
       { info: { id: "msg-7", role: "assistant", agent: "sisyphus", finish: "stop" } },
+    )
+    await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+    await fakeTimers.advanceBy(2500, true)
+
+    // then
+    expect(promptCalls).toHaveLength(1)
+  })
+
+  test.each([
+    ["a person cut off", { name: "MessageAbortedError", data: { message: "Aborted", requester: "tui" } }, 0],
+    ["the provider refused", { name: "APIError", data: { message: "Overloaded" } }, 1],
+  ] as const)("after a finished turn and a compaction that %s, should inject only what no person stopped", async (_name, error, injected) => {
+    // given
+    const sessionID = "main-compaction-cut-off"
+    setMainSession(sessionID)
+    mockMessages = [
+      { info: { id: "msg-1", role: "user", agent: "sisyphus" } },
+      { info: { id: "msg-2", role: "assistant", agent: "sisyphus", finish: "stop" }, parts: [{ type: "text", text: "Done" }] },
+      { info: { id: "msg-3", role: "user" }, parts: [{ type: "compaction" }] },
+      { info: { id: "msg-4", role: "assistant", agent: "compaction", summary: true, error }, parts: [{ type: "text", text: "Summ" }] },
+      { info: { id: "msg-5", role: "user", noReply: true }, parts: [{ type: "text", text: "A background task finished" }] },
+    ]
+    const hook = createTodoContinuationEnforcer(createMockPluginInput(), {})
+
+    // when - session goes idle
+    await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+    await fakeTimers.advanceBy(2500, true)
+
+    // then
+    expect(promptCalls).toHaveLength(injected)
+    if (injected > 0) return
+
+    // when - a later turn has answered
+    mockMessages.push(
+      { info: { id: "msg-6", role: "user", agent: "sisyphus" } },
+      { info: { id: "msg-7", role: "assistant", agent: "sisyphus", finish: "stop" } },
+    )
+    await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+    await fakeTimers.advanceBy(2500, true)
+
+    // then
+    expect(promptCalls).toHaveLength(1)
+  })
+
+  test("should not go on with a step a person stopped by an ESC during a compaction, also after a /compact, until a later turn has answered", async () => {
+    // given - an automatic compaction in the middle of the work, which leaves no mark on the step before it, and a note at
+    // the end, because the reminder never follows a compaction directly
+    const sessionID = "main-compaction-cut-off-then-done"
+    setMainSession(sessionID)
+    mockMessages = [
+      { info: { id: "msg-1", role: "user", agent: "sisyphus" } },
+      {
+        info: { id: "msg-2", role: "assistant", agent: "sisyphus", finish: "tool-calls" },
+        parts: [{ type: "tool", state: { status: "completed" } }],
+      },
+      { info: { id: "msg-3", role: "user" }, parts: [{ type: "compaction" }] },
+      {
+        info: { id: "msg-4", role: "assistant", agent: "compaction", summary: true, error: { name: "MessageAbortedError", data: { message: "Aborted", requester: "tui" } } },
+        parts: [{ type: "text", text: "Summ" }],
+      },
+      { info: { id: "msg-5", role: "user" }, parts: [{ type: "compaction" }] },
+      { info: { id: "msg-6", role: "assistant", agent: "compaction", summary: true, finish: "stop" }, parts: [{ type: "text", text: "Summary" }] },
+      { info: { id: "msg-7", role: "user", noReply: true }, parts: [{ type: "text", text: "A background task finished" }] },
+    ]
+    const hook = createTodoContinuationEnforcer(createMockPluginInput(), {})
+
+    // when - session goes idle
+    await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+    await fakeTimers.advanceBy(2500, true)
+
+    // then
+    expect(promptCalls).toHaveLength(0)
+
+    // when - a later turn has answered
+    mockMessages.push(
+      { info: { id: "msg-8", role: "user", agent: "sisyphus" } },
+      { info: { id: "msg-9", role: "assistant", agent: "sisyphus", finish: "stop" } },
     )
     await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
     await fakeTimers.advanceBy(2500, true)

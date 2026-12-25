@@ -435,19 +435,38 @@ describe("handleAtlasSessionIdle completion nudge", () => {
     expect(readBoulderState(testDirectory)?.status).toBe("active")
   })
 
-  it("#given a person ended the last turn between two steps #when session idles #then the plan waits, without a retry, until a later turn has answered", async () => {
+  const cancelledStep = {
+    info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", ended: "cancel", time: { created: 2, completed: 3 } },
+    parts: [{ type: "tool", tool: "read", state: { status: "completed", input: {}, output: "ok" } }],
+  }
+  const finishedTurn = {
+    info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 2, completed: 3 } },
+    parts: [{ type: "text", text: "Done with step one" }],
+  }
+  const cutOffCompaction = [
+    { info: { id: "msg_2a", role: "user", time: { created: 3 } }, parts: [{ type: "compaction" }] },
+    {
+      info: { id: "msg_2b", role: "assistant", parentID: "msg_2a", summary: true, time: { created: 3, completed: 4 },
+        error: { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } } },
+      parts: [{ type: "text", text: "Summ" }],
+    },
+  ]
+  it.each([
+    ["ended the last turn between two steps", [cancelledStep]],
+    ["cut off a compaction after a finished turn", [finishedTurn, ...cutOffCompaction]],
+    ["cut off a compaction in the middle of the work and then ran /compact", [
+      { ...cancelledStep, info: { ...cancelledStep.info, ended: undefined } },
+      ...cutOffCompaction,
+      { info: { id: "msg_2c", role: "user", time: { created: 3 } }, parts: [{ type: "compaction" }] },
+      { info: { id: "msg_2d", role: "assistant", parentID: "msg_2c", summary: true, finish: "stop", time: { created: 3, completed: 4 } }, parts: [{ type: "text", text: "Summary" }] },
+    ]],
+  ])("#given a person %s #when session idles #then the plan waits, without a retry, until a later turn has answered", async (_name, stopped) => {
     // given
     const planPath = join(testDirectory, "plan.md")
     writeFileSync(planPath, "## TODOs\n- [ ] 1. Parse input\n")
     writeBoulderState(testDirectory, createBoulderState(planPath, SESSION_ID, "atlas"))
     const user = (id: string, created: number) => ({ info: { id, role: "user", time: { created } }, parts: [{ type: "text", text: "Go on" }] })
-    const messages: unknown[] = [
-      user("msg_1", 1),
-      {
-        info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "tool-calls", ended: "cancel", time: { created: 2, completed: 3 } },
-        parts: [{ type: "tool", tool: "read", state: { status: "completed", input: {}, output: "ok" } }],
-      },
-    ]
+    const messages: unknown[] = [user("msg_1", 1), ...stopped]
     const promptAsyncMock = mock(async () => ({ data: {} }))
     const ctx = unsafeTestValue<PluginInput>({
       directory: testDirectory,
