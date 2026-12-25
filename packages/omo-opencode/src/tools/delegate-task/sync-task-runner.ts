@@ -182,7 +182,6 @@ export async function runSyncTaskLoop(input: SyncTaskRunnerInput): Promise<strin
       )
       .finally(handoffTimer.cancel)
     if (isPollHandover(pollError)) {
-      input.onHandedOff?.()
       const handover = await handOffSyncTask({
         manager: executorCtx.manager,
         sessionID: activeSessionID,
@@ -192,6 +191,8 @@ export async function runSyncTaskLoop(input: SyncTaskRunnerInput): Promise<strin
         agentToUse,
         startTime,
         silent: pollError === SYNC_POLL_SILENT,
+        abort: ctx.abort,
+        leaveRunning: input.onHandedOff,
         ...(input.heldSlot !== undefined ? { heldSlot: input.heldSlot } : {}),
       })
       input.onSlotHandedOver?.()

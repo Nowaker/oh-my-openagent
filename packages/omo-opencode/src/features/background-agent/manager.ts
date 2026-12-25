@@ -29,7 +29,7 @@ import {
 } from "../../shared/runtime-fallback-recovery"
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 import { applySessionPromptParams } from "../../shared/session-prompt-params-helpers"
-import { setSessionTools } from "../../shared/session-tools-store"
+import { getSessionTools, setSessionTools } from "../../shared/session-tools-store"
 import { releaseDelegatedSessionRuntime } from "../../shared/delegated-session-runtime"
 import {
   clearSessionAgent,
@@ -167,6 +167,8 @@ type ExternalTaskInput = {
   readonly heldSlot?: string
   readonly startedAt?: Date
   readonly wake?: BackgroundTaskWake
+  /** A foreground call's child, for which a restart needs the record that a launched one gets with its session. */
+  readonly adopted?: true
 }
 
 type DirectChildTurn = {
@@ -401,6 +403,8 @@ export class BackgroundManager {
   private completedTaskArchive: Map<string, BackgroundTask> = new Map()
   private readonly taskGroups = new TaskGroupCollector()
   private readonly notifiedRuns = new WeakMap<BackgroundTask, Set<string>>()
+  /** Tasks whose result a foreground call waits for, by ID, each with the notice kept back for that call. */
+  private readonly awaitedResults = new Map<string, { notice?: TaskNotice }>()
   private idleDeferralTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
   private notificationQueueByParent: Map<string, Promise<void>> = new Map()
   private readonly parentWakeNotifier: ParentWakeNotifier
@@ -641,8 +645,15 @@ export class BackgroundManager {
     }
   }
 
-  async acquireSyncSubagentConcurrency(model: string, taskId?: string): Promise<void> {
-    await this.concurrencyManager.acquire(model, taskId)
+  async acquireSyncSubagentConcurrency(model: string, taskId?: string, signal?: AbortSignal): Promise<void> {
+    await this.concurrencyManager.acquire(model, taskId, signal)
+  }
+
+  /** Who holds the slots a model waits for: the background tasks, and how many slots are held by anything else. */
+  listSlotHolders(model: string): { readonly tasks: readonly BackgroundTask[]; readonly others: number } {
+    const key = this.concurrencyManager.getConcurrencyKey(model)
+    const tasks = [...this.tasks.values()].filter((task) => task.concurrencyKey === key)
+    return { tasks, others: Math.max(0, this.concurrencyManager.getCount(key) - tasks.length) }
   }
 
   releaseSyncSubagentConcurrency(model: string): void {
@@ -1579,6 +1590,45 @@ The fallback retry session is now created and can be inspected directly.
     }
   }
 
+  /**
+   * Keeps a task's notice back while a foreground call waits for the same result, so that only one of the two reports it.
+   * The call says at the end whether it did. If not, the manager reports, at once when the task has ended meanwhile.
+   */
+  awaitResult(taskId: string): (reported: boolean) => void {
+    const waiting: { notice?: TaskNotice } = {}
+    this.awaitedResults.set(taskId, waiting)
+    return (reported) => {
+      if (this.awaitedResults.get(taskId) !== waiting) return
+      this.awaitedResults.delete(taskId)
+      const task = this.tasks.get(taskId)
+      if (!task) return
+      const { notice } = waiting
+      if (reported) {
+        this.settleReportedRun(task, notice?.task.runId ?? task.runId)
+        return
+      }
+      if (!notice) return
+      this.enqueueTaskNotice(task, notice).catch((error: unknown) => {
+        log("[background-agent] Error delivering a notice kept back for a foreground call:", { taskId, error })
+      })
+    }
+  }
+
+  /** Ends a run whose result its caller has: no notice follows, now or after a restart. */
+  private settleReportedRun(task: BackgroundTask, runId: string | undefined): void {
+    if (runId === undefined) return
+    this.notifiedRuns.set(task, (this.notifiedRuns.get(task) ?? new Set<string>()).add(runId))
+    this.taskRunRecovery.discard({ runId, parentSessionId: task.parentSessionId })
+    // A run started since then is not this one's to end.
+    if (task.runId !== runId) return
+    void this.tryCompleteTask(task, "result returned by a foreground call").finally(() => {
+      if (task.runId !== runId || !TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) return
+      this.clearNotificationsForTask(task.id)
+      this.cleanupPendingByParent(task)
+      this.scheduleTaskRemoval(task.id)
+    })
+  }
+
   private resolveTaskAttemptBySession(
     sessionID: string,
   ): { task: BackgroundTask; attemptID?: string; isCurrent: boolean } | undefined {
@@ -1703,6 +1753,7 @@ The fallback retry session is now created and can be inspected directly.
     ensureCurrentAttempt(task)
 
     try {
+      if (input.adopted) task.cwd = await this.recordAdoptedChild(task, input.sessionId)
       await this.beginDurableRun(task)
       if (this.shutdownTriggered) throw new TaskRecoveryError(input.sessionId, "owner shutting down")
     } catch (error) {
@@ -1754,7 +1805,7 @@ The fallback retry session is now created and can be inspected directly.
     if (!this.taskRecovery.owns(input.sessionId)) throw new TaskRecoveryError(input.sessionId, "ownership changed")
     const existing = this.findBySession(input.sessionId)
     if (!existing) {
-      return await this.trackExternalTask({ ...input, taskId: `bg_${crypto.randomUUID().slice(0, 8)}` })
+      return await this.trackExternalTask({ ...input, taskId: `bg_${crypto.randomUUID().slice(0, 8)}`, adopted: true })
     }
     existing.wake = input.wake
     if (!TERMINAL_BACKGROUND_TASK_STATUSES.has(existing.status)) {
@@ -1772,6 +1823,7 @@ The fallback retry session is now created and can be inspected directly.
       this.updateTaskParent(existing, input.parentSessionId)
     }
     const runId = crypto.randomUUID()
+    existing.cwd = await this.recordAdoptedChild(existing, input.sessionId)
     await this.beginDurableRun({ ...existing, runId, startedAt: input.startedAt })
     if (this.shutdownTriggered) throw new TaskRecoveryError(input.sessionId, "owner shutting down")
     this.beginTaskRun(existing, { runId, status: "running", startedAt: input.startedAt })
@@ -1788,6 +1840,24 @@ The fallback retry session is now created and can be inspected directly.
       sessionID: input.sessionId,
     })
     return existing
+  }
+
+  /**
+   * Writes the ownership record that recovery needs to go on with a child after a restart; `launch` writes it for its own.
+   * Returns the child's directory when it is not this manager's.
+   */
+  private async recordAdoptedChild(task: BackgroundTask, sessionId: string): Promise<string | undefined> {
+    // A child used again after its runtime was retired has a record without an owner here; `recover` proves whose it is.
+    if (this.taskRecovery.hasRecord(sessionId) && !this.taskRecovery.generation(sessionId)) await this.taskRecovery.recover(sessionId)
+    const { data: child } = await this.client.session.get({ path: { id: sessionId } }).catch((error: unknown) => {
+      log("[background-agent] Could not read an adopted child's session; recording it as this directory's:", { sessionId, error: String(error) })
+      return { data: undefined }
+    })
+    const directory = child?.directory ?? task.cwd ?? this.directory
+    const tools = getSessionTools(sessionId) ?? { ...getAgentToolRestrictions(task.agent), task: false, question: false }
+    // The record names the session the child was created in, which is not the caller for a child continued from elsewhere.
+    await this.taskRecovery.persist({ ...task, sessionId, parentSessionId: child?.parentID ?? task.parentSessionId }, tools, directory)
+    return directory === this.directory ? undefined : directory
   }
 
   /** Gives a task the slot a foreground call held for it, or frees that slot if the task has one of its own. */
@@ -3997,6 +4067,12 @@ The task was re-queued on a fallback model after a retryable failure.
         taskId: task.id,
         status: task.status,
       })
+      return
+    }
+    const awaited = this.awaitedResults.get(task.id)
+    if (awaited) {
+      awaited.notice = notice
+      log("[background-agent] Kept a task's notice back for the foreground call that waits for it:", { taskId: task.id, status: task.status })
       return
     }
     runs.add(task.runId)

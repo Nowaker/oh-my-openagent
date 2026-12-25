@@ -7,6 +7,11 @@
 - A session counts as gone only when the server answers that it was not found (HTTP 404 or a `NotFoundError` body). Before, a server that could not be reached counted as gone, and that very body did not, because it carries neither a status nor a message at its top.
 
 - A foreground wait (`task`, `call_omo_agent`, the unstable-model wait) that runs out of time hands its child to the background instead of cancelling it, once, with its concurrency slot. A child that ended in the same moment returns its result. `syncMaxAssistantTurns` still aborts: it stops a runaway loop, not a silence. An adopted child gets a `bg_` id of its own; the old ids came from the first characters of the session id, which sessions created within about 17 minutes share.
+- An abort wins over a handover until the call answers: a child the background has already taken is then cancelled there, which frees its slot. The same holds for the unstable-model wait and for a `call_omo_agent` prompt that is still in flight.
+- A foreground `task` waits for a free slot at most `syncPollTimeoutMs` and can be aborted meanwhile. At the limit it starts nothing and names who holds the slots; the work that holds them goes on.
+- An adopted child gets the same ownership record as a launched one, before the call answers. After a restart, a child that still works is tracked again, and one that ended meanwhile is reported with the answer from its history instead of as interrupted.
+- One report per result: while the unstable-model wait waits, the background manager keeps its notice back, and sends it only when the call returned without the result.
+- `call_omo_agent` counts its limit from the moment it sends the prompt, not from when the prompt returns. Time paused while the prompt is in flight counts, because only the wait after it can see a pause.
 
 Accepted limits:
 

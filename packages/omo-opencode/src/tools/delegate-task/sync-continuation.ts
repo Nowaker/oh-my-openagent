@@ -262,9 +262,12 @@ export async function executeSyncContinuation(
       )
       .finally(handoffTimer.cancel)
     if (isPollHandover(pollError)) {
-      handedOff = true
       return await handOffSyncTask({
         manager: executorCtx.manager,
+        abort: ctx.abort,
+        leaveRunning: () => {
+          handedOff = true
+        },
         silent: pollError === SYNC_POLL_SILENT,
         sessionID: continuationID,
         parentSessionID: parentContext.sessionID,
@@ -338,6 +341,12 @@ ${buildTaskMetadataBlock({
           log(`[task] Failed to abort completed sync continuation session:`, error)
         })
       }
+    }
+    // An abort stops the child also when it came while the child was to move to the background and that failed.
+    if (!handedOff && !handedBackToParent && ctx.abort?.aborted && typeof client.session.abort === "function") {
+      void client.session.abort({ path: { id: continuationID } }).catch((error: unknown) => {
+        log("[task] Failed to abort an aborted sync continuation session:", { sessionID: continuationID, error: String(error) })
+      })
     }
     // Every terminal continuation path must restore the cleanup grace timer,
     // including prompt/poll failures after revival cancelled the old timer.

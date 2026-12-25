@@ -1,10 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
 import type { PluginInput } from "@opencode-ai/plugin"
+import { setSessionTools } from "../../shared/session-tools-store"
+import { handOffSyncTask } from "../../tools/delegate-task/sync-foreground-handoff"
 import { BackgroundManager } from "./manager"
+import { TaskRecoveryStore } from "./task-recovery-store"
 import type { BackgroundTask } from "./types"
 
-function createManager(config?: { modelConcurrency: Record<string, number> }): BackgroundManager {
+function createManager(
+  config?: { modelConcurrency: Record<string, number> },
+  session: Record<string, unknown> = {},
+): BackgroundManager {
   const directory = tmpdir()
   const client = {
     session: {
@@ -15,6 +21,7 @@ function createManager(config?: { modelConcurrency: Record<string, number> }): B
       abort: async () => ({}),
       todo: async () => ({ data: [] }),
       messages: async () => ({ data: [] }),
+      ...session,
     },
   }
   const ctx: PluginInput = {
@@ -165,6 +172,155 @@ describe("BackgroundManager.adoptForegroundSession", () => {
     try {
       const tasks = [await adopt("ses_d66e99fd0ffe1"), await adopt("ses_d66e88fd0ffe2")]
       expect(tasks.map((task) => task.sessionId)).toEqual(["ses_d66e99fd0ffe1", "ses_d66e88fd0ffe2"])
+    } finally {
+      await manager.shutdown()
+    }
+  })
+
+  describe("#given a restart could come at any moment", () => {
+    const CHILD = "ses_owned"
+    const input = {
+      sessionId: CHILD,
+      parentSessionId: "ses_caller",
+      description: "long task",
+      agent: "explore",
+      wake: "none",
+      startedAt: ORIGINAL_START,
+    } as const
+
+    test("#when a child is adopted #then its ownership record is written first, with its own directory, parent and tools", async () => {
+      const get = async () => ({ data: { id: CHILD, directory: "/scratch/other", parentID: "ses_creator" } })
+      const manager = createManager(undefined, { get })
+      setSessionTools(CHILD, { task: false, write: false })
+      try {
+        const task = await manager.adoptForegroundSession(input)
+        expect(new TaskRecoveryStore().read(CHILD)).toMatchObject({
+          taskId: task.id,
+          parentSessionId: "ses_creator",
+          cwd: "/scratch/other",
+          tools: { task: false, write: false },
+        })
+        expect(task).toMatchObject({ parentSessionId: "ses_caller", cwd: "/scratch/other" })
+      } finally {
+        await manager.shutdown()
+        new TaskRecoveryStore().remove(CHILD)
+      }
+    })
+
+    test("#when the record cannot be written #then the adoption fails and nothing is tracked", async () => {
+      const manager = createManager()
+      try {
+        manager["taskRecovery"].persist = async () => {
+          throw new Error("disk is full")
+        }
+        await expect(manager.adoptForegroundSession(input)).rejects.toThrow("disk is full")
+        expect(manager["tasks"].size).toBe(0)
+      } finally {
+        await manager.shutdown()
+      }
+    })
+  })
+
+  test("#given an abort while the child is taken over #when the handover answers #then the child is stopped and its slot is free", async () => {
+    const MODEL = "anthropic/claude-opus-5-5"
+    const aborted: string[] = []
+    const call = new AbortController()
+    const manager = createManager({ modelConcurrency: { [MODEL]: 1 } }, {
+      get: async () => {
+        call.abort()
+        return { data: { id: "ses_aborted" } }
+      },
+      abort: async ({ path }: { path: { id: string } }) => {
+        aborted.push(path.id)
+        return {}
+      },
+    })
+    try {
+      await manager.acquireSyncSubagentConcurrency(MODEL)
+      const output = await handOffSyncTask({
+        manager,
+        sessionID: "ses_aborted",
+        parentSessionID: "ses_parent",
+        parentAgent: undefined,
+        args: { description: "long task" },
+        agentToUse: "explore",
+        startTime: ORIGINAL_START,
+        heldSlot: MODEL,
+        abort: call.signal,
+      })
+      expect(output).toStartWith("Task aborted.")
+      expect(output).not.toContain("still runs")
+      expect(aborted).toEqual(["ses_aborted"])
+      expect([...manager["tasks"].values()].map((task) => task.status)).toEqual(["cancelled"])
+      expect(manager["concurrencyManager"].getCount(MODEL)).toBe(0)
+    } finally {
+      await manager.shutdown()
+    }
+  })
+})
+
+describe("BackgroundManager.awaitResult", () => {
+  /** A finished run whose notice the manager wants to send while a call still waits for the result. */
+  const finishWhileAwaited = async () => {
+    const manager = createManager()
+    const sent: string[] = []
+    manager["queueParentNotice"] = async (task) => {
+      sent.push(task.id)
+    }
+    const task = await manager.adoptForegroundSession({
+      sessionId: "ses_awaited",
+      parentSessionId: "ses_parent",
+      description: "monitored task",
+      agent: "explore",
+      wake: "each",
+      startedAt: ORIGINAL_START,
+    })
+    const settle = manager.awaitResult(task.id)
+    return { manager, sent, task, settle, finish: () => manager["tryCompleteTask"](task, "test") }
+  }
+  const delivered = (manager: BackgroundManager) => manager["enqueueNotificationForParent"]("ses_parent", async () => {})
+
+  test("#given the call returned the result #then no notice follows", async () => {
+    const { manager, sent, settle, finish } = await finishWhileAwaited()
+    try {
+      await finish()
+      settle(true)
+      await delivered(manager)
+      expect(sent).toEqual([])
+    } finally {
+      await manager.shutdown()
+    }
+  })
+
+  test("#given the call returned the result before the manager saw the end #then the task ends without a notice", async () => {
+    const { manager, sent, task, settle } = await finishWhileAwaited()
+    try {
+      const completing = Promise.withResolvers<void>()
+      const complete = manager["tryCompleteTask"].bind(manager)
+      manager["tryCompleteTask"] = async (...args) => {
+        const result = await complete(...args)
+        completing.resolve()
+        return result
+      }
+      settle(true)
+      await completing.promise
+      await delivered(manager)
+      expect(task.status).toBe("completed")
+      expect(sent).toEqual([])
+    } finally {
+      await manager.shutdown()
+    }
+  })
+
+  test("#given the call stopped waiting #then the notice kept back is sent, once", async () => {
+    const { manager, sent, task, settle, finish } = await finishWhileAwaited()
+    try {
+      await finish()
+      expect(sent).toEqual([])
+      settle(false)
+      settle(false)
+      await delivered(manager)
+      expect(sent).toEqual([task.id])
     } finally {
       await manager.shutdown()
     }

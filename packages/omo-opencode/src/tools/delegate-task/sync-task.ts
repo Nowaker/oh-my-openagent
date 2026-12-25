@@ -6,12 +6,14 @@ import type { FallbackEntry } from "../../shared/model-requirements"
 import { log } from "../../shared/logger"
 import { scheduleSyncSessionCleanup } from "./sync-session-cleanup"
 import { formatDetailedError } from "./error-formatting"
+import { acquireForegroundSlot } from "./foreground-slot"
 import type { ExecutorContext, ParentContext } from "./executor-types"
 import { reserveSyncSubagentSpawn } from "./sync-spawn-reservation"
 import { type SyncTaskDeps, syncTaskDeps } from "./sync-task-deps"
 import { publishSyncTaskMetadata } from "./sync-task-metadata"
 import { runSyncTaskLoop } from "./sync-task-runner"
 import { cleanupSyncSessionSideEffects, registerSyncSessionSideEffects } from "./sync-session-lifecycle"
+import { resolveSyncPollBudgetMs } from "./timing"
 import type { DelegatedModelConfig, DelegateTaskArgs, ToolContextWithMetadata } from "./types"
 
 export async function executeSyncTask(
@@ -46,7 +48,13 @@ export async function executeSyncTask(
       !subagentSessions.has(parentContext.sessionID) &&
       typeof manager?.acquireSyncSubagentConcurrency === "function"
     ) {
-      await manager.acquireSyncSubagentConcurrency(concurrencyModel)
+      const refusal = await acquireForegroundSlot({
+        manager,
+        model: concurrencyModel,
+        abort: ctx.abort,
+        waitMs: resolveSyncPollBudgetMs(syncPollTimeoutMs),
+      })
+      if (refusal !== undefined) return refusal
       concurrencyAcquired = true
     }
     const spawn = await reserveSyncSubagentSpawn(executorCtx, parentContext)

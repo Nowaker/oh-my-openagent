@@ -54,8 +54,13 @@ export async function handOffSyncTask(input: {
   readonly heldSlot?: string
   /** The child showed no activity for the whole limit of the wait. */
   readonly silent?: boolean
+  /** The call's abort. It wins over the handover until the call answers: the child is then stopped. */
+  readonly abort?: AbortSignal
+  /** Called once stopping the child is no longer the caller's: it was taken over, or it goes on although that failed. */
+  readonly leaveRunning?: () => void
 }): Promise<string> {
-  const task = await input.manager.adoptForegroundSession({
+  const { sessionID } = input
+  const adopting = input.manager.adoptForegroundSession({
     sessionId: input.sessionID,
     parentSessionId: input.parentSessionID,
     description: input.args.description,
@@ -65,7 +70,26 @@ export async function handOffSyncTask(input: {
     startedAt: input.startTime,
     ...(input.heldSlot !== undefined ? { heldSlot: input.heldSlot } : {}),
   })
+  const task = await adopting.catch((error: unknown) => {
+    if (!input.abort?.aborted) input.leaveRunning?.()
+    throw new Error(
+      `The task ran for ${formatDuration(input.startTime)} and could not be moved to the background: ${error instanceof Error ? error.message : String(error)}. ${input.abort?.aborted ? "The call was aborted." : `Its session ${sessionID} goes on, but no notification will report its result.`}`,
+      { cause: error },
+    )
+  })
+  input.leaveRunning?.()
   syncSubagentSessions.delete(input.sessionID)
+  if (input.abort?.aborted) {
+    // The background has the child and its slot now, so it is the one to stop it and free the slot.
+    const stopped = await input.manager.cancelTask(task.id, {
+      source: "foreground-handover",
+      reason: "Parent aborted while the task moved to the background",
+      skipNotification: true,
+    })
+    const goesOn = !stopped && input.manager.getTask(task.id)?.status === "running"
+    log("[task] Aborted while the child was handed to the background", { taskId: task.id, sessionID, stopped })
+    return `Task aborted.${goesOn ? ` It could not be stopped and still runs as \`${task.id}\`; stop it with \`background_cancel(taskId="${task.id}")\`.` : ""}\n\nSession ID: ${sessionID}`
+  }
   log("[task] Foreground task handed off to the background", {
     taskId: task.id,
     sessionID: input.sessionID,

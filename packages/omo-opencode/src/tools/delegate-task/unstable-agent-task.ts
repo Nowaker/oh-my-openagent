@@ -38,9 +38,22 @@ export async function executeUnstableAgentTask(
   let cleanupReason: string | undefined
   let launchedTaskID: string | undefined
   let sessionID: string | undefined
+  /** Whether this call returns the task's result itself. Otherwise the background manager reports it. */
+  let reported = false
+  let settleDelivery: ((reported: boolean) => void) | undefined
+  const hasEnded = (): boolean => {
+    const status = launchedTaskID === undefined ? undefined : manager.getTask(launchedTaskID)?.status
+    return status !== "pending" && status !== "running"
+  }
+  const abortedText = (): string => `Task aborted (was running in background mode).${sessionID ? `\n\nSession ID: ${sessionID}` : ""}`
 
-  /** What the call returns when it stops waiting: the task goes on, and the background manager reports its result. */
-  const continuesInBackground = (taskID: string, why: string): string => `${CONTINUES_IN_BACKGROUND}
+  /** What the call returns when it stops waiting: the task goes on, unless the call was aborted since it last looked. */
+  const continuesInBackground = (taskID: string, why: string): string => {
+    if (ctx.abort?.aborted) {
+      cleanupReason = "Parent aborted while monitoring unstable background task"
+      return abortedText()
+    }
+    return `${CONTINUES_IN_BACKGROUND}
 
 ${why}
 
@@ -51,6 +64,7 @@ Agent: ${agentToUse}${args.category ? ` (category: ${args.category})` : ""}
 Model: ${actualModel}
 
 ${buildTaskMetadataBlock({ sessionId: sessionID, backgroundTaskId: taskID, agent: agentToUse, category: args.category })}`
+  }
 
   try {
     const tddEnabled = sisyphusAgentConfig?.tdd
@@ -72,6 +86,7 @@ ${buildTaskMetadataBlock({ sessionId: sessionID, backgroundTaskId: taskID, agent
       sessionPermission: QUESTION_DENIED_SESSION_PERMISSION,
     })
     launchedTaskID = task.id
+    settleDelivery = typeof manager.awaitResult === "function" ? manager.awaitResult(task.id) : undefined
 
     const timing = getTimingConfig()
     const waitStart = Date.now()
@@ -88,6 +103,7 @@ ${buildTaskMetadataBlock({ sessionId: sessionID, backgroundTaskId: taskID, agent
     if (!sessionID) {
       const { status, error } = manager.getTask(task.id) ?? task
       if (status !== "pending" && status !== "running") {
+        reported = true
         throw new Error(`Task failed to start. Task ID: ${task.id}, Status: ${status}${error ? `, Error: ${error}` : ""}`)
       }
       return continuesInBackground(task.id, `It has not started after ${formatDuration(new Date(waitStart))}: it may be waiting for a free slot.`)
@@ -139,7 +155,7 @@ ${buildTaskMetadataBlock({ sessionId: sessionID, backgroundTaskId: taskID, agent
     while (clock.elapsedMs() < timeoutBudgetMs) {
       if (ctx.abort?.aborted) {
         cleanupReason = "Parent aborted while monitoring unstable background task"
-        return `Task aborted (was running in background mode).\n\nSession ID: ${sessionID}`
+        return abortedText()
       }
 
       const currentTask = manager.getTask(task.id)
@@ -184,6 +200,14 @@ ${buildTaskMetadataBlock({ sessionId: sessionID, backgroundTaskId: taskID, agent
       const msgs = normalizeSDKResponse(messagesCheck, [] as Parameters<typeof idleProgress>[0], {
         preferResponseOnMissingData: true,
       })
+      // A child whose own subagents still run, or who is to hear of one, goes on after this turn.
+      if (manager.hasActiveChildTasks?.(sessionID) || manager.hasPendingParentWake?.(sessionID)) {
+        stuck = false
+        answered = false
+        stablePolls = 0
+        lastMark = undefined
+        continue
+      }
       // The newest messages, not their count, show progress: a limited read stops counting at its limit.
       const progress = idleProgress(msgs)
       stuck = progress.unfinished && progress.mark === lastMark
@@ -207,13 +231,13 @@ ${buildTaskMetadataBlock({ sessionId: sessionID, backgroundTaskId: taskID, agent
       }
     }
 
-    // A child that ended just as the wait did has a result to return.
+    // A child that ended just as the wait did has a result to return. A failure the manager knows of comes before an
+    // answer read earlier.
     const { status: endStatus, error: endError } = manager.getTask(task.id) ?? task
-    if (!terminalStatus && !completedDuringMonitoring) {
-      if (answered || endStatus === "completed") completedDuringMonitoring = true
-      else if (endStatus === "interrupt" || endStatus === "error" || endStatus === "cancelled") {
-        terminalStatus = { status: endStatus, error: endError }
-      }
+    if (endStatus === "interrupt" || endStatus === "error" || endStatus === "cancelled") {
+      terminalStatus ??= { status: endStatus, error: endError }
+    } else if (answered || endStatus === "completed") {
+      completedDuringMonitoring = true
     }
 
     // A limit as short as the bound ends the wait first; what the child had written is still worth returning.
@@ -223,6 +247,7 @@ ${buildTaskMetadataBlock({ sessionId: sessionID, backgroundTaskId: taskID, agent
     }
 
     if (terminalStatus) {
+      reported = true
       const duration = formatDuration(startTime)
       return `SUPERVISED TASK FAILED (${terminalStatus.status})
 
@@ -258,6 +283,7 @@ ${taskMetadataBlock}`
     const { ended } = idleProgress(messages)
 
     if (assistantMessages.length === 0 && !stoppedMidTurn) {
+      reported = hasEnded()
       return `No assistant response found (task ran in background mode).\n\nSession ID: ${sessionID}`
     }
 
@@ -276,6 +302,8 @@ ${taskMetadataBlock}`
     const duration = formatDuration(startTime)
 
     if (stoppedMidTurn || ended) {
+      // Stopped by itself, the child may still go on; the manager then reports what it ends with.
+      reported = ended !== undefined || hasEnded()
       const why = ended
         ? endedEarlyNote(ended)
         : `The child stayed idle without finishing its turn, so the text below is what it had written and may be incomplete.
@@ -298,6 +326,7 @@ ${textContent || "(No text output)"}
 ${taskMetadataBlock}`
     }
 
+    reported = true
     return `SUPERVISED TASK COMPLETED SUCCESSFULLY
 
 IMPORTANT: This model (${actualModel}) is marked as unstable/experimental.
@@ -342,6 +371,9 @@ ${taskMetadataBlock}`
   } finally {
     if (cleanupReason) {
       await cancelUnstableAgentTask(manager, launchedTaskID, cleanupReason)
+      // Nothing is to start a turn after an abort. Only a task that could not be stopped still reports.
+      reported = hasEnded()
     }
+    settleDelivery?.(reported)
   }
 }

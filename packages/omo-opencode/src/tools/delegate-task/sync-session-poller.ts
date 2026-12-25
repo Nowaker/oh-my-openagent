@@ -184,6 +184,8 @@ export async function pollSyncSession(
     if (silent || input.handoffSignal?.aborted) {
       const end = await readEnd()
       if (end !== undefined) return end
+      // Aborted while that was read: the child is to stop, not to move.
+      if (ctx.abort?.aborted) continue
       log("[task] Poll handing the child to the background", { sessionID: input.sessionID, pollCount, silent })
       return silent ? SYNC_POLL_SILENT : SYNC_POLL_HANDED_OFF
     }
