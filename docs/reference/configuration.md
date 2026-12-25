@@ -1169,6 +1169,8 @@ Process hygiene is unconditional and has no config keys: a parent-liveness watch
 
 Auto-switches to backup models on API errors.
 
+On the OpenCode fork (versions with `-vt-`) it has no effect after a failed request: the retry reuses the message ID of the prompt, and the fork never runs a known message ID twice.
+
 **Simple configuration** (enable/disable with defaults):
 
 ```json
