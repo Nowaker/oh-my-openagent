@@ -91,7 +91,6 @@ function effortRank(variant: string): number | undefined {
 }
 
 function atLeast(variant: string, picked: string): boolean {
-  if (variant === picked) return true
   const rank = effortRank(variant)
   const pickedRank = effortRank(picked)
   return rank !== undefined && pickedRank !== undefined && rank >= pickedRank
@@ -112,6 +111,8 @@ function chooseEffort(args: {
   const { picked, asked, offered = [], switchesModel } = args
   const configured = args.configured !== undefined && offered.includes(args.configured) ? args.configured : undefined
   if (picked === undefined) return configured !== undefined || switchesModel ? { variant: configured } : "keep"
+  // The same name outside the order can mean something else on another model.
+  if (switchesModel && effortRank(picked) === undefined) return "keep"
   if (asked && configured !== undefined && atLeast(configured, picked)) return { variant: configured }
   if (!switchesModel) return "keep"
   if (offered.includes(picked)) return { variant: picked }

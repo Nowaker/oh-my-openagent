@@ -396,6 +396,8 @@ describe("applyUltraworkModelOverrideOnMessage", () => {
     ["it offers nothing as high as the pick", "asked", "max", "high", ["low", "high"], undefined],
     ["it can't take the pick while the mode goes on", "replayed", "medium", "high", ["low", "high"], undefined],
     ["the pick can't be compared", "asked", "thinking", "high", ALL, undefined],
+    ["both know a pick that can't be compared", "asked", "thinking", "thinking", ["thinking"], undefined],
+    ["both know it while the mode goes on", "replayed", "thinking", undefined, ["thinking"], undefined],
     ["it offers no efforts", "asked", "low", "high", [], undefined],
   ])("another model, %s", async (_name, mode, picked, configured, offered, expected) => {
     const { model } = await run({

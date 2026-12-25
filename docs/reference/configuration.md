@@ -233,7 +233,7 @@ This table is the `[opencode].agents` surface only. Shared-base agents use the c
 | `reasoningEffort` | string                  | Deprecated compatibility input; use `reasoning`                 |
 | `textVerbosity`   | string                  | Text verbosity: `low`, `medium`, `high`                         |
 | `providerOptions` | object                  | Provider-specific options                                       |
-| `ultrawork`       | object                  | Per-message ultrawork model and reasoning override; its reasoning may raise an effort you picked for the message that asks for ultrawork, never lower it. While the mode goes on, a later message keeps the effort you pick for it |
+| `ultrawork`       | object                  | Per-message ultrawork model and reasoning override; its reasoning may raise an effort you picked for the message that asks for ultrawork, never lower it. While the mode goes on, a later message keeps the effort you pick for it. OpenCode keeps a model set here as the session's own, so the session stays on it after the mode ends until you pick another |
 | `compaction`      | object                  | Compaction model and reasoning override                         |
 
 #### Anthropic Extended Thinking
