@@ -4,6 +4,7 @@
 - Why: a child's model comes from a pin that names plain `anthropic/` or `openai/`. Under a tier parent it went to plain accounts and parked there, while its parent kept working.
 - Where: `shared/provider-inheritance.ts` (the former cybersec inheritance, one rule for all inherited providers), `shared/launch-placement.ts`, `shared/engine-models.ts`, `shared/prompt-origin.ts`, `tools/delegate-task/continuation-tier.ts`.
 - Depends on: opencode-tools `4866a4252` and `302f8482e`, which list each model's speed variants under the tiers. Without them `gpt-6-luna-fast` counts as not listed and stays plain.
+- Order: opencode-tools has to know the metadata mark `omoInternal` (see below) before or together with the OMO version that carries this change. Its agents-context plugin and `_lib/continuation-authority` otherwise take a background continuation for text somebody typed.
 
 ## Rules
 
