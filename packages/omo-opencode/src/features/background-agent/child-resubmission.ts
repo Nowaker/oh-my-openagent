@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { ascendingResubmissionMessageId } from "./resubmission-message-id"
-import { localRefusalMessages, pauseAction, pauseHolder, pauseSource, refusalMessages, resubmissionReply, type PauseAction, type ResubmitSelection } from "./child-resubmission-contract"
+import { leavesRelaunch, localRefusalMessages, pauseAction, pauseHolder, pauseSource, refusalMessages, relaunchInstead, resubmissionReply, type PauseAction, type ResubmitSelection } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import type { BackgroundTask } from "./types"
@@ -30,7 +30,7 @@ const timeout = () => AbortSignal.timeout(5000)
 const deadline = () => Date.now() + 20_000
 const uncertain = "Resubmission outcome is uncertain. Retry background_output with the same resubmit selection to reuse the saved operation. Do not cancel or relaunch the child."
 const messages = { ...refusalMessages, ...localRefusalMessages }
-const refused = (code: keyof typeof messages) => `Resubmission refused (${code}): ${messages[code]}`
+const refusal = (code: keyof typeof messages) => `Resubmission refused (${code}): ${messages[code]}`
 const pauseRefusal = {
   park: undefined,
   "resubmit-recovery": undefined,
@@ -50,6 +50,10 @@ export function createChildResubmitter(client: OpencodeClient) {
     return record && { id: record.taskId, sessionId: record.sessionId, parentSessionId: record.parentSessionId, cwd: record.cwd }
   }
   const resubmit = async (task: ResubmitTarget, input: ResubmitSelection, caller: string): Promise<string> => {
+    const refused = (code: keyof typeof messages) =>
+      leavesRelaunch.has(code)
+        ? `${refusal(code)} Nothing was sent. A parked child goes on by itself once its pool can route again. ${relaunchInstead(task.id)}`
+        : refusal(code)
     const child = task.sessionId
     if (!child || task.parentSessionId !== caller) return refused("unverified")
     const http = client["_client"]
@@ -133,7 +137,7 @@ export function createChildResubmitter(client: OpencodeClient) {
           store.write({ ...record, resubmission: undefined })
           return canRetry ? retryConflict : refused("conflict")
         }
-        if (replay && prior.outcome !== "refused") return `${refused(reply.data.code)} ${uncertain}`
+        if (replay && prior.outcome !== "refused") return `${refusal(reply.data.code)} ${uncertain}`
         store.write({ ...record, resubmission: { request, outcome: "refused" } })
         return refused(reply.data.code)
       }

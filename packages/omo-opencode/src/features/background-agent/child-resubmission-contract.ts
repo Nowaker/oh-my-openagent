@@ -83,7 +83,7 @@ export const resubmissionRequest = z.object({
 
 export const refusalMessages = {
   stale: "The child’s pause or its waiting turn changed. Inspect the task’s current status.",
-  unsafe: "The engine could not safely reuse the original child turn.",
+  unsafe: "The child cannot be resubmitted safely from where it is now, for example because its turn has already done some work or its stored history is dated ahead of the machine's clock.",
   "competing-input": "The child has other admitted or held input. Resolve it before resubmitting.",
   "agent-change": "The original and retry messages name different agents. Exact resubmission must keep the child’s original agent.",
   "source-changed": "The original prompt changed after admission and nothing was sent. Review the prompt, then resubmit again.",
@@ -96,6 +96,9 @@ export const refusalMessages = {
   unverified: "The engine could not verify this child’s local owner or resubmission record.",
   unsupported: "This OpenCode owner does not support exact child resubmission.",
 } as const
+
+/** Refusals another route does not help with, so that the parent can only wait or relaunch the child. */
+export const leavesRelaunch: ReadonlySet<string> = new Set<keyof typeof refusalMessages>(["unsafe", "agent-change", "unsupported"])
 
 /** Refusals OMO gives on its own, before asking the engine, which never sends these codes. */
 export const localRefusalMessages = {

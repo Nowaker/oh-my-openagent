@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { isRetryableModelError } from "../../shared/model-error-classifier"
 import { createChildResubmitter } from "./child-resubmission"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import type { BackgroundTask } from "./types"
@@ -143,6 +144,68 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
     expect(posts[6]?.messageID).toMatch(/^msg_[0-9a-f]{12}[A-Za-z0-9]{14}$/)
     expect((posts[6]?.messageID ?? "") > history[0]).toBe(true)
   }
+}))
+
+/** A resubmitter over one parked child, `ses_child` of `ses_parent`, whose engine gives `replies` in turn, then the last again. */
+async function parkedChild(home: string, input: { client?: string; evidence?: object; retryAgent?: string; supported?: boolean; replies?: object[] }) {
+  const child = "ses_child"
+  const parent = "ses_parent"
+  const store = new TaskRecoveryStore()
+  await store.locked(child, async () => store.write({
+    version: 1, sessionId: child, parentSessionId: parent, taskId: "bg_task", agent: "general", cwd: home, tools: {},
+    generation: crypto.randomUUID(), owner: { id: crypto.randomUUID(), hostname: "localhost", port: 1234 },
+  }))
+  const pause = { at: 1, state: "paused", source: { kind: "api", client: input.client ?? "no_routable_account" }, error: { resubmissionEvidence: input.evidence } }
+  const replies = [...(input.replies ?? [])]
+  let posts = 0
+  const resubmit = createChildResubmitter(unsafeTestValue({
+    _client: {
+      get: async () => ({ data: { version: 1, supported: input.supported ?? true } }),
+      post: async () => {
+        posts++
+        return replies.length > 1 ? replies.shift() : replies[0]
+      },
+    },
+    session: {
+      messages: async () => ({ data: [{ info: { id: "msg_ffffffffff00ZZZZZZZZZZZZZZ" } }] }),
+      message: async ({ path }: { path: { messageID: string } }) => ({ data: { info: { role: "user", id: path.messageID,
+        agent: path.messageID === "msg_retry" ? (input.retryAgent ?? "general") : "general",
+        resubmittedFrom: path.messageID === "msg_retry" ? "msg_original" : null } } }),
+      status: async () => ({ data: { [child]: { paused: pause } } }),
+      get: async () => ({ data: { parentID: parent, metadata: { vibeterm: { lastExecution: { machineId: "fixture-owner" } }, pause } } }),
+    },
+  }))
+  const task = unsafeTestValue<BackgroundTask>({ id: "bg_task", sessionId: child, parentSessionId: parent })
+  return { ask: (caller = parent) => resubmit(task, { provider: "openai", model: "next-model" }, caller), posts: () => posts }
+}
+
+const EVIDENCE = { kind: "first-step-no-effects", retryUserID: "msg_retry", refusedAssistantID: "msg_refused" }
+const CANCEL = `background_cancel(taskId="bg_task")`
+const refusedReply = (code: string) => ({ response: { status: 200 }, data: { kind: "refused", code } })
+
+test.each([
+  ["unsafe", "no stored evidence", {}],
+  ["unsafe", "the engine's own check", { evidence: EVIDENCE, replies: [refusedReply("unsafe")] }],
+  ["agent-change", "messages that name two agents", { evidence: EVIDENCE, retryAgent: "explore" }],
+  ["unsupported", "an engine without the route", { evidence: EVIDENCE, supported: false }],
+] as const)("a parked child refused as %s for %s tells its parent how to relaunch it, in words no retry matches", (code, _why, input) =>
+  inScratchHome(async (home) => {
+    const { ask } = await parkedChild(home, { ...input, replies: "replies" in input ? [...input.replies] : [] })
+    const reply = await ask()
+    expect(reply).toContain(`Resubmission refused (${code})`)
+    expect(reply).toContain(CANCEL)
+    expect(isRetryableModelError({ message: reply })).toBe(false)
+    expect(await ask("ses_stranger")).not.toContain(CANCEL)
+  }))
+
+test("a refusal that leaves the outcome of an earlier request open does not also say to cancel and relaunch", () => inScratchHome(async (home) => {
+  const { ask, posts } = await parkedChild(home, { evidence: EVIDENCE, replies: [{ response: { status: 502 } }, refusedReply("unsafe")] })
+  expect(await ask()).toContain("uncertain")
+  const reply = await ask()
+  expect(posts()).toBe(2)
+  expect(reply).toContain("Resubmission refused (unsafe)")
+  expect(reply).toContain("uncertain")
+  expect(reply).not.toContain(CANCEL)
 }))
 
 test("a child held by a person's or its parent's pause is refused saying so, and nothing is sent", () => inScratchHome(async (home) => {
