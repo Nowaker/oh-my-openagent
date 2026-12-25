@@ -1,8 +1,14 @@
 /// <reference types="bun-types" />
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { readChildPause } from "../../features/background-agent/child-pause"
+import { BackgroundManager } from "../../features/background-agent/manager"
 import { UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
+import { handleSubagentCompletionAfter } from "../../hooks/atlas/tool-execute-after-subagent-completion"
+import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { __resetTimingConfig, __setTimingConfig } from "./timing"
 import type { DelegateTaskArgs } from "./types"
 import { executeUnstableAgentTask } from "./unstable-agent-task"
@@ -61,6 +67,28 @@ function monitor(input: {
     undefined,
     "test-model",
   )
+}
+
+/** What Atlas makes of a task call's output, in a project without a plan. */
+async function seenByAtlas(output: string): Promise<string> {
+  const directory = mkdtempSync(join(tmpdir(), "omo-handover-"))
+  const toolOutput = { title: "task", output, metadata: {} }
+  try {
+    await handleSubagentCompletionAfter({
+      ctx: unsafeTestValue({ directory, client: { session: { get: async () => ({ data: {} }) } } }),
+      pendingTaskRefs: new Map(),
+      autoCommit: true,
+      getState: () => ({ promptFailureCount: 0 }),
+      collectGitDiffStats: () => [],
+      formatFileChanges: () => "",
+      toolInput: { tool: "task", sessionID: "ses_parent", callID: "call_1" },
+      toolOutput,
+      metadataSessionId: "ses_paused",
+    })
+    return toolOutput.output
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 }
 
 describe("executeUnstableAgentTask with a child that is paused or stopped mid-turn", () => {
@@ -158,9 +186,80 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
         expect(currentTime).toBe(10_000 + 120_000)
         expect(output).toContain('background_output(task_id="bg_paused"')
         expect(output).not.toMatch(/SUPERVISED TASK (FAILED|TIMED OUT|STOPPED)|background_cancel/)
+        // Atlas presents finished work as such; this is none.
+        expect(await seenByAtlas(output)).toBe(output)
       }
     } finally {
       Date.now = originalDateNow
+    }
+  })
+
+  test("#given the parent was let go of a paused child #when the pause ends and the child answers #then the background manager reports that answer to the parent", async () => {
+    // given
+    __setTimingConfig({ WAIT_FOR_SESSION_INTERVAL_MS: 1 })
+    const originalDateNow = Date.now
+    let currentTime = originalDateNow()
+    Date.now = () => currentTime
+    // The prompt is there from the start: polls before it is sent must not take an empty, idle child for a finished one.
+    const history: unknown[] = [USER]
+    let status: unknown = { type: "idle" }
+    const session = {
+      get: async ({ path: { id } }: { path: { id: string } }) => ({
+        data: { id, directory: tmpdir(), ...(id === "ses_paused" && { parentID: "ses_parent" }) },
+      }),
+      create: async () => ({ data: { id: "ses_paused" } }),
+      status: async () => {
+        // Only the pause takes time, so it does not matter how many polls come before the prompt is sent.
+        if (readChildPause(status)) currentTime += 10_000
+        return { data: { ses_paused: status } }
+      },
+      messages: async () => ({ data: [...history] }),
+      todo: async () => ({ data: [] }),
+      promptAsync: async () => {
+        history.push(TOOL_STEP)
+        status = paused(1)
+        return {}
+      },
+      abort: async () => ({}),
+    }
+    const client = unsafeTestValue<never>({ session })
+    const manager = new BackgroundManager({ pluginContext: unsafeTestValue({ client, directory: tmpdir() }) })
+    const completed = Promise.withResolvers<string>()
+    manager["queuePendingParentWake"] = (_parent: string, notification: string) => {
+      if (notification.includes("[BACKGROUND TASK COMPLETED]")) completed.resolve(notification)
+    }
+
+    try {
+      const output = await executeUnstableAgentTask(
+        args,
+        { sessionID: "ses_parent", messageID: "msg_parent", agent: "sisyphus", abort: new AbortController().signal },
+        unsafeTestValue({ manager, client }),
+        { sessionID: "ses_parent", messageID: "msg_parent", agent: "sisyphus" },
+        "sisyphus-junior",
+        undefined,
+        undefined,
+        "test-model",
+      )
+      const [task] = manager.getTasksByParentSession("ses_parent")
+      expect(output).toContain(`background_output(task_id="${task?.id}"`)
+      expect(task?.status).toBe("running")
+
+      // when
+      status = { type: "idle" }
+      history.push({
+        info: { id: "msg_3", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 40, completed: 50 } },
+        parts: [{ type: "text", text: "The diff looks right" }],
+      })
+      await manager["pollRunningTasks"].call(manager)
+
+      // then
+      const notice = await completed.promise
+      expect(notice).toContain(`<task-id>${task?.id}</task-id>`)
+      expect(notice).toContain("The diff looks right")
+    } finally {
+      Date.now = originalDateNow
+      await manager.shutdown()
+      releaseAllPromptAsyncReservationsForTesting()
     }
   })
 

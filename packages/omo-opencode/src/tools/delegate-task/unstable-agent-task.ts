@@ -2,6 +2,7 @@ import type { DelegateTaskArgs, ToolContextWithMetadata, DelegatedModelConfig } 
 import type { ExecutorContext, ParentContext, SessionMessage } from "./executor-types"
 import { DEFAULT_SYNC_POLL_TIMEOUT_MS, getTimingConfig, resolveSyncPollBudgetMs } from "./timing"
 import { buildTaskPrompt } from "./prompt-builder"
+import { CONTINUES_IN_BACKGROUND } from "./background-handover"
 import { cancelUnstableAgentTask } from "./cancel-unstable-agent-task"
 import { publishToolMetadata } from "../../features/tool-metadata-store"
 import { formatDuration } from "./time-formatter"
@@ -156,7 +157,7 @@ export async function executeUnstableAgentTask(
       const pause = readHoldingPause(sessionStatus, parentContext.sessionID)
       clock.observe(pause)
       if (clock.pausedForMs() >= PAUSED_CHILD_HOLD_MS) {
-        return `SUPERVISED TASK CONTINUES IN THE BACKGROUND
+        return `${CONTINUES_IN_BACKGROUND}
 
 ${pausedAtTimeout(sessionID, pause).trimStart()}
 

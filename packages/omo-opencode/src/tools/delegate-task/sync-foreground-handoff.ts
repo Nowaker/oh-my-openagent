@@ -2,6 +2,7 @@ import type { BackgroundManager } from "../../features/background-agent"
 import { syncSubagentSessions } from "../../features/claude-code-session-state"
 import { buildTaskMetadataBlock } from "../../features/tool-metadata-store/task-metadata-contract"
 import { log } from "../../shared/logger"
+import { MOVED_TO_BACKGROUND } from "./background-handover"
 import { formatDuration } from "./time-formatter"
 
 /** What a handoff needs of the foreground call's arguments. */
@@ -56,7 +57,7 @@ export async function handOffSyncTask(input: {
   syncSubagentSessions.delete(input.sessionID)
   log("[task] Foreground task handed off to the background", { taskId: input.taskId, sessionID: input.sessionID })
 
-  return `Task is still running after ${formatDuration(input.startTime)}, so it moved to the background as \`${task.id}\`. It was not stopped or restarted; it keeps working on the same prompt.
+  return `Task is still running after ${formatDuration(input.startTime)}, ${MOVED_TO_BACKGROUND} \`${task.id}\`. It was not stopped or restarted; it keeps working on the same prompt.
 
 Its result arrives as a background task notification${task.wake === "none" ? " on your next turn" : ", which starts your next turn"}. Do not poll.
 - Read its progress: \`background_output(task_id="${task.id}")\`

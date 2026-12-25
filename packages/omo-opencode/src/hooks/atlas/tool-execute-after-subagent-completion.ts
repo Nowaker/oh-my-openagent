@@ -10,8 +10,10 @@ import {
   startTaskTimer,
   upsertTaskSessionState,
 } from "../../features/boulder-state"
+import { hasEndedEarlyNote } from "../../features/background-agent/session-stopped-on-error"
 import { collectGitDiffStats, formatFileChanges } from "../../shared/git-worktree"
 import { log } from "../../shared/logger"
+import { isBackgroundHandover } from "../../tools/delegate-task/background-handover"
 import { syncBackgroundLaunchSessionTracking } from "./background-launch-session-tracking"
 import { HOOK_NAME } from "./hook-name"
 import { buildSubagentCompletionReminder } from "./subagent-completion-reminder"
@@ -26,7 +28,8 @@ function isBackgroundLaunchOutput(output: string): boolean {
     output.includes("Background task launched") ||
     output.includes("Background task continued") ||
     output.includes("Background delegate launched") ||
-    output.includes("Background agent task launched")
+    output.includes("Background agent task launched") ||
+    isBackgroundHandover(output)
   )
 }
 
@@ -96,6 +99,10 @@ export async function handleSubagentCompletionAfter(input: {
     return
   }
   if (isBackgroundOutputIncompleteReport(toolInput.tool, outputStr)) {
+    return
+  }
+  // A person ended this child: there is no finished work to verify, and nothing to continue unasked.
+  if (hasEndedEarlyNote(outputStr)) {
     return
   }
 

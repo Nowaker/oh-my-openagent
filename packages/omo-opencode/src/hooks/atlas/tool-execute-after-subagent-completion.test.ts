@@ -10,6 +10,8 @@ import {
   formatFileChanges as productionFormatFileChanges,
 } from "../../shared/git-worktree"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { endedEarlyNote } from "../../features/background-agent/session-stopped-on-error"
+import { handOffSyncTask } from "../../tools/delegate-task/sync-foreground-handoff"
 import { handleSubagentCompletionAfter } from "./tool-execute-after-subagent-completion"
 
 type SessionGetInput = { readonly path: { readonly id: string } }
@@ -157,6 +159,35 @@ Done.
 
     expect(result.output).toContain("ses_child")
     expect(result.collectCalls).toBe(1)
+  })
+
+  for (const ended of ["cancel", "reject"] as const) {
+    it(`#given the result of a child a person ended (${ended}) #when handled #then it is not presented as completed work`, async () => {
+      const output = `Task Result\n\nTask ID: bg_ended\nSession ID: ses_child\n\n---\n\n${endedEarlyNote(ended)}\n\nPartial words`
+
+      const result = await runBackgroundOutput(output)
+
+      expect(result.output).toBe(output)
+      expect(result.collectCalls).toBe(0)
+    })
+  }
+
+  it("#given a foreground child that moved to the background #when handled #then it is not presented as completed work", async () => {
+    const output = await handOffSyncTask({
+      manager: unsafeTestValue({ adoptForegroundSession: async () => ({ id: "bg_moved", wake: "each" }) }),
+      taskId: "bg_moved",
+      sessionID: "ses_child",
+      parentSessionID: "ses_parent",
+      parentAgent: undefined,
+      args: { description: "Implement auth flow" },
+      agentToUse: "sisyphus-junior",
+      startTime: new Date(),
+    })
+
+    const result = await runBackgroundOutput(output)
+
+    expect(result.output).toBe(output)
+    expect(result.collectCalls).toBe(0)
   })
 
   it("#given background_output cannot fetch messages #when handled #then it is left untouched", async () => {

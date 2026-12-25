@@ -74,6 +74,11 @@ export function endedEarlyNote(ended: EndedEarly): string {
   return `The child was ended by a person before its answer: ${how}. Any text is what it had written until then and may be incomplete. Do not restart it unless you are asked to.`
 }
 
+/** Whether a text for the parent carries that note. */
+export function hasEndedEarlyNote(text: string): boolean {
+  return text.includes(endedEarlyNote("cancel")) || text.includes(endedEarlyNote("reject"))
+}
+
 type StepPart = { readonly type?: unknown; readonly metadata?: unknown; readonly state?: unknown }
 
 /**
