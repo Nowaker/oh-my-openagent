@@ -101,7 +101,7 @@ describe("checkAndInterruptStaleTasks", () => {
       },
       consecutiveMissedPolls: 2,
     })
-    mockClient.session.get.mockRejectedValueOnce(new Error("missing"))
+    mockClient.session.get.mockRejectedValueOnce(Object.assign(new Error("Session not found"), { name: "NotFoundError" }))
 
     //#when
     await checkAndInterruptStaleTasks({
@@ -307,7 +307,7 @@ describe("checkAndInterruptStaleTasks", () => {
       consecutiveMissedPolls: 2,
     })
 
-    mockClient.session.get.mockRejectedValue(new Error("missing"))
+    mockClient.session.get.mockRejectedValue(Object.assign(new Error("Session not found"), { name: "NotFoundError" }))
 
     //#when - empty sessionStatuses (session gone), sessionGoneTimeoutMs = 60s
     await checkAndInterruptStaleTasks({
@@ -335,7 +335,7 @@ describe("checkAndInterruptStaleTasks", () => {
       consecutiveMissedPolls: 2,
     })
     const deferred = createDeferredPromise()
-    mockClient.session.get.mockRejectedValue(new Error("missing"))
+    mockClient.session.get.mockRejectedValue(Object.assign(new Error("Session not found"), { name: "NotFoundError" }))
     mockClient.session.abort.mockImplementationOnce(() => deferred.promise)
 
     //#when
@@ -371,7 +371,7 @@ describe("checkAndInterruptStaleTasks", () => {
       consecutiveMissedPolls: 2,
     })
 
-    mockClient.session.get.mockRejectedValue(new Error("missing"))
+    mockClient.session.get.mockRejectedValue(Object.assign(new Error("Session not found"), { name: "NotFoundError" }))
 
     //#when - session gone, sessionGoneTimeoutMs = 60s
     await checkAndInterruptStaleTasks({
@@ -399,7 +399,7 @@ describe("checkAndInterruptStaleTasks", () => {
       consecutiveMissedPolls: 2,
     })
 
-    mockClient.session.get.mockRejectedValue(new Error("missing"))
+    mockClient.session.get.mockRejectedValue(Object.assign(new Error("Session not found"), { name: "NotFoundError" }))
 
     //#when - session is idle (present in map), staleTimeoutMs = 180s
     await checkAndInterruptStaleTasks({
@@ -426,7 +426,7 @@ describe("checkAndInterruptStaleTasks", () => {
       consecutiveMissedPolls: 2,
     })
 
-    mockClient.session.get.mockRejectedValue(new Error("missing"))
+    mockClient.session.get.mockRejectedValue(Object.assign(new Error("Session not found"), { name: "NotFoundError" }))
 
     //#when - no config (default sessionGoneTimeoutMs = 60_000)
     await checkAndInterruptStaleTasks({

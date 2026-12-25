@@ -7,6 +7,7 @@
 - A subagent that answered with todos still open is completed after the same answer stood for 40 polls in a row, about two minutes, and its notice names the todos. The todo reminder may never come: Vibeterm refuses it for a subagent it has no continuation record of, and a prompt that `task` sends creates none, because it is marked as internal. A poll counts only while the subagent is idle and unpaused with nothing waiting, and has no subagent, command, monitor, goal or internal prompt that would set it going; any other poll starts the wait over. Jobs of other plugin instances and processes are looked up in the running-jobs ledger. Team members keep waiting for their team.
 - That completion never aborts or closes the subagent, because something may have started it since the last look. It counts from when the answer ended, so later text is not in the result, and a later prompt is a run of its own. Its tmux pane, if it has one, closes on the pane manager's own timeout.
 - Todos that cannot be read count as open, and the notice says that they could not be read.
+- A session counts as gone only when the server answers that it was not found (HTTP 404 or a `NotFoundError` body). Before, a server that could not be reached counted as gone, and that very body did not, because it carries neither a status nor a message at its top.
 
 Accepted limits:
 
