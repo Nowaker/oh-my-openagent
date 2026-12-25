@@ -135,12 +135,13 @@ describe("createRunningJobsLedger", () => {
     const root = mkdtempSync(join(tmpdir(), "omo-running-jobs-wiring-"))
     roots.push(root)
     const shellJobsRoot = join(root, "shell-jobs")
-    const handle = (id: string, ready: boolean) => {
+    const handle = (id: string, ready: boolean, version = 1) => {
       mkdirSync(join(shellJobsRoot, id), { recursive: true })
-      writeFileSync(join(shellJobsRoot, id, "handle.json"), JSON.stringify({ version: 1, ready }))
+      writeFileSync(join(shellJobsRoot, id, "handle.json"), JSON.stringify({ version, ready }))
     }
     handle("bash_runs", true)
-    handle("bash_never_started", false)
+    handle("bash_starting", false)
+    handle("bash_unknown_format", true, 2)
     const notices: string[] = []
     const backgroundManager = {
       listUnfinishedTasks: () => [],
@@ -149,7 +150,7 @@ describe("createRunningJobsLedger", () => {
       },
     }
     const command = { sessionID: "ses_p", command: "make", outputPath: "/tmp/b", startedAt: 0, timeoutMs: null }
-    const ids = ["bash_runs", "bash_never_started", "bash_no_record", "bash_ended_here"]
+    const ids = ["bash_runs", "bash_starting", "bash_unknown_format", "bash_no_record", "bash_ended_here"]
     createRunningJobsLedger({
       root, backgroundManager, bashBackgroundManager: { listAll: () => ids.map((id) => ({ ...command, id })) }, argv: [],
     }).flush()
@@ -162,7 +163,19 @@ describe("createRunningJobsLedger", () => {
     await next.claimSession("ses_p")
 
     // then
-    expect(notices.map((notice) => notice.match(/<task-id>(.+)<\/task-id>/)?.[1])).toEqual(["bash_never_started", "bash_no_record"])
+    expect(notices.map((notice) => notice.match(/<task-id>(.+)<\/task-id>/)?.[1])).toEqual(["bash_unknown_format", "bash_no_record"])
+  })
+
+  test("#given a ledger that knows surviving commands #then other plugins of this process can see that", () => {
+    const root = mkdtempSync(join(tmpdir(), "omo-running-jobs-wiring-"))
+    roots.push(root)
+    const announced = Symbol.for("oh-my-openagent.shell-jobs.v1")
+    Reflect.deleteProperty(globalThis, announced)
+    createRunningJobsLedger({
+      root, argv: [], bashBackgroundManager: { listAll: () => [] },
+      backgroundManager: { listUnfinishedTasks: () => [], queueSessionNotice: async () => {} },
+    })
+    expect(Reflect.get(globalThis, announced)).toBe(true)
   })
 
   test("#given a pending task #then it is recorded with its prompt and no child session", () => {
