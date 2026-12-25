@@ -82,7 +82,7 @@ import {
 } from "./loop-detector"
 import { ParentHistoryChanges } from "./parent-wake-history-changes"
 import { terminalRunIDs } from "./parent-wake-run-notice"
-import { endedItem, resultStartsTurn, runningItem, type BackgroundItem } from "./background-items"
+import { endedItem, runningItem, type BackgroundItem } from "./background-items"
 import { TaskResultTracker } from "./task-result-tracker"
 import { ParentWakeNotifier, type ParentWakePromptContext, type UndeliveredParentWake } from "./parent-wake-notifier"
 import { isFailureParentWake, type PendingParentWake } from "./parent-wake-dedupe"
@@ -369,6 +369,9 @@ export interface BackgroundManagerConfig {
   /** What `listBackgroundItems` answers for this parent may have changed. */
   readonly onBackgroundItemsChanged?: (parentSessionID: string) => void
 }
+
+/** Its result starts no turn whatever happens, so its siblings do not wait for it to. */
+const isQueuedByPerson = ({ resultWake }: BackgroundTask) => resultWake === "queue"
 
 export class BackgroundManager {
   private tasks: Map<string, BackgroundTask>
@@ -1502,17 +1505,16 @@ The fallback retry session is now created and can be inspected directly.
     )
   }
 
-  /** What runs for this session as its background tasks, and the ended ones whose result it has not read. */
+  /** What runs for this session as its background tasks, and the ended ones with the message that holds their result. */
   listBackgroundItems(parentSessionID: string): BackgroundItem[] {
     const running = this.getTasksByParentSession(parentSessionID).filter((task) => task.status === "running" || task.status === "pending")
     const ended = this.taskResults.list(parentSessionID).flatMap((result) => {
       const { notice, messageID } = result
-      const queued = notice !== undefined && this.parentWakeNotifier.isNoticeQueued(parentSessionID, notice.text)
       if (notice && messageID === undefined && !this.parentWakeNotifier.followsNotice(parentSessionID, notice.text)) {
         this.taskResults.drop(result.task.runId)
         return []
       }
-      return [endedItem(result, queued)]
+      return [endedItem(result)]
     })
     return [...running.map(runningItem), ...ended]
   }
@@ -1522,7 +1524,7 @@ The fallback retry session is now created and can be inspected directly.
     const task = this.getTasksByParentSession(parentSessionID).find((task) => task.id === taskId && (task.status === "running" || task.status === "pending"))
     const result = task ? undefined : this.taskResults.list(parentSessionID).findLast((result) => result.task.id === taskId)
     if (!task && !result) return undefined
-    if (result?.notice && !this.parentWakeNotifier.setNoticeReply(parentSessionID, result.notice.text, wake === "turn")) {
+    if (result?.notice) {
       const sent = result.wake ?? "turn"
       return { wake: sent, late: sent !== wake }
     }
@@ -1531,12 +1533,12 @@ The fallback retry session is now created and can be inspected directly.
     const shares = (other: BackgroundTask) => other === task || other === result?.task || (groupId !== undefined && other.groupId === groupId)
     for (const member of this.getTasksByParentSession(parentSessionID).filter(shares)) {
       member.resultWake = wake
-      this.taskRunRecovery.setResultWake(member, wake === "turn")
+      this.taskRunRecovery.setResultWake(member, wake)
     }
     for (const member of this.taskResults.list(parentSessionID).filter(({ task }) => shares(task))) {
       member.wake = wake
       member.task.resultWake = wake
-      this.taskRunRecovery.setResultWake(member.task, wake === "turn")
+      this.taskRunRecovery.setResultWake(member.task, wake)
     }
     return { wake, late: false }
   }
@@ -1835,6 +1837,7 @@ The fallback retry session is now created and can be inspected directly.
       runOutputSince: record.startedAt,
       progress: { toolCalls: 0, lastUpdate: new Date() },
       wake: record.wake,
+      resultWake: record.resultWake,
     }
     ensureCurrentAttempt(task)
     this.addTask(task)
@@ -2628,7 +2631,6 @@ The fallback retry session is now created and can be inspected directly.
         }
       }
       this.parentWakeNotifier.recordParentSessionActivity(sessionID)
-      if (role === "assistant" && typeof info.id === "string") this.taskResults.observeStep(sessionID, info.id)
 
       if (messageUpdatedInfoHasParentWakeOutput(info, role)) {
         this.clearDispatchedParentWake(sessionID)
@@ -4074,7 +4076,7 @@ The task was re-queued on a fallback model after a retryable failure.
     if (this.enableParentSessionNotifications) {
       this.taskRunRecovery.terminal(task, {
         notification: buildBackgroundTaskNotificationText({ ...terminal, grouped: false }),
-        shouldReply: this.shouldReplyToParentNotice(task, { isLast: !siblings.some(resultStartsTurn), isFailure: statusText !== "COMPLETED" }),
+        shouldReply: this.shouldReplyToParentNotice(task, { isLast: siblings.every(isQueuedByPerson), isFailure: statusText !== "COMPLETED" }),
       })
     }
     const grouped = this.taskGroups.collect(task, terminal)
@@ -4140,9 +4142,8 @@ The task was re-queued on a fallback model after a retryable failure.
       const allComplete = siblings.length === 0
 
       const shouldDeferNotification = await this.isSessionActive(task.parentSessionId)
-      // Decided last, next to the queueing: a person can switch the result while the notice is being made.
-      // A sibling whose result is queued starts no turn, so this one does not wait for it to.
-      const shouldReply = this.shouldReplyToParentNotice(task, { isLast: !siblings.some(resultStartsTurn), isFailure: isFailureWake })
+      // From here to the queueing nothing yields: a person's switch counts up to now, and is too late from then on.
+      const shouldReply = this.shouldReplyToParentNotice(task, { isLast: siblings.every(isQueuedByPerson), isFailure: isFailureWake })
       const result = task.runId === undefined ? undefined : this.taskResults.get(task.runId)
       if (result) this.taskResults.queued(result, notification, shouldReply ? "turn" : "queue")
 

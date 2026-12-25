@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
@@ -24,16 +24,15 @@ function rig() {
   const prompts: Prompt[] = []
   const active = new Set<string>()
   const changed: string[] = []
-  // Runs while a wake reads the parent's route, after its reply was decided and before its prompt is sent.
+  // Runs while the notice's prompt is on its way.
   let beforeSend: (() => void) | undefined
-  let watching = false
+  let refuse = false
   const manager: BackgroundManager = new BackgroundManager({
     onBackgroundItemsChanged: (sessionID) => changed.push(sessionID),
     pluginContext: unsafeTestValue<PluginInput>({
       directory,
       client: { session: {
         get: async ({ path }: { path: { id: string } }) => {
-          if (watching && path.id === parent) beforeSend?.()
           return { data: { id: path.id, directory } }
         },
         status: async () => ({ data: Object.fromEntries([...active].map((id) => [id, { type: "busy" }])) }),
@@ -41,6 +40,11 @@ function rig() {
         todo: async () => ({ data: [] }),
         abort: async () => ({ data: true }),
         promptAsync: async ({ body }: { body: { noReply?: boolean; parts: Part[] } }) => {
+          beforeSend?.()
+          if (refuse) {
+            refuse = false
+            return { error: { name: "ProtectedMessageHistoryError" }, response: { status: 409 } }
+          }
           const id = `msg_${messages.length + 1}`
           prompts.push({ noReply: body.noReply === true, text: body.parts.map((part) => part.text ?? "").join("\n") })
           const parts = body.parts.map((part, index) => ({ ...part, id: `prt_${id}_${index}` }))
@@ -75,9 +79,8 @@ function rig() {
     flush: () => manager["flushPendingParentWake"](parent),
     list: () => manager.listBackgroundItems(parent),
     set: (id: string, wake: "turn" | "queue") => manager.setResultWake(parent, id, wake),
-    step: (id: string) => manager.handleEvent({ type: "message.updated", properties: { sessionID: parent, info: { id, sessionID: parent, role: "assistant" } } }),
+    refuseOnce: () => { refuse = true },
     whileSending: (run: () => void) => {
-      watching = true
       beforeSend = () => { beforeSend = undefined; run() }
     },
   }
@@ -112,9 +115,8 @@ describe("BackgroundManager result wake", () => {
 
     expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
     expect(r.prompts[0]?.text).toContain("bg_1")
+    // opencode leaves it out once the model has read the message.
     expect(r.list()).toMatchObject([{ id: "bg_1", wake: "queue", resultMessageID: "msg_1" }])
-    r.step("msg_2")
-    expect(r.list()).toEqual([])
   })
 
   test("a failing task the agent launched with wake none still starts a turn", async () => {
@@ -133,26 +135,30 @@ describe("BackgroundManager result wake", () => {
     expect(r.prompts.map(({ noReply }) => noReply)).toEqual([false])
   })
 
-  test("a switch while the notice waits in the queue counts, both ways", async () => {
+  test("a switch after the task ended counts until its notice is queued, and is too late from then on", async () => {
     const r = rig()
-    await r.end(r.task("bg_1"))
+    const ended = r.end(r.task("bg_1"))
     expect(r.set("bg_1", "queue")).toEqual({ wake: "queue", late: false })
-    expect(r.set("bg_1", "turn")).toEqual({ wake: "turn", late: false })
-    expect(r.set("bg_1", "queue")).toEqual({ wake: "queue", late: false })
+    await ended
+    expect(r.list()).toMatchObject([{ wake: "queue", wakeFixed: true }])
+    expect(r.set("bg_1", "turn")).toEqual({ wake: "queue", late: true })
     await r.flush()
     expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
   })
 
-  test("a switch while the wake is on its way to the session prevents the turn and keeps the result", async () => {
+  test("a switch while the notice is on its way to the session, or is sent again after a refusal, is too late", async () => {
     const r = rig()
     await r.end(r.task("bg_1"))
-    let answer: ReturnType<typeof r.set>
-    r.whileSending(() => { answer = r.set("bg_1", "queue") })
+    const answers: ReturnType<typeof r.set>[] = []
+    r.refuseOnce()
+    r.whileSending(() => answers.push(r.set("bg_1", "queue")))
     await r.flush()
-    expect(answer).toEqual({ wake: "queue", late: false })
+    expect(r.prompts).toEqual([])
+    answers.push(r.set("bg_1", "queue"))
+    r.whileSending(() => answers.push(r.set("bg_1", "queue")))
     await r.flush()
-    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
-    expect(r.list()).toMatchObject([{ wake: "queue", resultMessageID: "msg_1" }])
+    expect(answers).toEqual(Array(3).fill({ wake: "turn", late: true }))
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([false])
   })
 
   test("a switch after the prompt was sent is late and answers what happened", async () => {
@@ -171,6 +177,21 @@ describe("BackgroundManager result wake", () => {
     await r.end(first)
     await r.flush()
     expect(r.prompts.map(({ noReply }) => noReply)).toEqual([false])
+  })
+
+  test("a sibling the agent launched with wake none holds back the turn as before, unless a person queued it", async () => {
+    const untouched = rig()
+    untouched.task("bg_2", { wake: "none" })
+    await untouched.end(untouched.task("bg_1"))
+    await untouched.flush()
+    expect(untouched.prompts.map(({ noReply }) => noReply)).toEqual([true])
+
+    const switched = rig()
+    switched.task("bg_2", { wake: "none" })
+    switched.set("bg_2", "queue")
+    await switched.end(switched.task("bg_1"))
+    await switched.flush()
+    expect(switched.prompts.map(({ noReply }) => noReply)).toEqual([false])
   })
 
   test("a sibling that will start a turn still takes the others along", async () => {
@@ -196,6 +217,28 @@ describe("BackgroundManager result wake", () => {
     await r.flush()
     expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
     expect(r.list().map(({ resultMessageID }) => resultMessageID)).toEqual(["msg_1", "msg_1"])
+  })
+
+  test("a run adopted after a restart keeps the person's choice, and its own wake decides about a pause as before", async () => {
+    const r = rig()
+    const sessionId = "ses_adopted"
+    const recovery = r.manager["taskRecovery"]
+    spyOn(recovery, "owns").mockReturnValue(true)
+    spyOn(recovery, "recover").mockResolvedValue({ id: "bg_old", sessionId, parentSessionId: r.parent, parentMessageId: "msg_0",
+      description: "job", prompt: "work", agent: "explore", status: "running" })
+    r.active.add(sessionId)
+    expect(await r.manager["adoptRecordedRun"]({ version: 1, runId: crypto.randomUUID(), parentSessionId: r.parent, taskId: "bg_1", childSessionId: sessionId,
+      directory: "/", description: "job", agent: "explore", startedAt: Date.now(), resultWake: "queue",
+      owner: { id: crypto.randomUUID(), hostname: "here", port: 1 } })).toBe(true)
+
+    const task = r.manager.getTask("bg_1")
+    if (!task) throw new Error("the run was not adopted")
+    expect(task.wake).toBeUndefined()
+    expect(r.list()).toMatchObject([{ id: "bg_1", wake: "queue" }])
+    expect(r.list()[0]).not.toHaveProperty("failureStartsTurn")
+    await r.end(task, "fail")
+    await r.flush()
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
   })
 
   test("a cancel whose tool call reports it leaves no row", async () => {

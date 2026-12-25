@@ -52,10 +52,10 @@ export interface MonitorRecord {
   /** Events (stdout lines) delivered to the parent so far. */
   eventsDelivered: number
   endedAt?: Date
-  /** The person's choice; events start turns unless it says otherwise. */
+  /** The person's choice for the events not offered yet; they start turns unless it says otherwise. */
   wake?: MonitorWake
-  /** How the report of the end went out, or that nobody took it. */
-  endDelivered?: MonitorWake | "dropped"
+  /** What the report of the end does, fixed since it was first offered, or that nobody took it. */
+  endOffered?: MonitorWake | "dropped"
   /** The parent's message that holds the report of the end. */
   endMessageID?: string
 }

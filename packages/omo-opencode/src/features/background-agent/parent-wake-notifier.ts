@@ -1,7 +1,7 @@
 import { log } from "../../shared"
 import { settleAfterSessionIdle } from "../../hooks/shared/session-idle-settle"
 import type { ParentWakeReceipt } from "../running-jobs/types"
-import { noticeWantsReply, setNoticeReply, type ParentWakePromptContext, type PendingParentWake } from "./parent-wake-dedupe"
+import { noticeWantsReply, type ParentWakePromptContext, type PendingParentWake } from "./parent-wake-dedupe"
 import { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import { ParentWakeFlushRunner } from "./parent-wake-flush-runner"
 import { OLD_RESULT_AGE_MS } from "./constants"
@@ -277,26 +277,6 @@ export class ParentWakeNotifier {
     this.pendingQueue.queueWake(sessionID, notification, promptContext, shouldReply, recoverDisplaced)
     this.flushRunner.resetHeldRetry(sessionID)
     this.schedulePendingParentWakeFlush(sessionID, delayMs)
-  }
-
-  /**
-   * Changes whether a queued notice starts a turn of the parent. False once its prompt is sent: the choice went with it.
-   * A notice in both maps was stored without a reply that is still owed, and the pending entry decides about that reply.
-   */
-  setNoticeReply(sessionID: string, notice: string, reply: boolean): boolean {
-    const wakes = [this.pendingQueue.getWake(sessionID), this.dispatchedTracker.getUnsentInFlight(sessionID)]
-      .flatMap((wake) => (wake?.notifications.includes(notice) ? [wake] : []))
-    if (this.closed || wakes.length === 0) return false
-    for (const wake of new Set(wakes)) setNoticeReply(wake, notice, reply)
-    this.flushRunner.resetHeldRetry(sessionID)
-    this.schedulePendingParentWakeFlush(sessionID)
-    return true
-  }
-
-  /** Whether the notice still waits for its prompt, or for the reply it is owed. */
-  isNoticeQueued(sessionID: string, notice: string): boolean {
-    return this.pendingQueue.getWake(sessionID)?.notifications.includes(notice) === true ||
-      this.dispatchedTracker.getUnsentInFlight(sessionID)?.notifications.includes(notice) === true
   }
 
   /** Whether this process still follows the notice: queued, being sent, or sent and not confirmed yet. */

@@ -36,6 +36,8 @@ const TaskRunRecordSchema = z
     prompt: z.string().optional(),
     startedAt: z.number().int().nonnegative(),
     wake: z.enum(["each", "none"]).optional(),
+    /** What a person chose for the result, over `wake`. An owner from before this field cannot read a record that has it. */
+    resultWake: z.enum(["turn", "queue"]).optional(),
     owner: TaskOwnerSchema,
     ownerProcess: OwnerProcessSchema.optional(),
     terminal: z.strictObject({ notification: z.string(), shouldReply: z.boolean() }).readonly().optional(),

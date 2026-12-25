@@ -30,10 +30,8 @@ export type HostNoticeResult =
 
 export type HostNoticeSink = {
   readonly deliver: (input: HostNoticeInput) => Promise<HostNoticeResult>
-  /** The host stores a queued notice without starting a turn, and can change one that waits with it. */
+  /** The host stores a queued notice without starting a turn. */
   readonly queues?: boolean
-  /** False when the notice no longer waits with the host. */
-  readonly setWake?: (input: { readonly sessionID: string; readonly key: string; readonly wake: MonitorWake }) => boolean
 }
 
 const resultSchema = z.discriminatedUnion("kind", [
@@ -48,11 +46,8 @@ export function hostNoticeSink(): HostNoticeSink | null {
   if (typeof published !== "object" || published === null) return null
   const deliver: unknown = Reflect.get(published, "deliver")
   if (typeof deliver !== "function") return null
-  const setWake: unknown = Reflect.get(published, "setWake")
   return {
-    ...(Reflect.get(published, "queues") === true && typeof setWake === "function"
-      ? { queues: true, setWake: (input: unknown) => Reflect.apply(setWake, published, [input]) === true }
-      : {}),
+    ...(Reflect.get(published, "queues") === true ? { queues: true } : {}),
     deliver: async (input) => {
       const answer: unknown = await Reflect.apply(deliver, published, [input])
       const parsed = resultSchema.safeParse(answer)

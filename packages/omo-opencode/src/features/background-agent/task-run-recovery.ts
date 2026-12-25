@@ -18,7 +18,7 @@ import { isOnlyUnreadWake, type ParentWakeSessionMessage } from "./parent-wake-s
 import { MAX_SEPARATE_OLD_RESULTS, OLD_RESULT_AGE_MS, RUN_ADOPTION_RETRIES } from "./constants"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import { probeTaskOwner } from "./task-worker-ownership"
-import type { BackgroundTask } from "./types"
+import type { BackgroundTask, BackgroundTaskResultWake } from "./types"
 
 const RETRY_MS = 5_000
 const MAX_RECOVERY_RETRIES = 24
@@ -95,6 +95,7 @@ export class TaskRunRecovery {
       startedAt: prior?.startedAt ?? (task.startedAt ?? task.queuedAt)?.getTime() ?? Date.now(),
       ...(task.sessionId ? {} : { prompt: task.prompt }),
       wake: task.wake,
+      resultWake: task.resultWake,
       adoptAtStart: true,
       ...ownership,
     })
@@ -108,16 +109,13 @@ export class TaskRunRecovery {
     this.schedule(task.parentSessionId)
   }
 
-  /**
-   * Keeps a person's choice for the run's result over a restart. The record's own fields hold it, so an owner from
-   * before the choice still reads the record; a run that fails after a restart starts a turn again.
-   */
-  setResultWake(task: Pick<BackgroundTask, "runId" | "parentSessionId">, startsTurn: boolean): void {
+  /** Keeps a person's choice for the run's result over a restart. */
+  setResultWake(task: Pick<BackgroundTask, "runId" | "parentSessionId">, resultWake: BackgroundTaskResultWake): void {
     if (!task.runId || !this.local.has(task.runId)) return
     const record = this.store.read(task.parentSessionId, task.runId)
     if (!record) return
-    this.store.write({ ...record, wake: startsTurn ? "each" : "none",
-      ...(record.terminal ? { terminal: { ...record.terminal, shouldReply: startsTurn } } : {}) })
+    this.store.write({ ...record, resultWake,
+      ...(record.terminal ? { terminal: { ...record.terminal, shouldReply: resultWake === "turn" } } : {}) })
   }
 
   discard(task: Pick<BackgroundTask, "runId" | "parentSessionId">): void {
@@ -297,7 +295,7 @@ export class TaskRunRecovery {
         continue
       }
       if (this.closed) return
-      const terminal = record.terminal ?? { notification: interruptedNotice(record), shouldReply: true }
+      const terminal = record.terminal ?? { notification: interruptedNotice(record), shouldReply: record.resultWake !== "queue" }
       if (previous === "working") {
         unfinished = true
         if (!(await this.store.claim(record, await this.deps.ownerIdentity())) || this.closed) continue

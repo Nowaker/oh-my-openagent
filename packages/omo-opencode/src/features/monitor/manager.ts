@@ -191,33 +191,31 @@ export class MonitorManager implements MonitorManagerContract {
     this.options.onBackgroundItemsChanged?.(state.record.parentSessionId)
   }
 
-  /** The session's monitors, and the ended ones whose last report it has not read. */
+  /** The session's monitors, and the ended ones with the message that holds their last report. */
   listBackgroundItems(sessionId: string): BackgroundItem[] {
     return this.list(sessionId).flatMap((record): BackgroundItem[] => {
       const item = { id: record.id, tool: "monitor", title: record.label, startedAt: record.startedAt.getTime() }
       if (record.status === "running" || record.status === "starting") return [{ ...item, status: "running", wake: record.wake ?? "turn" }]
-      if (record.status === "stopped" || record.endDelivered === "dropped" || !record.endedAt) return []
+      if (record.status === "stopped" || record.endOffered === "dropped" || !record.endedAt) return []
       return [{
         ...item,
         status: record.status === "failed" ? "failed" : "completed",
         endedAt: record.endedAt.getTime(),
-        wake: record.endDelivered ?? record.wake ?? "turn",
+        wake: record.endOffered ?? record.wake ?? "turn",
+        ...(record.endOffered ? { wakeFixed: true } : {}),
         ...(record.endMessageID ? { resultMessageID: record.endMessageID } : {}),
       }]
     })
   }
 
-  /** The person's choice for every event of a monitor from now on. Undefined when it has nothing left to say. */
+  /** The person's choice for every event of a monitor not offered yet. Undefined when it has nothing left to say. */
   setWake(sessionId: string, id: MonitorId, wake: MonitorWake): { wake: MonitorWake; late: boolean } | undefined {
     if (!this.listBackgroundItems(sessionId).some((item) => item.id === id)) return undefined
-    const state = this.monitors.get(id)
-    if (!state) return undefined
-    const { record, injector } = state
+    const record = this.monitors.get(id)?.record
+    if (!record || record.endOffered === "dropped") return undefined
+    if (record.endOffered) return { wake: record.endOffered, late: record.endOffered !== wake }
     record.wake = wake
-    const switched = injector.switchHandedOver?.(record, wake) === true
-    if (switched) record.endDelivered = wake
-    const sent = record.endDelivered
-    return sent === undefined || sent === "dropped" ? { wake, late: false } : { wake: sent, late: sent !== wake }
+    return { wake, late: false }
   }
 
   /** A part of a message in a parent: remembers the one that reports a monitor's end. */

@@ -7,7 +7,7 @@ const RESULT_LIMIT = 200
 
 export type TaskResult = {
   readonly task: BackgroundTask & { readonly runId: string }
-  /** What the notice does to the parent, once that is decided; the person's choice before. */
+  /** What the notice does to the parent, fixed once there is a `notice`; the person's choice before. */
   wake?: BackgroundTaskResultWake
   /** The notice that carries the result; a fan-out group's members share one. */
   notice?: { readonly text: string; readonly key: string }
@@ -15,7 +15,7 @@ export type TaskResult = {
   messageID?: string
 }
 
-/** Follows the result of each ended task run from its end until a step of the parent has read it. */
+/** Follows the result of each ended task run to the parent's message that holds it. Whether that was read, opencode tells. */
 export class TaskResultTracker {
   private readonly results = new Map<string, TaskResult>()
 
@@ -43,6 +43,7 @@ export class TaskResultTracker {
     return groupId === undefined ? [result] : this.list(parentSessionId).filter(({ task }) => task.groupId === groupId)
   }
 
+  /** The notice goes to the parent's queue, and every try to send it from there keeps this `wake`. */
   queued(result: TaskResult, text: string, wake: BackgroundTaskResultWake): void {
     const notice = { text, key: identifyRunWakePart(result.task.parentSessionId, text).key }
     for (const member of this.sharing(result)) Object.assign(member, { notice, wake })
@@ -59,12 +60,5 @@ export class TaskResultTracker {
       notice?.key === key && messageID === undefined && stripInternalInitiatorMarkers(text) === notice?.text)
     for (const result of stored) result.messageID = messageID
     return stored.length > 0
-  }
-
-  /** A step of the parent: it has read every result stored before it began. */
-  observeStep(parentSessionId: string, messageID: string): void {
-    for (const result of this.list(parentSessionId)) {
-      if (result.messageID !== undefined && result.messageID < messageID) this.results.delete(result.task.runId)
-    }
   }
 }

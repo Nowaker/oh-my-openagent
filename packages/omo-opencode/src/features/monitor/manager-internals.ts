@@ -13,7 +13,7 @@ import { createMonitorPipeline } from "./pipeline"
 import { spawnMonitoredProcess, type MonitoredProcess } from "./process"
 import { MonitorRingBuffer } from "./ring-buffer"
 import type { MonitorRateLimiter } from "./rate-limiter"
-import type { MonitorId, MonitorRecord, MonitorWake, OutputBatch } from "./types"
+import type { MonitorId, MonitorRecord, OutputBatch } from "./types"
 
 export type MonitorPipeline = ReturnType<typeof createMonitorPipeline>
 export type MonitorPromptClient = PromptDispatchClient & InternalPromptDispatchArgs<PromptAsyncInput>["client"]
@@ -23,8 +23,6 @@ export interface MonitorInjector {
   flushMonitor(monitorId: string): Promise<void>
   cancelMonitor(monitorId: string): void
   whenDrained(monitorId: string): Promise<void>
-  /** Applies a changed `record.wake` to events the host still holds. True when the report of the end was among them. */
-  switchHandedOver?(record: MonitorRecord, wake: MonitorWake): boolean
 }
 
 export interface InternalMonitorState {

@@ -183,7 +183,7 @@ export function createMonitorInjector(
   record: MonitorRecord,
   scheduleFlush: (monitorId: string, delayMs: number, operation: () => Promise<void>) => void,
 ): MonitorInjector {
-  const { deps, pluginContext, busyParentWakeDelayMs, reserveOwnerWork } = options
+  const { deps, pluginContext, busyParentWakeDelayMs, reserveOwnerWork, onBackgroundItemsChanged } = options
   if (deps?.createInjector) {
     return deps.createInjector(record, scheduleFlush)
   }
@@ -197,6 +197,7 @@ export function createMonitorInjector(
     postDispatchHoldMs: MONITOR_OUTPUT_POST_DISPATCH_HOLD_MS,
     maxActiveDeferMs: busyParentWakeDelayMs ?? MONITOR_OUTPUT_MAX_ACTIVE_DEFER_MS,
     ...(reserveOwnerWork ? { reserveOwnerWork } : {}),
+    ...(onBackgroundItemsChanged ? { onEndOffered: onBackgroundItemsChanged } : {}),
     scheduleFlush,
   })
 }

@@ -50,21 +50,29 @@ function rig() {
   }
 }
 
-function host(waits: boolean) {
-  const delivered: HostNoticeInput[] = []
-  const switched: unknown[] = []
-  const ended = Promise.withResolvers<void>()
+type Answer = { readonly kind: "accepted" } | { readonly kind: "retry"; readonly error: string }
+
+/** A host that answers each offer as the test says; `offered` settles with the next offer. */
+function host() {
+  const offers: Array<HostNoticeInput & { readonly answer: (answer: Answer) => void }> = []
+  let arrived = Promise.withResolvers<void>()
   Reflect.set(globalThis, HOST_NOTICE_SINK_KEY, {
     queues: true,
-    deliver: async (input: HostNoticeInput) => {
-      delivered.push(input)
-      // Settled on the next task: the injector notes the handover once this answer is in.
-      if (input.text.includes("[MONITOR ENDED]")) setImmediate(ended.resolve)
-      return { kind: "accepted" }
-    },
-    setWake: (input: unknown) => { switched.push(input); return waits },
+    deliver: (input: HostNoticeInput) => new Promise<Answer>((answer) => {
+      offers.push({ ...input, answer })
+      arrived.resolve()
+    }),
   })
-  return { delivered, switched, ended: ended.promise }
+  return {
+    offers,
+    async offered() {
+      while (offers.length === 0) await arrived.promise
+      arrived = Promise.withResolvers<void>()
+      const offer = offers.shift()
+      if (!offer) throw new Error("no offer")
+      return offer
+    },
+  }
 }
 
 test("a queued monitor's events and its end start no turn, and its end is followed to its message", async () => {
@@ -79,27 +87,50 @@ test("a queued monitor's events and its end start no turn, and its end is follow
   while (!r.prompts.some(({ parts }) => parts[0]?.text.includes("[MONITOR ENDED]"))) await r.next()
   expect(r.prompts.every(({ noReply }) => noReply === true)).toBe(true)
   expect(r.manager.listBackgroundItems(parent)).toMatchObject([
-    { id: queued.id, status: "completed", wake: "queue", resultMessageID: `msg_${r.prompts.length}` },
+    { id: queued.id, status: "completed", wake: "queue", wakeFixed: true, resultMessageID: `msg_${r.prompts.length}` },
   ])
 })
 
-test("the host gets the choice with each event, and can still switch the ones that wait with it", async () => {
-  const h = host(true)
+test("a switch while the end is offered, after it was refused, and while it is offered again is too late", async () => {
+  const h = host()
   const r = rig()
-  const { id } = await r.start("echo ready")
-  await h.ended
-  expect(h.delivered.every(({ wake }) => wake === "turn")).toBe(true)
-  expect(r.manager.setWake(parent, id, "queue")).toEqual({ wake: "queue", late: false })
-  expect(h.switched).toEqual(h.delivered.map(({ key }) => ({ sessionID: parent, key, wake: "queue" })))
+  // Prints nothing, so its end is the only batch.
+  const { id } = await r.start("true")
+  const late = { wake: "turn", late: true } as const
+
+  const first = await h.offered()
+  expect(r.manager.setWake(parent, id, "queue")).toEqual(late)
+  expect(r.manager.listBackgroundItems(parent)).toMatchObject([{ id, wake: "turn", wakeFixed: true }])
+  first.answer({ kind: "retry", error: "the inbox is busy" })
+  await Bun.sleep(0)
+  expect(r.manager.setWake(parent, id, "queue")).toEqual(late)
+
+  const again = await h.offered()
+  expect(r.manager.setWake(parent, id, "queue")).toEqual(late)
+  expect([again.key, again.wake]).toEqual([first.key, "turn"])
+  again.answer({ kind: "accepted" })
   expect(r.prompts).toEqual([])
 })
 
-test("a switch after the host stored the end is late", async () => {
-  const h = host(false)
+test("a switch applies to the batches not offered yet, and a refused one keeps the choice it was offered with", async () => {
+  const h = host()
   const r = rig()
-  const { id } = await r.start("echo ready")
-  await h.ended
-  expect(r.manager.setWake(parent, id, "queue")).toEqual({ wake: "turn", late: true })
+  const { id } = await r.start("echo ready; read line")
+  const first = await h.offered()
+  expect(first.wake).toBe("turn")
+  expect(r.manager.setWake(parent, id, "queue")).toEqual({ wake: "queue", late: false })
+  first.answer({ kind: "retry", error: "the inbox is busy" })
+
+  const again = await h.offered()
+  expect([again.key, again.wake]).toEqual([first.key, "turn"])
+  again.answer({ kind: "accepted" })
+  for (;;) {
+    const next = await h.offered()
+    expect(next.wake).toBe("queue")
+    next.answer({ kind: "accepted" })
+    if (next.text.includes("[MONITOR ENDED]")) break
+  }
+  expect(r.manager.setWake(parent, id, "turn")).toEqual({ wake: "queue", late: true })
 })
 
 test("a host that cannot queue does not get a queued monitor's events", async () => {

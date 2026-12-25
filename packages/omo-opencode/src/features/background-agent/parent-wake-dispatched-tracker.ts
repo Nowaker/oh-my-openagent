@@ -203,11 +203,6 @@ export class ParentWakeDispatchedTracker {
     return this.inFlightReceipts.get(sessionID) ?? []
   }
 
-  /** The wake being prepared for its prompt, until the prompt is sent. */
-  getUnsentInFlight(sessionID: string): PendingParentWake | undefined {
-    return this.inFlightReceipts.has(sessionID) ? undefined : this.inFlightDispatches.get(sessionID)
-  }
-
   clearInFlight(sessionID: string): void {
     this.inFlightDispatches.delete(sessionID)
     this.inFlightReceipts.delete(sessionID)

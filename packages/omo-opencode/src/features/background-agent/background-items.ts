@@ -12,12 +12,13 @@ export type BackgroundItem = {
   status: "running" | "paused" | "completed" | "failed" | "cancelled"
   note?: string
   wake?: BackgroundTaskResultWake
+  /** Its result was handed over with this `wake`, which no longer changes. */
+  wakeFixed?: boolean
   resultMessageID?: string
   failureStartsTurn?: boolean
 }
 
-/** Whether a task counts for its siblings as one whose result starts a turn. */
-export function resultStartsTurn(task: Pick<BackgroundTask, "wake" | "resultWake">): boolean {
+function resultStartsTurn(task: Pick<BackgroundTask, "wake" | "resultWake">): boolean {
   return task.resultWake === undefined ? task.wake !== "none" : task.resultWake === "turn"
 }
 
@@ -39,13 +40,13 @@ export function runningItem(task: BackgroundTask): BackgroundItem {
   }
 }
 
-/** `queued`: the notice still waits for its prompt, or for a reply it is owed, so it is this process's to switch. */
-export function endedItem({ task, wake, messageID }: TaskResult, queued: boolean): BackgroundItem {
+export function endedItem({ task, wake, notice, messageID }: TaskResult): BackgroundItem {
   return {
     ...itemOf(task),
     endedAt: (task.completedAt ?? new Date()).getTime(),
     status: task.status === "completed" || task.status === "cancelled" ? task.status : "failed",
     wake: wake ?? (resultStartsTurn(task) ? "turn" : "queue"),
-    ...(messageID !== undefined && !queued ? { resultMessageID: messageID } : {}),
+    ...(notice ? { wakeFixed: true } : {}),
+    ...(messageID !== undefined ? { resultMessageID: messageID } : {}),
   }
 }
