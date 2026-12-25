@@ -1237,6 +1237,26 @@ describe("a background child whose run ended on an error", () => {
       expect(child.notices[0]).toMatch(/<note>.+<\/note>/)
     })
 
+    test.each([
+      ["a turn a person ended", { ended: "cancel" }, "completed"],
+      ["an answered turn", { finish: "stop" }, "running"],
+    ] as const)("#given open todos after %s #when the child is polled #then it is %s", async (_name, step, status) => {
+      // given
+      const sessionID = `ses_open_todos_${status}`
+      const [prompt, last] = childHistory(Date.now() - 60_000, "partial", undefined)
+      const messages = [prompt!, { ...last!, info: { ...last!.info, finish: "tool-calls", ...step } }]
+      const todos = [{ id: "1", content: "Check the docs", status: "pending", priority: "high" }]
+      const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages, todos })
+
+      // when
+      await poll(child.manager, 1)
+      const polled = child.task.status
+      await child.manager.shutdown()
+
+      // then
+      expect(polled).toBe(status)
+    })
+
     test("#given a step that ended with stop but made a tool call #when session.idle and the next poll see it #then the child is held until its answer", async () => {
       // given
       const sessionID = "ses_event_stop_with_tool_call"

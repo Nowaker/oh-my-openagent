@@ -4615,7 +4615,8 @@ The task was re-queued on a fallback model after a retryable failure.
             continue
           }
 
-          const hasIncompleteTodos = await this.checkSessionTodos(sessionID)
+          // Nothing takes up the todos of a turn a person ended: the todo reminder leaves it alone too.
+          const hasIncompleteTodos = !turn?.ended && (await this.checkSessionTodos(sessionID))
           if (!isCurrent()) continue
           if (hasIncompleteTodos) {
             log("[background-agent] Task has incomplete todos via polling, waiting:", task.id)
