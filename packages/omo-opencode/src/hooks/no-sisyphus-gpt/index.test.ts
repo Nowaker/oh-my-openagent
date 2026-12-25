@@ -210,7 +210,7 @@ describe("no-sisyphus-gpt hook", () => {
       { id: "openai", models: { "gpt-6.2-sol": { variants: { high: {} } } } },
       { id: "openai-restricted", models: { "gpt-6.2-sol": { variants: { low: {} } } } },
     ]
-    const client = { tui: { showToast: async () => ({}) }, provider: { list: async () => ({ data: { all } }) } }
+    const client = { tui: { showToast: async () => ({}) }, config: { providers: async () => ({ data: { providers: all } }) } }
     const model = { providerID, modelID: "gpt-6.2-sol" }
     const output = createOutput({ ...model })
 

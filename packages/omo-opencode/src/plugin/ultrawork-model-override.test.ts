@@ -297,7 +297,7 @@ describe("applyUltraworkModelOverrideOnMessage", () => {
       const [id, model] = route.split("/")
       return { id, models: { [model!]: { variants: Object.fromEntries(variants.map((variant) => [variant, {}])) } } }
     })
-    return { provider: { list: async () => ({ data: { all } }) } }
+    return { config: { providers: async () => ({ data: { providers: all } }) } }
   }
 
   type Run = {
