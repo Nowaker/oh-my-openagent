@@ -568,6 +568,12 @@ describe("createGoalHook", () => {
   })
 
   describe("a last turn behind more notes than the first read holds", () => {
+    const compacted = [
+      { info: { id: "msg_c1", role: "user", time: { created: 4 } }, parts: [{ type: "compaction" }] },
+      { info: { id: "msg_c2", role: "assistant", parentID: "msg_c1", summary: true, finish: "stop", time: { created: 5, completed: 6 } },
+        parts: [{ type: "text", text: "Summary" }] },
+    ]
+    const answered = { ...FINISHED_TURN, info: { ...FINISHED_TURN.info, id: "msg_a", time: { created: 7, completed: 8 } } }
     const notes = Array.from({ length: 20 }, (_, index) => ({
       info: { id: `msg_n${index}`, role: "user", noReply: true, time: { created: 10 + index } },
       parts: [{ type: "text", text: "A background task finished" }],
@@ -576,6 +582,9 @@ describe("createGoalHook", () => {
     test.each([
       ["the user stopped", [USER_TURN, ABORTED_TURN, ...notes], [], [20, 100]],
       ["finished", [USER_TURN, FINISHED_TURN, ...notes], ["s1"], [20, 100]],
+      ["the user stopped before a compaction", [USER_TURN, ABORTED_TURN, ...compacted], [], [20]],
+      ["the user stopped, with only a compaction's summary in the first read", [USER_TURN, ABORTED_TURN, ...compacted, ...notes.slice(2)], [], [20, 100]],
+      ["finished after one the user stopped", [USER_TURN, ABORTED_TURN, ...compacted, answered], ["s1"], [20]],
       ["finished with room to spare in the first read", [USER_TURN, FINISHED_TURN, ...notes.slice(2)], ["s1"], [20]],
     ])(
       "#given a last turn that %s #when the session goes idle #then it decides on that turn, never with an unlimited read",

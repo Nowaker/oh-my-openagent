@@ -1,5 +1,5 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { endedEarly } from "../../features/background-agent/session-stopped-on-error"
+import { endedEarly, isCompaction } from "../../features/background-agent/session-stopped-on-error"
 import { createInternalAgentContinuationTextPart, isRecord, log, normalizeSDKResponse } from "../../shared"
 import { resolveMessageEventSessionID, resolveSessionEventID } from "../../shared/event-session-id"
 import { isRealUserTextPart } from "../../shared/internal-initiator-marker"
@@ -131,7 +131,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
           preferResponseOnMissingData: true,
         })
         if (!Array.isArray(messages)) return "unreadable"
-        if (messages.length < limit || messages.some((message) => message.info?.role === "assistant"))
+        if (messages.length < limit || messages.some((message) => message.info?.role === "assistant" && !isCompaction(message)))
           return isLastAssistantMessageAborted(messages)
       }
       return false

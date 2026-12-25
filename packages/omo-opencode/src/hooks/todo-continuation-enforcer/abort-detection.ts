@@ -1,17 +1,17 @@
-import { endedEarly } from "../../features/background-agent/session-stopped-on-error"
-import type { MessageInfo } from "./types"
+import { isCompaction, lastTurnEndedEarly } from "../../features/background-agent/session-stopped-on-error"
+import type { MessageWithInfo } from "./types"
 
-/** Whether the last turn was aborted or, by the engine's `ended`, stopped by a person: nothing may start it again. */
-export function isLastAssistantMessageAborted(messages: Array<{ info?: MessageInfo }>): boolean {
+/**
+ * Whether the last turn was aborted or, by the engine's `ended`, stopped by a person: nothing may start it again. A
+ * compaction after it is no turn; only a later answer ends the hold.
+ */
+export function isLastAssistantMessageAborted(messages: MessageWithInfo[]): boolean {
   if (!messages || messages.length === 0) return false
 
-  const assistantMessages = messages.filter((message) => message.info?.role === "assistant")
-  if (assistantMessages.length === 0) return false
+  if (lastTurnEndedEarly(messages)) return true
 
-  const lastAssistant = assistantMessages[assistantMessages.length - 1]
-  if (endedEarly(lastAssistant.info)) return true
-
-  const errorName = lastAssistant.info?.error?.name
+  const lastTurn = messages.findLast((message) => message.info?.role === "assistant" && !isCompaction(message))
+  const errorName = lastTurn?.info?.error?.name
 
   if (!errorName) return false
 

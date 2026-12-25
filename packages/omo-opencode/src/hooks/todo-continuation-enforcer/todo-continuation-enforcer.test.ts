@@ -174,6 +174,9 @@ describe("todo-continuation-enforcer", () => {
       finish?: string
       error?: { name: string; data?: { message: string } }
       ended?: string
+      agent?: string
+      summary?: boolean
+      noReply?: boolean
     }
     parts?: Array<{ type: string; text?: string; synthetic?: boolean; state?: { status: string } }>
   }
@@ -1513,6 +1516,38 @@ describe("todo-continuation-enforcer", () => {
     await fakeTimers.advanceBy(2500, true)
 
     // then - the reminder works as before
+    expect(promptCalls).toHaveLength(1)
+  })
+
+  test("should not restart a turn a person ended after a /compact, until a later turn has answered", async () => {
+    // given - a cancelled turn, the compaction the person asked for, and a note after it
+    const sessionID = "main-ended-compacted"
+    setMainSession(sessionID)
+    mockMessages = [
+      { info: { id: "msg-1", role: "user", agent: "sisyphus" } },
+      { info: { id: "msg-2", role: "assistant", agent: "sisyphus", finish: "tool-calls", ended: "cancel" }, parts: [{ type: "tool", state: { status: "completed" } }] },
+      { info: { id: "msg-3", role: "user" }, parts: [{ type: "compaction" }] },
+      { info: { id: "msg-4", role: "assistant", agent: "compaction", summary: true, finish: "stop" }, parts: [{ type: "text", text: "Summary" }] },
+      { info: { id: "msg-5", role: "user", noReply: true }, parts: [{ type: "text", text: "A background task finished" }] },
+    ]
+    const hook = createTodoContinuationEnforcer(createMockPluginInput(), {})
+
+    // when - session goes idle
+    await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+    await fakeTimers.advanceBy(2500, true)
+
+    // then
+    expect(promptCalls).toHaveLength(0)
+
+    // when - the person prompts again, and that turn is answered
+    mockMessages.push(
+      { info: { id: "msg-6", role: "user", agent: "sisyphus" } },
+      { info: { id: "msg-7", role: "assistant", agent: "sisyphus", finish: "stop" } },
+    )
+    await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+    await fakeTimers.advanceBy(2500, true)
+
+    // then
     expect(promptCalls).toHaveLength(1)
   })
 
