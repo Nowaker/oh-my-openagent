@@ -75,7 +75,7 @@ describe("model fallback hook", () => {
       { id: "openai", models: { "gpt-6.2-sol": { variants: { low: {} } } } },
       { id: "openai-restricted", models: { "gpt-6.2-sol": { variants: { high: {} } } } },
     ]
-    const hook = createModelFallbackHook({ client: { provider: { list: async () => ({ data: { all } }) } } })
+    const hook = createModelFallbackHook({ client: { config: { providers: async () => ({ data: { providers: all } }) } } })
     setSessionFallbackChain(hook, sessionID, [{ providers: [providerID], model: "gpt-6.2-sol", variant: "low" }])
     expect(setPendingModelFallback(hook, sessionID, "Sisyphus - Ultraworker", "anthropic", "claude-opus-5-5")).toBe(
       true,
