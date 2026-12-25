@@ -226,6 +226,11 @@ describe.each(runs)("a %s task_id continuation follows the parent's tier", (_nam
     expect(model.bodies[0]).toMatchObject({ model: { providerID: "anthropic-cybersec", modelID: "claude-mythos-5-2" }, variant: "max" })
     const variant = await run({ ...child, storedModel: { variant: "low" } })
     expect(variant.bodies[0]).toMatchObject({ model: modelOn("anthropic-cybersec"), variant: "low" })
+    // Left out, the engine would put the agent's configured variant in its place.
+    const plain = await run({ ...child, storedModel: { variant: "default" }, oneTurnRoutes: true })
+    expect(plain.bodies[0]).toMatchObject({ variant: "default", promptOptions: { model: modelOn("anthropic-cybersec"), variant: "default" } })
+    const moved = await run({ ...child, current: "anthropic", storedModel: { variant: "default" } })
+    expect(moved.bodies[0]).toMatchObject({ model: modelOn("anthropic-cybersec"), variant: "default" })
   })
 
   test("names its route for this turn only, without the marker that would put it back on the stored one", async () => {
