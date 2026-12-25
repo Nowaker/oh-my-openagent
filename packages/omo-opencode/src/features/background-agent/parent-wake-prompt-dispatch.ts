@@ -143,6 +143,8 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       return
     }
 
+    // A person can change a notice's reply up to the moment the prompt is sent; the wake then goes back to the queue.
+    const replyUnchanged = () => noReply === (input.forceNoReply === true || !sending.some(wantsReply))
     const route = await input.readSessionRoute?.()
     const idleOnly = !noReply && runParts.some(({ notice, part }) => terminalRunIDs(notice).length > 0 && isRunRecoveryPointer(part.text))
     const dispatchStartedAt = Date.now()
@@ -167,8 +169,8 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
         const data = result.data
         if (typeof data !== "object" || data === null || Array.isArray(data)) return false
         const current: unknown = Object.getOwnPropertyDescriptor(data, input.sessionID)?.value
-        return current === undefined || (typeof current === "object" && current !== null && "type" in current && current.type === "idle")
-      } : input.shouldDispatch,
+        return replyUnchanged() && (current === undefined || (typeof current === "object" && current !== null && "type" in current && current.type === "idle"))
+      } : () => replyUnchanged() && input.shouldDispatch?.() !== false,
       reserveDispatch: input.reserveDispatch,
       onDispatchStarted: () => input.trackInFlightParts?.(runParts, dispatchStartedAt, noReply),
       mapInputForClient: (_client, prompt) => ({ ...prompt, query: { directory: prompt.query.directory } }),

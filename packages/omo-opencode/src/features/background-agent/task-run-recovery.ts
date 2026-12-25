@@ -108,6 +108,18 @@ export class TaskRunRecovery {
     this.schedule(task.parentSessionId)
   }
 
+  /**
+   * Keeps a person's choice for the run's result over a restart. The record's own fields hold it, so an owner from
+   * before the choice still reads the record; a run that fails after a restart starts a turn again.
+   */
+  setResultWake(task: Pick<BackgroundTask, "runId" | "parentSessionId">, startsTurn: boolean): void {
+    if (!task.runId || !this.local.has(task.runId)) return
+    const record = this.store.read(task.parentSessionId, task.runId)
+    if (!record) return
+    this.store.write({ ...record, wake: startsTurn ? "each" : "none",
+      ...(record.terminal ? { terminal: { ...record.terminal, shouldReply: startsTurn } } : {}) })
+  }
+
   discard(task: Pick<BackgroundTask, "runId" | "parentSessionId">): void {
     if (task.runId && this.local.delete(task.runId)) {
       this.holds.delete(task.runId)
