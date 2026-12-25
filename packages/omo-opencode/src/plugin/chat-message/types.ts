@@ -18,6 +18,8 @@ export type ChatMessageInput = {
   readonly sessionID: string
   readonly agent?: string
   readonly model?: { readonly providerID: string; readonly modelID: string }
+  /** The effort picked for this message; without one OpenCode uses the agent's own. */
+  readonly variant?: string
 }
 
 export type UlwExecuteHookOutput = {

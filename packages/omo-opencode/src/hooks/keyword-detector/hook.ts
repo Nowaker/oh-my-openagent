@@ -8,7 +8,7 @@ import { isRealUserTextPart, isSyntheticOrInternalOnlyTextParts, log } from "../
 import { resolveSessionEventID } from "../../shared/event-session-id"
 import { getMessageVariant } from "../../shared/message-variant"
 import { isSystemDirective, removeSystemReminders } from "../../shared/system-directive"
-import { typedPromptText } from "../../shared/typed-prompt-text"
+import { isAttachmentOnlyPrompt, typedPromptText } from "../../shared/typed-prompt-text"
 import { isNonOmoAgent, isPlannerAgent } from "./constants"
 import type { DetectedKeyword } from "./detector"
 import { detectKeywordsWithType, extractPromptText, looksLikeSlashCommand } from "./detector"
@@ -120,8 +120,9 @@ export function createKeywordDetectorHook(
           ? selectedModel.modelID
           : input.model?.modelID
       const promptSource = getUltraworkSource(currentAgent, modelID)
+      const typedText = removeSystemReminders(typedPromptText(input.sessionID, output.parts))
       let detectedKeywords = detectKeywordsWithType(
-        removeSystemReminders(typedPromptText(input.sessionID, output.parts)),
+        typedText,
         currentAgent,
         modelID,
         disabledKeywords,
@@ -201,8 +202,12 @@ export function createKeywordDetectorHook(
         }
       }
 
-      if (detectedKeywords.some((k) => k.type === "ultrawork" || k.type === "hyperplan-ultrawork")) {
-        markUltraworkMessage(output.message)
+      // The guidance goes on for a machine's message too, but only a person's message takes the mode's model and effort.
+      if (
+        (typedText.trim() !== "" || isAttachmentOnlyPrompt(output.parts)) &&
+        detectedKeywords.some((k) => k.type === "ultrawork" || k.type === "hyperplan-ultrawork")
+      ) {
+        markUltraworkMessage(output.message, explicitUltrawork ? "asked" : "replayed")
       }
 
       detectedKeywords = filterAlreadyInjectedKeywords(detectedKeywords, cleanText)

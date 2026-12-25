@@ -1,16 +1,16 @@
+import { normalizeReasoning, REASONING_LEVELS } from "@oh-my-opencode/model-core"
 import type { OhMyOpenCodeConfig } from "../config"
 import type { AgentOverrides } from "../config/schema/agent-overrides"
 import { getSessionAgent } from "../features/claude-code-session-state"
 import { ULTRAWORK_PATTERN } from "../hooks/keyword-detector/constants"
 import { looksLikeSlashCommand } from "../hooks/keyword-detector/detector"
-import { isUltraworkMessage } from "../hooks/keyword-detector/ultrawork-message"
+import { getUltraworkMessageMode } from "../hooks/keyword-detector/ultrawork-message"
 import { log } from "../shared"
 import { getAgentConfigKey } from "../shared/agent-display-names"
 import { ProviderPinRegistry } from "../shared/provider-pin-registry"
 import { getMessageModel, setMessageVariant } from "../shared/message-variant"
+import { readOfferedVariants } from "../shared/offered-variants"
 import { removeCodeAndDottedNames, typedPromptText } from "../shared/typed-prompt-text"
-import { scheduleDeferredModelOverride } from "./ultrawork-db-model-override"
-import { resolveValidUltraworkVariant } from "./ultrawork-variant-availability"
 
 export function detectUltrawork(text: string): boolean {
   return ULTRAWORK_PATTERN.test(removeCodeAndDottedNames(text))
@@ -57,7 +57,7 @@ export function resolveUltraworkOverride(
   sessionID?: string,
 ): UltraworkOverrideResult | null {
   if (sessionID && ProviderPinRegistry.has(sessionID)) return null
-  if (!isUltraworkMessage(output.message)) {
+  if (getUltraworkMessageMode(output.message) === undefined) {
     const typed = typedPromptText(sessionID, output.parts)
     if (looksLikeSlashCommand(typed) || !detectUltrawork(typed)) return null
   }
@@ -83,48 +83,47 @@ export function resolveUltraworkOverride(
   }
 }
 
-function applyResolvedUltraworkOverride(args: {
-  override: UltraworkOverrideResult
-  validatedVariant: string | undefined
-  output: { message: Record<string, unknown> }
-  inputAgentName: string | undefined
-  tui: unknown
-}): void {
-  const { override, validatedVariant, output, inputAgentName, tui } = args
-
-  if (!override.providerID || !override.modelID) {
-    if (validatedVariant) setMessageVariant(output.message, validatedVariant)
-    return
-  }
-
-  const targetModel = { providerID: override.providerID, modelID: override.modelID }
-  const messageId = output.message["id"] as string | undefined
-  if (isSameModel(output.message.model, targetModel)) {
-    if (validatedVariant) setMessageVariant(output.message, validatedVariant)
-    log(`[ultrawork-model-override] Skip override; target model already active: ${override.modelID}`)
-    return
-  }
-  if (!messageId) {
-    log("[ultrawork-model-override] No message ID found, falling back to direct mutation")
-    output.message.model = { ...targetModel, ...(validatedVariant ? { variant: validatedVariant } : {}) }
-    return
-  }
-
-  const fromModel = (output.message.model as { modelID?: string } | undefined)?.modelID ?? "unknown"
-  const agentConfigKey = getAgentConfigKey(
-    inputAgentName ?? (typeof output.message["agent"] === "string" ? (output.message["agent"] as string) : "unknown"),
-  )
-
-  scheduleDeferredModelOverride(messageId, targetModel, validatedVariant)
-
-  log(`[ultrawork-model-override] ${fromModel} -> ${override.modelID} (deferred DB)`, {
-    agent: agentConfigKey,
-  })
-
-  showToast(tui, "Ultrawork Model Override", `${fromModel} → ${override.modelID}. Maximum precision engaged.`)
+/** Where an effort stands in the one order of efforts; undefined for one it doesn't know, such as `thinking`. */
+function effortRank(variant: string): number | undefined {
+  const { level } = normalizeReasoning(variant)
+  const rank = REASONING_LEVELS.findIndex((known) => known === level)
+  return rank === -1 ? undefined : rank
 }
 
-export function applyUltraworkModelOverrideOnMessage(
+function atLeast(variant: string, picked: string): boolean {
+  if (variant === picked) return true
+  const rank = effortRank(variant)
+  const pickedRank = effortRank(picked)
+  return rank !== undefined && pickedRank !== undefined && rank >= pickedRank
+}
+
+/**
+ * The effort a message runs on in ultrawork mode, or "keep" to leave its model and effort alone. An effort the person
+ * picked for the message is never lowered: words that ask for ultrawork may raise it, a mode that only goes on may not.
+ */
+function chooseEffort(args: {
+  configured: string | undefined
+  picked: string | undefined
+  asked: boolean
+  /** The efforts the model offers; undefined when unknown. */
+  offered: readonly string[] | undefined
+  switchesModel: boolean
+}): { variant: string | undefined } | "keep" {
+  const { picked, asked, offered = [], switchesModel } = args
+  const configured = args.configured !== undefined && offered.includes(args.configured) ? args.configured : undefined
+  if (picked === undefined) return configured !== undefined || switchesModel ? { variant: configured } : "keep"
+  if (asked && configured !== undefined && atLeast(configured, picked)) return { variant: configured }
+  if (!switchesModel) return "keep"
+  if (offered.includes(picked)) return { variant: picked }
+  if (!asked) return "keep"
+  const higher = offered
+    .filter((variant) => atLeast(variant, picked))
+    .sort((left, right) => (effortRank(left) ?? 0) - (effortRank(right) ?? 0))[0]
+  return higher === undefined ? "keep" : { variant: higher }
+}
+
+/** `pickedVariant` is the effort the person picked for this message, as OpenCode received it with the prompt. */
+export async function applyUltraworkModelOverrideOnMessage(
   pluginConfig: OhMyOpenCodeConfig,
   inputAgentName: string | undefined,
   output: {
@@ -134,43 +133,51 @@ export function applyUltraworkModelOverrideOnMessage(
   tui: unknown,
   sessionID?: string,
   client?: unknown,
-): void | Promise<void> {
+  pickedVariant?: string,
+): Promise<void> {
   const override = resolveUltraworkOverride(pluginConfig, inputAgentName, output, sessionID)
   if (!override) return
 
   const currentModel = getMessageModel(output.message)
-  const variantTargetModel =
+  const targetModel =
     override.providerID && override.modelID
       ? { providerID: override.providerID, modelID: override.modelID }
       : currentModel
+  if (!targetModel) return
 
-  if (!client || typeof (client as { provider?: { list?: unknown } }).provider?.list !== "function") {
-    log("[ultrawork-model-override] SDK validation unavailable, skipping variant override", {
-      variant: override.variant,
+  const switchesModel = !isSameModel(currentModel, targetModel)
+  const picked = pickedVariant === "default" ? undefined : pickedVariant
+  const effort = chooseEffort({
+    configured: override.variant,
+    picked,
+    asked: getUltraworkMessageMode(output.message) !== "replayed",
+    offered:
+      override.variant !== undefined || picked !== undefined
+        ? await readOfferedVariants(client, targetModel)
+        : undefined,
+    switchesModel,
+  })
+  if (effort === "keep") {
+    log("[ultrawork-model-override] Kept the model and effort of the message", {
+      ...targetModel,
+      picked,
+      configured: override.variant,
     })
-    applyResolvedUltraworkOverride({ override, validatedVariant: undefined, output, inputAgentName, tui })
+    return
+  }
+  if (!switchesModel) {
+    if (effort.variant) setMessageVariant(output.message, effort.variant)
     return
   }
 
-  return resolveValidUltraworkVariant(client, variantTargetModel, override.variant)
-    .then((validatedVariant) => {
-      if (override.variant && !validatedVariant) {
-        log("[ultrawork-model-override] Skip invalid ultrawork variant override", {
-          variant: override.variant,
-          providerID: variantTargetModel?.providerID,
-          modelID: variantTargetModel?.modelID,
-        })
-      }
-
-      applyResolvedUltraworkOverride({ override, validatedVariant, output, inputAgentName, tui })
-    })
-    .catch((error) => {
-      log("[ultrawork-model-override] Failed to validate ultrawork variant via SDK", {
-        variant: override.variant,
-        error: String(error),
-        providerID: variantTargetModel?.providerID,
-        modelID: variantTargetModel?.modelID,
-      })
-      applyResolvedUltraworkOverride({ override, validatedVariant: undefined, output, inputAgentName, tui })
-    })
+  // OpenCode stores the message after this hook, so its model and effort change together.
+  output.message.model = { ...targetModel, ...(effort.variant ? { variant: effort.variant } : {}) }
+  const fromModel = currentModel?.modelID ?? "unknown"
+  log(`[ultrawork-model-override] ${fromModel} -> ${targetModel.modelID}`, {
+    agent: getAgentConfigKey(
+      inputAgentName ?? (typeof output.message["agent"] === "string" ? output.message["agent"] : "unknown"),
+    ),
+    variant: effort.variant,
+  })
+  showToast(tui, "Ultrawork Model Override", `${fromModel} → ${targetModel.modelID}. Maximum precision engaged.`)
 }
