@@ -69,6 +69,10 @@ export function createPluginInterface(args: {
 
     "experimental.chat.autoSwitch.prepare": autoSwitchPolicy.prepare,
 
+    ...(managers.backgroundActivity
+      ? { "background.list": managers.backgroundActivity.list, "background.wake": managers.backgroundActivity.wake }
+      : {}),
+
     "chat.params": async (input: unknown, output: unknown) => {
       const chatParamsInput = input as {
         agent?: string | { name?: string }

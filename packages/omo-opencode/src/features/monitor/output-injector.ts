@@ -1,4 +1,4 @@
-import { createInternalAgentTextPart, isAmbiguousPostDispatchPromptFailure, log } from "../../shared"
+import { createInternalAgentTextPart, isAmbiguousPostDispatchPromptFailure, log, withInternalNoReplyMarker } from "../../shared"
 import { isSessionActive as isOpenCodeSessionActive, settleAfterSessionIdle } from "../../shared/session-idle-settle"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../../shared/prompt-async-gate"
 import type {
@@ -21,7 +21,7 @@ import {
   latestAssistantTurnBlocksMonitorOutput,
 } from "./output-injector-session-inspect"
 import type { DispatchedMonitorOutput, MonitorOutputInjectorDeps, PendingMonitorOutput } from "./output-injector-types"
-import type { MonitorRecord, OutputBatch } from "./types"
+import type { MonitorRecord, MonitorWake, OutputBatch } from "./types"
 
 const SAME_SOURCE_RETRY_MS = 2_000
 /** A refusal can last hours (an undo left open), so the wait between tries doubles up to this. */
@@ -45,6 +45,8 @@ export class MonitorOutputInjector {
   private readonly unansweredHandovers = new Set<string>()
   private readonly cancelledMonitors = new Set<string>()
   private readonly inFlightOutputs = new Map<string, Set<MonitorDispatch>>()
+  /** Events the host took, by monitor: until it stores them they can still be switched. */
+  private readonly handedOver = new Map<string, { readonly source: string; readonly ends: boolean }[]>()
   private readonly drainReceipts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
 
   constructor(private readonly deps: MonitorOutputInjectorDeps) {
@@ -94,6 +96,7 @@ export class MonitorOutputInjector {
 
   cancelMonitor(monitorId: string): void {
     this.cancelledMonitors.add(monitorId)
+    this.handedOver.delete(monitorId)
     this.pendingOutputs.delete(monitorId)
     this.refusedRetries.delete(monitorId)
     const inFlight = this.inFlightOutputs.get(monitorId)
@@ -103,6 +106,14 @@ export class MonitorOutputInjector {
       }
     }
     this.resolveIfDrained(monitorId)
+  }
+
+  switchHandedOver(record: MonitorRecord, wake: MonitorWake): boolean {
+    const sink = (this.deps.hostNoticeSink ?? hostNoticeSink)()
+    const waiting = (this.handedOver.get(record.id) ?? []).filter(({ source }) =>
+      sink?.setWake?.({ sessionID: record.parentSessionId, key: source, wake }) === true)
+    this.handedOver.set(record.id, waiting)
+    return waiting.some(({ ends }) => ends)
   }
 
   whenDrained(monitorId: string): Promise<void> {
@@ -276,7 +287,9 @@ export class MonitorOutputInjector {
     const sessionID = record.parentSessionId
     const content = formatMonitorBatch(record, batch, record.counters)
     // A batch that would start a turn goes through the host's queue, which may hold it; a running turn takes it now.
-    const sink = (this.deps.hostNoticeSink ?? hostNoticeSink)()
+    const host = (this.deps.hostNoticeSink ?? hostNoticeSink)()
+    // An older host would start a turn with a queued event, so that one is stored directly, unless the host may have it.
+    const sink = record.wake === "queue" && host?.queues !== true && !this.unansweredHandovers.has(source) ? null : host
     if (sink && (sessionIdle || this.unansweredHandovers.has(source))) {
       const handed = await this.handToHost(sink, record, batch, { source, content, output })
       if (handed !== "direct") return handed
@@ -293,6 +306,8 @@ export class MonitorOutputInjector {
     }
     if (this.cancelledMonitors.has(record.id)) return false
     const dispatchStartedAt = this.now()
+    const wake = record.wake ?? "turn"
+    const part = createInternalAgentTextPart(content)
 
     try {
       output.handoffStarted = true
@@ -306,14 +321,15 @@ export class MonitorOutputInjector {
         postDispatchHoldMs: this.deps.postDispatchHoldMs,
         checkStatus: !forceActiveDispatch,
         checkToolState: !forceActiveDispatch,
-        shouldDispatch: () => !this.cancelledMonitors.has(record.id),
+        // A person can switch the monitor up to the moment the prompt is sent; the batch then goes out again.
+        shouldDispatch: () => !this.cancelledMonitors.has(record.id) && wake === (record.wake ?? "turn"),
         ...(this.deps.reserveOwnerWork ? { reserveDispatch: this.deps.reserveOwnerWork } : {}),
         input: {
           path: { id: sessionID },
           body: {
-            noReply: false,
+            noReply: wake === "queue",
             ...promptContext,
-            parts: [createInternalAgentTextPart(content)],
+            parts: [wake === "queue" ? withInternalNoReplyMarker(part) : part],
           },
           query: { directory: this.deps.directory },
         },
@@ -388,7 +404,7 @@ export class MonitorOutputInjector {
         return false
       }
 
-      this.trackDelivered(source, { record, batch, content, dispatchedAt: dispatchStartedAt })
+      this.trackDelivered(source, { record, batch, content, dispatchedAt: dispatchStartedAt }, wake)
       log("[monitor] Sent deferred monitor output:", {
         sessionID,
         monitorId: record.id,
@@ -434,16 +450,20 @@ export class MonitorOutputInjector {
       if (this.cancelledMonitors.has(record.id)) return false
     }
     const dispatchedAt = this.now()
+    const wake = record.wake ?? "turn"
     output.handoffStarted = true
     try {
       const result = await withDispatchTimeout(
-        sink.deliver({ sessionID, key: source, text: createInternalAgentTextPart(content).text }),
+        sink.deliver({ sessionID, key: source, text: createInternalAgentTextPart(content).text, wake }),
         this.deps.hostNoticeTimeoutMs ?? HOST_NOTICE_TIMEOUT_MS,
         "[monitor] host notice handover",
       )
       switch (result.kind) {
         case "accepted":
-          this.trackDelivered(source, { record, batch, content, dispatchedAt })
+          this.trackDelivered(source, { record, batch, content, dispatchedAt }, wake)
+          this.handedOver.set(record.id, [...(this.handedOver.get(record.id) ?? []).slice(1 - MAX_WAITING_BATCHES), { source, ends: !batch.stillRunning }])
+          // A switch during the handover was not known to the host yet.
+          if (wake !== (record.wake ?? "turn") && this.switchHandedOver(record, record.wake ?? "turn")) record.endDelivered = record.wake ?? "turn"
           log("[monitor] Handed monitor output to the host's notice queue:", fields)
           return true
         case "direct":
@@ -455,6 +475,7 @@ export class MonitorOutputInjector {
           return false
         case "drop":
           this.settleSource(record.id, source)
+          if (!batch.stillRunning) record.endDelivered = "dropped"
           log("[monitor] Dropped monitor output the host will never take:", {
             ...fields,
             code: result.code,
@@ -551,7 +572,8 @@ export class MonitorOutputInjector {
     return this.deps.now?.() ?? Date.now()
   }
 
-  private trackDelivered(source: string, output: DispatchedMonitorOutput): void {
+  private trackDelivered(source: string, output: DispatchedMonitorOutput, wake: MonitorWake = output.record.wake ?? "turn"): void {
+    if (!output.batch.stillRunning) output.record.endDelivered = wake
     this.settleSource(output.record.id, source)
     this.dispatchedOutputs.set(source, output)
   }
