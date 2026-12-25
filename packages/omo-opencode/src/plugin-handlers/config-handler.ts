@@ -178,8 +178,6 @@ export function createConfigHandler(deps: ConfigHandlerDeps) {
     }
 
     config.formatter = formatterConfig
-    // The running-jobs ledger knows a command that outlives its opencode, so opencode may let it.
-    config.bash_background = { keep_on_restart: true, ...(config.bash_background as Record<string, unknown> | undefined) }
 
     log("[config-handler] config handler applied", {
       agentCount: Object.keys(agentResult).length,

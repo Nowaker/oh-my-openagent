@@ -7,6 +7,9 @@ import { formatLostJobNotice } from "./lost-notice"
 import { openedSession, RunningJobsLedger, type RunningJobsRecord } from "./ledger"
 import type { ParentWakeReceipt, RunningJob } from "./types"
 
+/** Tells the other plugins of this process that a command that outlives its opencode is not reported lost here. */
+const SHELL_JOBS_KNOWN = Symbol.for("oh-my-openagent.shell-jobs.v1")
+
 /** How long after start a process claims the session it opened: its server must answer before a notice can wake it. */
 export const STARTUP_CLAIM_DELAY_MS = 5_000
 
@@ -151,6 +154,7 @@ export function createRunningJobsLedger(input: {
     },
   })
 
+  Reflect.set(globalThis, SHELL_JOBS_KNOWN, true)
   const opened = input.argv ? openedSession(input.argv, () => undefined) : openedSession()
   if (opened) ledger.scheduleStartupClaim(opened, STARTUP_CLAIM_DELAY_MS)
   return ledger
@@ -159,11 +163,11 @@ export function createRunningJobsLedger(input: {
 /** Where the opencode fork keeps, per bash command, what a later opencode needs to follow it. */
 const shellJobsRoot = () => join(getDataDir(), "opencode", "shell-jobs")
 
-/** By the same file opencode itself goes by when it takes a command over. */
+/** By the same file opencode itself goes by when it takes a command over, whether or not the command had started. */
 function canBeFollowed(root: string, id: string): boolean {
   try {
     const handle: unknown = JSON.parse(readFileSync(join(root, id, "handle.json"), "utf8"))
-    return typeof handle === "object" && handle !== null && "ready" in handle && handle.ready === true
+    return typeof handle === "object" && handle !== null && "version" in handle && handle.version === 1
   } catch (error) {
     if (error instanceof SyntaxError || (error instanceof Error && "code" in error && error.code === "ENOENT")) return false
     throw error
