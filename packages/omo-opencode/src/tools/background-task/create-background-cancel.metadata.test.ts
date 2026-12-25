@@ -28,6 +28,7 @@ async function cancel(
   tasks: BackgroundTask[],
   cancelTask: (task: BackgroundTask) => boolean = () => true,
   onRecord: (abort: AbortController) => void = () => {},
+  failCleanup = false,
 ) {
   const abort = new AbortController()
   // What OpenCode has stored in the running call: it refuses updates once the call is aborted.
@@ -36,11 +37,13 @@ async function cancel(
   const manager = unsafeTestValue<BackgroundManager>({
     getTask: (id: string) => tasks.find((task) => task.id === id),
     getAllDescendantTasks: () => tasks,
-    cancelTask: async (id: string, options: { abortSession: boolean }) => {
+    cancelTask: async (id: string, options: { abortSession: boolean; onCancelled: () => void }) => {
       const task = tasks.find((candidate) => candidate.id === id)
       if (!task || !cancelTask(task)) return false
       if (options.abortSession) aborted.push(id)
       task.status = "cancelled"
+      options.onCancelled()
+      if (failCleanup) throw new Error("ledger is read-only")
       return true
     },
   })
@@ -134,6 +137,14 @@ describe("background_cancel metadata", () => {
       { cancelledTasks: [{ backgroundTaskId: "bg_1", sessionId: "ses_1", statusBefore: "running" }] },
     ])
     expect(tasks.map((task) => task.status)).toEqual(["cancelled", "running"])
+  })
+
+  test("records a task whose cancel took effect although the cleanup after it failed", async () => {
+    const { output, live } = await cancel({ taskId: "bg_1" }, [createTask({})], undefined, undefined, true)
+    expect(output).toContain("ledger is read-only")
+    expect(live).toEqual([
+      { cancelledTasks: [{ backgroundTaskId: "bg_1", sessionId: "ses_1", statusBefore: "running" }] },
+    ])
   })
 
   test("records nothing when nothing was cancelled", async () => {

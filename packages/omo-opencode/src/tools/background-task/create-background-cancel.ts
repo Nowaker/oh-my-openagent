@@ -69,16 +69,21 @@ export function createBackgroundCancel(
       const cancelTask = async (task: BackgroundTask): Promise<boolean> => {
         // Cancelling changes the task itself, so what it was is read first.
         const { id, sessionId, status } = task
-        const cancelled = await manager.cancelTask(id, {
-          source: "background_cancel",
-          abortSession: status === "running",
-          skipNotification: true,
-        })
-        if (!cancelled) return false
-        cancelledTasks.push({ backgroundTaskId: id, ...(sessionId && { sessionId }), statusBefore: status })
-        // After every cancel: OpenCode takes no more metadata from a call that was aborted meanwhile.
-        await publishToolMetadata(toolContext, { metadata: { cancelledTasks: [...cancelledTasks] } })
-        return true
+        const recorded = cancelledTasks.length
+        try {
+          return await manager.cancelTask(id, {
+            source: "background_cancel",
+            abortSession: status === "running",
+            skipNotification: true,
+            onCancelled: () => {
+              cancelledTasks.push({ backgroundTaskId: id, ...(sessionId && { sessionId }), statusBefore: status })
+            },
+          })
+        } finally {
+          // After every cancel: OpenCode takes no more metadata from a call that was aborted meanwhile.
+          if (cancelledTasks.length > recorded)
+            await publishToolMetadata(toolContext, { metadata: { cancelledTasks: [...cancelledTasks] } })
+        }
       }
       const bashStopReceipt = () =>
         stoppedCommands.length > 0

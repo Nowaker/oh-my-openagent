@@ -3592,7 +3592,14 @@ The task was re-queued on a fallback model after a retryable failure.
 
   async cancelTask(
     taskId: string,
-    options?: { source?: string; reason?: string; abortSession?: boolean; skipNotification?: boolean },
+    options?: {
+      source?: string
+      reason?: string
+      abortSession?: boolean
+      skipNotification?: boolean
+      /** Runs once the task is cancelled for good, also when the cleanup after it then fails. */
+      onCancelled?: () => void
+    },
   ): Promise<boolean> {
     const task = this.tasks.get(taskId)
     if (task?.sessionId && this.resumeHandoffs.has(task.sessionId)) return false
@@ -3641,6 +3648,7 @@ The task was re-queued on a fallback model after a retryable failure.
         task.error = reason
       }
     }
+    options?.onCancelled?.()
     // A cancelled task takes no more runs: an answer to a prompt it was waiting on must not start one.
     this.directPrompts.delete(task)
     this.directChildTurns.delete(task)
