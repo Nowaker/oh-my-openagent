@@ -3,6 +3,7 @@ import {
   BashBackgroundManager,
   BASH_BACKGROUND_EXITED_EVENT,
   BASH_BACKGROUND_EXPIRY_MARGIN_MS,
+  BASH_BACKGROUND_KEPT_EVENT,
   BASH_BACKGROUND_STARTED_EVENT,
 } from "./manager"
 import { cancelBackgroundJob } from "./cancel-route"
@@ -57,6 +58,32 @@ describe("BashBackgroundManager", () => {
     // then
     expect(manager.list("ses_parent")).toEqual([])
     expect(manager.get("bash_1")).toBeUndefined()
+  })
+
+  test("#given a command opencode announces as kept #when listed #then it survives a restart, counted from its first start", async () => {
+    // given
+    const manager = new BashBackgroundManager({ cancelJob: async () => true, now: () => 9_000 })
+    const first = started("bash_kept")
+    await manager.handleEvent({ ...first, properties: { ...first.properties, startedAt: 1_000 } })
+    await manager.handleEvent(started("bash_ends"))
+
+    // when
+    for (const id of ["bash_kept", "bash_unknown"])
+      await manager.handleEvent({ type: BASH_BACKGROUND_KEPT_EVENT, properties: { sessionID: "ses_parent", id } })
+
+    // then
+    expect(manager.listAll().map(({ id, startedAt, survivesRestart }) => [id, startedAt, survivesRestart])).toEqual([
+      ["bash_kept", 1_000, true],
+      ["bash_ends", 9_000, undefined],
+    ])
+  })
+
+  test("#given commands this process heard of #when they ended #then it still knows them, and no others", async () => {
+    const manager = new BashBackgroundManager({ cancelJob: async () => true })
+    await manager.handleEvent(started("bash_seen"))
+    await manager.handleEvent(exited("bash_seen"))
+    await manager.handleEvent(exited("bash_only_its_end"))
+    expect(["bash_seen", "bash_only_its_end", "bash_other"].map((id) => manager.heardOf(id))).toEqual([true, true, false])
   })
 
   test("#given commands of two sessions #when one session is forgotten #then only the other's remain", async () => {

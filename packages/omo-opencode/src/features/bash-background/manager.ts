@@ -1,15 +1,17 @@
 import { log } from "../../shared/logger"
-import type { BashBackgroundCancelRequest, BashBackgroundExited, BashBackgroundRecord, BashBackgroundStarted } from "./types"
+import type { BashBackgroundCancelRequest, BashBackgroundExited, BashBackgroundKept, BashBackgroundRecord, BashBackgroundStarted } from "./types"
 
 export const BASH_BACKGROUND_STARTED_EVENT = "shell.background.started"
 export const BASH_BACKGROUND_EXITED_EVENT = "shell.background.exited"
+/** The command runs on when opencode ends, and the next opencode of its session follows it again. */
+export const BASH_BACKGROUND_KEPT_EVENT = "shell.background.kept"
 /**
  * The bash tool stops a background command at its timeout, so a record older than that plus this margin missed its
  * exit event and no longer runs.
  */
 export const BASH_BACKGROUND_EXPIRY_MARGIN_MS = 5 * 60_000
-/** How many exits without a known start are remembered, oldest dropped first. */
-const EXITED_UNSEEN_LIMIT = 1_000
+/** How many ended commands are remembered, oldest dropped first. */
+const EXITED_LIMIT = 1_000
 
 export type BashBackgroundManagerDeps = {
   /** Stops a running background job; true when one was stopped. */
@@ -28,6 +30,7 @@ export class BashBackgroundManager {
   private readonly running = new Map<string, BashBackgroundRecord>()
   /** Commands whose exit arrived before their start: a start that comes in later is for a command already gone. */
   private readonly exitedUnseen = new Set<string>()
+  private readonly exited = new Set<string>()
 
   constructor(private readonly deps: BashBackgroundManagerDeps) {}
 
@@ -38,16 +41,28 @@ export class BashBackgroundManager {
         log("[bash-background] Ignoring the start of a command that already exited:", { id: started.id })
         return
       }
-      this.running.set(started.id, { ...started, startedAt: (this.deps.now ?? Date.now)() })
+      this.running.set(started.id, { ...started, startedAt: started.startedAt ?? (this.deps.now ?? Date.now)() })
+      return
+    }
+    if (event.type === BASH_BACKGROUND_KEPT_EVENT) {
+      const { id } = event.properties as BashBackgroundKept
+      const record = this.running.get(id)
+      if (record) this.running.set(id, { ...record, survivesRestart: true })
       return
     }
     if (event.type !== BASH_BACKGROUND_EXITED_EVENT) return
     const exited = event.properties as BashBackgroundExited
-    if (!this.running.delete(exited.id)) this.rememberExitedUnseen(exited.id)
+    if (!this.running.delete(exited.id)) remember(this.exitedUnseen, exited.id)
+    remember(this.exited, exited.id)
   }
 
   get(id: string): BashBackgroundRecord | undefined {
     return this.live().find((record) => record.id === id)
+  }
+
+  /** Whether opencode told this process about the command, running or ended: its session then hears how it ends. */
+  heardOf(id: string): boolean {
+    return this.running.has(id) || this.exited.has(id)
   }
 
   /** Every background command still running, across sessions. */
@@ -84,14 +99,14 @@ export class BashBackgroundManager {
     return [...this.running.values()]
   }
 
-  private rememberExitedUnseen(id: string): void {
-    this.exitedUnseen.add(id)
-    if (this.exitedUnseen.size <= EXITED_UNSEEN_LIMIT) return
-    const oldest = this.exitedUnseen.values().next().value
-    if (oldest !== undefined) this.exitedUnseen.delete(oldest)
-  }
-
   forgetSession(sessionID: string): void {
     for (const record of this.list(sessionID)) this.running.delete(record.id)
   }
+}
+
+function remember(ids: Set<string>, id: string): void {
+  ids.add(id)
+  if (ids.size <= EXITED_LIMIT) return
+  const oldest = ids.values().next().value
+  if (oldest !== undefined) ids.delete(oldest)
 }

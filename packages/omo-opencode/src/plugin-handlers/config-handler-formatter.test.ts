@@ -189,3 +189,22 @@ describe("createConfigHandler formatter pass-through", () => {
     expect(loadPluginComponentsSpy).toHaveBeenCalledTimes(2)
   })
 })
+
+describe("createConfigHandler background commands", () => {
+  test.each([
+    ["#given no setting #then opencode keeps them through its own restart", undefined, { keep_on_restart: true }],
+    ["#given another setting of theirs #then both hold", { timeout: 60_000 }, { timeout: 60_000, keep_on_restart: true }],
+    ["#given the person switched it off #then it stays off", { keep_on_restart: false }, { keep_on_restart: false }],
+  ])("%s", async (_case, bash_background, expected) => {
+    const handler = createConfigHandler({
+      ctx: { directory: "/tmp" },
+      pluginConfig: createPluginConfig(),
+      modelCacheState: { anthropicContext1MEnabled: false, modelContextLimitsCache: new Map() },
+    })
+    const config: Record<string, unknown> = { agent: {}, ...(bash_background ? { bash_background } : {}) }
+
+    await handler(config)
+
+    expect(config.bash_background).toEqual(expected)
+  })
+})
