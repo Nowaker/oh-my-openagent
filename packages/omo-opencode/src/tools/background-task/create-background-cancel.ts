@@ -1,10 +1,17 @@
 import { tool, type ToolDefinition } from "@opencode-ai/plugin"
-import type { BackgroundManager } from "../../features/background-agent"
+import type { BackgroundManager, BackgroundTask } from "../../features/background-agent"
 import type { MonitorManager } from "../../features/monitor/types"
 import type { BashBackgroundManager } from "../../features/bash-background"
+import { publishToolMetadata } from "../../features/tool-metadata-store"
 import type { BackgroundCancelArgs } from "./types"
 import type { BackgroundCancelClient } from "./clients"
 import { BACKGROUND_CANCEL_DESCRIPTION } from "./constants"
+
+/**
+ * One entry of the tool metadata's `cancelledTasks`, which other programs read instead of the answer's text. `sessionId` is
+ * missing for a task that never got a session. A continuation still waiting to start has the one it would have continued.
+ */
+type CancelledTask = { backgroundTaskId: string; sessionId?: string; statusBefore: BackgroundTask["status"] }
 
 /** Stops one monitor, or explains why it is not running; undefined when no monitor has that id. */
 async function cancelMonitor(monitorManager: MonitorManager | undefined, id: string): Promise<string | undefined> {
@@ -58,6 +65,21 @@ export function createBackgroundCancel(
     },
     async execute(args: BackgroundCancelArgs, toolContext) {
       const stoppedCommands: string[] = []
+      const cancelledTasks: CancelledTask[] = []
+      const cancelTask = async (task: BackgroundTask): Promise<boolean> => {
+        // Cancelling changes the task itself, so what it was is read first.
+        const { id, sessionId, status } = task
+        const cancelled = await manager.cancelTask(id, {
+          source: "background_cancel",
+          abortSession: status === "running",
+          skipNotification: true,
+        })
+        if (!cancelled) return false
+        cancelledTasks.push({ backgroundTaskId: id, ...(sessionId && { sessionId }), statusBefore: status })
+        // After every cancel: OpenCode takes no more metadata from a call that was aborted meanwhile.
+        await publishToolMetadata(toolContext, { metadata: { cancelledTasks: [...cancelledTasks] } })
+        return true
+      }
       const bashStopReceipt = () =>
         stoppedCommands.length > 0
           ? `Stopped ${stoppedCommands.length} background command(s): ${stoppedCommands.map((id) => `\`${id}\``).join(", ")}\n\n`
@@ -93,13 +115,10 @@ export function createBackgroundCancel(
           const cancelledInfo: Array<{ id: string; description: string; status: string; sessionID?: string }> = []
 
           for (const task of cancellableTasks) {
+            // A cancel that can no longer be recorded would look like one that never happened.
+            if (toolContext.abort?.aborted) break
             const originalStatus = task.status
-            const cancelled = await manager.cancelTask(task.id, {
-              source: "background_cancel",
-              abortSession: originalStatus === "running",
-              skipNotification: true,
-            })
-            if (!cancelled) continue
+            if (!(await cancelTask(task))) continue
             cancelledInfo.push({
               id: task.id,
               description: task.description,
@@ -155,16 +174,12 @@ ${resumeSection}`
 Only running or pending tasks can be cancelled.`
         }
 
-        const cancelled = await manager.cancelTask(task.id, {
-          source: "background_cancel",
-          abortSession: task.status === "running",
-          skipNotification: true,
-        })
-        if (!cancelled) {
+        const statusBefore = task.status
+        if (!(await cancelTask(task))) {
           return `[ERROR] Failed to cancel task: ${task.id}`
         }
 
-        if (task.status === "pending") {
+        if (statusBefore === "pending") {
           return `Pending task cancelled successfully
 
 Task ID: ${task.id}
