@@ -1,6 +1,7 @@
 import { LspClient } from "./client.js"
 import { ControlledClock } from "./controlled-clock-test-support.js"
 import { LspManager } from "./manager.js"
+import type { MemoryCheck } from "./memory-check.js"
 import type { ResolvedServer } from "./types.js"
 
 export const SERVER: ResolvedServer = { id: "typescript", command: ["fake-ts-ls"], extensions: [".ts"], priority: 1 }
@@ -60,6 +61,7 @@ export interface GatedManagerOptions {
   /** Whether the start of the n-th spawned client (0-based) waits for its gate. */
   readonly holdStart?: (index: number) => boolean
   readonly holdStops?: boolean
+  readonly memoryCheck?: MemoryCheck
 }
 
 /** A real LspManager over gated fake clients, on a virtual clock that also drives its reaper. */
@@ -73,6 +75,7 @@ export function gatedManager(options: GatedManagerOptions = {}) {
     reaperIntervalMs: REAPER_INTERVAL_MS,
     now: clock.now,
     timers: clock,
+    ...(options.memoryCheck === undefined ? {} : { memoryCheck: options.memoryCheck }),
     clientFactory: (root) => {
       const client = new GatedClient(root, options.holdStart?.(clients.length) ?? false, options.holdStops ?? false)
       clients.push(client)

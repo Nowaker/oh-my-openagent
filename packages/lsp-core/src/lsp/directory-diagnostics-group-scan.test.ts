@@ -9,6 +9,7 @@ import { ControlledClock } from "./controlled-clock-test-support.js"
 import { aggregateDiagnosticsForDirectory } from "./directory-diagnostics.js"
 import { LspManager } from "./manager.js"
 import type { Diagnostic, ResolvedServer } from "./types.js"
+import { UNCONFIRMED_DIAGNOSTICS_PREFIX } from "./unconfirmed.js"
 import { contextFor, createTypescriptProjects } from "./typescript-project-test-support.js"
 
 const projects = createTypescriptProjects("lsp-dir-group-scan-")
@@ -236,6 +237,47 @@ describe("directory diagnostics scoped to each server group", () => {
     } finally {
       shutdown.resolve()
     }
+  })
+
+  test("#given one warm server and one whose start is refused #when scanning #then the refused files are not checked, neither clean nor in error", async () => {
+    // given
+    const { session, files } = sessionWithPackages(["cold", "warm"], 2)
+    const [coldRoot, warmRoot] = [join(session, "cold"), join(session, "warm")]
+    let refusing = false
+    const manager = new LspManager({
+      clientFactory: (root) => new FakeGroupClient(root, { diagnostics: async () => findings }),
+      reaperIntervalMs: 3_600_000,
+      memoryCheck: async () => (refusing ? "1.1 GB free" : undefined),
+    })
+    managers.push(manager)
+    let findings: Diagnostic[] = []
+    manager.releaseClient(warmRoot, server, await manager.getClient(warmRoot, server))
+    refusing = true
+    const scan = () =>
+      runWithRequestContext(contextFor(session), () =>
+        aggregateDiagnosticsForDirectory(session, ".ts", "all", 50, {
+          manager,
+          server,
+          listFiles: () => [...files.values()].flat(),
+        }),
+      )
+
+    // when
+    const clean = await scan()
+    findings = [diagnostic("broken")]
+    const broken = await scan()
+
+    // then
+    for (const result of [clean, broken]) {
+      expect(result.fileFailures).toEqual([])
+      expect(result.notChecked).toEqual((files.get(coldRoot) ?? []).map((file) => ({ file, error: "1.1 GB free" })))
+      expect(result.output).toContain("\nFiles scanned: 2\nNot checked: 2 files, 1.1 GB free\n")
+      expect(result.output).not.toContain("Files with errors")
+    }
+    expect(clean.unconfirmed).toBe(true)
+    expect(clean.output).toStartWith(`${UNCONFIRMED_DIAGNOSTICS_PREFIX}only 2 of 4 files were checked.`)
+    expect(broken.unconfirmed).toBeUndefined()
+    expect(broken.totalDiagnostics).toBe(2)
   })
 
   test("#given a scan and another caller waiting on one cold start #when the scan's start deadline passes #then the other caller still gets the started client", async () => {

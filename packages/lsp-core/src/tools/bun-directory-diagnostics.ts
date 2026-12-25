@@ -1,10 +1,18 @@
 import { parseBunCheckOutput, parseBunLintJson, type FileDiagnostic } from "../lsp/bun-command-output.js"
 import { type BunProjectChecksOptions, resolveBunProjectCommand, runBunCommand } from "../lsp/bun-project-checks.js"
+import { awaitWithSignal } from "../lsp/client-startup.js"
 import { DEFAULT_MAX_DIAGNOSTICS } from "../lsp/constants.js"
+import { LspStartRefusedError } from "../lsp/errors.js"
 import { filterDiagnosticsBySeverity, formatDiagnostic } from "../lsp/formatters.js"
+import { type MemoryCheck, memoryCheckFromEnvironment } from "../lsp/memory-check.js"
 import type { SeverityFilter } from "../lsp/types.js"
 
 const TYPESCRIPT_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts"])
+
+export interface BunDirectoryDiagnosticsOptions extends BunProjectChecksOptions {
+  /** Asked before `bun check` starts; defaults to the command the environment names, if any. */
+  readonly memoryCheck?: MemoryCheck
+}
 
 export interface BunDirectoryDiagnostics {
   readonly output: string
@@ -17,15 +25,20 @@ export async function runBunDirectoryDiagnostics(
   extension: string,
   severity: SeverityFilter | undefined,
   signal: AbortSignal | undefined,
-  options: BunProjectChecksOptions = {},
+  options: BunDirectoryDiagnosticsOptions = {},
 ): Promise<BunDirectoryDiagnostics | undefined> {
   if (!TYPESCRIPT_EXTENSIONS.has(extension)) return undefined
   const checkBun = await resolveBunProjectCommand("check", absDir, options)
   if (checkBun === undefined) return undefined
 
+  const checkArgs = ["check", "--no-pretty", "."]
+  const memoryCheck = options.memoryCheck ?? memoryCheckFromEnvironment()
+  const refusal = memoryCheck && (await awaitWithSignal(memoryCheck(absDir, [checkBun, ...checkArgs]), signal))
+  if (refusal !== undefined) throw new LspStartRefusedError(refusal)
+
   let typecheck: FileDiagnostic[]
   try {
-    const run = await runBunCommand(checkBun, ["check", "--no-pretty", "."], absDir, signal)
+    const run = await runBunCommand(checkBun, checkArgs, absDir, signal)
     typecheck = parseBunCheckOutput(run.stdout, absDir)
     const failedWithoutDiagnostics = run.exitCode === 1 && typecheck.length === 0
     if ((run.exitCode !== 0 && run.exitCode !== 1) || failedWithoutDiagnostics) return undefined
