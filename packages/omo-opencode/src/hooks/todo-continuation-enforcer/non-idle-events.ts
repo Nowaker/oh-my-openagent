@@ -1,3 +1,4 @@
+import { endedEarly } from "../../features/background-agent/session-stopped-on-error"
 import { resolveMessageEventSessionID, resolveSessionEventID } from "../../shared/event-session-id"
 import type { InternalInitiatorTextPartLike } from "../../shared/internal-initiator-marker"
 import { isSyntheticOrInternalOnlyTextParts } from "../../shared/internal-initiator-marker"
@@ -154,7 +155,8 @@ export function handleNonIdleEvent(args: {
       if (state) {
         markContinuationResponseObserved(state)
         state.abortDetectedAt = undefined
-        state.wasCancelled = false
+        // The engine can store `ended` after the session went idle, while the idle check still reads the older message.
+        state.wasCancelled = endedEarly(info) !== undefined
       }
       sessionStateStore.cancelCountdown(sessionID)
       return

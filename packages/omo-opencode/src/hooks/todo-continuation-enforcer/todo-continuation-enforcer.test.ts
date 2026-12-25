@@ -173,8 +173,9 @@ describe("todo-continuation-enforcer", () => {
       role: "user" | "assistant"
       finish?: string
       error?: { name: string; data?: { message: string } }
+      ended?: string
     }
-    parts?: Array<{ type: string; text?: string; synthetic?: boolean }>
+    parts?: Array<{ type: string; text?: string; synthetic?: boolean; state?: { status: string } }>
   }
 
   interface PromptRequestOptions {
@@ -1466,6 +1467,54 @@ describe("todo-continuation-enforcer", () => {
     },
     { timeout: 15000 },
   )
+
+  test.each([
+    ["cancel", "before the idle event"],
+    ["reject", "before the idle event"],
+    ["cancel", "while the idle check is reading"],
+    ["cancel", "during the countdown"],
+  ] as const)("should not restart a turn a person ended (%s), stored %s", async (ended, when) => {
+    // given - the last step stopped at a tool call, and the engine stores that a person ended the turn there
+    const sessionID = "main-ended-turn"
+    setMainSession(sessionID)
+    const step = { id: "msg-2", role: "assistant" as const, finish: "tool-calls" }
+    const parts = [{ type: "tool", state: { status: "error" } }]
+    const store = () => {
+      mockMessages = [{ info: { id: "msg-1", role: "user" } }, { info: { ...step, ended }, parts }]
+      return hook.handler({ event: { type: "message.updated", properties: { sessionID, info: { ...step, sessionID, ended } } } })
+    }
+    const input = createMockPluginInput()
+    const readTodos = input.client.session.todo
+    let todoReads = 0
+    input.client.session.todo = (async (...request: Parameters<typeof readTodos>) => {
+      if (++todoReads === 1 && when === "while the idle check is reading") await store()
+      return readTodos(...request)
+    }) as typeof readTodos
+    const hook = createTodoContinuationEnforcer(input, {})
+    mockMessages = [{ info: { id: "msg-1", role: "user" } }, { info: step, parts }]
+    if (when === "before the idle event") await store()
+
+    // when - session goes idle
+    await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+    if (when === "during the countdown") await store()
+    await fakeTimers.advanceBy(2500, true)
+
+    // then
+    expect(promptCalls).toHaveLength(0)
+
+    // when - the person prompts again, and that turn is answered
+    const prompt = { id: "msg-3", role: "user" as const }
+    const answer = { id: "msg-4", role: "assistant" as const, finish: "stop" }
+    mockMessages.push({ info: prompt }, { info: answer })
+    for (const info of [prompt, answer]) {
+      await hook.handler({ event: { type: "message.updated", properties: { sessionID, info: { ...info, sessionID } } } })
+    }
+    await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+    await fakeTimers.advanceBy(2500, true)
+
+    // then - the reminder works as before
+    expect(promptCalls).toHaveLength(1)
+  })
 
   test("should skip when last assistant message has any abort-like error", async () => {
     // given - session where last assistant message has AbortError (DOMException style)

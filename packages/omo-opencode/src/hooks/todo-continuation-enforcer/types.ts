@@ -59,6 +59,7 @@ export interface MessageInfo {
   id?: string
   role?: string
   error?: { name?: string; data?: unknown }
+  ended?: unknown
   agent?: string
   model?: { providerID: string; modelID: string; variant?: string }
   providerID?: string
