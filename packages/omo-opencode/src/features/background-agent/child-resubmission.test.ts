@@ -147,7 +147,7 @@ test("only the parent can retry, and a lost POST reply reuses the persisted oper
 }))
 
 /** A resubmitter over one parked child, `ses_child` of `ses_parent`, whose engine gives `replies` in turn, then the last again. */
-async function parkedChild(home: string, input: { client?: string; evidence?: object; retryAgent?: string; supported?: boolean; replies?: object[] }) {
+async function parkedChild(home: string, input: { client?: string; evidence?: object; retryAgent?: string; supported?: boolean; replies?: object[]; pause?: object | null }) {
   const child = "ses_child"
   const parent = "ses_parent"
   const store = new TaskRecoveryStore()
@@ -155,7 +155,8 @@ async function parkedChild(home: string, input: { client?: string; evidence?: ob
     version: 1, sessionId: child, parentSessionId: parent, taskId: "bg_task", agent: "general", cwd: home, tools: {},
     generation: crypto.randomUUID(), owner: { id: crypto.randomUUID(), hostname: "localhost", port: 1234 },
   }))
-  const pause = { at: 1, state: "paused", source: { kind: "api", client: input.client ?? "no_routable_account" }, error: { resubmissionEvidence: input.evidence } }
+  const park = { at: 1, state: "paused", source: { kind: "api", client: input.client ?? "no_routable_account" }, error: { resubmissionEvidence: input.evidence } }
+  const pause = input.pause === undefined ? park : (input.pause ?? undefined)
   const replies = [...(input.replies ?? [])]
   let posts = 0
   const resubmit = createChildResubmitter(unsafeTestValue({
@@ -171,7 +172,7 @@ async function parkedChild(home: string, input: { client?: string; evidence?: ob
       message: async ({ path }: { path: { messageID: string } }) => ({ data: { info: { role: "user", id: path.messageID,
         agent: path.messageID === "msg_retry" ? (input.retryAgent ?? "general") : "general",
         resubmittedFrom: path.messageID === "msg_retry" ? "msg_original" : null } } }),
-      status: async () => ({ data: { [child]: { paused: pause } } }),
+      status: async () => ({ data: pause ? { [child]: { paused: pause } } : { [child]: { type: "busy" } } }),
       get: async () => ({ data: { parentID: parent, metadata: { vibeterm: { lastExecution: { machineId: "fixture-owner" } }, pause } } }),
     },
   }))
@@ -187,7 +188,6 @@ test.each([
   ["unsafe", "no stored evidence", {}],
   ["unsafe", "the engine's own check", { evidence: EVIDENCE, replies: [refusedReply("unsafe")] }],
   ["agent-change", "messages that name two agents", { evidence: EVIDENCE, retryAgent: "explore" }],
-  ["unsupported", "an engine without the route", { evidence: EVIDENCE, supported: false }],
 ] as const)("a parked child refused as %s for %s tells its parent how to relaunch it, in words no retry matches", (code, _why, input) =>
   inScratchHome(async (home) => {
     const { ask } = await parkedChild(home, { ...input, replies: "replies" in input ? [...input.replies] : [] })
@@ -197,6 +197,30 @@ test.each([
     expect(isRetryableModelError({ message: reply })).toBe(false)
     expect(await ask("ses_stranger")).not.toContain(CANCEL)
   }))
+
+test.each([
+  ["parked", undefined],
+  ["paused by a person", { at: 1, state: "paused", source: { kind: "tui" } }],
+  ["not paused at all", null],
+])("an engine without resubmission never says to cancel a child, which is %s", (_name, pause) => inScratchHome(async (home) => {
+  const { ask } = await parkedChild(home, { supported: false, pause })
+  const reply = await ask()
+  expect(reply).toContain("Resubmission refused (unsupported)")
+  expect(reply).not.toContain("background_cancel")
+}))
+
+test("a recovery pause refused as unsafe is told to relaunch, but not what a park is told, since it never goes on by itself", () => inScratchHome(async (home) => {
+  const recovery = { at: 1, state: "paused", source: { kind: "api", client: "parked-child-recovery" }, recovery: "never-dispatched",
+    error: { resubmissionEvidence: { ...EVIDENCE, kind: "never-dispatched" } } }
+  const ask = async (pause?: object) => (await parkedChild(home, { evidence: EVIDENCE, pause, replies: [refusedReply("unsafe")] })).ask()
+  const parked = await ask()
+  const recovered = await ask(recovery)
+  for (const reply of [parked, recovered]) {
+    expect(reply).toContain("Resubmission refused (unsafe)")
+    expect(reply).toContain(CANCEL)
+  }
+  expect(recovered).not.toBe(parked)
+}))
 
 test("a child parked for an empty loaner tier is resubmitted like any other park", () => inScratchHome(async (home) => {
   const { ask, posts } = await parkedChild(home, { client: "loaner_tier_unavailable", evidence: EVIDENCE, replies: [refusedReply("competing-input")] })

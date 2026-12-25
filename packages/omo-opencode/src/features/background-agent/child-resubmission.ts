@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { ascendingResubmissionMessageId } from "./resubmission-message-id"
-import { leavesRelaunch, localRefusalMessages, pauseAction, pauseHolder, pauseSource, refusalMessages, relaunchInstead, resubmissionReply, type PauseAction, type ResubmitSelection } from "./child-resubmission-contract"
+import { afterRefusal, leavesRelaunch, localRefusalMessages, pauseAction, pauseHolder, pauseSource, refusalMessages, resubmissionReply, type PauseAction, type ResubmitSelection } from "./child-resubmission-contract"
 import type { OpencodeClient } from "./constants"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import type { BackgroundTask } from "./types"
@@ -50,10 +50,11 @@ export function createChildResubmitter(client: OpencodeClient) {
     return record && { id: record.taskId, sessionId: record.sessionId, parentSessionId: record.parentSessionId, cwd: record.cwd }
   }
   const resubmit = async (task: ResubmitTarget, input: ResubmitSelection, caller: string): Promise<string> => {
-    const refused = (code: keyof typeof messages) =>
-      leavesRelaunch.has(code)
-        ? `${refusal(code)} Nothing was sent. A parked child goes on by itself once its pool can route again. ${relaunchInstead(task.id)}`
-        : refusal(code)
+    /** `action` is the pause that was read, if one was. */
+    const refused = (code: keyof typeof messages, action?: PauseAction) => {
+      const left = leavesRelaunch.has(code) ? afterRefusal(action, task.id) : undefined
+      return left ? `${refusal(code)} Nothing was sent. ${left}` : refusal(code)
+    }
     const child = task.sessionId
     if (!child || task.parentSessionId !== caller) return refused("unverified")
     const http = client["_client"]
@@ -94,17 +95,17 @@ export function createChildResubmitter(client: OpencodeClient) {
       let agent: string | undefined
       let messageID: string | undefined
       if (!replay && pause) {
-        if (!evidence) return refused("unsafe")
+        if (!evidence) return refused("unsafe", action)
         const readUser = async (messageID: string) => {
           const response = await client.session.message({ path: { id: child, messageID }, query, signal: timeout() })
           const parsed = storedUser.safeParse(response.data)
           return parsed.success && parsed.data.info.id === messageID ? parsed.data.info : undefined
         }
         const retry = await readUser(evidence.retryUserID)
-        if (!retry) return refused("unsafe")
+        if (!retry) return refused("unsafe", action)
         const original = retry.resubmittedFrom ? await readUser(retry.resubmittedFrom) : retry
-        if (!original) return refused("unsafe")
-        if (original.agent !== retry.agent) return refused("agent-change")
+        if (!original) return refused("unsafe", action)
+        if (original.agent !== retry.agent) return refused("agent-change", action)
         agent = original.agent
         const history = await client.session.messages({ path: { id: child }, query, signal: timeout() })
         const parsed = historyIds.safeParse(history.data)
@@ -123,7 +124,7 @@ export function createChildResubmitter(client: OpencodeClient) {
         selection: { agent, model },
         fence: { machineId, authority: { kind: "execution" as const, epoch: 0 as const }, deadlineMs: deadline() },
       }
-      if (!request) return refused("unsafe")
+      if (!request) return refused("unsafe", action)
       if (!replay) store.write({ ...record, resubmission: { request } })
       const reply = await http.post({ url, query, body: request, headers: { "content-type": "application/json" }, signal: timeout() })
         .then((response) => response.response?.status === 200 ? resubmissionReply.safeParse(response.data) : undefined, () => undefined)
@@ -139,7 +140,7 @@ export function createChildResubmitter(client: OpencodeClient) {
         }
         if (replay && prior.outcome !== "refused") return `${refusal(reply.data.code)} ${uncertain}`
         store.write({ ...record, resubmission: { request, outcome: "refused" } })
-        return refused(reply.data.code)
+        return refused(reply.data.code, action)
       }
       store.write({ ...record, resubmission: { request, outcome: "accepted" } })
       return `Resubmission accepted (${reply.data.dispatch}): ${request.messageID}. Existing task ${task.id} and child ${child} are unchanged.`

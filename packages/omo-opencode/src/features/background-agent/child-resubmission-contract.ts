@@ -30,7 +30,20 @@ export function pauseAction(pause: {
 
 /** What a parent can do instead of waiting for a parked child that cannot be resubmitted now, and what it costs. */
 export function relaunchInstead(taskID: string): string {
-  return `If you do not want to wait, cancel it with \`background_cancel(taskId="${taskID}")\` and relaunch it; work it has already done may then run again.`
+  return `If you do not want to wait, ${relaunch(taskID)}`
+}
+
+const relaunch = (taskID: string) =>
+  `cancel it with \`background_cancel(taskId="${taskID}")\` and relaunch it; work it has already done may then run again.`
+
+/**
+ * What is left to the parent once a resubmission was refused as something another route does not help with. It depends on
+ * what holds the child: a recovery never goes on by itself, and a child under any other pause, or none, is not to be cancelled.
+ */
+export function afterRefusal(action: PauseAction | undefined, taskID: string): string | undefined {
+  if (action === "park") return `A parked child goes on by itself once its pool can route again. ${relaunchInstead(taskID)}`
+  if (action === "resubmit-recovery") return `It does not go on by itself: ${relaunch(taskID)}`
+  return undefined
 }
 
 /** The `source.client` Portal writes when a person pauses a session there. */
@@ -97,8 +110,8 @@ export const refusalMessages = {
   unsupported: "This OpenCode owner does not support exact child resubmission.",
 } as const
 
-/** Refusals another route does not help with, so that the parent can only wait or relaunch the child. */
-export const leavesRelaunch: ReadonlySet<string> = new Set<keyof typeof refusalMessages>(["unsafe", "agent-change", "unsupported"])
+/** Refusals of a paused child that another route does not help with. */
+export const leavesRelaunch: ReadonlySet<string> = new Set<keyof typeof refusalMessages>(["unsafe", "agent-change"])
 
 /** Refusals OMO gives on its own, before asking the engine, which never sends these codes. */
 export const localRefusalMessages = {
