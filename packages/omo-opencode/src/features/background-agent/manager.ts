@@ -61,7 +61,7 @@ import { ConcurrencyManager } from "./concurrency"
 import { POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
-import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
+import { childPausedNotice, childResumedNotice, isFinalPause, notResumedError, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -260,6 +260,13 @@ function settleLastTurn(task: BackgroundTask, lastTurn: LastTurn | undefined): A
   return lastTurn
 }
 
+/** Whether the child's current run has no finished answer and no error: its last step is one the engine goes on from, or it has none. */
+function isCutOff(task: BackgroundTask, messages: ChildHistory["messages"]): boolean {
+  const since = taskOutputSince(task) ?? 0
+  const step = messages.findLast((message) => message.info?.role === "assistant" && !isCompaction(message) && (message.info.time?.created ?? 0) >= since)
+  return step === undefined || isUnfinishedStep(step)
+}
+
 const TERMINAL_BACKGROUND_TASK_STATUSES = new Set<BackgroundTask["status"]>([
   "completed",
   "error",
@@ -424,6 +431,8 @@ export class BackgroundManager {
    */
   private readonly pausedTurnUnread = new WeakSet<BackgroundTask>()
   private readonly silentChildren: ReturnType<typeof createSilentChildWatch>
+  /** Whether a session has a running subagent, command or monitor of its own, or a notice still on its way to it. */
+  private readonly hasOwnWork: (sessionID: string) => boolean
   private readonly hasActiveGoal: (sessionID: string) => boolean
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
@@ -488,15 +497,16 @@ export class BackgroundManager {
     this.concurrencyManager = new ConcurrencyManager(options.config)
     this.config = options.config
     this.hasActiveGoal = options.hasActiveGoal ?? (() => false)
+    this.hasOwnWork = (sessionID) =>
+      this.hasActiveChildTasks(sessionID) ||
+      this.hasPendingParentWake(sessionID) ||
+      options.hasRunningCommand?.(sessionID) === true
     this.silentChildren = createSilentChildWatch({
       client: this.client,
       directory: this.directory,
       config: this.config,
       tasks: () => this.tasks.values(),
-      hasOwnWork: (sessionID) =>
-        this.hasActiveChildTasks(sessionID) ||
-        this.hasPendingParentWake(sessionID) ||
-        options.hasRunningCommand?.(sessionID) === true,
+      hasOwnWork: this.hasOwnWork,
       readStatuses: (signal) => this.readSessionStatuses(signal),
       prepareNotice: (task, signal) => this.prepareChildStateNotice(task, task.wake !== "none", signal),
     })
@@ -1840,6 +1850,8 @@ The fallback retry session is now created and can be inspected directly.
     task.attemptCount = 0
     task.retryNotification = undefined
     task.currentAttemptID = undefined
+    task.pausedAt = undefined
+    task.unpausedFrom = undefined
     // A new run waits on its own errors and prompts, not on the counts the previous run ended with.
     resetTurnWaits(task)
     ensureCurrentAttempt(task)
@@ -2967,6 +2979,15 @@ The fallback retry session is now created and can be inspected directly.
         })
       })
     }
+  }
+
+  /** Ends a run whose child's pause is gone although nothing took its turn up, unless the child has started since the poll read it. */
+  private async interruptNotResumed(task: BackgroundTask, sessionID: string, pausedAt: number, isCurrent: () => boolean): Promise<void> {
+    const statuses = await this.readSessionStatuses()
+    if (!statuses || !isCurrent()) return
+    const status = statuses[sessionID]
+    if (readChildPause(status, task.parentSessionId) || (status && isActiveSessionStatus(status.type))) return
+    await this.interruptTaskFromAsyncPromptFailure(task, notResumedError(pausedAt), "unpaused child that did not go on")
   }
 
   private async interruptTaskFromAsyncPromptFailure(
@@ -4492,6 +4513,7 @@ The task was re-queued on a fallback model after a retryable failure.
           const pause = readChildPause(sessionStatus, task.parentSessionId)
           if (pause && (pause.state === "paused" || !(sessionStatus && isActiveSessionStatus(sessionStatus.type)))) {
             resetTurnWaits(task)
+            task.unpausedFrom = undefined
             if (isFinalPause(pause)) {
               // A recovery pause with no resubmission evidence is final: nothing lifts it, because its input may already have
               // run or can no longer be sent as it was. The run ends here, as its only notice.
@@ -4523,10 +4545,15 @@ The task was re-queued on a fallback model after a retryable failure.
             continue
           }
           if (task.pausedAt !== undefined && !pause) {
-            const { pausedAt } = task
+            task.unpausedFrom = task.pausedAt
             task.pausedAt = undefined
             task.progress = { ...(task.progress ?? { toolCalls: 0 }), lastUpdate: new Date() }
-            await this.queueChildStateNotice(task, childResumedNotice(task, pausedAt), false)
+          }
+          // A pause that is gone does not say that the child runs: it may start late, or nothing may take its turn up.
+          if (task.unpausedFrom !== undefined && sessionStatus && isActiveSessionStatus(sessionStatus.type)) {
+            const { unpausedFrom } = task
+            task.unpausedFrom = undefined
+            await this.queueChildStateNotice(task, childResumedNotice(task, unpausedFrom), false)
             if (!isCurrent()) continue
           }
           // Handle retry before checking running state
@@ -4584,6 +4611,14 @@ The task was re-queued on a fallback model after a retryable failure.
             continue
           }
           observed = { status: { type: "idle" }, mayGoOn: true }
+          if (task.unpausedFrom !== undefined && isCutOff(task, history.messages)) {
+            const lastTurn = readLastTurn(history.messages, { since: taskOutputSince(task), apart: this.directPrompts.get(task) })
+            if (settleLastTurn(task, lastTurn ?? { kind: "unfinished" }) === "wait") continue
+            // A prompt that never started may be lost, but nothing says so: the silence notice covers it.
+            if (lastTurn?.kind === "waiting") observed = { status: { type: "idle" } }
+            else if (!this.hasOwnWork(sessionID)) await this.interruptNotResumed(task, sessionID, task.unpausedFrom, isCurrent)
+            continue
+          }
           const hasValidOutput = await this.validateSessionHasOutput(sessionID, taskOutputSince(task), history)
           if (!isCurrent()) continue
           if (!hasValidOutput) {

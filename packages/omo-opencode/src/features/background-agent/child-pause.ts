@@ -204,6 +204,11 @@ ${answer}${ends} The task is still running and is not cancelled for inactivity w
 </system-reminder>`
 }
 
+/** Why a run ends whose child's pause is gone although nothing took its turn up again. */
+export function notResumedError(pausedAt: number): string {
+  return `The child's session was paused at ${new Date(pausedAt).toISOString()}. That pause is gone, but its turn did not go on: the session stayed idle, and nothing is waiting to run it.`
+}
+
 export function childResumedNotice(task: BackgroundTask, pausedAt: number): string {
   const minutes = Math.max(1, Math.round((Date.now() - pausedAt) / 60_000))
   return `${childNoticeHeader(task, "BACKGROUND TASK RESUMED")}

@@ -544,13 +544,13 @@ describe("a background child whose run ended on an error", () => {
 
     // when
     await poll(child.manager, 1)
-    await child.noticeCount(3)
+    await child.noticeCount(2)
     await child.manager.shutdown()
 
-    // then
+    // then it was never seen running, so its result is all the parent hears
     expect(child.task.status).toBe("completed")
-    expect(child.notices[1]).toContain("[BACKGROUND TASK RESUMED]")
-    expect(child.notices[2]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices).toHaveLength(2)
+    expect(child.notices[1]).toContain("[BACKGROUND TASK COMPLETED]")
   })
 
   test("#given a parked child whose status read has failed for hours #when the poll runs #then it is still not given up", async () => {

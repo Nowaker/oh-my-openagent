@@ -125,8 +125,10 @@ export interface BackgroundTask {
   unansweredPromptIdlePolls?: number
   /** The newest prompt after the child's last turn that the engine has not started, or `step:<id>` of such a step */
   unansweredPromptID?: string
-  /** The `at` of the child's pause the parent was told about; cleared when it was told the child runs again. */
+  /** The `at` of the child's pause the parent was told about; cleared once the pause is gone. */
   pausedAt?: number
+  /** The `pausedAt` of a pause that is gone while the child has not been seen running since; the parent is not told yet. */
+  unpausedFrom?: number
 }
 
 export interface BackgroundTaskSnapshot {

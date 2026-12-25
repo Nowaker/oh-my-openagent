@@ -6,6 +6,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import { MODEL_PROVIDERS } from "../../config/schema/provider-models"
 import { BackgroundManager } from "./manager"
 import { mergeParentWakeNotifications } from "./parent-wake-dedupe"
+import { UNANSWERED_PROMPT_IDLE_POLLS } from "./session-stopped-on-error"
 import type { BackgroundTask } from "./types"
 
 const PARK = {
@@ -755,5 +756,143 @@ describe("a child that turns busy between the poll's status read and its history
     expect(status).toBe("running")
     expect(abortedBeforeShutdown).toEqual([])
     expect(wakes.map((wake) => wake.notification).filter((text) => text.includes("[BACKGROUND TASK COMPLETED]"))).toEqual([])
+  })
+})
+
+describe("a child whose pause ended, until it is seen running", () => {
+  const started = Date.now() - 60_000
+  const paused = (at: number, client?: string) => ({ at, state: "paused", mode: "soft", source: client ? { kind: "api", client } : { kind: "tui" } })
+  const prompt = (id: string, after: number) => ({ info: { id, role: "user", time: { created: started + after } }, parts: [{ type: "text", text: "Review the diff" }] })
+  const step = (id: string, parentID: string, after: number, finish: string) => ({
+    info: { id, role: "assistant", parentID, finish, time: { created: started + after, completed: started + after + 5 } },
+    parts: [{ type: "text", text: "The first file looks right" }],
+  })
+  const cutOff = [prompt("msg_1", 10), step("msg_2", "msg_1", 20, "tool-calls")]
+  const heads = (wakes: readonly Wake[]) => wakes.map((wake) => wake.notification.split("\n")[1])
+  const PAUSED = "[BACKGROUND TASK PAUSED]"
+  const RESUMED = "[BACKGROUND TASK RESUMED]"
+
+  async function pausedChild(sessionID: string, messages: unknown[]) {
+    const state = { status: { type: "idle", paused: paused(started + 50) } as Record<string, unknown>, messages }
+    const rig = createManager({ get status() { return state.status }, messages: () => state.messages }, sessionID)
+    const task = createRunningTask(sessionID, { startedAt: new Date(started), runOutputSince: started })
+    rig.manager["tasks"].set(task.id, task)
+    await poll(rig.manager)
+    expect(heads(rig.wakes)).toEqual([PAUSED])
+    return { ...rig, state, task }
+  }
+
+  test("#given a slow start #when the unpaused child stays idle for many polls first #then its parent hears RESUMED only once it is busy", async () => {
+    const { manager, wakes, aborted, state, task } = await pausedChild("ses-slow-start", cutOff)
+
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+    const whileIdle = { heads: heads(wakes), status: task.status, aborted: [...aborted] }
+    state.status = { type: "busy" }
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    expect(whileIdle).toEqual({ heads: [PAUSED], status: "running", aborted: [] })
+    expect(heads(wakes)).toEqual([PAUSED, RESUMED])
+  })
+
+  test("#given a child that waits for a session slot after its unpause #when polled for longer than a slow start takes #then it is not ended, and RESUMED comes when it runs", async () => {
+    const { manager, wakes, aborted, state, task } = await pausedChild("ses-slot-wait", cutOff)
+
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+    state.status = { type: "idle", paused: paused(started + 90, "vibeterm.start-queue") }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS + 5)
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+    const waiting = { heads: heads(wakes), status: task.status, aborted: [...aborted] }
+    state.status = { type: "busy" }
+    await poll(manager)
+    await manager.shutdown()
+
+    expect(waiting).toEqual({ heads: [PAUSED, PAUSED], status: "running", aborted: [] })
+    expect(heads(wakes)).toEqual([PAUSED, PAUSED, RESUMED])
+  })
+
+  test("#given a prompt the pause held that has not started #when polled for longer than a slow start takes #then nothing is told and the task is not ended", async () => {
+    const { manager, wakes, aborted, state, task } = await pausedChild("ses-held-prompt", [...cutOff, prompt("msg_3", 60)])
+
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS + 5)
+    const waiting = { heads: heads(wakes), status: task.status, aborted: [...aborted] }
+    state.status = { type: "busy" }
+    await poll(manager)
+    await manager.shutdown()
+
+    expect(waiting).toEqual({ heads: [PAUSED], status: "running", aborted: [] })
+    expect(heads(wakes)).toEqual([PAUSED, RESUMED])
+  })
+
+  test("#given a subagent of its own still runs #when the unpaused child stays idle #then it is not ended until that one is gone", async () => {
+    const { manager, wakes, state, task } = await pausedChild("ses-own-work", cutOff)
+    const own = createRunningTask("ses-own-work-child", { parentSessionId: "ses-own-work" })
+    manager["tasks"].set(own.id, own)
+    manager["tasksByParentSession"].set("ses-own-work", new Set([own.id]))
+    manager["taskRecovery"].owns = (sessionID) => sessionID !== own.sessionId
+
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS + 5)
+    const waiting = { heads: heads(wakes), status: task.status }
+    own.status = "completed"
+    await poll(manager)
+    const status = task.status
+    await manager.shutdown()
+
+    expect(waiting).toEqual({ heads: [PAUSED], status: "running" })
+    expect(status).toBe("interrupt")
+  })
+
+  test.each([
+    ["in the middle of its turn", cutOff],
+    ["before it wrote anything", []],
+  ])("#given a pause that is cleared without anything running the child %s #when it stayed idle over the whole wait #then the task ends as interrupted with that reason, and never as RESUMED or COMPLETED", async (name, messages) => {
+    const { manager, wakes, state, task } = await pausedChild(`ses-nothing-runs-${name.length}`, messages)
+
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+    const before = task.status
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    expect(before).toBe("running")
+    expect(task.status).toBe("interrupt")
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]"])
+    expect(wakes[1]?.notification).toContain(new Date(started + 50).toISOString())
+    expect(wakes[1]?.notification).toContain("did not go on")
+  })
+
+  test("#given the child starts while the poll that would end it reads its history #when that poll goes on #then it is neither ended nor aborted", async () => {
+    const { manager, wakes, aborted, state, task } = await pausedChild("ses-starts-late", cutOff)
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+
+    const read = manager["readChildHistory"].bind(manager)
+    manager["readChildHistory"] = async (sessionID) => {
+      const history = await read(sessionID)
+      state.status = { type: "busy" }
+      return history
+    }
+    await poll(manager)
+    const atStart = { heads: heads(wakes), status: task.status, aborted: [...aborted] }
+    await poll(manager)
+    await manager.shutdown()
+
+    expect(atStart).toEqual({ heads: [PAUSED], status: "running", aborted: [] })
+    expect(heads(wakes)).toEqual([PAUSED, RESUMED])
+  })
+
+  test("#given a child paused after its answer #when the pause ends and nothing is left to run #then its result is reported without RESUMED", async () => {
+    const { manager, wakes, state } = await pausedChild("ses-answered", [prompt("msg_1", 10), step("msg_2", "msg_1", 20, "stop")])
+
+    state.status = { type: "idle" }
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK COMPLETED]"])
   })
 })
