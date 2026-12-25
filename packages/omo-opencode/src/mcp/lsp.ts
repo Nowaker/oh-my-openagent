@@ -19,6 +19,7 @@ const PROJECT_LSP_CONFIGS = [".opencode/lsp.json", ".omo/lsp.json", ".omo/lsp-cl
 const DAEMON_PACKAGE_NAME = "@code-yeongyu/lsp-daemon"
 const OMO_LSP_DAEMON_CLI = "OMO_LSP_DAEMON_CLI"
 const OMO_LSP_DAEMON_VERSION = "OMO_LSP_DAEMON_VERSION"
+const OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND = "OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND"
 const DaemonPackageSchema = z.object({
   version: z.string().min(1),
 })
@@ -163,6 +164,7 @@ export function createLspMcpConfig(options: LspMcpConfigOptions = {}): LocalMcpC
   const sourceVersion = hasCliSuffix(resolvedCommand.path, SOURCE_CLI_REL)
     ? readDaemonPackageVersion(resolvedCommand.root)
     : null
+  const memoryCheckCommand = process.env[OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND]
 
   return {
     type: "local",
@@ -180,6 +182,8 @@ export function createLspMcpConfig(options: LspMcpConfigOptions = {}): LocalMcpC
             [OMO_LSP_DAEMON_VERSION]: sourceVersion,
           }
         : {}),
+      // Named here because a host that runs the entry elsewhere passes on only what the entry sets.
+      ...(memoryCheckCommand ? { [OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND]: memoryCheckCommand } : {}),
     },
   }
 }

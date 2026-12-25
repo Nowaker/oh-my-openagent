@@ -53,6 +53,8 @@ export interface LspDiagnosticsDetails {
   /** Nothing was found, and that does not prove the file clean; the text says why. */
   unconfirmed?: true
   fileFailures?: Array<{ file: string; error: string }>
+  /** Files left out because the memory check refused their server; the result is incomplete. */
+  notChecked?: Array<{ file: string; error: string }>
   projectCommands?: string[]
 }
 
