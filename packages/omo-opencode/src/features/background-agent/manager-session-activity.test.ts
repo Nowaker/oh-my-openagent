@@ -8,6 +8,13 @@ import type { BackgroundTask } from "./types"
 type PollingManager = {
   readonly pollRunningTasks: () => Promise<void>
   readonly tasks: Map<string, BackgroundTask>
+  readonly silentChildren: { readonly checks: ReadonlyMap<BackgroundTask, Promise<void>> }
+}
+
+/** One poll, with the checks of silent children that it starts beside itself. */
+async function pollWithChecks(manager: PollingManager): Promise<void> {
+  await manager.pollRunningTasks()
+  await Promise.all(manager.silentChildren.checks.values())
 }
 
 function createPluginContext(client: unknown): PluginInput {
@@ -91,7 +98,7 @@ describe("BackgroundManager persisted session activity stale checks", () => {
     pollingManager.tasks.set(task.id, task)
 
     //#when - polling reaches stale confirmation for the active child session
-    await pollingManager.pollRunningTasks()
+    await pollWithChecks(pollingManager)
 
     //#then - persisted activity refreshes the task instead of aborting it
     expect(task.status).toBe("running")
@@ -141,7 +148,7 @@ describe("BackgroundManager persisted session activity stale checks", () => {
     pollingManager.tasks.set(task.id, task)
 
     //#when - polling tries to confirm stale activity through the SDK response
-    await pollingManager.pollRunningTasks()
+    await pollWithChecks(pollingManager)
 
     //#then - the lookup failure defers cancellation for the active child session
     expect(task.status).toBe("running")
@@ -193,7 +200,7 @@ describe("BackgroundManager persisted session activity stale checks", () => {
         delta: "still producing output",
       },
     })
-    await pollingManager.pollRunningTasks()
+    await pollWithChecks(pollingManager)
 
     //#then - event activity refresh keeps the task running instead of aborting it
     expect(task.status).toBe("running")
@@ -259,7 +266,7 @@ describe("BackgroundManager persisted session activity stale checks", () => {
         },
       },
     })
-    await pollingManager.pollRunningTasks()
+    await pollWithChecks(pollingManager)
 
     //#then - the wrong-session part does not refresh activity or keep the silence from the parent
     expect(task.status).toBe("running")
@@ -313,7 +320,7 @@ describe("BackgroundManager persisted session activity stale checks", () => {
         input: { command: "printf ok" },
       },
     })
-    await pollingManager.pollRunningTasks()
+    await pollWithChecks(pollingManager)
 
     //#then - tool activity keeps the task running and increments progress
     expect(task.status).toBe("running")
