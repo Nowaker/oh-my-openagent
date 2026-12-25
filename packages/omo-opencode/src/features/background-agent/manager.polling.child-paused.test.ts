@@ -903,6 +903,75 @@ describe("a child whose pause ended, until it is seen running", () => {
   const update = (manager: BackgroundManager, sessionID: string, message: { info: object }) =>
     manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...message.info, sessionID } } } as never)
 
+  /** Resolves once an event of an ended child has been taken up as its next run. */
+  const nextRun = (manager: BackgroundManager): Promise<void> => {
+    const confirm = manager["confirmDirectChildTurn"].bind(manager)
+    const { promise, resolve, reject } = Promise.withResolvers<void>()
+    manager["confirmDirectChildTurn"] = (...args) => {
+      const confirming = confirm(...args)
+      confirming.then(resolve, reject)
+      return confirming
+    }
+    return promise
+  }
+  /** Runs the removal of an ended task, which its timer would do ten minutes later. */
+  const removeEnded = (manager: BackgroundManager, task: BackgroundTask): void => {
+    const timers = spyOn(globalThis, "setTimeout")
+    manager["scheduleTaskRemoval"](task.id)
+    const removal = timers.mock.calls.at(-1)?.[0]
+    timers.mockRestore()
+    if (typeof removal === "function") removal()
+  }
+  const begun = (text: string) => ({
+    info: { id: "msg_2", role: "assistant", parentID: "msg_1", time: { created: started + 20 } },
+    parts: text ? [{ type: "text", text }] : [],
+  })
+  const finishedInPlace = { ...step("msg_2", "msg_1", 20, "stop"), info: { ...step("msg_2", "msg_1", 20, "stop").info, time: { created: started + 20, completed: started + 40_000 } } }
+
+  test("#given a child whose only step has started and is still empty #when it stays idle over the whole wait and that step finishes in place #then the task stayed open and its parent gets the one result", async () => {
+    const sessionID = "ses-empty-step"
+    const { manager, wakes, told, state, task } = await pausedChild(sessionID, [prompt("msg_1", 10), begun("")])
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS + 5)
+    const waiting = { heads: heads(wakes), status: task.status }
+
+    state.messages = [prompt("msg_1", 10), finishedInPlace]
+    update(manager, sessionID, finishedInPlace)
+    await poll(manager)
+    await told(2)
+    update(manager, sessionID, finishedInPlace)
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    expect(waiting).toEqual({ heads: [PAUSED], status: "running" })
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK COMPLETED]"])
+  })
+
+  test("#given a run ended at a step with some text that had not finished #when that step is stored again, then finishes in place, then is stored once more #then its parent gets the late result once", async () => {
+    const sessionID = "ses-unfinished-step"
+    const { manager, wakes, told, state, task } = await pausedChild(sessionID, [prompt("msg_1", 10), begun("The first file")])
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await told(2)
+    const ended = task.status
+    update(manager, sessionID, begun("The first file"))
+    const afterSameStep = manager["directChildTurns"].has(task)
+
+    const reopen = nextRun(manager)
+    state.messages = [prompt("msg_1", 10), finishedInPlace]
+    update(manager, sessionID, finishedInPlace)
+    await reopen
+    await poll(manager)
+    await told(3)
+    update(manager, sessionID, finishedInPlace)
+    const afterResult = manager["directChildTurns"].has(task)
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    expect({ ended, afterSameStep, afterResult }).toEqual({ ended: "interrupt", afterSameStep: false, afterResult: false })
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+  })
+
   test("#given a run ended because nothing went on #when the child goes on with its first prompt long after, and its old step is only stored again before that #then the late answer reaches the parent once, as a result", async () => {
     const sessionID = "ses-late-answer"
     const { manager, wakes, told, state, task } = await pausedChild(sessionID, cutOff)
@@ -913,24 +982,14 @@ describe("a child whose pause ended, until it is seen running", () => {
 
     update(manager, sessionID, cutOff[1]!)
     const afterOldStep = manager["directChildTurns"].has(task)
-    const timers = spyOn(globalThis, "setTimeout")
-    manager["scheduleTaskRemoval"](task.id)
-    const removal = timers.mock.calls.at(-1)?.[0]
-    timers.mockRestore()
-    if (typeof removal === "function") removal()
+    removeEnded(manager, task)
     const known = manager["tasks"].has(task.id) && manager["completionTimers"].has(task.id)
-    const confirm = manager["confirmDirectChildTurn"].bind(manager)
-    const confirmed = Promise.withResolvers<void>()
-    manager["confirmDirectChildTurn"] = (...args) => {
-      const confirming = confirm(...args)
-      confirming.then(confirmed.resolve, confirmed.reject)
-      return confirming
-    }
+    const reopen = nextRun(manager)
 
     state.messages = [...cutOff, running]
     state.status = { type: "busy" }
     update(manager, sessionID, running)
-    await confirmed.promise
+    await reopen
     const reopened = task.status
     state.messages = answered
     state.status = { type: "idle" }
@@ -943,6 +1002,19 @@ describe("a child whose pause ended, until it is seen running", () => {
     expect({ ended, afterOldStep, known, reopened }).toEqual({ ended: "interrupt", afterOldStep: false, known: true, reopened: "running" })
     expect(task.status).toBe("completed")
     expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+  })
+
+  test("#given a run ended because nothing went on over a day ago #when its removal is due #then it is dropped", async () => {
+    const { manager, told, state, task } = await pausedChild("ses-given-up-long-ago", cutOff)
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await told(2)
+    task.completedAt = new Date(Date.now() - 25 * 3_600_000)
+    removeEnded(manager, task)
+    const known = manager["tasks"].has(task.id)
+    await manager.shutdown()
+
+    expect(known).toBe(false)
   })
 
   test("#given the child starts during the last history read, which does not show it yet #when it finishes later #then the task was not interrupted and its parent gets the one result", async () => {

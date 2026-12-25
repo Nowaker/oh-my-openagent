@@ -58,7 +58,7 @@ import {
   resolvePromptContextFromSessionMessages,
 } from "./compaction-aware-message-resolver"
 import { ConcurrencyManager } from "./concurrency"
-import { POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
+import { GIVEN_UP_RUN_KEPT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
 import { childPausedNotice, childResumedNotice, isFinalPause, notResumedError, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
@@ -178,9 +178,20 @@ type DirectChildTurn = {
 
 /**
  * A prompt to a child that ended, or that it ended without answering. `waited` marks one its history showed waiting, and
- * `cutOffAt` one whose turn was given up at the step of that time: only a later step says that the turn goes on.
+ * `cutOff` one whose turn was given up, with its last step then.
  */
-type DirectPrompt = { readonly created: number; readonly waited?: { readonly text?: string }; readonly cutOffAt?: number }
+type DirectPrompt = { readonly created: number; readonly waited?: { readonly text?: string }; readonly cutOff?: { readonly at: number; readonly finished: boolean } }
+
+/** Whether a step says that a turn given up at `cutOff` goes on: a later one, or that one once it finishes. Stored again as it was, it does not. */
+function goesOnAfter(cutOff: NonNullable<DirectPrompt["cutOff"]>, step: Record<string, unknown>): boolean {
+  const time = isRecord(step.time) ? step.time : {}
+  if (typeof time.created !== "number" || time.created < cutOff.at) return false
+  return time.created > cutOff.at || (!cutOff.finished && isFinishedStep(step) && !isAbortError(step.error))
+}
+
+function isFinishedStep(step: { readonly finish?: unknown; readonly time?: unknown }): boolean {
+  return (step.finish ?? (isRecord(step.time) ? step.time.completed : undefined) ?? undefined) !== undefined
+}
 
 type ResumeTaskSnapshot = {
   run: Pick<
@@ -2454,9 +2465,8 @@ The fallback retry session is now created and can be inspected directly.
 
     // One answer at a time: the run it starts also reports an answer that arrives while it is being confirmed.
     if (info.role !== "assistant" || typeof info.parentID !== "string" || this.directChildTurns.has(task)) return
-    const cutOffAt = this.directPrompts.get(task)?.get(info.parentID)?.cutOffAt
-    const created = isRecord(info.time) ? info.time.created : undefined
-    if (cutOffAt !== undefined && (typeof created !== "number" || created <= cutOffAt)) return
+    const cutOff = this.directPrompts.get(task)?.get(info.parentID)?.cutOff
+    if (cutOff && !goesOnAfter(cutOff, info)) return
     const prompt = this.forgetAnsweredPrompts(task, info.parentID)
     if (!prompt) return
     const candidate = { messageID: info.parentID, startedAt: new Date(prompt.created), previousRunId: task.runId, prompt }
@@ -2998,9 +3008,11 @@ The fallback retry session is now created and can be inspected directly.
     task: BackgroundTask, sessionID: string, pausedAt: number, seen: ChildHistory, step: ChildHistoryMessage, isCurrent: () => boolean,
   ): Promise<void> {
     const promptID = step.info?.parentID
-    const cutOffAt = step.info?.time?.created ?? 0
+    const at = step.info?.time?.created ?? 0
     const prompt: DirectPrompt = {
-      created: seen.messages.find((message) => message.info?.id === promptID)?.info?.time?.created ?? cutOffAt, waited: {}, cutOffAt,
+      created: seen.messages.find((message) => message.info?.id === promptID)?.info?.time?.created ?? at,
+      waited: {},
+      cutOff: { at, finished: isFinishedStep(step.info ?? {}) },
     }
     if (promptID !== undefined) this.rememberDirectPrompt(task, promptID, prompt)
     const wentOn = await this.sawNotResumedGoOn(task, sessionID, seen)
@@ -3647,7 +3659,8 @@ The task was re-queued on a fallback model after a retryable failure.
       if (!task) return
 
       // A turn given up as not resumed may still go on, after another pause for example, and only a known task reports its answer.
-      if (task.status === "interrupt" && [...(this.directPrompts.get(task)?.values() ?? [])].some(({ cutOffAt }) => cutOffAt !== undefined)) {
+      const givenUp = task.status === "interrupt" && [...(this.directPrompts.get(task)?.values() ?? [])].some(({ cutOff }) => cutOff !== undefined)
+      if (givenUp && Date.now() - (task.completedAt?.getTime() ?? 0) < GIVEN_UP_RUN_KEPT_MS) {
         this.scheduleTaskRemoval(taskId, rescheduleCount)
         return
       }
@@ -4659,15 +4672,6 @@ The task was re-queued on a fallback model after a retryable failure.
             continue
           }
           observed = { status: { type: "idle" }, mayGoOn: true }
-          const cutOff = task.unpausedFrom === undefined ? undefined : cutOffStep(task, history.messages)
-          if (task.unpausedFrom !== undefined && cutOff) {
-            const lastTurn = readLastTurn(history.messages, { since: taskOutputSince(task), apart: this.directPrompts.get(task) })
-            if (settleLastTurn(task, lastTurn) === "wait") continue
-            // A prompt that never started may be lost, but nothing says so: the silence notice covers it.
-            if (lastTurn?.kind === "waiting") observed = { status: { type: "idle" } }
-            else await this.interruptNotResumed(task, sessionID, task.unpausedFrom, history, cutOff, isCurrent)
-            continue
-          }
           const hasValidOutput = await this.validateSessionHasOutput(sessionID, taskOutputSince(task), history)
           if (!isCurrent()) continue
           if (!hasValidOutput) {
@@ -4711,6 +4715,16 @@ The task was re-queued on a fallback model after a retryable failure.
             // Without a result, and nothing is left that would prompt it again. Only a todo list that was read says so.
             if (settled !== "wait" && !(await this.checkSessionTodos(sessionID)) &&
               this.observedIncompleteTodosBySession.get(sessionID) === false && !this.hasActiveGoal(sessionID)) observed = { status: { type: "idle" } }
+            continue
+          }
+
+          const cutOff = task.unpausedFrom === undefined ? undefined : cutOffStep(task, history.messages)
+          if (task.unpausedFrom !== undefined && cutOff) {
+            const lastTurn = readLastTurn(history.messages, { since: taskOutputSince(task), apart: this.directPrompts.get(task) })
+            if (settleLastTurn(task, lastTurn) === "wait") continue
+            // A prompt that never started may be lost, but nothing says so: the silence notice covers it.
+            if (lastTurn?.kind === "waiting") observed = { status: { type: "idle" } }
+            else await this.interruptNotResumed(task, sessionID, task.unpausedFrom, history, cutOff, isCurrent)
             continue
           }
 

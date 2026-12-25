@@ -14,6 +14,8 @@ export const DEFAULT_SESSION_GONE_TIMEOUT_MS = 60_000
 export const MIN_IDLE_TIME_MS = 5000
 export const POLLING_INTERVAL_MS = 3000
 export const TASK_CLEANUP_DELAY_MS = 10 * 60 * 1000
+/** How long a run that was given up because nothing resumed it stays known, so that a late answer still reaches its parent. */
+export const GIVEN_UP_RUN_KEPT_MS = 24 * 60 * 60 * 1000
 /** How long after an owner starts it adopts the runs a dead owner left in the session it opened, so plugin start is not held up. */
 export const RUN_ADOPTION_START_DELAY_MS = 5_000
 /** How often a startup adoption pass that could not finish, or found an owner that still answers, is tried again, 5 s apart, before parent activity takes over. */
