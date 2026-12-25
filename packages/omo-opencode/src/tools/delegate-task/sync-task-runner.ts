@@ -10,7 +10,12 @@ import { buildRecoveredSyncTaskCompletion, buildSyncTaskCompletion } from "./syn
 import { shouldAttemptPollErrorRecovery } from "./sync-poll-error-recovery"
 import type { SyncTaskDeps } from "./sync-task-deps"
 import { getNextSyncFallbackModel, retrySyncPromptWithFallbacks } from "./sync-task-fallback"
-import { SYNC_POLL_HANDED_OFF, handOffSyncTask, startForegroundHandoffTimer } from "./sync-foreground-handoff"
+import {
+  SYNC_POLL_SILENT,
+  handOffSyncTask,
+  isPollHandover,
+  startForegroundHandoffTimer,
+} from "./sync-foreground-handoff"
 import type { DelegatedModelConfig, DelegateTaskArgs, ToolContextWithMetadata } from "./types"
 
 type SyncTaskRunnerInput = {
@@ -42,6 +47,10 @@ type SyncTaskRunnerInput = {
   readonly setSyncSessionID: (currentSessionID: string) => void
   /** Called once the child was handed to the background, so the caller leaves its session running. */
   readonly onHandedOff?: () => void
+  /** The model whose concurrency slot the caller holds for the child. */
+  readonly heldSlot?: string
+  /** Called once that slot went along to the background task, so the caller no longer releases it. */
+  readonly onSlotHandedOver?: () => void
 }
 
 function addRetryTaskToast(input: {
@@ -172,18 +181,21 @@ export async function runSyncTaskLoop(input: SyncTaskRunnerInput): Promise<strin
         syncPollTimeoutMs,
       )
       .finally(handoffTimer.cancel)
-    if (pollError === SYNC_POLL_HANDED_OFF) {
+    if (isPollHandover(pollError)) {
       input.onHandedOff?.()
-      return handOffSyncTask({
+      const handover = await handOffSyncTask({
         manager: executorCtx.manager,
-        taskId,
         sessionID: activeSessionID,
         parentSessionID: parentContext.sessionID,
         parentAgent: parentContext.agent,
         args,
         agentToUse,
         startTime,
+        silent: pollError === SYNC_POLL_SILENT,
+        ...(input.heldSlot !== undefined ? { heldSlot: input.heldSlot } : {}),
       })
+      input.onSlotHandedOver?.()
+      return handover
     }
     if (pollError) {
       if (shouldAttemptPollErrorRecovery(pollError)) {

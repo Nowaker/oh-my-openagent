@@ -163,6 +163,8 @@ type ExternalTaskInput = {
   readonly agent?: string
   readonly parentAgent?: string
   readonly concurrencyKey?: string
+  /** The model whose slot the child already holds, so none is acquired. It is the task's once this call succeeds. */
+  readonly heldSlot?: string
   readonly startedAt?: Date
   readonly wake?: BackgroundTaskWake
 }
@@ -1668,13 +1670,12 @@ The fallback retry session is now created and can be inspected directly.
       return existingTask
     }
 
-    const concurrencyKey = input.concurrencyKey
-      ? this.concurrencyManager.getConcurrencyKey(input.concurrencyKey)
-      : undefined
+    const slotModel = input.heldSlot ?? input.concurrencyKey
+    const concurrencyKey = slotModel ? this.concurrencyManager.getConcurrencyKey(slotModel) : undefined
     const concurrencyGroup = concurrencyKey ?? input.agent ?? "task"
 
     // Acquire concurrency slot if a key is provided
-    if (concurrencyKey) {
+    if (concurrencyKey && input.heldSlot === undefined) {
       await this.concurrencyManager.acquire(concurrencyKey)
     }
 
@@ -1705,7 +1706,7 @@ The fallback retry session is now created and can be inspected directly.
       await this.beginDurableRun(task)
       if (this.shutdownTriggered) throw new TaskRecoveryError(input.sessionId, "owner shutting down")
     } catch (error) {
-      if (concurrencyKey) this.concurrencyManager.release(concurrencyKey)
+      if (concurrencyKey && input.heldSlot === undefined) this.concurrencyManager.release(concurrencyKey)
       throw error
     }
     this.addTask(task)
@@ -1736,10 +1737,10 @@ The fallback retry session is now created and can be inspected directly.
    * notice wakes the parent like any background task's. A session that already has a finished task record (a
    * foreground continuation of a background child) revives that record rather than adding a second one, because
    * session events are matched to the first task holding the session. `startedAt` is when the foreground call
-   * started, so the task's reported duration covers its whole run.
+   * started, so the task's reported duration covers its whole run. A slot the call holds for the child (`heldSlot`, its
+   * model) goes along: once this resolves, the caller must not release it.
    */
   async adoptForegroundSession(input: {
-    taskId: string
     sessionId: string
     parentSessionId: string
     description: string
@@ -1747,15 +1748,19 @@ The fallback retry session is now created and can be inspected directly.
     parentAgent?: string
     wake: BackgroundTaskWake
     startedAt: Date
+    heldSlot?: string
   }): Promise<BackgroundTask> {
     using ownerWork = this.reserveOwnerWork?.()
     if (!this.taskRecovery.owns(input.sessionId)) throw new TaskRecoveryError(input.sessionId, "ownership changed")
     const existing = this.findBySession(input.sessionId)
     if (!existing) {
-      return await this.trackExternalTask(input)
+      return await this.trackExternalTask({ ...input, taskId: `bg_${crypto.randomUUID().slice(0, 8)}` })
     }
     existing.wake = input.wake
-    if (!TERMINAL_BACKGROUND_TASK_STATUSES.has(existing.status)) return existing
+    if (!TERMINAL_BACKGROUND_TASK_STATUSES.has(existing.status)) {
+      this.takeHeldSlot(existing, input.heldSlot)
+      return existing
+    }
 
     const completionTimer = this.completionTimers.get(existing.id)
     if (completionTimer) {
@@ -1770,6 +1775,7 @@ The fallback retry session is now created and can be inspected directly.
     await this.beginDurableRun({ ...existing, runId, startedAt: input.startedAt })
     if (this.shutdownTriggered) throw new TaskRecoveryError(input.sessionId, "owner shutting down")
     this.beginTaskRun(existing, { runId, status: "running", startedAt: input.startedAt })
+    this.takeHeldSlot(existing, input.heldSlot)
     existing.progress = { toolCalls: 0, lastUpdate: new Date() }
     if (input.parentAgent !== undefined) existing.parentAgent = input.parentAgent
     subagentSessions.add(input.sessionId)
@@ -1782,6 +1788,17 @@ The fallback retry session is now created and can be inspected directly.
       sessionID: input.sessionId,
     })
     return existing
+  }
+
+  /** Gives a task the slot a foreground call held for it, or frees that slot if the task has one of its own. */
+  private takeHeldSlot(task: BackgroundTask, model: string | undefined): void {
+    if (model === undefined) return
+    if (task.concurrencyKey) {
+      this.concurrencyManager.release(model)
+      return
+    }
+    task.concurrencyKey = this.concurrencyManager.getConcurrencyKey(model)
+    task.concurrencyGroup = task.concurrencyKey
   }
 
   /**

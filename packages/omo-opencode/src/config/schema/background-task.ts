@@ -27,11 +27,11 @@ export const BackgroundTaskConfigSchema = z.object({
   sessionGoneTimeoutMs: z.number().min(10000).optional(),
   /** Delay before removing completed/cancelled/errored tasks from memory and deleting completed sync subagent sessions, in milliseconds (default: 600000 = 10 minutes, minimum: 60000 = 1 minute). */
   taskCleanupDelayMs: z.number().min(60000).optional(),
-  /** Abort a foreground (run_in_background=false) task child after this long without observable activity, in milliseconds (default: 1800000 = 30 minutes, minimum: 60000 = 1 minute, 0 = never). A foreground call_omo_agent waits at most this long in total (5 minutes when unset). */
+  /** Hand a foreground (run_in_background=false) task child to the background, still running, after this long without observable activity, in milliseconds (default: 1800000 = 30 minutes, minimum: 60000 = 1 minute, 0 = never). A foreground call_omo_agent waits at most this long in total (5 minutes when unset). */
   syncPollTimeoutMs: killLimitMs(60000).optional(),
   /** Abort a foreground task child after this many assistant turns, as a runaway loop (default: 300, 0 = no cap). */
   syncMaxAssistantTurns: z.number().int().min(0).optional(),
-  /** Hand a foreground (run_in_background=false) task or call_omo_agent child that is still running after this long to the background, in milliseconds: the child keeps running under the same task id and its completion notice wakes the parent (default: 0 = never; the parent waits for it). */
+  /** Hand a foreground (run_in_background=false) task or call_omo_agent child that is still running after this long to the background, in milliseconds: the child keeps running with the slot it has, and its completion notice wakes the parent (default: 0 = never; the parent waits for it). */
   foregroundHandoffMs: z.number().int().min(0).optional(),
   /** How long a notice for a parent session whose turn is still running waits before OMO stores it in that session anyway, in milliseconds: the running turn reads it at its next tool step (default: 60000 = 1 minute, 0 = at once). Covers background task, background bash and monitor notices; until then a notice waits for the turn to end. */
   busyParentWakeDelayMs: z.number().int().min(0).optional(),

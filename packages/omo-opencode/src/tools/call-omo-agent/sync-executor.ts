@@ -190,7 +190,6 @@ export async function executeSync(
       handedOff = true
       return await handOffSyncTask({
         manager,
-        taskId: `call_${activeSessionID.slice(0, 8)}`,
         sessionID: activeSessionID,
         parentSessionID: toolContext.sessionID,
         parentAgent: toolContext.agent,
@@ -264,7 +263,10 @@ export async function executeSync(
 
     const reused: [] | [EarlierMessages] = earlier ? [earlier] : []
     const waited = await deps.waitForCompletion(sessionID, toolContext, ctx, undefined, handoffTimer.signal, syncReply, ...reused)
-    if (waited === "handed-off" && deps.handoff) return await handOff(deps.handoff.manager, sessionID)
+    if (waited === "handed-off") {
+      if (!deps.handoff) throw new Error(`The child ${sessionID} is still running, and there is no background manager to take it over.`)
+      return await handOff(deps.handoff.manager, sessionID)
+    }
 
     const responseText = await deps.processMessages(
       sessionID,

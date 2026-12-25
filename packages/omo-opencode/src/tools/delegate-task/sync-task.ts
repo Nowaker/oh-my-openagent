@@ -158,6 +158,10 @@ export async function executeSyncTask(
         onHandedOff: () => {
           handedOff = true
         },
+        ...(concurrencyAcquired ? { heldSlot: concurrencyModel } : {}),
+        onSlotHandedOver: () => {
+          concurrencyAcquired = false
+        },
       })
     } finally {
       if (toastManager && taskId !== undefined) {

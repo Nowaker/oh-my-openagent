@@ -1,5 +1,6 @@
 declare const require: (name: string) => any
 const { describe, test, expect, beforeEach, afterEach } = require("bun:test")
+import { SYNC_POLL_SILENT } from "./sync-foreground-handoff"
 import { __setTimingConfig, __resetTimingConfig, getTimingConfig } from "./timing"
 
 function createMockCtx(aborted = false) {
@@ -61,10 +62,9 @@ describe("a synchronous task's child that is paused", () => {
   test.each([
     ["a pause a person lifts later", { at: 1, state: "paused", mode: "soft", source: { kind: "tui" } }, false],
     ["a pause nothing ends", { at: 1, state: "paused", mode: "soft", source: { kind: "api", client: "parked-child-recovery" }, recovery: "outcome-unknown" }, true],
-  ])("#given %s that lasts longer than the inactivity limit #when polling #then only a final pause times out, and it says who paused", async (_name: string, paused: object, timesOut: boolean) => {
+  ])("#given %s that lasts longer than the inactivity limit #when polling #then only a final pause uses the time up", async (_name: string, paused: object, timesOut: boolean) => {
     // given
     const { pollSyncSession } = require("./sync-session-poller")
-    const { readChildPause } = require("../../features/background-agent/child-pause")
     const status = { type: "idle", paused }
     let polls = 0
     let aborts = 0
@@ -87,11 +87,8 @@ describe("a synchronous task's child that is paused", () => {
     })
 
     // then
-    expect(aborts).toBe(timesOut ? 1 : 0)
-    if (timesOut) {
-      expect(result).toContain("ses_paused")
-      expect(result).toContain(readChildPause(status).by)
-    } else expect(result).toBeNull()
+    expect(aborts).toBe(0)
+    expect(result).toBe(timesOut ? SYNC_POLL_SILENT : null)
   })
 })
 
@@ -131,10 +128,8 @@ describe("syncPollTimeoutMs threading", () => {
             120_000,
           )
 
-          expect(result).toBe(
-            "Poll inactivity timeout reached after 120000ms without active OpenCode status for session ses_custom",
-          )
-          expect(abortCount).toBe(1)
+          expect(result).toBe(SYNC_POLL_SILENT)
+          expect(abortCount).toBe(0)
         })
       })
 
@@ -223,7 +218,7 @@ describe("syncPollTimeoutMs threading", () => {
             20_000,
           )
 
-          expect(result).toContain("Poll inactivity timeout reached")
+          expect(result).toBe(SYNC_POLL_SILENT)
         })
       })
 
@@ -480,9 +475,7 @@ describe("syncPollTimeoutMs threading", () => {
             taskId: undefined,
           })
 
-          expect(result).toBe(
-            `Poll inactivity timeout reached after ${MAX_POLL_TIME_MS}ms without active OpenCode status for session ses_default`,
-          )
+          expect(result).toBe(SYNC_POLL_SILENT)
         })
       })
 
@@ -500,9 +493,7 @@ describe("syncPollTimeoutMs threading", () => {
             taskId: undefined,
           })
 
-          expect(result).toBe(
-            "Poll inactivity timeout reached after 120000ms without active OpenCode status for session ses_legacy",
-          )
+          expect(result).toBe(SYNC_POLL_SILENT)
         })
       })
     })
@@ -525,9 +516,7 @@ describe("syncPollTimeoutMs threading", () => {
             10,
           )
 
-          expect(result).toBe(
-            "Poll inactivity timeout reached after 50ms without active OpenCode status for session ses_guard",
-          )
+          expect(result).toBe(SYNC_POLL_SILENT)
         })
       })
     })
@@ -589,8 +578,8 @@ describe("syncPollTimeoutMs threading", () => {
         )
 
         expect(statusCallCount).toBeLessThanOrEqual(1)
-        expect(result).toContain("SUPERVISED TASK TIMED OUT")
-        expect(result).toContain("Timeout budget: 1ms")
+        expect(result).toContain("SUPERVISED TASK CONTINUES IN THE BACKGROUND")
+        expect(result).toContain("background_task.syncPollTimeoutMs")
       })
     })
   })

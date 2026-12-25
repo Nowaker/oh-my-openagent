@@ -102,7 +102,7 @@ describe("executeSync", () => {
     const manager = {
       adoptForegroundSession: async (input: Record<string, unknown>) => {
         adoptCalls.push(input)
-        return { id: input.taskId, wake: input.wake }
+        return { id: "bg_adopted", wake: input.wake }
       },
     }
     const deps = {
@@ -125,11 +125,10 @@ describe("executeSync", () => {
     //#then
     expect(adoptCalls).toHaveLength(1)
     expect(adoptCalls[0]).toMatchObject({
-      taskId: "call_ses-test",
       sessionId: "ses-test-123",
       parentSessionId: "parent-session",
     })
-    expect(result).toContain("background_task_id: call_ses-test")
+    expect(result).toContain("background_task_id: bg_adopted")
     expect(abort).not.toHaveBeenCalled()
     expect(deps.processMessages).not.toHaveBeenCalled()
   })
@@ -141,7 +140,7 @@ describe("executeSync", () => {
     const manager = {
       adoptForegroundSession: async (input: Record<string, unknown>) => {
         adoptCalls.push(input)
-        return { id: input.taskId, wake: input.wake }
+        return { id: "bg_adopted", wake: input.wake }
       },
     }
     const deps = {

@@ -125,8 +125,8 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
 
   test.each([
     ["a pause a person lifts later", PAUSE, "COMPLETED"],
-    ["a pause nothing ends", { at: 1, state: "paused", mode: "soft", source: { kind: "api", client: "parked-child-recovery" }, recovery: "outcome-unknown" }, "TIMED OUT"],
-  ])("#given a child in %s for longer than the limit, but not than it may hold the parent #when it is monitored #then only a final pause uses the limit up, and the timeout says who paused it", async (_name, paused, outcome) => {
+    ["a pause nothing ends", { at: 1, state: "paused", mode: "soft", source: { kind: "api", client: "parked-child-recovery" }, recovery: "outcome-unknown" }, "CONTINUES IN THE BACKGROUND"],
+  ])("#given a child in %s for longer than the limit, but not than it may hold the parent #when it is monitored #then only a final pause uses the limit up, and the handover says who paused it", async (_name, paused, outcome) => {
     // given
     const originalDateNow = Date.now
     let currentTime = 0
@@ -147,7 +147,7 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
 
       // then
       expect(output).toContain(`SUPERVISED TASK ${outcome}`)
-      expect(output.includes(readChildPause(status)?.by ?? "no pause was read")).toBe(outcome === "TIMED OUT")
+      expect(output.includes(readChildPause(status)?.by ?? "no pause was read")).toBe(outcome !== "COMPLETED")
     } finally {
       Date.now = originalDateNow
     }

@@ -6,6 +6,8 @@
 - An idle subagent is reported only when it has no result and the poll has ruled out a waiting prompt, open todos and a goal, from what it could read.
 - A session counts as gone only when the server answers that it was not found (HTTP 404 or a `NotFoundError` body). Before, a server that could not be reached counted as gone, and that very body did not, because it carries neither a status nor a message at its top.
 
+- A foreground wait (`task`, `call_omo_agent`, the unstable-model wait) that runs out of time hands its child to the background instead of cancelling it, once, with its concurrency slot. A child that ended in the same moment returns its result. `syncMaxAssistantTurns` still aborts: it stops a runaway loop, not a silence. An adopted child gets a `bg_` id of its own; the old ids came from the first characters of the session id, which sessions created within about 17 minutes share.
+
 Accepted limits:
 
 - A task that shows no end keeps its slot until somebody cancels it; that is what the notice is for.

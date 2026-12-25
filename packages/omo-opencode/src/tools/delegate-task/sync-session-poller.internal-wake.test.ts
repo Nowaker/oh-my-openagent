@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { SYNC_POLL_SILENT } from "./sync-foreground-handoff"
 import { pollSyncSession } from "./sync-session-poller"
 import { __resetTimingConfig, __setTimingConfig } from "./timing"
 import type { OpencodeClient, ToolContextWithMetadata } from "./types"
@@ -147,9 +148,7 @@ describe("pollSyncSession internal all-complete wakes", () => {
     )
 
     // then
-    expect(result).toBe(
-      "Poll inactivity timeout reached after 50ms without active OpenCode status for session ses_test",
-    )
+    expect(result).toBe(SYNC_POLL_SILENT)
   })
 
   test("#given user task text collides with internal markers before terminal assistant turn #when polling #then the sync task completes", async () => {
@@ -218,8 +217,6 @@ describe("pollSyncSession internal all-complete wakes", () => {
     )
 
     // then
-    expect(result).toBe(
-      "Poll inactivity timeout reached after 50ms without active OpenCode status for session ses_test",
-    )
+    expect(result).toBe(SYNC_POLL_SILENT)
   })
 })

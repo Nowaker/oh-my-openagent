@@ -1,7 +1,7 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { log } from "../../shared"
 import { normalizeSDKResponse } from "../../shared"
-import { pausedAtTimeout, readHoldingPause, startChildWaitClock } from "../../features/background-agent/child-pause"
+import { readHoldingPause, startChildWaitClock } from "../../features/background-agent/child-pause"
 import {
   CHILD_HISTORY_WINDOW,
   type EarlierMessages,
@@ -25,7 +25,7 @@ export async function waitForCompletion(
   },
   ctx: PluginInput,
   timeoutMs: number = DEFAULT_CALL_OMO_AGENT_WAIT_MS,
-  /** Aborts when the child is to be handed to the background: the wait returns "handed-off" and leaves it running. */
+  /** Aborts when the child is to be handed to the background: the wait returns "handed-off" and leaves it running, as it does after `timeoutMs`. */
   handoffSignal?: AbortSignal,
   syncReply?: SyncReply,
   /** What a child used again held before this call's prompt: its earlier answers are not this call's. */
@@ -40,18 +40,19 @@ export async function waitForCompletion(
   let lastMark: string | undefined
   let markSince = 0
   let stablePolls = 0
-  /** The child is idle on the same unfinished turn as a poll ago. */
-  let stuck = false
+  /** How the turn stood that the last poll found over, for a child that ends just as the wait does. */
+  let over: "completed" | "stopped-mid-turn" | undefined
   const STABILITY_REQUIRED = 3
   let sawActiveStatus = false
 
-  while (clock.elapsedMs() < MAX_POLL_TIME_MS) {
+  while (true) {
     if (toolContext.abort?.aborted) {
       log(`[call_omo_agent] Aborted by user`)
       throw new Error("Task aborted.")
     }
-    if (handoffSignal?.aborted) {
-      log(`[call_omo_agent] Handing the child to the background`)
+    if (handoffSignal?.aborted || clock.elapsedMs() >= MAX_POLL_TIME_MS) {
+      if (over) return over
+      log(`[call_omo_agent] Handing the child to the background`, { sessionID })
       return "handed-off"
     }
 
@@ -66,7 +67,7 @@ export async function waitForCompletion(
     clock.observe(pause)
     if (sessionStatus && (sessionStatus.type !== "idle" || pause !== undefined)) {
       sawActiveStatus = true
-      stuck = false
+      over = undefined
       stablePolls = 0
       lastMark = undefined
       continue
@@ -86,7 +87,7 @@ export async function waitForCompletion(
     const msgs = earlier ? messagesOfRun(newest, earlier) : newest
 
     if (msgs.length === 0) {
-      stuck = false
+      over = undefined
       stablePolls = 0
       lastMark = undefined
       if (!sawActiveStatus && clock.elapsedMs() >= PROMPT_ACCEPTANCE_TIMEOUT_MS) {
@@ -97,7 +98,7 @@ export async function waitForCompletion(
 
     // The newest messages, not their count, show progress: a limited read stops counting at its limit.
     const progress = idleProgress(msgs)
-    stuck = progress.unfinished && progress.mark === lastMark
+    over = progress.unfinished ? undefined : progress.ended ? "stopped-mid-turn" : "completed"
     if (progress.mark !== lastMark) {
       stablePolls = 0
       lastMark = progress.mark
@@ -110,24 +111,11 @@ export async function waitForCompletion(
           return "stopped-mid-turn"
         }
         log(`[call_omo_agent] Session complete, ${msgs.length} newest messages read`)
-        break
+        return "completed"
       }
     } else if (Date.now() - markSince >= UNFINISHED_STEP_IDLE_MS) {
       log(`[call_omo_agent] The child stayed idle on an unfinished turn; its text may be incomplete`, { sessionID })
       return "stopped-mid-turn"
     }
   }
-
-  if (clock.elapsedMs() >= MAX_POLL_TIME_MS) {
-    // A limit as short as the bound ends the wait first; what the child had written is still worth returning.
-    if (stuck) {
-      log(`[call_omo_agent] Time ran out on a child idle on an unfinished turn; its text may be incomplete`, { sessionID })
-      return "stopped-mid-turn"
-    }
-    log(`[call_omo_agent] Timeout reached`)
-    throw new Error(
-      `Agent task timed out after ${Math.round(MAX_POLL_TIME_MS / 60000)} minutes (background_task.syncPollTimeoutMs). Session ID: ${sessionID}.${pausedAtTimeout(sessionID, clock.pause())}`,
-    )
-  }
-  return "completed"
 }

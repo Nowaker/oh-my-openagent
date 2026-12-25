@@ -14,7 +14,12 @@ import { setSessionTools } from "../../shared/session-tools-store"
 import { buildTaskPrompt } from "./prompt-builder"
 import { buildTaskMetadataBlock } from "../../features/tool-metadata-store/task-metadata-contract"
 import { getTaskID } from "./task-id"
-import { SYNC_POLL_HANDED_OFF, handOffSyncTask, startForegroundHandoffTimer } from "./sync-foreground-handoff"
+import {
+  SYNC_POLL_SILENT,
+  handOffSyncTask,
+  isPollHandover,
+  startForegroundHandoffTimer,
+} from "./sync-foreground-handoff"
 import { resolveMetadataModel } from "./resolve-metadata-model"
 import { log } from "../../shared/logger"
 import { formatDeletedSyncSessionError, isSyncSessionDeleted } from "./sync-session-existence"
@@ -256,11 +261,11 @@ export async function executeSyncContinuation(
         syncPollTimeoutMs,
       )
       .finally(handoffTimer.cancel)
-    if (pollError === SYNC_POLL_HANDED_OFF) {
+    if (isPollHandover(pollError)) {
       handedOff = true
-      return handOffSyncTask({
+      return await handOffSyncTask({
         manager: executorCtx.manager,
-        taskId,
+        silent: pollError === SYNC_POLL_SILENT,
         sessionID: continuationID,
         parentSessionID: parentContext.sessionID,
         parentAgent: parentContext.agent,

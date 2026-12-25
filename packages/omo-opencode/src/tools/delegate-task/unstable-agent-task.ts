@@ -37,6 +37,20 @@ export async function executeUnstableAgentTask(
   const { manager, client, syncPollTimeoutMs, sisyphusAgentConfig } = executorCtx
   let cleanupReason: string | undefined
   let launchedTaskID: string | undefined
+  let sessionID: string | undefined
+
+  /** What the call returns when it stops waiting: the task goes on, and the background manager reports its result. */
+  const continuesInBackground = (taskID: string, why: string): string => `${CONTINUES_IN_BACKGROUND}
+
+${why}
+
+There is no result yet. The task was not stopped: it goes on as \`${taskID}\`, and its result arrives by itself as a background task notification. Do not poll, and do not launch this work a second time.
+- Read what it has written so far: \`background_output(task_id="${taskID}", full_session=true)\`
+
+Agent: ${agentToUse}${args.category ? ` (category: ${args.category})` : ""}
+Model: ${actualModel}
+
+${buildTaskMetadataBlock({ sessionId: sessionID, backgroundTaskId: taskID, agent: agentToUse, category: args.category })}`
 
   try {
     const tddEnabled = sisyphusAgentConfig?.tdd
@@ -61,7 +75,7 @@ export async function executeUnstableAgentTask(
 
     const timing = getTimingConfig()
     const waitStart = Date.now()
-    let sessionID = task.sessionId
+    sessionID = task.sessionId
     while (!sessionID && Date.now() - waitStart < timing.WAIT_FOR_SESSION_TIMEOUT_MS) {
       if (ctx.abort?.aborted) {
         cleanupReason = "Parent aborted while waiting for unstable task session start"
@@ -72,16 +86,11 @@ export async function executeUnstableAgentTask(
       sessionID = updated?.sessionId
     }
     if (!sessionID) {
-      cleanupReason = "Unstable task session start timed out before session became available"
-      return formatDetailedError(
-        new Error(`Task failed to start within timeout (30s). Task ID: ${task.id}, Status: ${task.status}`),
-        {
-          operation: "Launch monitored background task",
-          args,
-          agent: agentToUse,
-          category: args.category,
-        },
-      )
+      const { status, error } = manager.getTask(task.id) ?? task
+      if (status !== "pending" && status !== "running") {
+        throw new Error(`Task failed to start. Task ID: ${task.id}, Status: ${status}${error ? `, Error: ${error}` : ""}`)
+      }
+      return continuesInBackground(task.id, `It has not started after ${formatDuration(new Date(waitStart))}: it may be waiting for a free slot.`)
     }
 
     const bgTaskMeta = {
@@ -123,6 +132,8 @@ export async function executeUnstableAgentTask(
     let stoppedMidTurn = false
     /** The child is idle on the same unfinished turn as a poll ago. */
     let stuck = false
+    /** The last poll found the child idle with a finished turn. */
+    let answered = false
 
     const timeoutBudgetMs = resolveSyncPollBudgetMs(syncPollTimeoutMs, DEFAULT_SYNC_POLL_TIMEOUT_MS)
     while (clock.elapsedMs() < timeoutBudgetMs) {
@@ -157,20 +168,11 @@ export async function executeUnstableAgentTask(
       const pause = readHoldingPause(sessionStatus, parentContext.sessionID)
       clock.observe(pause)
       if (clock.pausedForMs() >= PAUSED_CHILD_HOLD_MS) {
-        return `${CONTINUES_IN_BACKGROUND}
-
-${pausedAtTimeout(sessionID, pause).trimStart()}
-
-There is no result yet. The task was not stopped: it is still running as \`${task.id}\` and goes on when the pause ends. Its result then arrives by itself as a background task notification. Do not poll, and do not launch this work a second time.
-- Read what it has written so far: \`background_output(task_id="${task.id}", full_session=true)\`
-
-Agent: ${agentToUse}${args.category ? ` (category: ${args.category})` : ""}
-Model: ${actualModel}
-
-${taskMetadataBlock}`
+        return continuesInBackground(task.id, `${pausedAtTimeout(sessionID, pause).trimStart()} It goes on when the pause ends.`)
       }
       if (sessionStatus && (sessionStatus.type !== "idle" || pause !== undefined)) {
         stuck = false
+        answered = false
         stablePolls = 0
         lastMark = undefined
         continue
@@ -185,6 +187,7 @@ ${taskMetadataBlock}`
       // The newest messages, not their count, show progress: a limited read stops counting at its limit.
       const progress = idleProgress(msgs)
       stuck = progress.unfinished && progress.mark === lastMark
+      answered = !progress.unfinished && msgs.some((message) => message.info?.role === "assistant")
 
       if (progress.mark !== lastMark) {
         stablePolls = 0
@@ -201,6 +204,15 @@ ${taskMetadataBlock}`
         completedDuringMonitoring = true
         stoppedMidTurn = true
         break
+      }
+    }
+
+    // A child that ended just as the wait did has a result to return.
+    const { status: endStatus, error: endError } = manager.getTask(task.id) ?? task
+    if (!terminalStatus && !completedDuringMonitoring) {
+      if (answered || endStatus === "completed") completedDuringMonitoring = true
+      else if (endStatus === "interrupt" || endStatus === "error" || endStatus === "cancelled") {
+        terminalStatus = { status: endStatus, error: endError }
       }
     }
 
@@ -227,20 +239,10 @@ ${taskMetadataBlock}`
     }
 
     if (!completedDuringMonitoring) {
-      cleanupReason = "Monitored unstable background task exceeded timeout budget"
-      const duration = formatDuration(startTime)
-      return `SUPERVISED TASK TIMED OUT
-
-Task did not reach a stable completion signal within the monitored timeout budget.${pausedAtTimeout(sessionID, clock.pause())}
-Timeout budget: ${timeoutBudgetMs}ms
-
-Duration: ${duration}
-Agent: ${agentToUse}${args.category ? ` (category: ${args.category})` : ""}
-Model: ${actualModel}
-
-The task session may still contain partial results.
-
-${taskMetadataBlock}`
+      return continuesInBackground(
+        task.id,
+        `It did not finish in the ${formatDuration(startTime)} this call waits for it (\`background_task.syncPollTimeoutMs\`). It may hang or only be slow: you decide whether to stop it with \`background_cancel(taskId="${task.id}")\`.${pausedAtTimeout(sessionID, clock.pause())}`,
+      )
     }
 
     const messagesResult = await client.session.messages({ path: { id: sessionID } })
@@ -318,8 +320,10 @@ ${textContent || "(No text output)"}
 
 ${taskMetadataBlock}`
   } catch (error) {
-    if (!cleanupReason) {
-      cleanupReason = "exception"
+    if (ctx.abort?.aborted) cleanupReason = "Parent aborted while monitoring unstable background task"
+    const launched = cleanupReason !== undefined || launchedTaskID === undefined ? undefined : manager.getTask(launchedTaskID)
+    if (launched && (launched.status === "pending" || launched.status === "running")) {
+      return continuesInBackground(launched.id, `This call could not go on waiting for it: ${error instanceof Error ? error.message : String(error)}`)
     }
     if (error instanceof Error) {
       return formatDetailedError(error, {
