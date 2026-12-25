@@ -3,7 +3,7 @@ import { tool, type ToolDefinition } from "@opencode-ai/plugin"
 import type { DelegatedModelConfig, ToolContextWithMetadata, DelegateTaskToolOptions } from "./types"
 import { log } from "../../shared/logger"
 import { parseModelString } from "../../shared/model-string-parser"
-import { inheritCybersecFallbackChain, inheritCybersecModel, isCybersecModel } from "../../shared/cybersec-inheritance"
+import { inheritProviderFallbackChain, inheritProviderModel, inheritsProvider } from "../../shared/provider-inheritance"
 import { buildSystemContent } from "./prompt-builder"
 import {
   resolveSkillContent,
@@ -306,14 +306,14 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         fallbackChain = resolution.fallbackChain
       }
 
-      if (isCybersecModel(parentContext.model)) {
+      if (inheritsProvider(parentContext.model)) {
         /* With no resolved model the child runs on the engine's default model,
            so that is the one that would leave the parent's provider. */
         const derived = categoryModel ?? parseModelString(systemDefaultModel ?? "")
-        const cybersecContext = { sessionID: parentContext.sessionID, agent: agentToUse }
-        const inherited = inheritCybersecModel(parentContext.model, derived, cybersecContext)
+        const inheritanceContext = { sessionID: parentContext.sessionID, agent: agentToUse }
+        const inherited = inheritProviderModel(parentContext.model, derived, inheritanceContext)
         if (inherited !== derived) categoryModel = inherited
-        fallbackChain = inheritCybersecFallbackChain(parentContext.model, fallbackChain, cybersecContext)
+        fallbackChain = inheritProviderFallbackChain(parentContext.model, fallbackChain, inheritanceContext)
       }
 
       const systemContent = buildSystemContent({

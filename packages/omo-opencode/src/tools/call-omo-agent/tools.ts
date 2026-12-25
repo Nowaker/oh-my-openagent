@@ -18,7 +18,7 @@ import { createOrGetSession } from "./session-creator"
 import { processMessages } from "./message-processor"
 import { waitForCompletion } from "./completion-poller"
 import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
-import { inheritCybersecFallbackChain, inheritCybersecModel, isCybersecModel } from "../../shared/cybersec-inheritance"
+import { inheritProviderFallbackChain, inheritProviderModel, inheritsProvider } from "../../shared/provider-inheritance"
 import { resolveParentContext } from "../delegate-task/parent-context-resolver"
 
 function createSyncExecutorDeps(
@@ -97,9 +97,9 @@ async function resolveModelAndFallbackChain(args: {
  * Under a parent on `anthropic-cybersec` or `anthropic-restricted`, an anthropic
  * model or fallback entry resolved for the child moves to the parent's provider
  * when listed there
- * (`../../shared/cybersec-inheritance`).
+ * (`../../shared/provider-inheritance`).
  */
-async function inheritParentCybersec(
+async function inheritParentProvider(
   client: PluginInput["client"],
   toolCtx: ToolContextWithMetadata,
   agent: string,
@@ -111,7 +111,7 @@ async function inheritParentCybersec(
     resolved.fallbackChain?.some((entry) => entry.providers.includes("anthropic"))
   if (!touchesAnthropic) return resolved
   const parent = await resolveParentContext(toolCtx, client)
-  if (!isCybersecModel(parent.model)) return resolved
+  if (!inheritsProvider(parent.model)) return resolved
   const providerID = parent.model?.providerID
   const context = {
     sessionID: toolCtx.sessionID,
@@ -119,8 +119,8 @@ async function inheritParentCybersec(
     listed: (modelID: string) => availableModels.has(`${providerID}/${modelID}`),
   }
   return {
-    model: inheritCybersecModel(parent.model, resolved.model, context),
-    fallbackChain: inheritCybersecFallbackChain(parent.model, resolved.fallbackChain, context),
+    model: inheritProviderModel(parent.model, resolved.model, context),
+    fallbackChain: inheritProviderFallbackChain(parent.model, resolved.fallbackChain, context),
   }
 }
 
@@ -195,7 +195,7 @@ export function createCallOmoAgent(
         agentOverrides,
         userCategories,
       })
-      const { model: resolvedModel, fallbackChain } = await inheritParentCybersec(
+      const { model: resolvedModel, fallbackChain } = await inheritParentProvider(
         ctx.client,
         toolCtx,
         normalizedAgent,

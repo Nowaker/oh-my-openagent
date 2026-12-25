@@ -31,33 +31,33 @@ const CYBERSEC_SOURCE_PROVIDER = "anthropic"
 
 type ModelRef = { readonly providerID: string; readonly modelID: string }
 
-export type CybersecListed = (modelID: string) => boolean
+export type ModelListed = (modelID: string) => boolean
 
 /** Whether the parent runs on a provider its anthropic children inherit (`anthropic-cybersec` or `anthropic-restricted`). */
-export function isCybersecModel(model: { readonly providerID?: string } | undefined): boolean {
+export function inheritsProvider(model: { readonly providerID?: string } | undefined): boolean {
   return model?.providerID !== undefined && INHERITED_PROVIDERS.has(model.providerID)
 }
 
 /** Whether the engine loaded `modelID` under `providerID` (the provider-models cache it reported). */
-export function isCybersecListed(modelID: string, providerID: string = CYBERSEC_PROVIDER): boolean {
+export function isListed(modelID: string, providerID: string = CYBERSEC_PROVIDER): boolean {
   return findProviderModelMetadata(providerID, modelID, readProviderModelsCache()) !== undefined
 }
 
-export interface CybersecContext {
+export interface InheritanceContext {
   readonly sessionID: string
   readonly agent?: string
-  readonly listed?: CybersecListed
+  readonly listed?: ModelListed
 }
 
 /** The child's model, moved from `anthropic` to the parent's provider (cybersec or restricted) when listed there. */
-export function inheritCybersecModel<T extends ModelRef>(
+export function inheritProviderModel<T extends ModelRef>(
   parent: ModelRef | undefined,
   child: T | undefined,
-  context: CybersecContext,
+  context: InheritanceContext,
 ): T | undefined {
-  if (!child || !parent || !isCybersecModel(parent) || child.providerID !== CYBERSEC_SOURCE_PROVIDER) return child
+  if (!child || !parent || !inheritsProvider(parent) || child.providerID !== CYBERSEC_SOURCE_PROVIDER) return child
   const target = parent.providerID
-  const listed = context.listed ?? ((modelID: string) => isCybersecListed(modelID, target))
+  const listed = context.listed ?? ((modelID: string) => isListed(modelID, target))
   const fields = { sessionID: context.sessionID, agent: context.agent, model: `${child.providerID}/${child.modelID}` }
   if (!listed(child.modelID)) {
     log(`[cybersec] child kept on anthropic: model not listed under ${target}`, fields)
@@ -72,14 +72,14 @@ export function inheritCybersecModel<T extends ModelRef>(
  * in every entry whose model is listed there. An entry whose model is not
  * listed keeps `anthropic`, logged.
  */
-export function inheritCybersecFallbackChain(
+export function inheritProviderFallbackChain(
   parent: ModelRef | undefined,
   chain: FallbackEntry[] | undefined,
-  context: CybersecContext,
+  context: InheritanceContext,
 ): FallbackEntry[] | undefined {
-  if (!chain || !parent || !isCybersecModel(parent)) return chain
+  if (!chain || !parent || !inheritsProvider(parent)) return chain
   const target = parent.providerID
-  const listed = context.listed ?? ((modelID: string) => isCybersecListed(modelID, target))
+  const listed = context.listed ?? ((modelID: string) => isListed(modelID, target))
   return chain.map((entry) => {
     if (!entry.providers.includes(CYBERSEC_SOURCE_PROVIDER)) return entry
     if (!listed(entry.model)) {
