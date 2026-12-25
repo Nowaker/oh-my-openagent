@@ -2,6 +2,7 @@
 
 import { describe, expect, test } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
+import { endedEarlyNote } from "../../features/background-agent/session-stopped-on-error"
 import { processMessages, readSyncReply } from "./message-processor"
 
 const ENGINE_TEXT =
@@ -34,6 +35,19 @@ describe("call_omo_agent reading a child's answer", () => {
     expect(result).toStartWith("Error:")
     expect(result).toContain(ENGINE_TEXT)
     expect(result).not.toContain("Partial words")
+  })
+
+  test("#given a person pressed ESC in the middle of the child's step #when its messages are read #then its text comes with a note that says so", async () => {
+    // given
+    const sessionID = "ses_escaped"
+    const escaped = turn(sessionID, { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } })
+
+    // when
+    const result = await processMessages(sessionID, context([escaped]))
+
+    // then
+    expect(result).toContain(endedEarlyNote("cancel"))
+    expect(result).toContain("Partial words")
   })
 
   test("#given a notice after the errored turn #when its messages are read #then the error is still returned", async () => {

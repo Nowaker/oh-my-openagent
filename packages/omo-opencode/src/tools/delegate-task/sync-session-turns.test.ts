@@ -59,6 +59,22 @@ describe("a foreground child's last turn", () => {
     expect(isSessionComplete(messages)).toBe(complete)
   })
 
+  test.each([
+    ["tui", true, null],
+    ["api", false, "Aborted"],
+  ])("#given a step cut off by a cancel from %s #when the turns are read #then complete is %s, with the error %s", (requester, complete, error) => {
+    // given
+    const aborted = { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester } }
+    const messages: SessionMessage[] = [
+      { info: { id: "msg_1", role: "user" }, parts: [{ type: "text", text: "work" }] },
+      { info: { id: "msg_2", role: "assistant", error: aborted }, parts: [{ type: "text", text: "Partial words" }] },
+    ]
+
+    // when, then
+    expect(isSessionComplete(messages)).toBe(complete)
+    expect(getTerminalSessionError(messages)).toBe(error)
+  })
+
   test("#given a stop step whose only tool call the provider ran itself #when the turns are read #then the child is complete", () => {
     // given
     const search = { type: "tool", metadata: { providerExecuted: true }, state: { status: "completed" } }

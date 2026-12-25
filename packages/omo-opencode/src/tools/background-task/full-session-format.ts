@@ -1,4 +1,5 @@
 import type { BackgroundTask } from "../../features/background-agent"
+import { endedEarlyNote, lastTurnEndedEarly } from "../../features/background-agent/session-stopped-on-error"
 import type { BackgroundOutputClient, BackgroundOutputMessagesResult, BackgroundOutputMessage } from "./clients"
 import { extractMessages, getErrorMessage } from "./session-messages"
 import { formatMessageTime } from "./time-format"
@@ -129,6 +130,8 @@ export async function formatFullSession(
   lines.push(`Total messages: ${normalizedMessages.length}`)
   lines.push(`Returned: ${visibleMessages.length}`)
   lines.push(`Has more: ${hasMore ? "true" : "false"}`)
+  const ended = task.status === "completed" ? lastTurnEndedEarly(sortedMessages) : undefined
+  if (ended) lines.push(`Note: ${endedEarlyNote(ended)}`)
   lines.push("")
   lines.push("## Messages")
 

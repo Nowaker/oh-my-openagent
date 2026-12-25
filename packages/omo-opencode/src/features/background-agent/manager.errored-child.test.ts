@@ -618,6 +618,26 @@ describe("a background child whose run ended on an error", () => {
     expect(child.task.status).toBe("completed")
   })
 
+  test.each(["partial", "empty"] as const)("#given a person pressed ESC in the middle of a step with %s output #when the child is idle #then it ends COMPLETED at once, with a note and no advice to retry", async (output) => {
+    // given
+    const sessionID = `ses_escaped_${output}`
+    const error = { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } }
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages: childHistory(Date.now() - 60_000, output, error) })
+
+    // when
+    await poll(child.manager, 1)
+    const status = child.task.status
+    if (status === "completed") await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(status).toBe("completed")
+    expect(child.notices).toHaveLength(1)
+    expect(child.notices[0]).toMatch(/<note>.+<\/note>/)
+    expect(child.notices[0]).not.toContain("ACTION REQUIRED")
+    expect(child.notices[0]?.includes("Partial words")).toBe(output === "partial")
+  })
+
   test.each(notices)("#given an errored step with output followed by %s #when the poll looks #then the error still decides", async (_name, parts) => {
     // given
     const sessionID = "ses_notice_poll"

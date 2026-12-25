@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
 
 import type { BackgroundTask } from "../../features/background-agent"
+import { endedEarlyNote } from "../../features/background-agent/session-stopped-on-error"
 import type { BackgroundOutputClient } from "./clients"
+import { formatFullSession } from "./full-session-format"
 import { formatTaskResult } from "./task-result-format"
 
 function createTask(overrides: Partial<BackgroundTask> = {}): BackgroundTask {
@@ -44,6 +46,30 @@ describe("formatTaskResult", () => {
 
     expect(output).toContain("Session error")
     expect(output).toContain("Forbidden: Selected provider is forbidden")
+  })
+
+  const ESC = { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } }
+  test.each([
+    ["between two steps", "between", { finish: "tool-calls", ended: "cancel" }, "Partial words"],
+    ["in the middle of a step", "inside", { error: ESC }, "Partial words"],
+    ["before it wrote anything", "empty", { error: ESC }, undefined],
+  ] as const)("#given a child a person ended %s #when its result or full session is read #then both say so, with the text it had", async (_name, id, step, text) => {
+    // given
+    const task = createTask({ sessionId: `ses-ended-${id}` })
+    const parts = text ? [{ type: "text", text }] : []
+    const client: BackgroundOutputClient = {
+      session: { messages: async () => ({ data: [{ info: { role: "assistant", time: { created: 1 }, ...step }, parts }] }) },
+    }
+
+    // when
+    const first = await formatTaskResult(task, client)
+    const again = await formatTaskResult(task, client)
+    const full = await formatFullSession(task, client, { includeThinking: false, includeToolResults: false })
+
+    // then
+    for (const output of [first, again, full]) expect(output).toContain(endedEarlyNote("cancel"))
+    for (const output of [first, full]) expect(output.includes("Partial words")).toBe(text !== undefined)
+    expect(first).not.toContain("Session error")
   })
 
   test("#given a child that errored and then recovered #when the result is formatted #then its answer is shown, not the old error", async () => {

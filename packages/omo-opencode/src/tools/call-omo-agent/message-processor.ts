@@ -4,15 +4,17 @@ import {
   CHILD_HISTORY_WINDOW,
   type EarlierMessages,
   earlierMessages,
+  endedEarlyNote,
   getStoppedSessionError,
   isCompaction,
+  lastTurnEndedEarly,
   messagesOfRun,
 } from "../../features/background-agent/session-stopped-on-error"
 import { log, normalizeSDKResponse } from "../../shared"
 import { consumeNewMessages } from "../../shared/session-cursor"
 
 interface SDKMessage {
-  info?: { id?: string; parentID?: string; role?: string; error?: unknown; time?: { created?: number } }
+  info?: { id?: string; parentID?: string; role?: string; error?: unknown; ended?: unknown; time?: { created?: number } }
   parts?: Array<{ type: string; text?: string; content?: string | Array<{ type: string; text?: string }> }>
 }
 
@@ -94,8 +96,11 @@ export async function processMessages(
   const failedTurn = getStoppedSessionError(sortedMessages, { ignoreAborts: true })
   if (failedTurn) return `Error: The subagent stopped on an error: ${failedTurn}`
 
+  const ended = lastTurnEndedEarly(sortedMessages)
+  const note = ended ? `${endedEarlyNote(ended)}\n\n` : ""
+
   if (newMessages.length === 0) {
-    return "No new output since last check."
+    return `${note}No new output since last check.`
   }
 
   // Extract content from ALL messages, not just the last one
@@ -128,7 +133,7 @@ export async function processMessages(
 
   log(`[call_omo_agent] Got response, length: ${responseText.length}`)
 
-  return responseText || (whenEmpty ?? "")
+  return note + (responseText || (whenEmpty ?? ""))
 }
 
 async function readMessages(sessionID: string, ctx: PluginInput) {

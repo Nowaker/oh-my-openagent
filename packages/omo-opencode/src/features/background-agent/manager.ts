@@ -4589,6 +4589,12 @@ The task was re-queued on a fallback model after a retryable failure.
               await this.failCrashedTask(task, `Subagent session stopped on an error without producing output: ${settled.error}`)
               continue
             }
+            if (settled !== "wait" && settled?.kind === "answered" && settled.ended) {
+              // A person cut the child off before it wrote anything: no output will come.
+              this.rememberWaitingPrompts(task, lastTurn)
+              await this.tryCompleteTask(task, completionSource, { promptWaiting: lastTurn?.kind === "waiting" })
+              continue
+            }
             log("[background-agent] Polling idle/gone but no valid output yet, waiting:", task.id)
             continue
           }

@@ -1,7 +1,7 @@
 import { log, normalizeSDKResponse } from "../../shared"
 import type { BackgroundTaskNotificationResult } from "./background-task-notification-template"
 import type { OpencodeClient } from "./opencode-client"
-import { endedEarly, isCompaction } from "./session-stopped-on-error"
+import { isCompaction, lastTurnEndedEarly } from "./session-stopped-on-error"
 
 /** Longest final answer a completion notice carries inline; past it the notice points at `background_output`. */
 export const TASK_NOTIFICATION_RESULT_MAX_CHARS = 6000
@@ -10,7 +10,7 @@ export const TASK_NOTIFICATION_RESULT_MAX_CHARS = 6000
 const RESULT_MESSAGE_WINDOW = 20
 
 type ResultPart = { type?: string; text?: string; synthetic?: boolean }
-type ResultMessage = { info?: { role?: string; time?: { created?: number }; ended?: unknown; summary?: unknown }; parts?: ResultPart[] }
+type ResultMessage = { info?: { role?: string; time?: { created?: number }; ended?: unknown; error?: unknown; summary?: unknown }; parts?: ResultPart[] }
 
 /** The text of the newest assistant message that has any, without compaction summaries, reasoning or synthetic parts. */
 export function finalAssistantText(messages: readonly ResultMessage[]): string | undefined {
@@ -74,7 +74,7 @@ export async function readTaskNotificationResult(
     }
     const own = ofRun(all)
     const text = finalAssistantText(own)
-    const ended = endedEarly(own.findLast((message) => message.info?.role === "assistant" && !isCompaction(message))?.info)
+    const ended = lastTurnEndedEarly(own)
     if (text === undefined && !ended) return undefined
     return { ...capNotificationResult(text ?? ""), ...(ended && { ended }) }
   } catch (error) {

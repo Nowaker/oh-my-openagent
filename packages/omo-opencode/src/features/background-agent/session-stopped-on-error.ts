@@ -38,20 +38,40 @@ const UNFINISHED_STEP_FINISH_REASONS: ReadonlySet<unknown> = new Set(["tool-call
 const TOOL_CALL_PART_TYPES: ReadonlySet<unknown> = new Set(["tool", "tool_use", "tool-call"])
 
 /**
- * How a turn ended before its answer, as the engine stores it on the last step: "reject" for a rejected permission or a
- * dismissed question, "cancel" for a cancel between two steps. An engine that does not store it leaves it out.
+ * How a person ended a turn before its answer: "reject" for a rejected permission or a dismissed question, "cancel" for
+ * a cancel.
  */
 export type EndedEarly = "reject" | "cancel"
 
-export function endedEarly(info: { readonly ended?: unknown } | undefined): EndedEarly | undefined {
+/** Who the engine names in an abort error when a person pressed ESC or reverted; any other sender may go on with the turn. */
+const PERSON_ABORT_REQUESTERS: ReadonlySet<unknown> = new Set(["tui", "tui-revert"])
+
+/**
+ * Whether a person ended the turn at this step. The engine stores it as `ended` between two steps, and as the sender of
+ * the abort error of a step that was cut off. An engine that stores neither leaves it unknown.
+ */
+export function endedEarly(info: { readonly ended?: unknown; readonly error?: unknown } | undefined): EndedEarly | undefined {
   const ended = info?.ended
-  return ended === "reject" || ended === "cancel" ? ended : undefined
+  if (ended === "reject" || ended === "cancel") return ended
+  const error = info?.error
+  if (!isRecord(error) || error.name !== "MessageAbortedError" || !isRecord(error.data)) return undefined
+  return PERSON_ABORT_REQUESTERS.has(error.data.requester) ? "cancel" : undefined
+}
+
+/** How a person ended the last turn of these messages, if one did. */
+export function lastTurnEndedEarly(
+  messages: ReadonlyArray<{
+    readonly info?: { readonly role?: string; readonly summary?: unknown; readonly ended?: unknown; readonly error?: unknown }
+    readonly parts?: ReadonlyArray<{ readonly type?: string }>
+  }>,
+): EndedEarly | undefined {
+  return endedEarly(messages.findLast((message) => message.info?.role === "assistant" && !isCompaction(message))?.info)
 }
 
 /** What to tell whoever reads the text of a turn that ended early. */
 export function endedEarlyNote(ended: EndedEarly): string {
-  const how = ended === "reject" ? "a permission it asked for was rejected, or its question was dismissed" : "it was cancelled"
-  return `The child's turn ended before its answer: ${how}. Its text is what it had written until then and may be incomplete.`
+  const how = ended === "reject" ? "they rejected a permission it asked for or dismissed its question" : "they cancelled it"
+  return `The child was ended by a person before its answer: ${how}. Any text is what it had written until then and may be incomplete. Do not restart it unless you are asked to.`
 }
 
 type StepPart = { readonly type?: unknown; readonly metadata?: unknown; readonly state?: unknown }
@@ -204,7 +224,7 @@ export function readLastTurn(
   if (!last) return prompts.length > 0 ? { kind: "waiting", prompts } : undefined
   const error = last.info?.error
   const ended = endedEarly(last.info)
-  const turn: AssistantTurn = error === undefined || error === null || (options.ignoreAborts && isAbortError(error))
+  const turn: AssistantTurn = ended || error === undefined || error === null || (options.ignoreAborts && isAbortError(error))
     ? { kind: "answered", ...(ended && { ended }) }
     : { kind: "errored", error: describeSessionError(error) }
   if (prompts.length > 0) return { kind: "waiting", behind: turn, prompts }

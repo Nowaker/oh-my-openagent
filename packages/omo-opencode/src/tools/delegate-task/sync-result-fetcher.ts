@@ -163,13 +163,13 @@ export async function fetchSyncResult(
     }
   }
 
-  if (!textContent) {
+  const ended = endedEarly(lastMessage.info)
+  if (!textContent && !ended) {
     return {
       ok: false,
       error: `No assistant text output found in completed response.\n\nSession ID: ${sessionID}`,
     }
   }
 
-  const ended = endedEarly(lastMessage.info)
-  return { ok: true, textContent: ended ? `${endedEarlyNote(ended)}\n\n${textContent}` : textContent }
+  return { ok: true, textContent: ended ? `${endedEarlyNote(ended)}\n\n${textContent || "(No text output)"}` : textContent }
 }

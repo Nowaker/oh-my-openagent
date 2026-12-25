@@ -1,6 +1,6 @@
 import type { BackgroundTask } from "../../features/background-agent"
 import { extractErrorMessage } from "../../features/background-agent/error-classifier"
-import { isCompaction } from "../../features/background-agent/session-stopped-on-error"
+import { endedEarlyNote, isCompaction, lastTurnEndedEarly } from "../../features/background-agent/session-stopped-on-error"
 import { consumeNewMessages } from "../../shared/session-cursor"
 import type { BackgroundOutputClient, BackgroundOutputMessagesResult } from "./clients"
 import { extractMessages, getErrorMessage } from "./session-messages"
@@ -68,8 +68,10 @@ Session ID: ${task.sessionId}
   })
 
   // Only the last turn decides: an error the child went on from is not how it ended.
+  const ended = lastTurnEndedEarly(sortedMessages)
+  const note = ended ? `${endedEarlyNote(ended)}\n\n` : ""
   const lastError = sortedMessages.findLast((message) => message.info?.role === "assistant")?.info?.error
-  const sessionError = lastError ? extractErrorMessage(lastError) : undefined
+  const sessionError = lastError && !ended ? extractErrorMessage(lastError) : undefined
   if (sessionError) {
     return `Task Result
 
@@ -95,7 +97,7 @@ Session ID: ${task.sessionId}
 
 ---
 
-(No new output since last check)
+${note}(No new output since last check)
 
 To retrieve the complete output, re-call this tool with:
 - background_output(task_id="${task.id}", full_session=true): re-fetches all messages, bypassing the incremental cursor
@@ -140,5 +142,5 @@ Session ID: ${task.sessionId}
 
 ---
 
-${textContent || "(No text output)"}`
+${note}${textContent || "(No text output)"}`
 }

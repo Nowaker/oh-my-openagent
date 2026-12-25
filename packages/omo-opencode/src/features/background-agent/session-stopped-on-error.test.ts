@@ -1,7 +1,7 @@
 /// <reference types="bun-types" />
 
 import { describe, expect, test } from "bun:test"
-import { earlierMessages, getStoppedSessionError, idleProgress, messagesOfRun, readLastTurn } from "./session-stopped-on-error"
+import { earlierMessages, endedEarly, getStoppedSessionError, idleProgress, messagesOfRun, readLastTurn } from "./session-stopped-on-error"
 
 const RATE_LIMIT_ERROR = {
   name: "APIError",
@@ -246,6 +246,21 @@ describe("a last step that ended with stop", () => {
 
     // when, then
     expect(readLastTurn(messages)?.kind).toBe(kind)
+  })
+})
+
+describe("endedEarly", () => {
+  const aborted = (data: Record<string, unknown>) => ({ error: { name: "MessageAbortedError", data: { message: "Aborted", ...data } } })
+
+  test.each([
+    ["an ESC in the middle of the step", aborted({ cause: "cancel", requester: "tui" }), "cancel"],
+    ["a revert in the middle of the step", aborted({ cause: "cancel", requester: "tui-revert" }), "cancel"],
+    ["a cancel through the API, which a restart sends too", aborted({ cause: "cancel", requester: "api" }), undefined],
+    ["an engine that shut down", aborted({ cause: "dispose", dispose: "exit" }), undefined],
+    ["an abort of an engine that stores no sender", aborted({}), undefined],
+    ["a rejected permission", { ended: "reject" }, "reject"],
+  ] as const)("#given %s #when the step is read #then only a person's end counts", (_name, info, expected) => {
+    expect(endedEarly(info)).toBe(expected)
   })
 })
 

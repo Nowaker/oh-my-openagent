@@ -34,14 +34,15 @@ describe("fetchSyncResult", () => {
   test("#given a person ended the child's turn #when the result is fetched #then its text comes back marked, not as a plain answer", async () => {
     //#given
     const { fetchSyncResult } = require("./sync-result-fetcher")
-    const step = (ended?: string) => ({
+    const { endedEarlyNote } = require("../../features/background-agent/session-stopped-on-error")
+    const step = (ended?: string, text = "Partial words") => ({
       session: {
         messages: async () => ({
           data: [
             { info: { id: "msg_001", role: "user", time: { created: 1000 } } },
             {
               info: { id: "msg_002", role: "assistant", finish: "tool-calls", ended, time: { created: 2000 } },
-              parts: [{ type: "text", text: "Partial words" }, { type: "tool" }],
+              parts: [{ type: "text", text }, { type: "tool" }],
             },
           ],
         }),
@@ -51,12 +52,17 @@ describe("fetchSyncResult", () => {
     //#when
     const ended = await fetchSyncResult(step("reject"), "ses_test")
     const unmarked = await fetchSyncResult(step(), "ses_test")
+    const endedEmpty = await fetchSyncResult(step("cancel", ""), "ses_test")
+    const unmarkedEmpty = await fetchSyncResult(step(undefined, ""), "ses_test")
 
     //#then
     expect(ended.ok).toBe(true)
     expect(ended.textContent).toContain("Partial words")
     expect(ended.textContent).not.toBe("Partial words")
     expect(unmarked).toEqual({ ok: true, textContent: "Partial words" })
+    expect(endedEmpty.ok).toBe(true)
+    expect(endedEmpty.textContent).toContain(endedEarlyNote("cancel"))
+    expect(unmarkedEmpty.ok).toBe(false)
   })
 
   test("#given an answer and a closing compaction's summary #when the result is fetched #then the answer is returned, not the summary", async () => {

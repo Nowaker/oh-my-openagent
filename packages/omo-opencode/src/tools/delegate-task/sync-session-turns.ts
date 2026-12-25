@@ -54,6 +54,8 @@ export function getTerminalSessionError(messages: readonly SessionMessage[]): st
   if (lastRelevantUser?.info?.id && lastAssistant?.info?.id && lastAssistant.info.id <= lastRelevantUser.info.id) {
     return null
   }
+  // An ESC in the middle of a step leaves an error too, but the turn is over and what the child wrote is its result.
+  if (endedEarly(lastAssistant?.info)) return null
   // The messages API reports a running assistant turn with `error: null`; only a set error ends the session.
   if (lastAssistant?.info?.error === undefined || lastAssistant.info.error === null) {
     return null
