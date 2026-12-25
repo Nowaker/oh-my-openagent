@@ -57,7 +57,10 @@ describe("background_cancel metadata", () => {
   })
 
   test("records the session a queued continuation would have continued", async () => {
-    const { metadata } = await cancel({ taskId: "bg_1" }, [createTask({ status: "pending", pendingResume: {} })])
+    const { output, metadata } = await cancel({ taskId: "bg_1" }, [
+      createTask({ status: "pending", pendingResume: {} }),
+    ])
+    expect(output).toStartWith("Pending task cancelled successfully\n")
     expect(metadata).toEqual({
       cancelledTasks: [{ backgroundTaskId: "bg_1", sessionId: "ses_1", statusBefore: "pending" }],
     })

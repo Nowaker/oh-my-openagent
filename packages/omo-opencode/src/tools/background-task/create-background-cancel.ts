@@ -170,11 +170,12 @@ ${resumeSection}`
 Only running or pending tasks can be cancelled.`
         }
 
+        const statusBefore = task.status
         if (!(await cancelTask(task))) {
           return `[ERROR] Failed to cancel task: ${task.id}`
         }
 
-        if (task.status === "pending") {
+        if (statusBefore === "pending") {
           return `Pending task cancelled successfully
 
 Task ID: ${task.id}
