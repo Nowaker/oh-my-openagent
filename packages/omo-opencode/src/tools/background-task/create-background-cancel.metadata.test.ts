@@ -27,23 +27,38 @@ async function cancel(
   args: { taskId?: string; all?: boolean },
   tasks: BackgroundTask[],
   cancelTask: (task: BackgroundTask) => boolean = () => true,
+  onRecord: (abort: AbortController) => void = () => {},
 ) {
+  const abort = new AbortController()
+  // What OpenCode has stored in the running call: it refuses updates once the call is aborted.
+  const live: unknown[] = []
+  const aborted: string[] = []
   const manager = unsafeTestValue<BackgroundManager>({
     getTask: (id: string) => tasks.find((task) => task.id === id),
     getAllDescendantTasks: () => tasks,
-    cancelTask: async (id: string) => {
+    cancelTask: async (id: string, options: { abortSession: boolean }) => {
       const task = tasks.find((candidate) => candidate.id === id)
       if (!task || !cancelTask(task)) return false
+      if (options.abortSession) aborted.push(id)
       task.status = "cancelled"
       return true
     },
   })
-  const context = unsafeTestValue<ToolContext>({ sessionID: "ses_main", callID: "call_1", metadata: () => {} })
+  const context = unsafeTestValue<ToolContext>({
+    sessionID: "ses_main",
+    callID: "call_1",
+    abort: abort.signal,
+    metadata: (update: { metadata: unknown }) => {
+      if (abort.signal.aborted) return
+      live.push(update.metadata)
+      onRecord(abort)
+    },
+  })
   const output = await createBackgroundCancel(manager, unsafeTestValue<BackgroundCancelClient>({})).execute(
     args,
     context,
   )
-  return { output, metadata: consumeToolMetadata("ses_main", "call_1")?.metadata }
+  return { output, metadata: consumeToolMetadata("ses_main", "call_1")?.metadata, live, aborted }
 }
 
 describe("background_cancel metadata", () => {
@@ -95,6 +110,30 @@ describe("background_cancel metadata", () => {
     expect(metadata).toEqual({
       cancelledTasks: [{ backgroundTaskId: "bg_1", sessionId: "ses_1", statusBefore: "running" }],
     })
+  })
+
+  test("records a queued task that got its slot from an earlier cancel as running", async () => {
+    const queued = createTask({ id: "bg_2", sessionId: undefined, status: "pending" })
+    const { output, live, aborted } = await cancel({ all: true }, [createTask({}), queued], (task) => {
+      if (task.id === "bg_1") Object.assign(queued, { status: "running", sessionId: "ses_2" })
+      return true
+    })
+    const first = { backgroundTaskId: "bg_1", sessionId: "ses_1", statusBefore: "running" }
+    expect(live).toEqual([
+      { cancelledTasks: [first] },
+      { cancelledTasks: [first, { backgroundTaskId: "bg_2", sessionId: "ses_2", statusBefore: "running" }] },
+    ])
+    expect(aborted).toEqual(["bg_1", "bg_2"])
+    expect(output).toContain("| `bg_2` | background task | running | `ses_2` |")
+  })
+
+  test("keeps the record of the first cancel when the call is aborted after it, and cancels no more", async () => {
+    const tasks = [createTask({}), createTask({ id: "bg_2", sessionId: "ses_2" })]
+    const { live } = await cancel({ all: true }, tasks, undefined, (abort) => abort.abort())
+    expect(live).toEqual([
+      { cancelledTasks: [{ backgroundTaskId: "bg_1", sessionId: "ses_1", statusBefore: "running" }] },
+    ])
+    expect(tasks.map((task) => task.status)).toEqual(["cancelled", "running"])
   })
 
   test("records nothing when nothing was cancelled", async () => {

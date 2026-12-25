@@ -74,9 +74,11 @@ export function createBackgroundCancel(
           abortSession: status === "running",
           skipNotification: true,
         })
-        if (cancelled)
-          cancelledTasks.push({ backgroundTaskId: id, ...(sessionId && { sessionId }), statusBefore: status })
-        return cancelled
+        if (!cancelled) return false
+        cancelledTasks.push({ backgroundTaskId: id, ...(sessionId && { sessionId }), statusBefore: status })
+        // After every cancel: OpenCode takes no more metadata from a call that was aborted meanwhile.
+        await publishToolMetadata(toolContext, { metadata: { cancelledTasks: [...cancelledTasks] } })
+        return true
       }
       const bashStopReceipt = () =>
         stoppedCommands.length > 0
@@ -113,6 +115,8 @@ export function createBackgroundCancel(
           const cancelledInfo: Array<{ id: string; description: string; status: string; sessionID?: string }> = []
 
           for (const task of cancellableTasks) {
+            // A cancel that can no longer be recorded would look like one that never happened.
+            if (toolContext.abort?.aborted) break
             const originalStatus = task.status
             if (!(await cancelTask(task))) continue
             cancelledInfo.push({
@@ -191,9 +195,6 @@ Session ID: ${task.sessionId}
 Status: ${task.status}`
       } catch (error) {
         return `${bashStopReceipt()}[ERROR] Error cancelling task: ${error instanceof Error ? error.message : String(error)}`
-      } finally {
-        // Also when a later one failed: these are cancelled either way.
-        if (cancelledTasks.length > 0) await publishToolMetadata(toolContext, { metadata: { cancelledTasks } })
       }
     },
   })
