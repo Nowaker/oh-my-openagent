@@ -1,0 +1,26 @@
+# Subagents run on their parent's loaner tier
+
+- What: a child of a session on `anthropic-prioritized`, `anthropic-unrestricted`, `openai-prioritized` or `openai-unrestricted` runs on the same tier, whichever of the two model families its own model belongs to. Its model, variant and settings stay. It covers `task` (category, agent, `provider`, `items`, foreground, background, monitored unstable agents), `call_omo_agent`, `look_at`, their fallback models, and every continuation of an existing child.
+- Why: a child's model comes from a pin that names plain `anthropic/` or `openai/`. Under a tier parent it went to plain accounts and parked there, while its parent kept working.
+- Where: `shared/provider-inheritance.ts` (the former cybersec inheritance, one rule for all inherited providers), `shared/engine-models.ts`, `tools/delegate-task/continuation-tier.ts`.
+- Depends on: opencode-tools `4866a4252` and `302f8482e`, which list each model's speed variants under the tiers. Without them `gpt-6-luna-fast` counts as not listed and stays plain.
+
+## Rules
+
+- The parent's model is read from the message that makes the call, also for cybersec and restricted parents; if that fails, from the session's history as before.
+- A pin that names a tier or any other provider is left alone.
+- A model the running engine does not list under the tier stays plain. The log and the start result say so.
+- A continued child follows its parent both ways. It stays if the tier of its stored session model differs from the tier of its first message, because then someone else moved it; if its configured pin names its tier; or if its session or first message cannot be read, which the result says.
+- Children on `anthropic-cybersec`, `anthropic-restricted` or an account-pinned provider never move to a tier.
+- A parent that moved to `anthropic-cybersec` or `anthropic-restricted` has left the tier too: a child that only followed it there goes back to plain on its next continuation, so it doesn't keep spending there unseen. It doesn't move on to the parent's provider.
+
+## Known limits
+
+- Someone who puts a child back on its first tier leaves no trace, so the next continuation moves it with its parent. An unpause that rewrites the child's first message leaves none either.
+- A prompt with a model of its own counts as a deliberate choice, whoever sent it.
+- A forked child's first message is the first of the conversation it copied. If that conversation changed tier before the fork, the child counts as moved by someone else and stays.
+- Notice gap, both directions: a Vibeterm notice or a prompt without a model runs on the model stored with the session, which a continuation does not change. After a continuation moved the child, such a notice still runs one turn where the child was before: on a tier its parent has left, or on plain accounts, where it can park, although its parent is on a tier. The next continuation puts it right. Closing it needs a change in the engine (own follow-up).
+
+## To count moves off a tier
+
+`[loaner-tier] continued child moved off a loaner tier` in the OMO log, with the child session and both providers.

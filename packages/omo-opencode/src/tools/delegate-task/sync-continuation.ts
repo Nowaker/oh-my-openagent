@@ -23,6 +23,10 @@ import { getSessionModel, setSessionModel } from "../../shared/session-model-sta
 import { applySessionPromptParams } from "../../shared/session-prompt-params-helpers"
 import { buildPromptGenerationParams, buildSyncPromptTools } from "./sync-prompt-sender"
 import { SyncResumeStore } from "./sync-resume-store"
+import { placeContinuation, placeSessionFallbackChain } from "./continuation-tier"
+import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
+import { withNote } from "../../shared/provider-inheritance"
+import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 
 type ResumeModel = { providerID: string; modelID: string }
 
@@ -136,6 +140,7 @@ export async function executeSyncContinuation(
   let handedBackToParent = false
   let handedOff = false
   let retirementAllowed = true
+  let placementNote: string | undefined
 
   try {
     const resumeContext = await resolveResumeContext(client, continuationID)
@@ -148,6 +153,18 @@ export async function executeSyncContinuation(
     resumeModel = resumeContext.resumeModel ?? getSessionModel(continuationID) ?? saved?.model
     const sameSavedModel =
       resumeModel?.providerID === saved?.model?.providerID && resumeModel?.modelID === saved?.model?.modelID
+    const placement = await placeContinuation({
+      client,
+      sessionID: continuationID,
+      parent: parentContext.model,
+      current: resumeModel,
+      agent: resumeAgent,
+      category: args.category ?? SessionCategoryRegistry.get(continuationID),
+      pins: executorCtx,
+    })
+    resumeModel = placement.model
+    placementNote = placement.note
+    placeSessionFallbackChain(executorCtx.modelFallbackControllerAccessor, continuationID, placement)
     const modelConfig = resumeModel
       ? { ...saved?.model, ...resumeModel, variant: sameSavedModel ? saved?.model?.variant : undefined }
       : undefined
@@ -216,7 +233,8 @@ export async function executeSyncContinuation(
           ...buildPromptGenerationParams(promptModel),
           system: systemContent,
           tools,
-          parts: [{ type: "text", text: effectivePrompt }],
+          // Without the marker the engine takes this prompt's model for a choice and writes it to the session.
+          parts: [createInternalAgentTextPart(effectivePrompt)],
         },
       },
       {
@@ -258,7 +276,7 @@ export async function executeSyncContinuation(
       .finally(handoffTimer.cancel)
     if (pollError === SYNC_POLL_HANDED_OFF) {
       handedOff = true
-      return handOffSyncTask({
+      return withNote(await handOffSyncTask({
         manager: executorCtx.manager,
         taskId,
         sessionID: continuationID,
@@ -267,7 +285,7 @@ export async function executeSyncContinuation(
         args,
         agentToUse: resumeAgent ?? "continue",
         startTime,
-      })
+      }), placementNote)
     }
     if (pollError && shouldAttemptPollErrorRecovery(pollError)) {
       if (anchorMessageCount === undefined) {
@@ -284,7 +302,7 @@ export async function executeSyncContinuation(
       const duration = formatDuration(startTime)
       handedBackToParent = true
 
-      return `Task continued and completed in ${duration}.
+      return withNote(`Task continued and completed in ${duration}.
 
 ---
 
@@ -295,7 +313,7 @@ ${buildTaskMetadataBlock({
   taskId: continuationID,
   agent: resumeAgent,
   category: args.category,
-})}`
+})}`, placementNote)
     } else if (pollError) {
       return pollError
     }
@@ -310,7 +328,7 @@ ${buildTaskMetadataBlock({
     const duration = formatDuration(startTime)
     handedBackToParent = true
 
-    return `Task continued and completed in ${duration}.
+    return withNote(`Task continued and completed in ${duration}.
 
 ---
 
@@ -321,7 +339,7 @@ ${buildTaskMetadataBlock({
   taskId: continuationID,
   agent: resumeAgent,
   category: args.category,
-})}`
+})}`, placementNote)
   } finally {
     if (toastManager) {
       toastManager.removeTask(taskId)

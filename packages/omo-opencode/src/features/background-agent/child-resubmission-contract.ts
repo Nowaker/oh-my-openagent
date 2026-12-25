@@ -37,11 +37,12 @@ const PROVIDER_VALUES = MODEL_PROVIDERS.map((provider) => `provider="${provider}
 
 /**
  * What a parent can do instead of waiting for a parked child that cannot be resubmitted now, and what it costs. A new child
- * on the same provider would only wait for the same pool, and the task tool offers `provider` only where it is configured.
+ * on the parent's own route would only wait for the same pool, unless the parent has left that pool since; and the task
+ * tool offers `provider`, which names the model family and keeps the parent's loaner tier, only where it is configured.
  * The new one comes first, in the background, because the call can be refused and a foreground one returns only at its end.
  */
 export function relaunchInstead(taskID: string): string {
-  return `If you do not want to wait, start a new \`task\` in the background on another provider: with a category or subagent_type (not task_id or fork) and ${PROVIDER_VALUES}. As soon as that call returns a task ID, cancel this one with ${cancelCall(taskID)}, or both may run. If the call is refused, or your \`task\` tool has no \`provider\`, leave this one waiting: on the same provider a new child waits for the same pool. ${RELAUNCH_COST}`
+  return `If you do not want to wait, start a new \`task\` in the background on another provider: with a category or subagent_type (not task_id or fork) and ${PROVIDER_VALUES}. As soon as that call returns a task ID, cancel this one with ${cancelCall(taskID)}, or both may run. If the call is refused, or your \`task\` tool has no \`provider\`, leave this one waiting: without \`provider\` a new child runs on the accounts your own session uses now, and where this child is parked there too, it only waits for the same pool. ${RELAUNCH_COST}`
 }
 
 const PARK_GOES_ON = "A parked child goes on by itself once its pool can route again."

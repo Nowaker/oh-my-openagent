@@ -3,7 +3,14 @@ import { tool, type ToolDefinition } from "@opencode-ai/plugin"
 import type { DelegatedModelConfig, ToolContextWithMetadata, DelegateTaskToolOptions } from "./types"
 import { log } from "../../shared/logger"
 import { parseModelString } from "../../shared/model-string-parser"
-import { inheritProviderFallbackChain, inheritProviderModel, inheritsProvider } from "../../shared/provider-inheritance"
+import { loadEngineModels } from "../../shared/engine-models"
+import {
+  inheritProviderFallbackChain,
+  inheritProviderModel,
+  inheritsProvider,
+  unlistedModelNote,
+  withNote,
+} from "../../shared/provider-inheritance"
 import { buildSystemContent } from "./prompt-builder"
 import {
   resolveSkillContent,
@@ -177,14 +184,25 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
 
       const parentContext = await resolveParentContext(ctx, options.client)
 
+      const currentModelConfig = options.loadCurrentModelConfig?.()
+      const modelOptions =
+        currentModelConfig === undefined
+          ? options
+          : {
+              ...options,
+              userCategories: currentModelConfig.categories,
+              agentOverrides: currentModelConfig.agents,
+              providerModels: currentModelConfig.provider_models,
+            }
+
       if (delegateTaskArgs.task_id) {
         if (runInBackground) {
-          return executeBackgroundContinuation(delegateTaskArgs, ctx, options, parentContext, continuationSystemContent)
+          return executeBackgroundContinuation(delegateTaskArgs, ctx, modelOptions, parentContext, continuationSystemContent)
         }
         return executeSyncContinuation(
           delegateTaskArgs,
           ctx,
-          options,
+          modelOptions,
           parentContext,
           undefined,
           continuationSystemContent,
@@ -208,23 +226,13 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         ? `${parentContext.model.providerID}/${parentContext.model.modelID}`
         : undefined
 
-      const currentModelConfig = options.loadCurrentModelConfig?.()
-      const modelOptions =
-        currentModelConfig === undefined
-          ? options
-          : {
-              ...options,
-              userCategories: currentModelConfig.categories,
-              agentOverrides: currentModelConfig.agents,
-              providerModels: currentModelConfig.provider_models,
-            }
-
       let agentToUse: string
       let categoryModel: DelegatedModelConfig | undefined
       let categoryPromptAppend: string | undefined
       let modelInfo: import("../../features/task-toast-manager/types").ModelFallbackInfo | undefined
       let actualModel: string | undefined
       let isUnstableAgent = false
+      let monitorUnstableAgent = false
       let fallbackChain: import("../../shared/model-requirements").FallbackEntry[] | undefined
       let maxPromptTokens: number | undefined
 
@@ -256,29 +264,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
           willForceBackground: isUnstableAgent && isRunInBackgroundExplicitlyFalse,
         })
 
-        if (isUnstableAgent && isRunInBackgroundExplicitlyFalse && !delegateTaskArgs.items?.length) {
-          const systemContent = buildSystemContent({
-            skillContent,
-            skillContents,
-            categoryPromptAppend,
-            agentName: agentToUse,
-            maxPromptTokens,
-            model: categoryModel,
-            availableCategories,
-            availableSkills,
-            nativeSkillInfos,
-          })
-          return executeUnstableAgentTask(
-            delegateTaskArgs,
-            ctx,
-            options,
-            parentContext,
-            agentToUse,
-            categoryModel,
-            systemContent,
-            actualModel,
-          )
-        }
+        monitorUnstableAgent = isUnstableAgent && isRunInBackgroundExplicitlyFalse && !delegateTaskArgs.items?.length
       } else if (isForkSubagent(delegateTaskArgs.subagent_type)) {
         const resolution = resolveForkExecution(
           parentContext.model
@@ -306,13 +292,22 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         fallbackChain = resolution.fallbackChain
       }
 
+      let placementNote: string | undefined
       if (inheritsProvider(parentContext.model)) {
         /* With no resolved model the child runs on the engine's default model,
            so that is the one that would leave the parent's provider. */
         const derived = categoryModel ?? parseModelString(systemDefaultModel ?? "")
-        const inheritanceContext = { sessionID: parentContext.sessionID, agent: agentToUse }
+        const inheritanceContext = {
+          sessionID: parentContext.sessionID,
+          agent: agentToUse,
+          listed: await loadEngineModels(options.client),
+        }
         const inherited = inheritProviderModel(parentContext.model, derived, inheritanceContext)
-        if (inherited !== derived) categoryModel = inherited
+        placementNote = unlistedModelNote(parentContext.model, derived, inherited)
+        if (inherited && inherited !== derived) {
+          categoryModel = inherited
+          actualModel = `${inherited.providerID}/${inherited.modelID}`
+        }
         fallbackChain = inheritProviderFallbackChain(parentContext.model, fallbackChain, inheritanceContext)
       }
 
@@ -328,21 +323,56 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
         nativeSkillInfos,
       })
 
+      if (monitorUnstableAgent) {
+        return withNote(
+          await executeUnstableAgentTask(
+            delegateTaskArgs,
+            ctx,
+            options,
+            parentContext,
+            agentToUse,
+            categoryModel,
+            systemContent,
+            actualModel,
+          ),
+          placementNote,
+        )
+      }
+
       if (delegateTaskArgs.items && delegateTaskArgs.items.length > 0) {
-        return executeFanOut(
-          delegateTaskArgs,
-          ctx,
-          options,
-          parentContext,
-          agentToUse,
-          categoryModel,
-          systemContent,
-          fallbackChain,
+        return withNote(
+          await executeFanOut(
+            delegateTaskArgs,
+            ctx,
+            options,
+            parentContext,
+            agentToUse,
+            categoryModel,
+            systemContent,
+            fallbackChain,
+          ),
+          placementNote,
         )
       }
 
       if (runInBackground) {
-        return executeBackgroundTask(
+        return withNote(
+          await executeBackgroundTask(
+            delegateTaskArgs,
+            ctx,
+            options,
+            parentContext,
+            agentToUse,
+            categoryModel,
+            systemContent,
+            fallbackChain,
+          ),
+          placementNote,
+        )
+      }
+
+      return withNote(
+        await executeSyncTask(
           delegateTaskArgs,
           ctx,
           options,
@@ -350,20 +380,10 @@ export function createDelegateTask(options: DelegateTaskToolOptions): ToolDefini
           agentToUse,
           categoryModel,
           systemContent,
+          modelInfo,
           fallbackChain,
-        )
-      }
-
-      return executeSyncTask(
-        delegateTaskArgs,
-        ctx,
-        options,
-        parentContext,
-        agentToUse,
-        categoryModel,
-        systemContent,
-        modelInfo,
-        fallbackChain,
+        ),
+        placementNote,
       )
     },
   })

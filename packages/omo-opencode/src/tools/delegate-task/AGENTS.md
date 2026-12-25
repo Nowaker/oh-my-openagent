@@ -49,6 +49,10 @@ background-task.ts → BackgroundManager.launch() → (async polling) → backgr
 3. Resolve model from category config
 4. Check model availability → fallback if unavailable
 
+## WHERE A CHILD RUNS
+
+Once the child's model is chosen (pin, category, `provider`, default), only its provider may still move: `shared/provider-inheritance.ts` keeps children of an `anthropic-cybersec`, `anthropic-restricted` or loaner-tier parent (`anthropic-` / `openai-` + `prioritized` / `unrestricted`) on that provider or tier. The parent is the message that makes the call. What the engine lists comes from the engine (`shared/engine-models.ts`), never from the shared provider-models cache. A `task_id` continuation follows the parent's tier both ways unless someone else moved the child: `continuation-tier.ts`, whose comment names what the rule cannot see. Every prompt OMO sends a child must carry the internal marker, or the engine records its model as someone's choice.
+
 ## MODEL STRING PARSER
 
 `model-string-parser.ts` handles `"model variant"` format (e.g., `"gpt-5.5 medium"` → model=`gpt-5.5`, variant=`medium`).

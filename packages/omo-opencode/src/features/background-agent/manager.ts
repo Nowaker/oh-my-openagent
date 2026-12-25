@@ -198,6 +198,8 @@ type ResumeTaskSnapshot = {
   parentTools?: Record<string, boolean>
   concurrencyKey?: string
   concurrencyGroup?: string
+  model?: BackgroundTask["model"]
+  fallbackChain?: BackgroundTask["fallbackChain"]
 }
 
 type ChildHistoryMessage = Parameters<typeof readLastTurn>[0][number] & {
@@ -769,6 +771,8 @@ export class BackgroundManager {
       parentTools: task.parentTools,
       concurrencyKey: task.concurrencyKey,
       concurrencyGroup: task.concurrencyGroup,
+      model: task.model,
+      fallbackChain: task.fallbackChain,
     }
   }
 
@@ -808,6 +812,8 @@ export class BackgroundManager {
     task.parentTools = snapshot.parentTools
     task.concurrencyKey = snapshot.concurrencyKey
     task.concurrencyGroup = snapshot.concurrencyGroup
+    task.model = snapshot.model
+    task.fallbackChain = snapshot.fallbackChain
     this.updateTaskParent(task, snapshot.parentSessionId)
 
     removeTaskToastTracking(task.id)
@@ -1909,11 +1915,15 @@ The fallback retry session is now created and can be inspected directly.
       }),
     }
     const runId = crypto.randomUUID()
-    await this.taskRecovery.persist({ ...existingTask, runId }, resumeTools, existingTask.cwd ?? this.directory)
+    const placed = await input.place?.(existingTask)
+    // The slot follows the model: a child moved to another provider waits with that provider's children.
+    const route = placed && { ...placed, concurrencyGroup: this.getRawConcurrencyKeyFromTask({ ...existingTask, ...placed }) }
+    await this.taskRecovery.persist({ ...existingTask, ...route, runId }, resumeTools, existingTask.cwd ?? this.directory)
     const resumeGeneration = this.taskRecovery.generation(existingTask.sessionId)
     const before = await this.readChildMessages(existingTask.sessionId, CHILD_HISTORY_WINDOW)
     await this.beginDurableRun({
       ...existingTask,
+      ...route,
       runId,
       parentSessionId: input.parentSessionId,
       wake: input.wake ?? existingTask.wake,
@@ -1923,6 +1933,7 @@ The fallback retry session is now created and can be inspected directly.
     if (this.shutdownTriggered) throw new TaskRecoveryError(input.sessionId, "owner shutting down")
 
     const resumeSnapshot = this.captureResumeTaskSnapshot(existingTask, input.parentSessionId)
+    Object.assign(existingTask, route)
     this.beginTaskRun(existingTask, { runId, status: "pending" })
     if (before !== "unreadable") existingTask.earlierMessages = earlierMessages(before, before.length < CHILD_HISTORY_WINDOW)
     const completionTimer = this.completionTimers.get(existingTask.id)

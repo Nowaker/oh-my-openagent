@@ -9,6 +9,8 @@ import { buildTaskMetadataBlock } from "../../features/tool-metadata-store/task-
 import { resolveMetadataModel } from "./resolve-metadata-model"
 import { getTaskID } from "./task-id"
 import { backgroundLaunchFollowUp } from "./background-launch-follow-up"
+import { placeContinuation, placeSessionFallbackChain } from "./continuation-tier"
+import { withNote } from "../../shared/provider-inheritance"
 
 export async function executeBackgroundContinuation(
   args: DelegateTaskArgs,
@@ -27,6 +29,7 @@ export async function executeBackgroundContinuation(
 
     const effectivePrompt = systemContent ? `${systemContent}\n\n${args.prompt}` : args.prompt
     const callId = resolveToolCallID(ctx)
+    let placementNote: string | undefined
 
     const task = await manager.resume({
       sessionId: taskID,
@@ -37,6 +40,22 @@ export async function executeBackgroundContinuation(
       parentAgent: parentContext.agent,
       parentTools: getSessionTools(parentContext.sessionID),
       wake: args.wake,
+      place: async (child) => {
+        const placement = await placeContinuation({
+          client: executorCtx.client,
+          sessionID: taskID,
+          parent: parentContext.model,
+          current: child.model,
+          agent: child.agent,
+          category: child.category,
+          pins: executorCtx,
+        })
+        placementNote = placement.note
+        placeSessionFallbackChain(executorCtx.modelFallbackControllerAccessor, taskID, placement)
+        return placement.moved && placement.model
+          ? { model: placement.model, fallbackChain: placement.placeChain(child.fallbackChain) }
+          : undefined
+      },
       ...(callId ? { offerHandoff: (reserve: () => ResumeHandoff | undefined) => offerTaskResumeHandoff({
         parentSessionId: parentContext.sessionID, childSessionId: taskID, callId,
       }, reserve) } : {}),
@@ -66,7 +85,7 @@ export async function executeBackgroundContinuation(
     }
     await publishToolMetadata(ctx, bgContMeta)
 
-    return `Background task continued.
+    return withNote(`Background task continued.
 
 Background Task ID: ${backgroundTaskId}
 Description: ${task.description}
@@ -81,7 +100,7 @@ ${buildTaskMetadataBlock({
   backgroundTaskId,
   agent: task.agent,
   category: task.category,
-})}`
+})}`, placementNote)
   } catch (error) {
     return formatDetailedError(error, {
       operation: "Continue background task",

@@ -18,7 +18,20 @@ import { createOrGetSession } from "./session-creator"
 import { processMessages } from "./message-processor"
 import { waitForCompletion } from "./completion-poller"
 import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
-import { inheritProviderFallbackChain, inheritProviderModel, inheritsProvider } from "../../shared/provider-inheritance"
+import { rememberEngineModels } from "../../shared/engine-models"
+import {
+  inheritProviderFallbackChain,
+  inheritProviderModel,
+  isClaudeOnlyRoute,
+  loanerTier,
+  plainProvider,
+  providerOnTier,
+  replaceProviders,
+  unlistedModelNote,
+  withNote,
+  type ModelListed,
+} from "../../shared/provider-inheritance"
+import { placeContinuation, readChildModel } from "../delegate-task/continuation-tier"
 import { resolveParentContext } from "../delegate-task/parent-context-resolver"
 
 function createSyncExecutorDeps(
@@ -93,34 +106,57 @@ async function resolveModelAndFallbackChain(args: {
   return { model: model && variant ? { ...model, variant } : model, fallbackChain }
 }
 
+type ResolvedRoute = {
+  model: DelegatedModelConfig | undefined
+  fallbackChain: FallbackEntry[] | undefined
+  note?: string
+}
+
 /**
- * Under a parent on `anthropic-cybersec` or `anthropic-restricted`, an anthropic
- * model or fallback entry resolved for the child moves to the parent's provider
- * when listed there
- * (`../../shared/provider-inheritance`).
+ * The child follows its parent's provider and tier (`../../shared/provider-inheritance`); a continued session only
+ * unless someone else moved it (`../delegate-task/continuation-tier`).
  */
-async function inheritParentProvider(
+async function followParent(
   client: PluginInput["client"],
   toolCtx: ToolContextWithMetadata,
   agent: string,
-  availableModels: ReadonlySet<string>,
-  resolved: { model: DelegatedModelConfig | undefined; fallbackChain: FallbackEntry[] | undefined },
-): Promise<{ model: DelegatedModelConfig | undefined; fallbackChain: FallbackEntry[] | undefined }> {
-  const touchesAnthropic =
-    resolved.model?.providerID === "anthropic" ||
-    resolved.fallbackChain?.some((entry) => entry.providers.includes("anthropic"))
-  if (!touchesAnthropic) return resolved
-  const parent = await resolveParentContext(toolCtx, client)
-  if (!inheritsProvider(parent.model)) return resolved
-  const providerID = parent.model?.providerID
-  const context = {
-    sessionID: toolCtx.sessionID,
-    agent,
-    listed: (modelID: string) => availableModels.has(`${providerID}/${modelID}`),
+  continuedSessionID: string | undefined,
+  resolved: ResolvedRoute,
+  config: { agentOverrides?: AgentOverrides; userCategories?: CategoriesConfig; listed: ModelListed },
+): Promise<ResolvedRoute> {
+  const providers = [resolved.model?.providerID, ...(resolved.fallbackChain ?? []).flatMap((entry) => entry.providers)]
+  if (!providers.some((provider) => provider !== undefined && plainProvider(provider) !== undefined)) return resolved
+  const { model: parent } = await resolveParentContext(toolCtx, client)
+  // The configured model is the child's, but where a continued child runs now is what its last message says.
+  const tier = continuedSessionID && loanerTier((await readChildModel(client, continuedSessionID, "desc"))?.providerID)
+  // Under a cybersec or restricted parent only a child on a tier is placed; any other follows like a new one.
+  if (continuedSessionID && (tier || !isClaudeOnlyRoute(parent?.providerID))) {
+    const onLastTier = (provider: string, model: string): string => {
+      const target = plainProvider(provider) === provider ? providerOnTier(provider, tier) : provider
+      return target === provider || config.listed(model, target) ? target : provider
+    }
+    const { model, fallbackChain } = resolved
+    const placement = await placeContinuation({
+      client,
+      sessionID: continuedSessionID,
+      parent,
+      current: model && { ...model, providerID: onLastTier(model.providerID, model.modelID) },
+      agent,
+      category: undefined,
+      pins: config,
+    })
+    return {
+      model: placement.model,
+      fallbackChain: placement.placeChain(fallbackChain && replaceProviders(fallbackChain, onLastTier)),
+      note: placement.note,
+    }
   }
+  const context = { sessionID: toolCtx.sessionID, agent, listed: config.listed }
+  const model = inheritProviderModel(parent, resolved.model, context)
   return {
-    model: inheritProviderModel(parent.model, resolved.model, context),
-    fallbackChain: inheritProviderFallbackChain(parent.model, resolved.fallbackChain, context),
+    model,
+    fallbackChain: inheritProviderFallbackChain(parent, resolved.fallbackChain, context),
+    note: unlistedModelNote(parent, resolved.model, model),
   }
 }
 
@@ -195,36 +231,43 @@ export function createCallOmoAgent(
         agentOverrides,
         userCategories,
       })
-      const { model: resolvedModel, fallbackChain } = await inheritParentProvider(
+      const { model: resolvedModel, fallbackChain, note } = await followParent(
         ctx.client,
         toolCtx,
         normalizedAgent,
-        availableModels,
+        args.session_id,
         resolved,
+        { agentOverrides, userCategories, listed: rememberEngineModels(availableModels) },
       )
       if (!resolvedModel) {
         return `Error: No configured model is available for agent "${normalizedAgent}".`
       }
 
       if (args.run_in_background) {
-        return await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel)
+        return withNote(
+          await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel),
+          note,
+        )
       }
 
       if (!args.session_id) {
         let spawnReservation: Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>> | undefined
         try {
           spawnReservation = await backgroundManager.reserveSubagentSpawn(toolCtx.sessionID)
-          return await executeSync(
-            args,
-            toolCtx,
-            ctx,
-            createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
-              manager: backgroundManager,
-              ms: foregroundHandoffMs,
-            }),
-            fallbackChain,
-            spawnReservation,
-            resolvedModel,
+          return withNote(
+            await executeSync(
+              args,
+              toolCtx,
+              ctx,
+              createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
+                manager: backgroundManager,
+                ms: foregroundHandoffMs,
+              }),
+              fallbackChain,
+              spawnReservation,
+              resolvedModel,
+            ),
+            note,
           )
         } catch (error) {
           spawnReservation?.rollback()
@@ -232,17 +275,20 @@ export function createCallOmoAgent(
         }
       }
 
-      return await executeSync(
-        args,
-        toolCtx,
-        ctx,
-        createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
-          manager: backgroundManager,
-          ms: foregroundHandoffMs,
-        }),
-        fallbackChain,
-        undefined,
-        resolvedModel,
+      return withNote(
+        await executeSync(
+          args,
+          toolCtx,
+          ctx,
+          createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
+            manager: backgroundManager,
+            ms: foregroundHandoffMs,
+          }),
+          fallbackChain,
+          undefined,
+          resolvedModel,
+        ),
+        note,
       )
     },
   })

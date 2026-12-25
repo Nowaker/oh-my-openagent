@@ -3,12 +3,12 @@ import type { Message, Part } from "@opencode-ai/sdk"
 
 import { log } from "../shared/logger"
 import { normalizeModelID } from "../shared/model-normalization"
+import { isClaudeProvider } from "../shared/provider-inheritance"
 import type { CreatedHooks } from "../create-hooks"
 import { readAutoSwitchContext } from "./auto-switch"
 
 const ASSISTANT_PREFILL_RECOVERY_TEXT = "[internal] Continue from the previous assistant state."
 const ASSISTANT_PREFILL_UNSUPPORTED_PROVIDERS = new Set([
-  "anthropic",
   "aws-bedrock-anthropic",
   "github-copilot",
   "github-copilot-enterprise",
@@ -144,7 +144,7 @@ function hasAnthropicModelNamespace(modelID: string): boolean {
 }
 
 function providerCanExposeUnsupportedAssistantPrefill(providerID: string, modelID: string): boolean {
-  return ASSISTANT_PREFILL_UNSUPPORTED_PROVIDERS.has(providerID) || hasAnthropicModelNamespace(modelID)
+  return isClaudeProvider(providerID) || ASSISTANT_PREFILL_UNSUPPORTED_PROVIDERS.has(providerID) || hasAnthropicModelNamespace(modelID)
 }
 
 function shouldRepairAssistantPrefillForModel(model: ModelIdentifier | undefined): boolean {

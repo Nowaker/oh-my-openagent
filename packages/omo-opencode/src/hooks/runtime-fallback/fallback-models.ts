@@ -8,6 +8,11 @@ import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 import { normalizeFallbackModels, flattenToFallbackModelStrings } from "../../shared/model-resolver"
 import { getDelegatedChildSessionBootstrap } from "../../shared/delegated-child-session-bootstrap"
 import { getAgentConfigKey } from "../../shared/agent-display-names"
+import { subagentSessions } from "../../features/claude-code-session-state"
+import { listedByEngine } from "../../shared/engine-models"
+import { parseModelString } from "../../shared/model-string-parser"
+import { loanerTier, plainProvider, providerOnTier } from "../../shared/provider-inheritance"
+import { getSessionModel } from "../../shared/session-model-state"
 
 /**
  * Returns fallback model strings for the runtime-fallback system.
@@ -21,8 +26,7 @@ export function getFallbackModelsForSession(
 ): string[] {
   if (!pluginConfig) return []
 
-  const raw = getRawFallbackModelsForSession(sessionID, agent, pluginConfig)
-  return flattenToFallbackModelStrings(raw) ?? []
+  return flattenToFallbackModelStrings(getRawFallbackModels(sessionID, agent, pluginConfig)) ?? []
 }
 
 /**
@@ -36,7 +40,28 @@ export function getRawFallbackModels(
   pluginConfig: OhMyOpenCodeConfig | undefined,
 ): (string | FallbackModelObject)[] | undefined {
   if (!pluginConfig) return undefined
-  return getRawFallbackModelsForSession(sessionID, agent, pluginConfig)
+  return onChildTier(sessionID, getRawFallbackModelsForSession(sessionID, agent, pluginConfig))
+}
+
+/**
+ * The config names plain providers. A child that runs on a loaner tier falls back on that tier, to each model the engine
+ * lists there; a child that stayed plain keeps plain fallbacks.
+ */
+function onChildTier(
+  sessionID: string,
+  models: (string | FallbackModelObject)[] | undefined,
+): (string | FallbackModelObject)[] | undefined {
+  const tier = subagentSessions.has(sessionID) ? loanerTier(getSessionModel(sessionID)?.providerID) : undefined
+  if (tier === undefined) return models
+  const place = (model: string): string => {
+    const parsed = parseModelString(model)
+    if (!parsed || plainProvider(parsed.providerID) !== parsed.providerID) return model
+    const target = providerOnTier(parsed.providerID, tier)
+    if (listedByEngine(parsed.modelID, target)) return `${target}${model.slice(parsed.providerID.length)}`
+    log(`[loaner-tier] fallback model kept plain: not listed under ${target}`, { sessionID, model })
+    return model
+  }
+  return models?.map((entry) => (typeof entry === "string" ? place(entry) : { ...entry, model: place(entry.model) }))
 }
 
 function getRawFallbackModelsForSession(
