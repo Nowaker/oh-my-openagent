@@ -48,6 +48,8 @@ interface Child {
   readonly first: string | null
   /** The session row's model; undefined when it has none. */
   readonly stored: string | undefined
+  /** Set when somebody chose another model or variant on the stored provider. */
+  readonly storedModel?: { readonly id?: string; readonly variant?: string }
   readonly agentOverrides?: ExecutorContext["agentOverrides"]
   /** Whether the engine takes a route for one turn; stock opencode does not. */
   readonly oneTurnRoutes?: boolean
@@ -81,7 +83,7 @@ function createClient(child: Child) {
           id: sessionID,
           parentID: "ses_parent",
           directory: "/tmp",
-          ...(child.stored ? { model: { id: modelOn(child.stored).modelID, providerID: child.stored } } : {}),
+          ...(child.stored ? { model: { id: modelOn(child.stored).modelID, providerID: child.stored, ...child.storedModel } } : {}),
         },
       }),
       messages: async (input: { query?: { order?: string; limit?: number } }) => {
@@ -217,6 +219,14 @@ describe.each(runs)("a %s task_id continuation follows the parent's tier", (_nam
       expect(other.bodies[0]?.model).toEqual(modelOn(providerID))
     },
   )
+
+  test("a child stored on accounts of its own takes the whole stored choice, also on the provider it is on", async () => {
+    const child: Child = { parent: "openai", current: "anthropic-cybersec", first: "anthropic-cybersec", stored: "anthropic-cybersec" }
+    const model = await run({ ...child, storedModel: { id: "claude-mythos-5-2", variant: "max" } })
+    expect(model.bodies[0]).toMatchObject({ model: { providerID: "anthropic-cybersec", modelID: "claude-mythos-5-2" }, variant: "max" })
+    const variant = await run({ ...child, storedModel: { variant: "low" } })
+    expect(variant.bodies[0]).toMatchObject({ model: modelOn("anthropic-cybersec"), variant: "low" })
+  })
 
   test("names its route for this turn only, without the marker that would put it back on the stored one", async () => {
     const { bodies } = await run({

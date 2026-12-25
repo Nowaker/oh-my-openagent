@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundManager } from "../../features/background-agent"
 import * as parentContextResolver from "../delegate-task/parent-context-resolver"
@@ -170,4 +170,27 @@ describe("call_omo_agent continuing an existing session", () => {
       expect(await continueChild(child, "google/gemini-4")).toEqual({ providerID: stored, modelID: SOL })
     }
   })
+})
+
+test("call_omo_agent does not wait on for an engine that never lists its models", async () => {
+  jest.useFakeTimers()
+  try {
+    clearCallableAgentsCache()
+    let asked = () => {}
+    const reading = new Promise<void>((resolve) => { asked = resolve })
+    const client = {
+      ...ctx.client,
+      config: { providers: () => { asked(); return new Promise(() => {}) } },
+    }
+    const tool = createCallOmoAgent({ ...ctx, client } as unknown as PluginInput, {} as unknown as BackgroundManager, [], {})
+    const result = tool.execute(
+      { description: "t", prompt: "p", subagent_type: "explore", run_in_background: true },
+      { sessionID: "parent", messageID: "msg", agent: "sisyphus", abort: new AbortController().signal } as never,
+    )
+    await reading
+    jest.advanceTimersByTime(2_000)
+    expect(String(await result)).toContain("Could not read configured models")
+  } finally {
+    jest.useRealTimers()
+  }
 })
