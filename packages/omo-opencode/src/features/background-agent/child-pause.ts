@@ -206,7 +206,7 @@ ${answer}${ends} The task is still running and is not cancelled for inactivity w
 
 /** Why a run ends whose child's pause is gone although nothing took its turn up again. */
 export function notResumedError(pausedAt: number): string {
-  return `The child's session was paused at ${new Date(pausedAt).toISOString()}. That pause is gone, but its turn did not go on: the session stayed idle, and nothing is waiting to run it.`
+  return `The child's session was paused at ${new Date(pausedAt).toISOString()}. That pause is gone, but its turn did not go on: the session stayed idle, and nothing is waiting to run it. Should it go on after all, you still get its result.`
 }
 
 export function childResumedNotice(task: BackgroundTask, pausedAt: number): string {

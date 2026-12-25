@@ -176,8 +176,11 @@ type DirectChildTurn = {
   idleObserved?: boolean
 }
 
-/** A prompt to a child that ended, or that it ended without answering. `waited` marks one its history showed waiting. */
-type DirectPrompt = { readonly created: number; readonly waited?: { readonly text?: string } }
+/**
+ * A prompt to a child that ended, or that it ended without answering. `waited` marks one its history showed waiting, and
+ * `cutOffAt` one whose turn was given up at the step of that time: only a later step says that the turn goes on.
+ */
+type DirectPrompt = { readonly created: number; readonly waited?: { readonly text?: string }; readonly cutOffAt?: number }
 
 type ResumeTaskSnapshot = {
   run: Pick<
@@ -261,11 +264,11 @@ function settleLastTurn(task: BackgroundTask, lastTurn: LastTurn | undefined): A
   return lastTurn
 }
 
-/** Whether the child's current run has no finished answer and no error: its last step is one the engine goes on from, or it has none. */
-function isCutOff(task: BackgroundTask, messages: ChildHistory["messages"]): boolean {
+/** The last step of the child's current run, if it is one the engine goes on from: the turn has neither an answer nor an error yet. */
+function cutOffStep(task: BackgroundTask, messages: ChildHistory["messages"]): ChildHistoryMessage | undefined {
   const since = taskOutputSince(task) ?? 0
   const step = messages.findLast((message) => message.info?.role === "assistant" && !isCompaction(message) && (message.info.time?.created ?? 0) >= since)
-  return step === undefined || isUnfinishedStep(step)
+  return isUnfinishedStep(step) ? step : undefined
 }
 
 const TERMINAL_BACKGROUND_TASK_STATUSES = new Set<BackgroundTask["status"]>([
@@ -2451,6 +2454,9 @@ The fallback retry session is now created and can be inspected directly.
 
     // One answer at a time: the run it starts also reports an answer that arrives while it is being confirmed.
     if (info.role !== "assistant" || typeof info.parentID !== "string" || this.directChildTurns.has(task)) return
+    const cutOffAt = this.directPrompts.get(task)?.get(info.parentID)?.cutOffAt
+    const created = isRecord(info.time) ? info.time.created : undefined
+    if (cutOffAt !== undefined && (typeof created !== "number" || created <= cutOffAt)) return
     const prompt = this.forgetAnsweredPrompts(task, info.parentID)
     if (!prompt) return
     const candidate = { messageID: info.parentID, startedAt: new Date(prompt.created), previousRunId: task.runId, prompt }
@@ -2983,22 +2989,46 @@ The fallback retry session is now created and can be inspected directly.
   }
 
   /**
-   * Ends a run whose child's pause is gone although nothing took its turn up. What the poll saw is read again first, the
-   * history after the status: a prompt or an answer stored meanwhile, work of its own or a failed read leaves the run open
-   * and starts its wait over. The child is idle, so it is not aborted: that could only hit a prompt that has just arrived.
+   * Ends a run whose child's pause is gone although nothing took its turn up after `step`. Status, history and work of its
+   * own are read again first: a change or a failed read leaves the run open and starts its wait over. The run's prompt is
+   * remembered before those reads, so a next step seen while they run keeps the run open, and one that comes after the end
+   * is tracked as the child's next run. The child is idle and not aborted: that could only hit a prompt that has just arrived.
    */
-  private async interruptNotResumed(task: BackgroundTask, sessionID: string, pausedAt: number, seen: ChildHistory, isCurrent: () => boolean): Promise<void> {
-    const statuses = await this.readSessionStatuses()
-    if (!isCurrent()) return
-    const status = statuses?.[sessionID]
-    const history = statuses ? await this.readChildHistory(sessionID) : "unreadable"
-    if (!isCurrent()) return
-    if (history === "unreadable" || idleProgress(history.messages).mark !== idleProgress(seen.messages).mark || this.hasOwnWork(sessionID) ||
-      readChildPause(status, task.parentSessionId) || (status && isActiveSessionStatus(status.type))) {
-      resetTurnWaits(task)
+  private async interruptNotResumed(
+    task: BackgroundTask, sessionID: string, pausedAt: number, seen: ChildHistory, step: ChildHistoryMessage, isCurrent: () => boolean,
+  ): Promise<void> {
+    const promptID = step.info?.parentID
+    const cutOffAt = step.info?.time?.created ?? 0
+    const prompt: DirectPrompt = {
+      created: seen.messages.find((message) => message.info?.id === promptID)?.info?.time?.created ?? cutOffAt, waited: {}, cutOffAt,
+    }
+    if (promptID !== undefined) this.rememberDirectPrompt(task, promptID, prompt)
+    const wentOn = await this.sawNotResumedGoOn(task, sessionID, seen)
+    // Without a prompt to remember, a late answer could not be told from another one.
+    const remembered = promptID !== undefined && this.directPrompts.get(task)?.get(promptID) === prompt
+    if (isCurrent() && remembered && wentOn === undefined) {
+      await this.interruptTaskFromAsyncPromptFailure(task, notResumedError(pausedAt), "unpaused child that did not go on", { abort: false })
       return
     }
-    await this.interruptTaskFromAsyncPromptFailure(task, notResumedError(pausedAt), "unpaused child that did not go on", { abort: false })
+    if (remembered) this.directPrompts.get(task)?.delete(promptID)
+    if (!isCurrent()) return
+    resetTurnWaits(task)
+    log("[background-agent] An unpaused child that did not go on is not given up, its wait starts over:", {
+      taskId: task.id, sessionID, reason: wentOn ?? "its next step was stored",
+    })
+  }
+
+  /** What says that a child that stayed idle may go on after all, read anew, the history after the status; undefined when nothing does. */
+  private async sawNotResumedGoOn(task: BackgroundTask, sessionID: string, seen: ChildHistory): Promise<string | undefined> {
+    const statuses = await this.readSessionStatuses()
+    if (!statuses) return "its status could not be read"
+    const status = statuses[sessionID]
+    if (status && isActiveSessionStatus(status.type)) return "it runs"
+    if (readChildPause(status, task.parentSessionId)) return "it is paused again"
+    const history = await this.readChildHistory(sessionID)
+    if (history === "unreadable") return "its history could not be read"
+    if (idleProgress(history.messages).mark !== idleProgress(seen.messages).mark) return "its history changed"
+    return this.hasOwnWork(sessionID) ? "it has work of its own" : undefined
   }
 
   private async interruptTaskFromAsyncPromptFailure(
@@ -3615,6 +3645,12 @@ The task was re-queued on a fallback model after a retryable failure.
       this.completionTimers.delete(taskId)
       const task = this.tasks.get(taskId)
       if (!task) return
+
+      // A turn given up as not resumed may still go on, after another pause for example, and only a known task reports its answer.
+      if (task.status === "interrupt" && [...(this.directPrompts.get(task)?.values() ?? [])].some(({ cutOffAt }) => cutOffAt !== undefined)) {
+        this.scheduleTaskRemoval(taskId, rescheduleCount)
+        return
+      }
 
       // A sync waiter is still polling this session; its detach re-arms removal.
       if (task.sessionId && this.syncAttachedSessions.has(task.sessionId)) return
@@ -4525,7 +4561,6 @@ The task was re-queued on a fallback model after a retryable failure.
           const pause = readChildPause(sessionStatus, task.parentSessionId)
           if (pause && (pause.state === "paused" || !(sessionStatus && isActiveSessionStatus(sessionStatus.type)))) {
             resetTurnWaits(task)
-            task.unpausedFrom = undefined
             if (isFinalPause(pause)) {
               // A recovery pause with no resubmission evidence is final: nothing lifts it, because its input may already have
               // run or can no longer be sent as it was. The run ends here, as its only notice.
@@ -4552,6 +4587,7 @@ The task was re-queued on a fallback model after a retryable failure.
               }
               if (announced) continue
               task.pausedAt = pause.at
+              task.unpausedFrom = undefined
               await this.queueChildStateNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady: answered !== undefined }), task.wake !== "none")
             }
             continue
@@ -4623,12 +4659,13 @@ The task was re-queued on a fallback model after a retryable failure.
             continue
           }
           observed = { status: { type: "idle" }, mayGoOn: true }
-          if (task.unpausedFrom !== undefined && isCutOff(task, history.messages)) {
+          const cutOff = task.unpausedFrom === undefined ? undefined : cutOffStep(task, history.messages)
+          if (task.unpausedFrom !== undefined && cutOff) {
             const lastTurn = readLastTurn(history.messages, { since: taskOutputSince(task), apart: this.directPrompts.get(task) })
-            if (settleLastTurn(task, lastTurn ?? { kind: "unfinished" }) === "wait") continue
+            if (settleLastTurn(task, lastTurn) === "wait") continue
             // A prompt that never started may be lost, but nothing says so: the silence notice covers it.
             if (lastTurn?.kind === "waiting") observed = { status: { type: "idle" } }
-            else await this.interruptNotResumed(task, sessionID, task.unpausedFrom, history, isCurrent)
+            else await this.interruptNotResumed(task, sessionID, task.unpausedFrom, history, cutOff, isCurrent)
             continue
           }
           const hasValidOutput = await this.validateSessionHasOutput(sessionID, taskOutputSince(task), history)
