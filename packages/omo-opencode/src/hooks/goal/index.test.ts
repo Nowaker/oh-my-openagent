@@ -9,6 +9,7 @@ import { createModelFallbackContinuationController } from "../../plugin/event-mo
 import { createInternalAgentContinuationTextPart } from "../../shared/internal-initiator-marker"
 import { createAbortSessionRequest } from "../runtime-fallback/auto-retry-abort"
 import { releaseAllPromptAsyncReservationsForTesting } from "../shared/prompt-async-gate"
+import { createGoalController } from "./controller"
 import { createGoalHook } from "./index"
 
 function makePluginInput(): PluginInput {
@@ -361,6 +362,31 @@ describe("createGoalHook", () => {
       // then
       expect(afterRestart).toEqual(sent)
       expect(prompts).toEqual(["s1"])
+      expect(hook.getGoal("s1")).not.toHaveProperty("stoppedAt")
+    })
+
+    test("#given an ESC, a restart and then a new goal #when the session goes idle #then the new goal waits as well, until the message of the user's own /goal", async () => {
+      // given
+      const directory = mkdtempSync(join(tmpdir(), "goal-hook-"))
+      const before = goalHookWithReads(() => [USER_TURN, FINISHED_TURN], { directory })
+      before.hook.setGoal("s1", "Ship it")
+      const error = { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } }
+      await before.hook.event({ event: { type: "session.error", properties: { sessionID: "s1", error } } })
+      const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN], { directory })
+      // The goal tools write through a controller of their own.
+      createGoalController({ projectDir: directory }).setGoal("s1", "Ship the docs too")
+
+      // when
+      await hook.event({ event: idle })
+      const afterAgent = [...prompts]
+      hook.setGoal("s1", "Ship the user's own")
+      for (const event of stored([{ type: "text", text: "<command-instruction>Set the goal</command-instruction>" }])) await hook.event({ event })
+      await hook.event({ event: idle })
+
+      // then
+      expect(afterAgent).toEqual([])
+      expect(prompts).toEqual(["s1"])
+      expect(hook.getGoal("s1")).toMatchObject({ objective: "Ship the user's own" })
       expect(hook.getGoal("s1")).not.toHaveProperty("stoppedAt")
     })
 

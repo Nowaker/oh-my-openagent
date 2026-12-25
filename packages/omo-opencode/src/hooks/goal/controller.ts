@@ -53,8 +53,12 @@ export function createGoalController(options: GoalControllerOptions) {
     setGoal(sessionID: string, rawObjective: string): Goal {
       const objective = validateObjective(rawObjective)
       const ref = storeRef(sessionID)
+      // A new goal does not lift the user's stop: the agent or a program can set one too. When the user sets it, the
+      // message of their /goal lifts the stop.
+      const stoppedAt = readGoal(ref)?.stoppedAt
       clearGoal(ref)
-      const goal = createGoal(ref, objective)
+      const created = createGoal(ref, objective)
+      const goal = stoppedAt === undefined ? created : (updateGoal(ref, { stoppedAt }) ?? created)
       writeTuiMirror(sessionID, goal)
       return goal
     },
