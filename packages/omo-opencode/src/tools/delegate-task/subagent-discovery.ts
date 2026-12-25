@@ -89,9 +89,12 @@ export function findCallableAgentMatch(agents: AgentInfo[], requestedAgentName: 
   )
 }
 
+export function listCallableAgents<T extends AgentInfo>(agents: readonly T[]): T[] {
+  return agents.filter((agent) => isTaskCallableAgentMode(agent.mode) && isVisibleToTask(agent))
+}
+
 export function listCallableAgentNames(agents: AgentInfo[]): string {
-  return agents
-    .filter((agent) => isTaskCallableAgentMode(agent.mode) && isVisibleToTask(agent))
+  return listCallableAgents(agents)
     .map((agent) => stripAgentListSortPrefix(agent.name))
     .sort()
     .join(", ")

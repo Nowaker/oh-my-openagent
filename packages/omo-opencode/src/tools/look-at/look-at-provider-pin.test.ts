@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import type { ToolContext } from "@opencode-ai/plugin/tool"
 import type { ProviderModelsConfig } from "../../config/schema/provider-models"
 import { ProviderPinRegistry } from "../../shared/provider-pin-registry"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import * as parentContextResolver from "../delegate-task/parent-context-resolver"
 import { createLookAt } from "./tools"
 
 type PromptBody = { model?: unknown; variant?: string }
@@ -39,6 +40,11 @@ function createHarness(options?: { providerModels?: ProviderModelsConfig }) {
                 model: { providerID: "anthropic", modelID: "claude-opus-5-5" },
               },
             ],
+          }),
+        },
+        config: {
+          providers: async () => ({
+            data: { providers: [{ id: "openai", models: { "gpt-6.2-sol": { variants: { high: {} } } } }] },
           }),
         },
         session: {
@@ -111,5 +117,55 @@ describe("look_at provider override", () => {
     expect(result).toContain('provider "anthropic"')
     expect(result).toContain('agent "multimodal-looker"')
     expect(result).toContain("provider_models.anthropic.agents.multimodal-looker")
+  })
+})
+
+describe("look_at with a model picked for multimodal-looker", () => {
+  const look = async (resolve: () => Promise<unknown>, providerID = "anthropic", args: object = {}) => {
+    using parent = spyOn(parentContextResolver, "resolveParentContext").mockResolvedValue({
+      sessionID: "parent-session",
+      messageID: "parent-message",
+      model: { providerID, modelID: "claude-opus-5-5" },
+    })
+    const harness = createHarness({ providerModels: PROVIDER_MODELS })
+    const asked: unknown[] = []
+    const result = await harness.tool.execute(
+      unsafeTestValue({ file_path: "/test/cat.png", goal: "what is it", ...args }),
+      unsafeTestValue({
+        ...toolContext,
+        taskModelDefault: {
+          version: 2,
+          resolve: (target: unknown) => {
+            asked.push(target)
+            return resolve()
+          },
+        },
+      }),
+    )
+    expect(parent.mock.calls.length).toBeLessThanOrEqual(1)
+    return { ...harness, asked, result }
+  }
+  const pick = async () => ({ model: "openai/gpt-6.2-sol", variant: "high" })
+
+  test("runs on the pick", async () => {
+    const { tool, bodies, asked, result } = await look(pick)
+    expect(tool).toMatchObject({ taskModelDefault: 2 })
+    expect(asked).toEqual([{ kind: "agent", name: "multimodal-looker" }])
+    expect(bodies[0]).toMatchObject({ model: { providerID: "openai", modelID: "gpt-6.2-sol" }, variant: "high" })
+    expect(result).toBe("a cat")
+  })
+
+  test("runs on its setting and says so when the pick cannot be used", async () => {
+    const { bodies, result } = await look(() => Promise.reject(new Error("database is locked")))
+    expect(bodies[0]?.model).toEqual({ providerID: "anthropic", modelID: "claude-opus-5-5" })
+    expect(result).toStartWith("a cat\n\n")
+    expect(result).toContain("database is locked")
+  })
+
+  test.each([
+    ["with a provider", "anthropic", { provider: "openai" }],
+    ["under a parent on a cybersec route", "anthropic-cybersec", {}],
+  ])("doesn't ask %s", async (_name, providerID, args) => {
+    expect((await look(pick, providerID, args)).asked).toEqual([])
   })
 })

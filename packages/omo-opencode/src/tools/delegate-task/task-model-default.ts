@@ -1,87 +1,126 @@
 import type { ToolDefinition } from "@opencode-ai/plugin"
-import { findProviderModelMetadata, readProviderModelsCache } from "../../shared/connected-providers-cache"
+import { getAgentConfigKey } from "../../shared/agent-display-names"
+import { readEngineCatalog } from "../../shared/engine-catalog"
 import { log } from "../../shared/logger"
-import type { ExecutorContext, ParentContext } from "./executor-types"
-import { SISYPHUS_JUNIOR_AGENT } from "./sisyphus-junior-agent"
-import { resolveSubagentAgentMatch } from "./subagent-agent-match"
-import { validateSubagentRequest } from "./subagent-request-preflight"
-import type { DelegatedModelConfig, ToolContextWithMetadata } from "./types"
+import type { FallbackEntry } from "../../shared/model-requirements"
+import type { DelegatedModelConfig } from "./types"
 
-type TaskModelDefault = {
-  readonly version: 1
-  resolve(request: { readonly kind: "category"; readonly name: string }): Promise<
-    { readonly agent: string | null; readonly model: string; readonly variant: string | null } | undefined
-  >
+/** What a person picks a model for: a category, or an agent by its config key. */
+export type TaskModelTarget = { readonly kind: "category" | "agent"; readonly name: string }
+
+/** The engine's lookup of the models picked for this session's subtasks. The published SDK does not have it yet. */
+export type TaskModelDefault = {
+  readonly version: 2
+  /** `variant: null` is the model's own default; undefined means that nothing is picked. */
+  resolve(target: TaskModelTarget): Promise<{ readonly model: string; readonly variant: string | null } | undefined>
 }
 
-// The published v1 SDK does not yet carry these additive engine fields.
-export type DelegateTaskDefinition = ToolDefinition & { readonly taskModelDefault: 1 }
-export type DelegateTaskContext = ToolContextWithMetadata & { readonly taskModelDefault?: TaskModelDefault }
+export type TaskModelPick =
+  | { readonly kind: "used"; readonly model: DelegatedModelConfig }
+  /** Something is picked, or may be, and the task cannot run on it. */
+  | { readonly kind: "unused"; readonly picked?: string; readonly reason: string }
 
-export type TaskModelDefaultContext = {
-  readonly capability: TaskModelDefault
-  readonly parentAgent: ParentContext["agent"]
+/** The agents a session is run by, and the one behind every category: nobody picks a subtask model for them. */
+const AGENTS_WITHOUT_PICK: ReadonlySet<string> = new Set([
+  "sisyphus",
+  "hephaestus",
+  "prometheus",
+  "atlas",
+  "sisyphus-junior",
+])
+const RESOLVE_DEADLINE_MS = 2_000
+
+export function canPickModelFor(agentName: string): boolean {
+  return !AGENTS_WITHOUT_PICK.has(getAgentConfigKey(agentName))
 }
 
-export type TaskModelDefaultResolution =
-  | { readonly kind: "used"; readonly agent: string; readonly model: DelegatedModelConfig }
-  /** Something is saved, or may be, and this task cannot run on it. */
-  | { readonly kind: "unused"; readonly saved?: string; readonly reason: string }
+/** Tells the engine to offer its lookup to this tool. */
+export function acceptsTaskModelPicks<T extends ToolDefinition>(definition: T): T & { readonly taskModelDefault: 2 } {
+  return { ...definition, taskModelDefault: 2 }
+}
 
-/** The saved default for this task, undefined when the session has none. */
-export async function resolveTaskModelDefault(
-  context: TaskModelDefaultContext,
-  executor: ExecutorContext,
-  category: { readonly categoryName: string; readonly availableModels: ReadonlySet<string> },
-): Promise<TaskModelDefaultResolution | undefined> {
-  if (context.capability.version !== 1) return undefined
+async function withDeadline<T>(answer: Promise<T>): Promise<T> {
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    deadline = setTimeout(() => reject(new Error(`no answer in ${RESOLVE_DEADLINE_MS} ms`)), RESOLVE_DEADLINE_MS)
+  })
+  try {
+    return await Promise.race([answer, late])
+  } finally {
+    clearTimeout(deadline)
+  }
+}
 
-  let saved: string | undefined
-  const unused = (reason: string): TaskModelDefaultResolution => {
-    log("[task] The session subtask default was not used", { category: category.categoryName, saved, reason })
-    return { kind: "unused", ...(saved === undefined ? {} : { saved }), reason }
+/** The model picked for this target, undefined when there is none or the engine offers no lookup. */
+export async function resolveTaskModelPick(
+  lookup: TaskModelDefault | undefined,
+  target: TaskModelTarget,
+  client: unknown,
+): Promise<TaskModelPick | undefined> {
+  if (lookup?.version !== 2 || (target.kind === "agent" && !canPickModelFor(target.name))) return undefined
+
+  let picked: string | undefined
+  const unused = (reason: string): TaskModelPick => {
+    log("[task] The picked subtask model was not used", { ...target, picked, reason })
+    return { kind: "unused", ...(picked === undefined ? {} : { picked }), reason }
   }
   try {
-    const profile = await context.capability.resolve({ kind: "category", name: category.categoryName })
-    if (!profile) return undefined
-    saved = [profile.agent, profile.model, profile.variant].filter((part) => part !== null).join(" ")
-    if (category.availableModels.size === 0) return unused("the list of available models is empty")
-    if (!category.availableModels.has(profile.model)) return unused(`${profile.model} is not available`)
+    const pick = await withDeadline(lookup.resolve(target))
+    if (!pick) return undefined
+    const { model, variant } = pick
+    picked = variant === null ? model : `${model} ${variant}`
 
-    const separator = profile.model.indexOf("/")
-    if (separator < 1 || separator === profile.model.length - 1) return unused(`"${profile.model}" is not a provider/model name`)
-    const providerID = profile.model.slice(0, separator)
-    const modelID = profile.model.slice(separator + 1)
-    if (profile.variant !== null) {
-      const variants = findProviderModelMetadata(providerID, modelID, readProviderModelsCache())?.variants
-      if (!variants) return unused(`the variants of ${profile.model} are not known`)
-      if (!Object.hasOwn(variants, profile.variant)) return unused(`${profile.model} has no variant "${profile.variant}"`)
-    }
+    const separator = model.indexOf("/")
+    if (separator < 1 || separator === model.length - 1) return unused(`"${model}" is not a provider/model name`)
+    const providerID = model.slice(0, separator)
+    const modelID = model.slice(separator + 1)
+    const catalog = await readEngineCatalog(client)
+    if (!catalog) return unused("the models of this machine could not be read")
+    const variants = catalog.get(providerID)?.get(modelID)
+    if (!variants) return unused(`${model} is not available on this machine`)
+    if (variant !== null && !variants.includes(variant)) return unused(`${model} has no variant "${variant}"`)
     // OpenCode gives a prompt without a variant its agent's own, so the model's default is asked for by name.
-    const model = { providerID, modelID, variant: profile.variant ?? "default" }
-    if (profile.agent === null) return { kind: "used", agent: SISYPHUS_JUNIOR_AGENT, model }
-
-    const options = { allowSisyphusJuniorDirect: true }
-    const preflight = validateSubagentRequest({ subagent_type: profile.agent }, context.parentAgent, "", options)
-    if (preflight.kind === "invalid") return unused(`agent "${profile.agent}" cannot run this task`)
-    const match = await resolveSubagentAgentMatch(preflight.agentName, executor, options)
-    return match.kind === "matched"
-      ? { kind: "used", agent: match.agentToUse, model }
-      : unused(`agent "${profile.agent}" cannot run this task`)
+    return { kind: "used", model: { providerID, modelID, variant: variant ?? "default" } }
   } catch (error) {
-    if (!(error instanceof Error)) throw error
-    return unused(error.message)
+    return unused(error instanceof Error ? error.message : String(error))
   }
 }
 
-/** The line that tells the caller its saved default was passed over, and what the task got instead. */
-export function unusedTaskModelDefaultNote(
-  unused: { readonly saved?: string; readonly reason: string },
-  model: DelegatedModelConfig | undefined,
-): string {
-  const ranOn = model
-    ? `${model.providerID}/${model.modelID}${model.variant ? ` ${model.variant}` : ""}`
-    : "OpenCode's default model"
-  const what = unused.saved === undefined ? "Saved subtask default could not be read" : `Saved subtask default ${unused.saved} not used`
-  return `${what}: ${unused.reason}; using ${ranOn}.`
+/** The fallbacks of a task on a picked model: what the setting would have run on first, then the setting's own. */
+export function fallbacksAfterPick(
+  pick: DelegatedModelConfig,
+  setting: { readonly model: DelegatedModelConfig | undefined; readonly fallbackChain: FallbackEntry[] | undefined },
+): FallbackEntry[] | undefined {
+  const { model, fallbackChain } = setting
+  if (!model || (model.providerID === pick.providerID && model.modelID === pick.modelID)) return fallbackChain
+  const { providerID, modelID, variant, reasoning, reasoningEffort, temperature, top_p, maxTokens, thinking } = model
+  const level = reasoning ?? reasoningEffort
+  return [
+    {
+      providers: [providerID],
+      model: modelID,
+      ...(variant !== undefined && { variant }),
+      ...(level !== undefined && { reasoning: level }),
+      ...(temperature !== undefined && { temperature }),
+      ...(top_p !== undefined && { top_p }),
+      ...(maxTokens !== undefined && { maxTokens }),
+      ...(thinking !== undefined && { thinking }),
+    },
+    ...(fallbackChain ?? []),
+  ]
+}
+
+export function describeModel(model: DelegatedModelConfig | undefined): string {
+  if (!model) return "OpenCode's default model"
+  return `${model.providerID}/${model.modelID}${model.variant ? ` ${model.variant}` : ""}`
+}
+
+/** A tool's result with the line that says why the picked model was passed over, and what the task got instead. */
+export function withUnusedPickNote(result: string, pick: TaskModelPick | undefined, ranOn?: string): string {
+  if (pick?.kind !== "unused") return result
+  const what =
+    pick.picked === undefined
+      ? "The model picked for this subtask could not be read"
+      : `The model picked for this subtask, ${pick.picked}, was not used`
+  return `${result}\n\n${what}: ${pick.reason}${ranOn === undefined ? "" : `; using ${ranOn}`}.`
 }

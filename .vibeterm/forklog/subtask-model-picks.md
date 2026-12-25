@@ -1,0 +1,9 @@
+# Models picked per subtask row
+
+- By [`ses_d66e99fd0ffe66DO4aM1bhMGhJ`](https://portal.vibeterm.m1pro.ts.nowaker.net/session/ses_d66e99fd0ffe66DO4aM1bhMGhJ), branch `feat/subtask-models-per-row`, with the engine and the menu by [`ses_d8364b730ffe2xuuSleKn2rg0g`](https://portal.vibeterm.mini.ts.nowaker.net/session/ses_d8364b730ffe2xuuSleKn2rg0g). It replaces version 1, one saved default per session with an agent of its own, which was never released.
+- The engine hands `task`, `call_omo_agent` and `look_at` the lookup `ctx.taskModelDefault.resolve({ kind: "category" | "agent", name })`, because their definitions carry `taskModelDefault: 2`. `variant: null` runs the model's own default, asked for by name; undefined leaves OMO's setting.
+- A pick beats the category's or agent's own model, also where its required model is missing. It loses to a `provider` in the call and to a parent on `anthropic-cybersec` or `anthropic-restricted`. Forks, continued sessions, Sisyphus, Hephaestus, Prometheus, Atlas and Sisyphus-Junior are never looked up.
+- A lookup that is rejected or takes over two seconds, and a pick this machine doesn't offer, leave the setting in force; the tool's result names the reason. When a picked model fails, the setting's own model comes first in the fallbacks. `look_at` has no fallback list of its own.
+- The category's temperature, top_p, token limit and tools apply to a pick; its effort and thinking budget don't, because they were set for another model.
+- `task.taskModelRows({ sessionID })` lists the enabled categories and callable agents on OMO's setting for the menu. It changes nothing, uses no turn of a round-robin list and rejects when something cannot be read.
+- Only for an OpenCode with the lookup. An OMO with this is installed after the opencode-tools half runs on every machine.

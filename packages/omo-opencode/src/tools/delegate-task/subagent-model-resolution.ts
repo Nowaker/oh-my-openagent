@@ -27,6 +27,8 @@ export async function resolveSubagentModel(
   agentToUse: string,
   matchedAgent: AgentInfo,
   executorCtx: ExecutorContext,
+  /** Looks only: a round-robin list keeps its turn. */
+  options: { readonly peek?: boolean } = {},
 ): Promise<ResolvedSubagentModel> {
   let categoryModel = undefined
   let fallbackChain = undefined
@@ -42,13 +44,15 @@ export async function resolveSubagentModel(
       : undefined
   const canonicalModels =
     chainConfig?.models_distribution === "round_robin" && chainConfig.models?.length
-      ? [
-          ...distributeTaskModels(
-            chainConfig === agentOverride ? `agent:${agentConfigKey}` : `category:${agentOverride?.category}`,
-            chainConfig.models,
-            "round_robin",
-          ),
-        ]
+      ? options.peek
+        ? [...chainConfig.models]
+        : [
+            ...distributeTaskModels(
+              chainConfig === agentOverride ? `agent:${agentConfigKey}` : `category:${agentOverride?.category}`,
+              chainConfig.models,
+              "round_robin",
+            ),
+          ]
       : undefined
   const firstEntry = canonicalModels?.[0]
   const explicitModel =
@@ -143,5 +147,5 @@ export async function resolveSubagentModel(
     }
   }
 
-  return { categoryModel, fallbackChain }
+  return { categoryModel, fallbackChain, agentCategoryConfig }
 }

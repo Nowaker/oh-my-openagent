@@ -9,6 +9,8 @@ import { normalizeArgs, validateArgs } from "./look-at-arguments"
 import { prepareLookAtInput } from "./look-at-input-preparer"
 import { runLookAtSession } from "./look-at-session-runner"
 import { getMissingLookAtFilePath } from "./missing-file-error"
+import { resolveAgentModelPick } from "../delegate-task/agent-model-pick"
+import { acceptsTaskModelPicks, withUnusedPickNote } from "../delegate-task/task-model-default"
 
 export { normalizeArgs, validateArgs } from "./look-at-arguments"
 
@@ -30,7 +32,7 @@ const providerArgSchema = {
 
 export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): ToolDefinition {
   const providerPinsConfigured = hasProviderModelPins(options.providerModels)
-  return tool({
+  const definition = tool({
     description: providerPinsConfigured ? LOOK_AT_DESCRIPTION + LOOK_AT_PROVIDER_DESCRIPTION : LOOK_AT_DESCRIPTION,
     args: {
       ...(providerPinsConfigured ? providerArgSchema : {}),
@@ -75,13 +77,18 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
       log(`[look_at] Analyzing ${sourceDescription}, goal: ${args.goal}`)
 
       try {
-        return await runLookAtSession({
+        const pick = provider
+          ? undefined
+          : await resolveAgentModelPick(ctx.client, toolContext, MULTIMODAL_LOOKER_AGENT)
+        const result = await runLookAtSession({
           ctx,
           toolContext,
           goal: args.goal,
           inputParts: preparedInput.inputParts,
           ...(provider && pinned ? { providerPin: { provider, model: pinned.model } } : {}),
+          ...(pick?.kind === "used" ? { pickedModel: pick.model } : {}),
         })
+        return withUnusedPickNote(result, pick, `${MULTIMODAL_LOOKER_AGENT}'s own setting`)
       } catch (error) {
         const missingFilePath = getMissingLookAtFilePath(error, args)
         if (missingFilePath) {
@@ -97,4 +104,5 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
       }
     },
   })
+  return acceptsTaskModelPicks(definition)
 }

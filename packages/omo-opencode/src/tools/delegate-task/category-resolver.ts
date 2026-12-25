@@ -2,8 +2,7 @@ import type { ModelFallbackInfo } from "../../features/task-toast-manager/types"
 import type { DelegateTaskArgs } from "./types"
 import type { ExecutorContext } from "./executor-types"
 import type { FallbackEntry } from "../../shared/model-requirements"
-import { canonicalCategoryName } from "@oh-my-opencode/omo-config-core"
-import { mergeCategories } from "../../shared/merge-categories"
+import { resolveCategoryName } from "./category-name"
 import { SISYPHUS_JUNIOR_AGENT } from "./sisyphus-junior-agent"
 import { resolveCategoryConfig } from "./categories"
 import { builtinCategoryGateModels, categoryGateServedModels } from "./constants"
@@ -20,7 +19,7 @@ import { applyCategoryParams } from "./delegated-model-config"
 import { applyFallbackEntrySettings } from "./fallback-entry-settings"
 import { lowerReasoningForModel } from "../../shared/agent-variant"
 import { distributeTaskModels } from "./models-distribution"
-import { resolveTaskModelDefault, type TaskModelDefaultContext } from "./task-model-default"
+import { isUnstableModelName } from "./unstable-model-name"
 
 function getConfiguredModel(entry: string | { model: string } | undefined): string | undefined {
   return typeof entry === "string" ? entry : entry?.model
@@ -31,28 +30,21 @@ export async function resolveCategoryExecution(
   executorCtx: ExecutorContext,
   inheritedModel: string | undefined,
   systemDefaultModel: string | undefined,
-  sessionDefault?: TaskModelDefaultContext,
+  /** Looks only: a round-robin list keeps its turn. */
+  options: { readonly peek?: boolean } = {},
 ): Promise<CategoryResolutionResult> {
   const { client, sisyphusJuniorModel } = executorCtx
   let userCategories = executorCtx.userCategories
 
-  // A retired builtin name resolves to its replacement so third-party skills and AGENTS.md text
-  // spawning the old category keep working; a user category of that name still wins over the alias.
-  const enabledCategories = mergeCategories(userCategories)
-  const requestedCategoryName = args.category!
-  const categoryName =
-    enabledCategories[requestedCategoryName] !== undefined
-      ? requestedCategoryName
-      : canonicalCategoryName(requestedCategoryName)
-  const categoryExists = enabledCategories[categoryName] !== undefined
+  const { name: categoryName, exists: categoryExists, enabled } = resolveCategoryName(args.category!, userCategories)
 
   if (!categoryExists) {
-    const allCategoryNames = Object.keys(enabledCategories).join(", ")
+    const allCategoryNames = enabled.join(", ")
     return categoryResolutionError(`Unknown category: "${categoryName}". Available: ${allCategoryNames}`)
   }
 
   const configuredCategory = userCategories?.[categoryName]
-  if (configuredCategory?.models_distribution === "round_robin" && configuredCategory.models?.length) {
+  if (!options.peek && configuredCategory?.models_distribution === "round_robin" && configuredCategory.models?.length) {
     userCategories = {
       ...userCategories,
       [categoryName]: {
@@ -76,7 +68,7 @@ export async function resolveCategoryExecution(
     const requirement = CATEGORY_MODEL_REQUIREMENTS[categoryName]
     const requiredModels = builtinCategoryGateModels(categoryName, requirement?.requiresModel)
     const requiredModel = requiredModels.length > 0 ? requiredModels.join('" or "') : undefined
-    const allCategoryNames = Object.keys(enabledCategories).join(", ")
+    const allCategoryNames = enabled.join(", ")
     const configuredModels = userCategories?.[categoryName]?.models
 
     if (configuredModels && availableModels.size > 0) {
@@ -128,26 +120,7 @@ Available categories: ${allCategoryNames}`)
   const overrideModel = sisyphusJuniorModel
   const explicitCategoryModel = hasCanonicalModels ? configuredPrimaryModel : userCategories?.[args.category!]?.model
 
-  const categoryRequirement = CATEGORY_MODEL_REQUIREMENTS[categoryName]
-  const savedDefault =
-    sessionDefault &&
-    configuredCategory?.model === undefined &&
-    configuredCategory?.models === undefined &&
-    !categoryRequirement?.requiresAnyModel &&
-    builtinCategoryGateModels(categoryName, categoryRequirement?.requiresModel).length === 0
-      ? await resolveTaskModelDefault(sessionDefault, executorCtx, { categoryName, availableModels })
-      : undefined
-  const savedRoute = savedDefault?.kind === "used" ? savedDefault : undefined
-
-  if (savedRoute) {
-    actualModel = `${savedRoute.model.providerID}/${savedRoute.model.modelID}`
-    modelInfo = { model: actualModel, type: "user-defined", source: "override" }
-    categoryModel = applyCategoryParams(savedRoute.model, {
-      ...resolved.config,
-      reasoning: undefined,
-      reasoningEffort: undefined,
-    })
-  } else if (!requirement) {
+  if (!requirement) {
     // Precedence: explicit category model > sisyphus-junior default > category resolved model
     // This keeps `sisyphus-junior.model` useful as a global default while allowing
     // per-category overrides via `categories[category].model`.
@@ -246,7 +219,6 @@ Available categories: ${allCategoryNames}`)
   )
 
   if (!categoryModel && !actualModel && !isModelResolutionSkipped) {
-    const categoryNames = Object.keys(enabledCategories)
     return categoryResolutionError(`Model not configured for category "${args.category}".
 
 Configure in one of:
@@ -255,13 +227,10 @@ Configure in one of:
 3. Provider: Connect a provider with available models
 
 Current category: ${args.category}
-Available categories: ${categoryNames.join(", ")}`)
+Available categories: ${enabled.join(", ")}`)
   }
 
-  const resolvedModel = actualModel?.toLowerCase()
-  const isUnstableAgent =
-    resolved.config.is_unstable_agent ??
-    (resolvedModel ? resolvedModel.includes("gemini") || resolvedModel.includes("minimax") : false)
+  const isUnstableAgent = resolved.config.is_unstable_agent ?? isUnstableModelName(actualModel ?? "")
 
   const defaultProviderID = categoryModel?.providerID ?? parseModelString(actualModel ?? "")?.providerID ?? "opencode"
   const configuredFallbackChain = buildFallbackChainFromModels(normalizedConfiguredFallbackModels, defaultProviderID)
@@ -292,7 +261,7 @@ Available categories: ${categoryNames.join(", ")}`)
     })
   }
 
-  if (categoryModel && !savedRoute) {
+  if (categoryModel) {
     if (categoryModel.reasoning !== undefined) {
       categoryModel = {
         ...categoryModel,
@@ -304,15 +273,13 @@ Available categories: ${categoryNames.join(", ")}`)
   }
 
   return {
-    agentToUse: savedRoute?.agent ?? SISYPHUS_JUNIOR_AGENT,
+    agentToUse: SISYPHUS_JUNIOR_AGENT,
     categoryModel,
     categoryPromptAppend,
     maxPromptTokens: resolved.config.max_prompt_tokens,
     modelInfo,
     actualModel,
     isUnstableAgent,
-    ...(savedRoute ? { usedTaskModelDefault: true } : {}),
-    ...(savedDefault?.kind === "unused" ? { unusedTaskModelDefault: savedDefault } : {}),
     // Don't use hardcoded fallback chain when resolution was skipped (cold cache)
     fallbackChain:
       configuredFallbackChain ??

@@ -19,7 +19,15 @@ import { processMessages } from "./message-processor"
 import { waitForCompletion } from "./completion-poller"
 import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
 import { inheritCybersecFallbackChain, inheritCybersecModel, isCybersecModel } from "../../shared/cybersec-inheritance"
+import { keepEngineCatalog } from "../../shared/engine-catalog"
+import { resolveAgentModelPick } from "../delegate-task/agent-model-pick"
 import { resolveParentContext } from "../delegate-task/parent-context-resolver"
+import {
+  acceptsTaskModelPicks,
+  describeModel,
+  fallbacksAfterPick,
+  withUnusedPickNote,
+} from "../delegate-task/task-model-default"
 
 function createSyncExecutorDeps(
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor,
@@ -137,7 +145,7 @@ export function createCallOmoAgent(
   const agentDescriptions = ALLOWED_AGENTS.map((name) => `- ${name}: Specialized agent for ${name} tasks`).join("\n")
   const description = CALL_OMO_AGENT_DESCRIPTION.replace("{agents}", agentDescriptions)
 
-  return tool({
+  const definition = tool({
     description,
     args: {
       description: tool.schema.string().describe("A short (3-5 words) description of the task"),
@@ -185,6 +193,7 @@ export function createCallOmoAgent(
         return undefined
       })
       if (!catalog?.data) return `Error: Could not read configured models for agent "${normalizedAgent}".`
+      keepEngineCatalog(ctx.client, catalog)
       const availableModels = new Set(
         catalog.data.providers.flatMap(({ id, models }) => Object.keys(models).map((modelID) => `${id}/${modelID}`)),
       )
@@ -195,36 +204,40 @@ export function createCallOmoAgent(
         agentOverrides,
         userCategories,
       })
-      const { model: resolvedModel, fallbackChain } = await inheritParentCybersec(
-        ctx.client,
-        toolCtx,
-        normalizedAgent,
-        availableModels,
-        resolved,
-      )
+      // A continued session keeps the model it runs on.
+      const pick = args.session_id ? undefined : await resolveAgentModelPick(ctx.client, toolCtx, normalizedAgent)
+      const { model: resolvedModel, fallbackChain } =
+        pick?.kind === "used"
+          ? { model: pick.model, fallbackChain: fallbacksAfterPick(pick.model, resolved) }
+          : await inheritParentCybersec(ctx.client, toolCtx, normalizedAgent, availableModels, resolved)
       if (!resolvedModel) {
-        return `Error: No configured model is available for agent "${normalizedAgent}".`
+        return withUnusedPickNote(`Error: No configured model is available for agent "${normalizedAgent}".`, pick)
       }
+      const noted = (result: string): string => withUnusedPickNote(result, pick, describeModel(resolvedModel))
 
       if (args.run_in_background) {
-        return await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel)
+        return noted(
+          await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel),
+        )
       }
 
       if (!args.session_id) {
         let spawnReservation: Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>> | undefined
         try {
           spawnReservation = await backgroundManager.reserveSubagentSpawn(toolCtx.sessionID)
-          return await executeSync(
-            args,
-            toolCtx,
-            ctx,
-            createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
-              manager: backgroundManager,
-              ms: foregroundHandoffMs,
-            }),
-            fallbackChain,
-            spawnReservation,
-            resolvedModel,
+          return noted(
+            await executeSync(
+              args,
+              toolCtx,
+              ctx,
+              createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
+                manager: backgroundManager,
+                ms: foregroundHandoffMs,
+              }),
+              fallbackChain,
+              spawnReservation,
+              resolvedModel,
+            ),
           )
         } catch (error) {
           spawnReservation?.rollback()
@@ -246,4 +259,5 @@ export function createCallOmoAgent(
       )
     },
   })
+  return acceptsTaskModelPicks(definition)
 }

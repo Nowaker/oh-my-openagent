@@ -1,64 +1,107 @@
-import { canonicalCategoryName } from "@oh-my-opencode/omo-config-core"
+import type { CategoryConfig } from "../../config/schema"
 import type { ModelProvider } from "../../config/schema/provider-models"
 import { getAgentConfigKey } from "../../shared/agent-display-names"
-import { mergeCategories } from "../../shared/merge-categories"
 import { resolveProviderModelPin } from "../../shared/provider-model-pin"
 import { resolveCategoryConfig } from "./categories"
+import { resolveCategoryName } from "./category-name"
 import { resolveCategoryPromptAppendForModel } from "./category-prompt-append"
 import { categoryResolutionError, type CategoryResolutionResult } from "./category-resolution-result"
+import { applyCategoryParams } from "./delegated-model-config"
 import type { ExecutorContext } from "./executor-types"
 import { SISYPHUS_JUNIOR_AGENT } from "./sisyphus-junior-agent"
+import { fallbacksAfterPick } from "./task-model-default"
+import { isUnstableModelName } from "./unstable-model-name"
 import type { DelegatedModelConfig, DelegateTaskArgs } from "./types"
 
 /**
- * task(category, provider): the provider's category pin replaces every other model source
- * (category model, Junior pin, builtin default, fallback chain). The category still supplies
- * its prompt append, prompt budget and tool permissions.
+ * A category on a model that replaces every other source (category model, Junior model, builtin default). The category
+ * still supplies its prompt append, prompt budget and tool permissions.
  */
-export function resolvePinnedCategoryExecution(
+function runCategoryOn(
   args: DelegateTaskArgs,
   executorCtx: ExecutorContext,
-  provider: ModelProvider,
+  source: {
+    readonly modelFor: (categoryName: string) => { readonly model: DelegatedModelConfig } | { readonly error: string }
+    /** Whether the category's temperature, top_p and token limit apply too. */
+    readonly withParams: boolean
+    readonly isUnstableModel: (model: DelegatedModelConfig) => boolean
+  },
 ): CategoryResolutionResult {
-  const enabledCategories = mergeCategories(executorCtx.userCategories)
-  const requestedCategoryName = args.category ?? ""
-  const categoryName =
-    enabledCategories[requestedCategoryName] !== undefined
-      ? requestedCategoryName
-      : canonicalCategoryName(requestedCategoryName)
-  const resolved =
-    enabledCategories[categoryName] !== undefined
-      ? resolveCategoryConfig(categoryName, { userCategories: executorCtx.userCategories })
-      : null
+  const { name: categoryName, exists, enabled } = resolveCategoryName(args.category ?? "", executorCtx.userCategories)
+  const resolved = exists ? resolveCategoryConfig(categoryName, { userCategories: executorCtx.userCategories }) : null
   if (!resolved) {
-    const allCategoryNames = Object.keys(enabledCategories).join(", ")
+    const allCategoryNames = enabled.join(", ")
     return categoryResolutionError(`Unknown category: "${categoryName}". Available: ${allCategoryNames}`)
   }
 
-  const pin = resolveProviderModelPin(executorCtx.providerModels, provider, "categories", categoryName)
-  if ("error" in pin) {
-    return categoryResolutionError(pin.error)
+  const chosen = source.modelFor(categoryName)
+  if ("error" in chosen) {
+    return categoryResolutionError(chosen.error)
   }
 
-  const actualModel = `${pin.model.providerID}/${pin.model.modelID}`
-  const categoryModel: DelegatedModelConfig = {
-    ...pin.model,
-    ...(resolved.config.tools !== undefined ? { tools: resolved.config.tools } : {}),
-  }
+  const { config } = resolved
+  const actualModel = `${chosen.model.providerID}/${chosen.model.modelID}`
   return {
     agentToUse: SISYPHUS_JUNIOR_AGENT,
-    categoryModel,
+    categoryModel: source.withParams
+      ? applyParamsToPick(chosen.model, config)
+      : { ...chosen.model, ...(config.tools !== undefined ? { tools: config.tools } : {}) },
     categoryPromptAppend: resolveCategoryPromptAppendForModel(
       categoryName,
       actualModel,
       resolved.promptAppend,
       executorCtx.userCategories?.[categoryName]?.prompt_append,
     ),
-    maxPromptTokens: resolved.config.max_prompt_tokens,
+    maxPromptTokens: config.max_prompt_tokens,
     modelInfo: { model: actualModel, type: "user-defined", source: "override" },
     actualModel,
-    isUnstableAgent: resolved.config.is_unstable_agent ?? false,
+    isUnstableAgent: config.is_unstable_agent ?? source.isUnstableModel(chosen.model),
     fallbackChain: undefined,
+  }
+}
+
+/** A category's parameters on a picked model. Its effort and thinking budget were set for another one. */
+export function applyParamsToPick(
+  pick: DelegatedModelConfig,
+  config: CategoryConfig | undefined,
+): DelegatedModelConfig {
+  return applyCategoryParams(
+    pick,
+    config && { ...config, reasoning: undefined, reasoningEffort: undefined, thinking: undefined },
+  )
+}
+
+/** task(category, provider): the provider's category pin, without fallbacks. */
+export function resolvePinnedCategoryExecution(
+  args: DelegateTaskArgs,
+  executorCtx: ExecutorContext,
+  provider: ModelProvider,
+): CategoryResolutionResult {
+  return runCategoryOn(args, executorCtx, {
+    modelFor: (categoryName) =>
+      resolveProviderModelPin(executorCtx.providerModels, provider, "categories", categoryName),
+    withParams: false,
+    isUnstableModel: () => false,
+  })
+}
+
+/**
+ * A category on the model a person picked for it. `setting` is what OMO would have run it on, which comes first when the
+ * pick fails; it may be an error, such as a required model that is missing.
+ */
+export function resolvePickedCategoryExecution(
+  args: DelegateTaskArgs,
+  executorCtx: ExecutorContext,
+  pick: DelegatedModelConfig,
+  setting: CategoryResolutionResult,
+): CategoryResolutionResult {
+  return {
+    ...runCategoryOn(args, executorCtx, {
+      modelFor: () => ({ model: pick }),
+      withParams: true,
+      isUnstableModel: ({ modelID }) => isUnstableModelName(modelID),
+    }),
+    fallbackChain: fallbacksAfterPick(pick, { model: setting.categoryModel, fallbackChain: setting.fallbackChain }),
   }
 }
 
