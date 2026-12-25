@@ -63,8 +63,11 @@ export interface RunningJobsLedgerDeps {
   readonly sources: ReadonlyArray<() => RunningJob[]>
   /** Jobs a previous process of the session left unfinished. */
   readonly onLost: (sessionID: string, jobs: RunningJob[]) => void | Promise<void>
-  /** Whether a bash command an earlier process listed goes on without it, so its session hears how it really ends. */
-  readonly runsOn?: (id: string) => boolean
+  /**
+   * Whether a bash command an earlier process listed goes on without it, so its session hears how it really ends;
+   * "unknown" when that cannot be read.
+   */
+  readonly runsOn?: (id: string) => boolean | "unknown"
   /** Resolves after deciding and scheduling recovery, without waiting for a parent prompt. */
   readonly recoverInterruptedTaskRuns?: (parentSessionId: string) => Promise<void>
   readonly reserveOwnerWork?: () => Disposable
@@ -250,6 +253,15 @@ export class RunningJobsLedger {
     const pid = this.deps.pid ?? process.pid
     const host = this.deps.hostname ?? osHostname()
     if (owner.hostname === host && (owner.pid === pid || (this.deps.isAlive ?? pidAlive)(owner.pid))) return []
+    // Decided before the record goes, so that a failure loses nothing.
+    const lost = parsed.data.jobs.flatMap((job): RunningJob[] => {
+      if (job.kind === "task") return job.runId === undefined ? [job] : []
+      if (job.kind !== "bash") return [job]
+      // Its mark can be missing: a process killed right after the start had no time to write it.
+      const runsOn = job.survivesRestart || this.deps.runsOn?.(job.id)
+      if (runsOn === "unknown") return [{ ...job, unchecked: true }]
+      return runsOn ? [] : [job]
+    })
     // Claiming by rename means only one process reports the loss, however many open the session at once.
     const claimedFile = `${file}.claimed-${pid}`
     try {
@@ -259,11 +271,7 @@ export class RunningJobsLedger {
       throw error
     }
     this.remove(claimedFile)
-    return parsed.data.jobs.filter((job) => {
-      if (job.kind === "task") return job.runId === undefined
-      // Its mark can be missing: a process killed right after the start had no time to write it.
-      return job.kind !== "bash" || !(job.survivesRestart || this.deps.runsOn?.(job.id))
-    })
+    return lost
   }
 
   private write(sessionID: string, jobs: RunningJob[]): void {
