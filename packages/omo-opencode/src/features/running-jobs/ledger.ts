@@ -337,5 +337,8 @@ export function openedSession(
   argv: readonly string[] = process.argv,
   commandLine: () => readonly string[] | undefined = processCommandLine,
 ): string | undefined {
-  return sessionFromArgv(argv) ?? sessionFromArgv(commandLine() ?? [])
+  // `opencode run` loads its plugins in the main thread, so its argv says it all; read from `ps`, the words of its
+  // message would pass for arguments.
+  const command = argv.slice(2).find((arg) => !arg.startsWith("-"))
+  return sessionFromArgv(argv) ?? (command === "run" ? undefined : sessionFromArgv(commandLine() ?? []))
 }

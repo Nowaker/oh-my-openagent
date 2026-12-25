@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, mock, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -192,5 +192,12 @@ describe("sessionFromArgv", () => {
     expect(openedSession(["/usr/bin/bun", "/worker.js"], () => ["opencode", "-s", "ses_tab", "/dir"])).toBe("ses_tab")
     expect(openedSession(["opencode", "-s", "ses_argv"], () => ["opencode"])).toBe("ses_argv")
     expect(openedSession(["/usr/bin/bun", "/worker.js"], () => undefined)).toBeUndefined()
+  })
+
+  test("#given `opencode run`, whose own argv is complete #when its message names a session #then the process command line is not asked", () => {
+    const asked = mock(() => ["opencode", "run", "resume", "-s", "ses_quoted"])
+    expect(openedSession(["/usr/bin/bun", "/opencode/index.ts", "run", "resume -s ses_quoted"], asked)).toBeUndefined()
+    expect(openedSession(["opencode", "/$bunfs/root/index.js", "run", "-s", "ses_run", "go on"], asked)).toBe("ses_run")
+    expect(asked).not.toHaveBeenCalled()
   })
 })

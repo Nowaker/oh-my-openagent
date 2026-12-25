@@ -22,8 +22,8 @@ import type { BackgroundTask } from "./types"
 
 const RETRY_MS = 5_000
 const MAX_RECOVERY_RETRIES = 24
-/** A child whose last message cannot be read in this many passes is treated as finished long ago. */
-const MAX_CHILD_READS = 5
+/** A child whose last message could not be read for this long is treated as finished long ago. By time, because parent activity can start many passes within a second. */
+const CHILD_READ_TIMEOUT_MS = 60_000
 const STATUS = z.record(z.string(), z.object({ type: z.string(), paused: z.unknown().optional() }))
 const PARENT = z.object({ id: z.string(), time: z.object({ archived: z.number().optional() }).optional(),
   metadata: z.unknown().optional(), revert: z.unknown().optional() })
@@ -61,7 +61,8 @@ export class TaskRunRecovery {
   private readonly resumed = new Map<string, string>()
   /** When each recovered run's child was last active, read once so a result keeps the treatment it started with. */
   private readonly lastActive = new Map<string, number>()
-  private readonly failedChildReads = new Map<string, number>()
+  /** When reading each run's child failed first. */
+  private readonly childUnreadableSince = new Map<string, number>()
   private readonly checking = new Map<string, Promise<void>>()
   /** The parents whose running pass is a startup pass. */
   private readonly startingUp = new Set<string>()
@@ -114,7 +115,7 @@ export class TaskRunRecovery {
       this.recovered.delete(task.runId)
       this.resumed.delete(task.runId)
       this.lastActive.delete(task.runId)
-      this.failedChildReads.delete(task.runId)
+      this.childUnreadableSince.delete(task.runId)
       this.store.remove(task.parentSessionId, task.runId)
     }
   }
@@ -403,9 +404,9 @@ export class TaskRunRecovery {
       const history = await readParentWakeSessionMessages(this.deps.client, { sessionID: record.childSessionId,
         directory: record.childDirectory ?? record.directory, limit: 1 })
       if (!history) {
-        const failed = (this.failedChildReads.get(record.runId) ?? 0) + 1
-        this.failedChildReads.set(record.runId, failed)
-        if (failed < MAX_CHILD_READS) return undefined
+        const since = this.childUnreadableSince.get(record.runId) ?? Date.now()
+        this.childUnreadableSince.set(record.runId, since)
+        if (Date.now() - since < CHILD_READ_TIMEOUT_MS) return undefined
       }
       const time = history?.messages.at(-1)?.info?.time
       const ended = time?.completed ?? time?.created
