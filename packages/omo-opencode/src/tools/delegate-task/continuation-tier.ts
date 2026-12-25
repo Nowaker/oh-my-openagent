@@ -83,7 +83,7 @@ export async function placeContinuation<T extends StoredModel>(input: {
       context ? inheritProviderFallbackChain(stored, chain, context) : chain
     const { current } = input
     const sameModel = current?.providerID === stored.providerID && current.modelID === stored.modelID
-    if (sameModel && (current.variant ?? "default") === (stored.variant ?? "default")) return { ...unchanged, placeChain }
+    if (sameModel && (stored.variant === undefined || current.variant === stored.variant)) return { ...unchanged, placeChain }
     log("[loaner-tier] continued child sent on its stored route", { sessionID, from: current, to: stored })
     // The same model keeps the settings OMO has for it; another one brings none of them.
     return { model: sameModel ? { ...current, variant: stored.variant } : stored, stored, moved: true, placeChain }
@@ -174,7 +174,8 @@ async function readStoredModel(
     const model = isRecord(response.data.model) ? response.data.model : undefined
     const modelID = model?.id ?? model?.modelID
     if (typeof model?.providerID !== "string" || typeof modelID !== "string") return undefined
-    const variant = typeof model.variant === "string" && model.variant !== "default" ? model.variant : undefined
+    // "default" is kept: a prompt that names no variant gets the one configured for the agent.
+    const variant = typeof model.variant === "string" ? model.variant : undefined
     return { providerID: model.providerID, modelID, ...(variant ? { variant } : {}) }
   } catch (error) {
     log("[loaner-tier] Could not read a continued child's session", { sessionID, error: String(error) })

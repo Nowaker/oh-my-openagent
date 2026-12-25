@@ -157,7 +157,7 @@ export async function executeSyncContinuation(
       client,
       sessionID: continuationID,
       parent: parentContext.model,
-      current: resumeModel && { ...resumeModel, variant: resumeContext.resumeVariant ?? saved?.model?.variant },
+      current: resumeModel && { ...resumeModel, variant: resumeContext.resumeVariant ?? (sameSavedModel ? saved?.model?.variant : undefined) },
       agent: resumeAgent,
       category: args.category ?? SessionCategoryRegistry.get(continuationID),
       pins: executorCtx,
