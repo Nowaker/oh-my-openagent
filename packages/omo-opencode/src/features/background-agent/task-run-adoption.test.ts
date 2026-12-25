@@ -267,6 +267,94 @@ test.each(["status", "parent", "history"] as const)("one failed %s read at start
   expect(seen).toEqual({ adopted: ["ses_flaky"], notices: [] })
 }))
 
+/** A lone recovery whose child is busy, for a test that changes the run's owner between its passes. */
+async function startAndRetry(record: TaskRunRecord, between: () => void | Promise<void>) {
+  using retries = heldRetries()
+  const seen: Seen = { adopted: [], notices: [] }
+  const recovering = recovery({ [record.childSessionId ?? ""]: { type: "busy" } }, seen)
+  await recovering.startup(parent)
+  const atStart = [...seen.adopted]
+  await between()
+  const runs = await runRetries(recovering, retries)
+  recovering.close()
+  return { atStart, runs, seen }
+}
+
+test("a run whose owner is still going away at start is adopted once that owner is gone", () => inScratchData(async () => {
+  const leaving = new TaskWorkerOwnership(async () => "owned")
+  const record = run("ses_owner_leaving", { owner: await leaving.open(), ownerProcess: undefined })
+  new TaskRunStore().write(record)
+
+  const { atStart, seen } = await startAndRetry(record, () => leaving.close())
+
+  expect(atStart).toEqual([])
+  expect(seen).toEqual({ adopted: ["ses_owner_leaving"], notices: [] })
+  expect(new TaskRunStore().read(parent, record.runId)?.owner.id).toBe(newOwner.owner.id)
+}))
+
+test("a run whose owner lives on keeps it through every startup retry", () => inScratchData(async () => {
+  const live = new TaskWorkerOwnership(async () => "owned")
+  const record = run("ses_owner_lives", { owner: await live.open(), ownerProcess: undefined })
+  new TaskRunStore().write(record)
+  try {
+    const { runs, seen } = await startAndRetry(record, () => {})
+
+    expect(runs).toBe(RUN_ADOPTION_RETRIES)
+    expect(seen).toEqual({ adopted: [], notices: [] })
+    expect(new TaskRunStore().read(parent, record.runId)).toEqual(record)
+  } finally {
+    live.close()
+  }
+}))
+
+test.each([["working", { type: "busy" }], ["stopped", { type: "idle" }]] as const)("a claim at start that finds the run of a %s child locked is tried again", (_name, status) => inScratchData(async () => {
+  using retries = heldRetries()
+  const record = run("ses_locked")
+  new TaskRunStore().write(record)
+  const seen: Seen = { adopted: [], notices: [] }
+  const recovering = recovery({ ses_locked: status }, seen)
+  const store = recovering["store"]
+  const claim = store.claim.bind(store)
+  let refused = 0
+  store.claim = async (...args) => (refused++ === 0 ? false : claim(...args))
+  await recovering.startup(parent)
+  const atStart = { adopted: [...seen.adopted], notices: seen.notices.length }
+  retries.pending.shift()?.()
+  await recovering["checking"].get(parent)
+  recovering.close()
+
+  expect(atStart).toEqual({ adopted: [], notices: 0 })
+  expect(seen.adopted).toEqual(status.type === "busy" ? ["ses_locked"] : [])
+  expect(seen.notices.map((notice) => notice.includes("INTERRUPTED"))).toEqual(status.type === "busy" ? [] : [true])
+}))
+
+test("two owners that both retry after the old one is gone adopt its child once", () => inScratchData(async () => {
+  using retries = heldRetries()
+  const leaving = new TaskWorkerOwnership(async () => "owned")
+  new TaskRunStore().write(run("ses_contended_later", { owner: await leaving.open(), ownerProcess: undefined }))
+  const seen: Seen = { adopted: [], notices: [] }
+  const statuses = { ses_contended_later: { type: "busy" } }
+  const both = [recovery(statuses, seen), recovery(statuses, seen)]
+  // The one that adopts answers for its run from then on, as a live owner does.
+  const adopting = new TaskWorkerOwnership(async () => "owned")
+  const identity = { owner: await adopting.open() }
+  for (const recovering of both) Object.assign(recovering["deps"], { ownerIdentity: async () => identity })
+  try {
+    await Promise.all(both.map((recovering) => recovering.startup(parent)))
+    leaving.close()
+    for (let round = 0; retries.pending.length > 0 && round < 100; round++) {
+      for (const retry of retries.pending.splice(0)) retry()
+      await Promise.all(both.map((recovering) => recovering["checking"].get(parent)))
+    }
+  } finally {
+    for (const recovering of both) recovering.close()
+    leaving.close()
+    adopting.close()
+  }
+
+  expect(seen).toEqual({ adopted: ["ses_contended_later"], notices: [] })
+}))
+
 test("a startup pass that keeps failing gives up after its retries and leaves the run to parent activity", () => inScratchData(async () => {
   using retries = heldRetries()
   const record = run("ses_unreachable")

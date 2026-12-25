@@ -280,7 +280,8 @@ export class TaskRunRecovery {
       const previous = local ? undefined : await this.previousOwner(record)
       // Only an owner start adopts; recovery that parent activity starts waits for the child to stop, as before.
       if (previous === "live" || previous === "unknown" || (previous === "working" && (!startup || !this.deps.adopt))) {
-        if (!startup || previous === "unknown") this.retry(parentSessionId, startup)
+        // An owner that is only going away looks live too, and a startup pass has no parent activity to look again.
+        if (!startup || previous !== "working") this.retry(parentSessionId, startup)
         unfinished = true
         continue
       }
@@ -288,7 +289,12 @@ export class TaskRunRecovery {
       const terminal = record.terminal ?? { notification: interruptedNotice(record), shouldReply: true }
       if (previous === "working") {
         unfinished = true
-        if (!(await this.store.claim(record, await this.deps.ownerIdentity())) || this.closed) continue
+        const claimedRun = await this.store.claim(record, await this.deps.ownerIdentity())
+        if (this.closed) return
+        if (!claimedRun) {
+          this.retry(parentSessionId, startup)
+          continue
+        }
         this.local.add(record.runId)
         if (await this.adopt(record)) continue
         // Claimed but not tracked: its parent hears it was interrupted rather than nothing at all.
@@ -298,8 +304,10 @@ export class TaskRunRecovery {
         this.recovered.add(record.runId)
       } else if (!local) {
         const claimed = await this.store.claim(record, { ...await this.deps.ownerIdentity(), terminal })
-        if (!claimed || this.closed) {
+        if (this.closed) return
+        if (!claimed) {
           unfinished = true
+          this.retry(parentSessionId, startup)
           continue
         }
         this.local.add(record.runId)
