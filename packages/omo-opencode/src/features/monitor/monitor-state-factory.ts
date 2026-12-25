@@ -108,6 +108,7 @@ export function observeProcessExit(
   state: InternalMonitorState,
   logger: typeof log,
   onTerminal: (parentSessionId: string) => void,
+  now: () => number = Date.now,
 ): void {
   const monitorId = state.record.id
   function finishTerminalOutput(): void {
@@ -134,6 +135,7 @@ export function observeProcessExit(
     (result) => {
       if (state.stopped) return
       state.record.status = "exited"
+      state.record.endedAt = new Date(now())
       if (result.code !== null) {
         state.record.exitCode = result.code
       }
@@ -146,6 +148,7 @@ export function observeProcessExit(
     (error) => {
       if (state.stopped) return
       state.record.status = "failed"
+      state.record.endedAt = new Date(now())
       logger("[monitor] monitored process failed", { monitorId, error })
       finishTerminalOutput()
     },

@@ -23,6 +23,7 @@ import {
 import { MonitorRingBuffer } from "./ring-buffer"
 import { MonitorOutputFile, monitorOutputPath, removeMonitorOutputFile } from "./output-file"
 import { MonitorOwnerWork } from "./owner-work"
+import type { BackgroundItem } from "../background-agent/background-items"
 import type { MonitoredProcess } from "./process"
 import type {
   MonitorId,
@@ -33,6 +34,7 @@ import type {
   MonitorRecord,
   MonitorStartOpts,
   MonitorStatus,
+  MonitorWake,
 } from "./types"
 
 export type { MonitorManagerDeps, MonitorManagerOptions }
@@ -79,7 +81,11 @@ export class MonitorManager implements MonitorManagerContract {
       monitoredProcess = spawnMonitorProcess(this.options.deps, opts.command, timeoutMs ?? Number.POSITIVE_INFINITY)
       const state = this.initializeMonitor({ id, opts, timeoutMs, monitoredProcess, filter: filterResult.filter, work })
       this.addMonitor(state)
-      observeProcessExit(state, this.logger, (parentSessionId) => this.enforceTerminalRetention(parentSessionId))
+      observeProcessExit(state, this.logger, (parentSessionId) => {
+        this.enforceTerminalRetention(parentSessionId)
+        this.options.onBackgroundItemsChanged?.(parentSessionId)
+      }, () => this.scheduler.now())
+      this.options.onBackgroundItemsChanged?.(opts.parentSessionId)
       return { ...state.record }
     } catch (error) {
       try {
@@ -182,6 +188,48 @@ export class MonitorManager implements MonitorManagerContract {
       state.process.kill("SIGTERM")
     }
     this.enforceTerminalRetention(state.record.parentSessionId)
+    this.options.onBackgroundItemsChanged?.(state.record.parentSessionId)
+  }
+
+  /** The session's monitors, and the ended ones whose last report it has not read. */
+  listBackgroundItems(sessionId: string): BackgroundItem[] {
+    return this.list(sessionId).flatMap((record): BackgroundItem[] => {
+      const item = { id: record.id, tool: "monitor", title: record.label, startedAt: record.startedAt.getTime() }
+      if (record.status === "running" || record.status === "starting") return [{ ...item, status: "running", wake: record.wake ?? "turn" }]
+      if (record.status === "stopped" || record.endDelivered === "dropped" || !record.endedAt) return []
+      return [{
+        ...item,
+        status: record.status === "failed" ? "failed" : "completed",
+        endedAt: record.endedAt.getTime(),
+        wake: record.endDelivered ?? record.wake ?? "turn",
+        ...(record.endMessageID ? { resultMessageID: record.endMessageID } : {}),
+      }]
+    })
+  }
+
+  /** The person's choice for every event of a monitor from now on. Undefined when it has nothing left to say. */
+  setWake(sessionId: string, id: MonitorId, wake: MonitorWake): { wake: MonitorWake; late: boolean } | undefined {
+    if (!this.listBackgroundItems(sessionId).some((item) => item.id === id)) return undefined
+    const state = this.monitors.get(id)
+    if (!state) return undefined
+    const { record, injector } = state
+    record.wake = wake
+    const switched = injector.switchHandedOver?.(record, wake) === true
+    if (switched) record.endDelivered = wake
+    const sent = record.endDelivered
+    return sent === undefined || sent === "dropped" ? { wake, late: false } : { wake: sent, late: sent !== wake }
+  }
+
+  /** A part of a message in a parent: remembers the one that reports a monitor's end. */
+  observePart(sessionId: string, part: unknown): void {
+    if (typeof part !== "object" || part === null || !("text" in part) || typeof part.text !== "string") return
+    if (!("messageID" in part) || typeof part.messageID !== "string" || !/\[MONITOR (?:ENDED|EXPIRED|FAILED)\]/.test(part.text)) return
+    for (const id of this.monitorsByParentSession.get(sessionId) ?? []) {
+      const record = this.monitors.get(id)?.record
+      if (!record?.endedAt || record.endMessageID || !part.text.includes(`<task-id>${id}</task-id>`)) continue
+      record.endMessageID = part.messageID
+      this.options.onBackgroundItemsChanged?.(sessionId)
+    }
   }
 
   list(sessionId: string): MonitorRecord[] {

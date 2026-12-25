@@ -6,7 +6,7 @@ import type { PluginContext } from "./types"
 
 import { getMainSessionID, subagentSessions, syncSubagentSessions } from "../features/claude-code-session-state"
 import { invalidateContextWindowUsageCache } from "../shared/dynamic-truncator"
-import { resolveSessionEventID } from "../shared/event-session-id"
+import { resolveMessageEventSessionID, resolveSessionEventID } from "../shared/event-session-id"
 import { log } from "../shared/logger"
 import { normalizeSessionStatusToIdle } from "./session-status-normalizer"
 import { pruneRecentSyntheticIdles } from "./recent-synthetic-idles"
@@ -193,6 +193,11 @@ export function createEventHandler(args: {
           sessionId: resolveSessionEventID(props) ?? "",
         }),
       )
+    }
+
+    if (event.type === "message.part.updated") {
+      const sessionID = resolveMessageEventSessionID(props)
+      if (sessionID) managers.monitorManager?.observePart(sessionID, props?.part)
     }
 
     if (event.type === "message.updated") {

@@ -81,6 +81,9 @@ const monitorManager: MonitorManager = {
   },
   async stopSessionMonitors(_sessionId: string): Promise<void> {},
   handleEvent(_event: MonitorManagerEvent): void {},
+  observePart(): void {},
+  listBackgroundItems: () => [],
+  setWake: () => undefined,
   shutdown: monitorShutdown,
 }
 
@@ -200,6 +203,7 @@ describe("createManagers monitor", () => {
     expect(createMonitorManagerOptions).toEqual({
       pluginContext: { client: ctx.client, directory: ctx.directory },
       config: pluginConfig.monitor,
+      onBackgroundItemsChanged: expect.any(Function),
     })
   })
 
