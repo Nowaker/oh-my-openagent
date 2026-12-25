@@ -3,7 +3,11 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
+import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { createModelFallbackContinuationController } from "../../plugin/event-model-fallback-state"
 import { createInternalAgentContinuationTextPart } from "../../shared/internal-initiator-marker"
+import { createAbortSessionRequest } from "../runtime-fallback/auto-retry-abort"
+import { releaseAllPromptAsyncReservationsForTesting } from "../shared/prompt-async-gate"
 import { createGoalHook } from "./index"
 
 function makePluginInput(): PluginInput {
@@ -352,6 +356,82 @@ describe("createGoalHook", () => {
       // then
       expect(afterUnpause).toEqual([])
       expect(prompts).toEqual(["s1"])
+    })
+  })
+
+  describe("an abort by OMO's own model fallback", () => {
+    const abortedBy = (requester: string) => ({
+      type: "session.error",
+      properties: {
+        sessionID: "s1",
+        error: { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester } },
+      },
+    })
+    const idle = { type: "session.idle", properties: { sessionID: "s1" } }
+    /** Each fallback as it switches the model of session s1; `abort` stands in for the engine's route. */
+    const switchModel = {
+      "the runtime fallback": (abort: () => Promise<unknown>) =>
+        createAbortSessionRequest(
+          unsafeTestValue({
+            ctx: { client: { session: { abort } } },
+            internallyAbortedSessions: new Set(),
+            sessionLastAccess: new Map(),
+          }),
+        )("s1", "session.status.retry-signal"),
+      "the model fallback": (abort: () => Promise<unknown>) =>
+        createModelFallbackContinuationController({
+          pluginConfig: unsafeTestValue({}),
+          pluginContext: unsafeTestValue({
+            directory: tmpdir(),
+            client: { session: { abort, messages: async () => ({ data: [] }), promptAsync: async () => ({}) } },
+          }),
+          lastKnownModelBySession: new Map(),
+          continuationsInFlight: new Set(),
+          lastDispatchedContinuationKeys: new Map(),
+        }).autoContinueAfterFallback("s1", "session.status"),
+    }
+
+    test.each(["the runtime fallback", "the model fallback"] as const)(
+      "#given %s aborts the turn to switch the model #when the turn it sends again finishes and the session goes idle #then the goal goes on",
+      async (fallback) => {
+        // given
+        const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN])
+        hook.setGoal("s1", "Ship it")
+        await switchModel[fallback](() => hook.event({ event: abortedBy("api") }))
+        releaseAllPromptAsyncReservationsForTesting()
+
+        // when
+        await hook.event({ event: idle })
+
+        // then
+        expect(prompts).toEqual(["s1"])
+      },
+    )
+
+    test.each([
+      ["the user presses ESC while the fallback aborts", [abortedBy("tui")], 0, []],
+      ["the user stops the turn from elsewhere after that abort was reported", [abortedBy("api")], 0, [abortedBy("api")]],
+      ["the user stops the turn a minute after an abort that was never reported", [], 60_000, [abortedBy("api")]],
+    ])("#given %s #when the session goes idle #then the goal waits for the user", async (_name, during, waitMs, later) => {
+      // given
+      const realNow = Date.now
+      const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN])
+      hook.setGoal("s1", "Ship it")
+      try {
+        await switchModel["the runtime fallback"](async () => {
+          for (const event of during) await hook.event({ event })
+        })
+        Date.now = () => realNow() + waitMs
+        for (const event of later) await hook.event({ event })
+
+        // when
+        await hook.event({ event: idle })
+      } finally {
+        Date.now = realNow
+      }
+
+      // then
+      expect(prompts).toEqual([])
     })
   })
 

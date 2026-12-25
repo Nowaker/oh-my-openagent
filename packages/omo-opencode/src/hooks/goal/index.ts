@@ -1,7 +1,9 @@
 import type { PluginInput } from "@opencode-ai/plugin"
+import { endedEarly } from "../../features/background-agent/session-stopped-on-error"
 import { createInternalAgentContinuationTextPart, isRecord, log, normalizeSDKResponse } from "../../shared"
 import { resolveMessageEventSessionID, resolveSessionEventID } from "../../shared/event-session-id"
 import { isRealUserTextPart } from "../../shared/internal-initiator-marker"
+import { takeOwnFallbackAbort } from "../shared/own-fallback-abort"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../shared/prompt-async-gate"
 import { isLastAssistantMessageAborted } from "../todo-continuation-enforcer/abort-detection"
 import { createGoalController, type GoalController } from "./controller"
@@ -134,9 +136,11 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
   function noteError(properties: unknown): void {
     const sessionID = resolveSessionEventID(properties)
     const error = isRecord(properties) && isRecord(properties.error) ? properties.error : undefined
-    if (sessionID !== undefined && ABORT_ERROR_NAMES.has(error?.name)) {
-      stops.set(sessionID, { at: Date.now(), messageIDs: new Set() })
-    }
+    if (sessionID === undefined || !ABORT_ERROR_NAMES.has(error?.name)) return
+    // OMO's own model fallback aborts through the API, as Portal's Stop does, so only its note tells the two apart. An
+    // abort that names the terminal is the user's, whatever was noted.
+    if (endedEarly({ error }) === undefined && takeOwnFallbackAbort(sessionID)) return
+    stops.set(sessionID, { at: Date.now(), messageIDs: new Set() })
   }
 
   /**

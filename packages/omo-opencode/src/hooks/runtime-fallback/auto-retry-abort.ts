@@ -1,6 +1,7 @@
 import type { HookDeps } from "./types"
 import { HOOK_NAME } from "./constants"
 import { log } from "../../shared/logger"
+import { noteOwnFallbackAbort } from "../shared/own-fallback-abort"
 import { releasePromptAsyncReservation } from "../shared/prompt-async-gate"
 
 export function createAbortSessionRequest(deps: HookDeps) {
@@ -18,6 +19,7 @@ export function createAbortSessionRequest(deps: HookDeps) {
     ) {
       deps.internallyAbortedSessions.add(sessionID)
       deps.sessionLastAccess.set(sessionID, Date.now())
+      noteOwnFallbackAbort(sessionID)
     }
     try {
       await ctx.client.session.abort({ path: { id: sessionID } })

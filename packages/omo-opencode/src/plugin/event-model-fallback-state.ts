@@ -3,6 +3,7 @@ import { resolveRegisteredAgentName } from "../features/claude-code-session-stat
 import type { ModelFallbackHook } from "../hooks/model-fallback/hook"
 import { setSessionFallbackChain } from "../hooks/model-fallback/hook"
 import { getRawFallbackModels } from "../hooks/runtime-fallback/fallback-models"
+import { noteOwnFallbackAbort } from "../hooks/shared/own-fallback-abort"
 import {
   dispatchInternalPrompt,
   isInternalPromptDispatchAccepted,
@@ -182,6 +183,7 @@ export function createModelFallbackContinuationController(args: {
     let dispatched = false
     try {
       try {
+        noteOwnFallbackAbort(sessionID)
         await pluginContext.client.session.abort({ path: { id: sessionID } })
       } catch (error) {
         log("[event] model-fallback abort failed", {
