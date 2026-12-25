@@ -264,27 +264,6 @@ describe("checkAndInterruptStaleTasks", () => {
     expect(mockClient.session.get).toHaveBeenCalledWith({ path: { id: "ses-1" } })
   })
 
-  it("should hand a session that is missing from the statuses but still exists to the silence watch as idle", async () => {
-    //#given
-    const silentSince = new Date(Date.now() - 120_000)
-    const task = createRunningTask({ progress: { toolCalls: 1, lastUpdate: silentSince }, consecutiveMissedPolls: 2 })
-    const watchSilence = mock(() => Promise.resolve())
-
-    //#when
-    await checkAndInterruptStaleTasks({
-      tasks: [task],
-      client: mockClient as never,
-      config: { sessionGoneTimeoutMs: 60_000 },
-      concurrencyManager: mockConcurrencyManager as never,
-      notifyParentSession: mockNotify,
-      sessionStatuses: {},
-      watchSilence,
-    })
-
-    //#then
-    expect(watchSilence.mock.calls).toEqual([[task, "ses-1", { type: "idle" }]])
-  })
-
   it("should NOT cancel or reset missed polls when session.get returns a transient error response", async () => {
     //#given - repeated missing polls but lookup failed with a retryable transport error
     const task = createRunningTask({

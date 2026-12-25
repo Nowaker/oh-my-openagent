@@ -80,7 +80,10 @@ function createRunningTask(sessionId: string, over: Partial<BackgroundTask> = {}
 }
 
 async function poll(manager: BackgroundManager, times = 1): Promise<void> {
-  for (let index = 0; index < times; index++) await manager["pollRunningTasks"].call(manager)
+  for (let index = 0; index < times; index++) {
+    await manager["pollRunningTasks"].call(manager)
+    await Promise.all(manager["silentChildren"].checks.values())
+  }
 }
 
 describe("BackgroundManager polling a child session that is paused", () => {
@@ -305,6 +308,63 @@ describe("BackgroundManager polling a child session that is paused", () => {
     // then
     expect(alone.wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK SILENT]"])
     expect(waiting.wakes).toEqual([])
+  })
+
+  test("#given an idle child without a result for hours #when its history cannot be read #then its parent is told only after it could be", async () => {
+    // given
+    const longAgo = new Date(Date.now() - 3 * 3_600_000)
+    let readable = false
+    const messages = () => {
+      if (!readable) throw new Error("database is locked")
+      return []
+    }
+    const { manager, wakes } = createManager({ status: { type: "idle" }, messages }, "ses-idle-unread")
+    const task = createRunningTask("ses-idle-unread", { startedAt: longAgo, progress: { toolCalls: 1, lastUpdate: longAgo } })
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await poll(manager, 2)
+    const toldUnread = wakes.length
+    readable = true
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    // then
+    expect(toldUnread).toBe(0)
+    expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK SILENT]"])
+  })
+
+  test("#given a silent child whose session read never answers #when polled #then another child still completes in the same round", async () => {
+    // given
+    const longAgo = new Date(Date.now() - 3 * 3_600_000)
+    const over = { startedAt: longAgo, progress: { toolCalls: 1, lastUpdate: longAgo } }
+    const answer = [
+      { info: { id: "msg_1", role: "user", time: { created: longAgo.getTime() + 10 } }, parts: [{ type: "text", text: "Review the diff" }] },
+      {
+        info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: longAgo.getTime() + 20, completed: longAgo.getTime() + 30 } },
+        parts: [{ type: "text", text: "The diff looks right" }],
+      },
+    ]
+    const { manager, wakes } = createManager(
+      { status: { type: "busy" }, session: () => new Promise(() => {}), messages: answer },
+      "ses-hangs",
+      { staleTimeoutMs: 60_000 },
+    )
+    const silent = createRunningTask("ses-hangs", over)
+    const finished = createRunningTask("ses-finished", over)
+    manager["tasks"].set(silent.id, silent)
+    manager["tasks"].set(finished.id, finished)
+
+    // when
+    for (let round = 0; round < 3; round++) await manager["pollRunningTasks"].call(manager)
+    const checking = manager["silentChildren"].checks.has(silent)
+    const status = [silent.status, finished.status]
+    await manager.shutdown()
+
+    // then
+    expect(checking).toBe(true)
+    expect(status).toEqual(["running", "completed"])
+    expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK COMPLETED]"])
   })
 
   test("#given a task launched with wake none #when its child parks #then the notice waits for the parent's next turn", async () => {

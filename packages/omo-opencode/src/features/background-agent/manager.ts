@@ -421,7 +421,7 @@ export class BackgroundManager {
    * reads a child whose pause is announced only for these.
    */
   private readonly pausedTurnUnread = new WeakSet<BackgroundTask>()
-  private readonly watchSilence: ReturnType<typeof createSilentChildWatch>
+  private readonly silentChildren: ReturnType<typeof createSilentChildWatch>
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -484,15 +484,19 @@ export class BackgroundManager {
     this.directory = pluginContext.directory
     this.concurrencyManager = new ConcurrencyManager(options.config)
     this.config = options.config
-    this.watchSilence = createSilentChildWatch({
+    this.silentChildren = createSilentChildWatch({
       client: this.client,
       directory: this.directory,
       config: this.config,
+      tasks: () => this.tasks.values(),
+      isRunning: (task) =>
+        !this.shutdownTriggered && task.status === "running" && this.tasks.get(task.id) === task && this.taskRecovery.owns(task.sessionId),
       hasOwnWork: (sessionID) =>
         this.hasActiveChildTasks(sessionID) ||
         this.hasPendingParentWake(sessionID) ||
         options.hasRunningCommand?.(sessionID) === true,
-      tell: (task, notice) => this.queueChildStateNotice(task, notice, task.wake !== "none"),
+      readStatuses: () => this.readSessionStatuses(),
+      prepareNotice: (task) => this.prepareChildStateNotice(task, task.wake !== "none"),
     })
     this.tmuxEnabled = options?.tmuxConfig?.enabled ?? false
     this.onSubagentSessionCreated = options?.onSubagentSessionCreated
@@ -513,6 +517,7 @@ export class BackgroundManager {
         onScheduledFlushSettled: (sessionID) => this.recordScheduledFlushSettled(sessionID),
         reserveOwnerWork: this.reserveOwnerWork,
         historyChanges: this.parentHistoryChanges,
+        isOutdatedNotice: (notice) => this.silentChildren.isOutdated(notice),
       },
       {
         pendingRetryMs: PENDING_PARENT_WAKE_RETRY_MS,
@@ -3277,9 +3282,15 @@ The task was re-queued on a fallback model after a retryable failure.
 
   /** Tells the parent that its child was paused, runs again or is silent: not a result, so it never counts toward completion. */
   private async queueChildStateNotice(task: BackgroundTask, notification: string, shouldReply: boolean): Promise<void> {
-    if (!this.enableParentSessionNotifications) return
+    const queue = await this.prepareChildStateNotice(task, shouldReply)
+    queue(notification)
+  }
+
+  private async prepareChildStateNotice(task: BackgroundTask, shouldReply: boolean): Promise<(notification: string) => void> {
+    if (!this.enableParentSessionNotifications) return () => {}
     const parentPromptContext = await this.resolveParentWakePromptContext(task)
-    this.queuePendingParentWake(task.parentSessionId, notification, parentPromptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS)
+    return (notification) =>
+      this.queuePendingParentWake(task.parentSessionId, notification, parentPromptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS)
   }
 
   markForNotification(task: BackgroundTask): void {
@@ -4361,7 +4372,6 @@ The task was re-queued on a fallback model after a retryable failure.
       sessionStatuses: allStatuses,
       abortSession: (sessionId) => this.abortSessionWithLogging(sessionId, "stale task poll"),
       isHandoffReserved: (sessionID) => this.resumeHandoffs.has(sessionID),
-      watchSilence: this.watchSilence,
     })
   }
 
@@ -4426,43 +4436,35 @@ The task was re-queued on a fallback model after a retryable failure.
     })
   }
 
+  /** Every session's status, or undefined when it cannot be read: an empty map would show every child idle and unpaused. */
+  private async readSessionStatuses(): Promise<SessionStatusMap | undefined> {
+    let error: unknown = "session.status unavailable"
+    if (typeof this.client?.session?.status === "function") {
+      try {
+        const result = await this.client.session.status()
+        if (!isRecord(result) || !result.error) return normalizeSDKResponse(result, {})
+        error = result.error
+      } catch (thrown) {
+        error = thrown
+      }
+    }
+    if (!this.loggedSessionStatusUnavailable) {
+      log("[background-agent] Unable to read session statuses:", { error })
+      this.loggedSessionStatusUnavailable = true
+    }
+    return undefined
+  }
+
   private async pollRunningTasks(): Promise<void> {
     if (this.pollingInFlight) return
     this.pollingInFlight = true
     try {
-      let allStatuses: SessionStatusMap | undefined
-      const sessionStatusMethod = this.client?.session?.status
-      if (typeof sessionStatusMethod !== "function") {
-        if (!this.loggedSessionStatusUnavailable) {
-          log("[background-agent] Unable to poll session statuses:", {
-            reason: "session.status unavailable",
-          })
-          this.loggedSessionStatusUnavailable = true
-        }
-      } else {
-        try {
-          const statusResult = await this.client.session.status()
-          // An error response is as unreadable as a throw: an empty map would show every child idle and unpaused.
-          if (isRecord(statusResult) && statusResult.error) {
-            if (!this.loggedSessionStatusUnavailable) {
-              log("[background-agent] Error polling session statuses:", { error: statusResult.error })
-              this.loggedSessionStatusUnavailable = true
-            }
-          } else {
-            allStatuses = normalizeSDKResponse(statusResult, {})
-          }
-        } catch (error) {
-          if (!this.loggedSessionStatusUnavailable) {
-            log("[background-agent] Error polling session statuses:", { error })
-            this.loggedSessionStatusUnavailable = true
-          }
-        }
-      }
-
+      const allStatuses = await this.readSessionStatuses()
       this.pruneStaleTasksAndNotifications(allStatuses)
 
       await this.checkAndInterruptStaleTasks(allStatuses)
 
+      const unsettled: Array<{ task: BackgroundTask; sessionID: string; status: unknown }> = []
       for (const task of this.tasks.values()) {
         if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) continue
         if (task.status !== "running") continue
@@ -4474,6 +4476,7 @@ The task was re-queued on a fallback model after a retryable failure.
         const isCurrent = () => !this.resumeHandoffs.has(sessionID) && task.status === "running" && task.sessionId === sessionID &&
           task.runId === runId && task.currentAttemptID === attemptID && this.taskRecovery.owns(sessionID)
         if (!isCurrent()) continue
+        let status: unknown
 
         try {
           // Without statuses nothing below can be decided: a pause, a resume or an idle child all look alike.
@@ -4536,6 +4539,7 @@ The task was re-queued on a fallback model after a retryable failure.
           // Unknown or terminal statuses (like "interrupted") fall through to completion.
           if (sessionStatus && isActiveSessionStatus(sessionStatus.type)) {
             resetTurnWaits(task)
+            status = sessionStatus
             log("[background-agent] Session still running, relying on event-based progress:", {
               taskId: task.id,
               sessionID,
@@ -4572,6 +4576,7 @@ The task was re-queued on a fallback model after a retryable failure.
             this.unsettledTurnSessions.add(sessionID)
             continue
           }
+          status = { type: "idle" }
           const hasValidOutput = await this.validateSessionHasOutput(sessionID, taskOutputSince(task), history)
           if (!isCurrent()) continue
           if (!hasValidOutput) {
@@ -4643,8 +4648,12 @@ The task was re-queued on a fallback model after a retryable failure.
           await this.tryCompleteTask(task, completionSource, { promptWaiting: lastTurn?.kind === "waiting" })
         } catch (error) {
           log("[background-agent] Poll error for task:", { taskId: task.id, error })
+        } finally {
+          if (status !== undefined && task.teamRunId === undefined && isCurrent()) unsettled.push({ task, sessionID, status })
         }
       }
+      // Last, so that nothing here can hold up a completion or an error.
+      for (const { task, sessionID, status } of unsettled) this.silentChildren.observe(task, sessionID, status)
 
       if (!this.hasRunningTasks()) {
         this.stopPolling()

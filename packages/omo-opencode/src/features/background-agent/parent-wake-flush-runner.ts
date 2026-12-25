@@ -72,9 +72,7 @@ export class ParentWakeFlushRunner {
   async flushPendingParentWake(sessionID: string, recheck = false): Promise<void> {
     if (!this.deps.isOpen()) return
     if (!this.deps.pendingQueue.hasWake(sessionID)) {
-      this.holdReasons.delete(sessionID)
-      this.noticeHolds.delete(sessionID)
-      this.heldRetries.delete(sessionID)
+      this.forgetHolds(sessionID)
       this.newestMessages.delete(sessionID)
       this.clearPendingParentWakeTimer(sessionID)
       await this.deps.reconcileReceipts(sessionID)
@@ -376,6 +374,11 @@ export class ParentWakeFlushRunner {
   ): Promise<void> {
     if (!this.deps.isOpen() || this.deps.dispatchedTracker.hasInFlight(sessionID) ||
       this.deps.pendingQueue.getWake(sessionID) !== latestWake) return
+    const { isOutdatedNotice } = this.deps.notifierDeps
+    if (isOutdatedNotice && !this.dropNotices(sessionID, latestWake, latestWake.notifications.filter(isOutdatedNotice))) {
+      this.forgetHolds(sessionID)
+      return
+    }
     // Mark the dispatch in-flight BEFORE the pending entry is deleted so there is
     // never an observable instant where neither the pending queue, the dispatched
     // tracker, nor this marker reports an owed wake. The dispatch await below can
@@ -428,12 +431,8 @@ export class ParentWakeFlushRunner {
         readHistory: () => options.receiptHistory?.() ??
           this.deps.sessionInspector.loadMessages(sessionID, true, undefined, this.historyFloor(sessionID, latestWake)),
         dropPendingNotices: (settled) => {
-          if (settled.length > 0 && this.deps.pendingQueue.getWake(sessionID) === latestWake && latestWake.notifications === notifications) {
-            const remaining = latestWake.notifications.filter((notice) => !settled.includes(notice))
-            if (remaining.length > 0) {
-              latestWake.notifications = remaining
-              latestWake.shouldReply = remaining.some((notice) => noticeWantsReply(latestWake, notice))
-            } else this.deps.pendingQueue.deleteWake(sessionID)
+          if (this.deps.pendingQueue.getWake(sessionID) === latestWake && latestWake.notifications === notifications) {
+            this.dropNotices(sessionID, latestWake, settled)
           }
         },
         reconcileDispatched: (messages) => {
@@ -446,12 +445,27 @@ export class ParentWakeFlushRunner {
       })
     } finally {
       this.deps.dispatchedTracker.clearInFlight(sessionID)
-      if (!this.deps.pendingQueue.hasWake(sessionID)) {
-        this.holdReasons.delete(sessionID)
-        this.noticeHolds.delete(sessionID)
-        this.heldRetries.delete(sessionID)
-      }
+      if (!this.deps.pendingQueue.hasWake(sessionID)) this.forgetHolds(sessionID)
     }
+  }
+
+  private forgetHolds(sessionID: string): void {
+    this.holdReasons.delete(sessionID)
+    this.noticeHolds.delete(sessionID)
+    this.heldRetries.delete(sessionID)
+  }
+
+  /** Takes notices out of a pending wake; false when none is left and the wake is gone with them. */
+  private dropNotices(sessionID: string, wake: PendingParentWake, dropped: readonly string[]): boolean {
+    if (dropped.length === 0) return true
+    const remaining = wake.notifications.filter((notice) => !dropped.includes(notice))
+    if (remaining.length === 0) {
+      this.deps.pendingQueue.deleteWake(sessionID)
+      return false
+    }
+    wake.shouldReply = remaining.some((notice) => noticeWantsReply(wake, notice))
+    wake.notifications = remaining
+    return true
   }
 
   private reportHold(sessionID: string, reason: string): void {

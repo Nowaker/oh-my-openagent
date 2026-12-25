@@ -180,8 +180,7 @@ async function interruptGoneTask(args: {
 }
 
 /**
- * Ends the tasks whose session is gone and hands every other child to `watchSilence`. A child that is silent, idle or
- * whose status cannot be read is never stopped here.
+ * Ends the tasks whose session is gone. A child that is silent, idle or whose status cannot be read is never stopped.
  */
 export async function checkAndInterruptStaleTasks(args: {
   tasks: Iterable<BackgroundTask>
@@ -192,7 +191,6 @@ export async function checkAndInterruptStaleTasks(args: {
   notifyParentSession: (task: BackgroundTask) => Promise<void>
   sessionStatuses?: SessionStatusMap
   onTaskInterrupted?: (task: BackgroundTask) => void
-  watchSilence?: (task: BackgroundTask, sessionID: string, status: unknown) => Promise<void>
   abortSession?: (sessionId: string) => Promise<boolean>
   isHandoffReserved?: (sessionId: string) => boolean
 }): Promise<void> {
@@ -226,8 +224,6 @@ export async function checkAndInterruptStaleTasks(args: {
     if (task.pausedAt !== undefined) continue
     if (status !== undefined) {
       task.consecutiveMissedPolls = 0
-      if (task.teamRunId === undefined && (status.type === "idle" || isActiveSessionStatus(status.type)))
-        await args.watchSilence?.(task, sessionID, status)
       continue
     }
 
@@ -242,11 +238,7 @@ export async function checkAndInterruptStaleTasks(args: {
 
     const existence = await checkSessionExistence(client, sessionID, directory)
     if (!isCurrent()) continue
-    if (existence === "exists") {
-      task.consecutiveMissedPolls = 0
-      // opencode lists no idle session, so one that is missing from the statuses and still exists is idle.
-      if (task.teamRunId === undefined) await args.watchSilence?.(task, sessionID, { type: "idle" })
-    }
+    if (existence === "exists") task.consecutiveMissedPolls = 0
     if (existence !== "missing") continue
 
     interruptions.push(
