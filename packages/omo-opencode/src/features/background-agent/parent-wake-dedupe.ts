@@ -82,6 +82,14 @@ export function noticeWantsReply(wake: Pick<PendingParentWake, "shouldReply" | "
   return wake.shouldReply && wake.silentNotices?.includes(notice) !== true
 }
 
+/** Changes whether one of the wake's notices is owed a turn. */
+export function setNoticeReply(wake: PendingParentWake, notice: string, reply: boolean): void {
+  const silent = wake.notifications.filter((other) => (other === notice ? !reply : !noticeWantsReply(wake, other)))
+  wake.shouldReply = silent.length < wake.notifications.length
+  wake.silentNotices = silent
+  if (!reply) wake.retainedReplyReceipts = wake.retainedReplyReceipts?.filter((receipt) => receipt.notice !== notice)
+}
+
 /** The merged notices that neither wake wants a reply for. */
 export function silentNoticesOf(
   notices: readonly string[],

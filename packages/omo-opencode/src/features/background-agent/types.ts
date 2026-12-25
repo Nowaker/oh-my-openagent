@@ -5,6 +5,8 @@ import type { SessionPermissionRule } from "../../shared/question-denied-session
 import type { EarlierMessages } from "./session-stopped-on-error"
 
 export type BackgroundTaskWake = "each" | "none"
+/** What a person chose for a task's result: a turn, or none, also when the task fails. */
+export type BackgroundTaskResultWake = "turn" | "queue"
 
 export type BackgroundTaskStatus = "pending" | "running" | "completed" | "error" | "cancelled" | "interrupt"
 
@@ -80,6 +82,8 @@ export interface BackgroundTask {
   sessionPermission?: SessionPermissionRule[]
   /** Omitted wakes when no sibling is active; each always requests a wake; none leaves a notice for the next turn. */
   wake?: BackgroundTaskWake
+  /** The person's choice for the current run's result, over `wake`. */
+  resultWake?: BackgroundTaskResultWake
   /** A fan-out group whose members report together once all of them have finished. */
   groupId?: string
   /** A fork child: when its copy of the parent finished. Only messages created from then on are the child's own. */
@@ -125,6 +129,8 @@ export interface BackgroundTask {
   unansweredPromptIdlePolls?: number
   /** The newest prompt after the child's last turn that the engine has not started, or `step:<id>` of such a step */
   unansweredPromptID?: string
+  /** Why the child is paused, while `pausedAt` is set. */
+  pauseReason?: string
   /** The `at` of the child's pause the parent was told about; cleared when it was told the child runs again. */
   pausedAt?: number
 }
