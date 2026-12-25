@@ -2,8 +2,8 @@ import { z } from "zod"
 
 export type ResubmitSelection = { readonly provider: string; readonly model: string; readonly variant?: string }
 
-/** The `source.client` opencode's park writes when Meridian has no account that can serve the step. */
-export const NO_ROUTABLE_ACCOUNT = "no_routable_account"
+/** The `source.client` of opencode's own parks: Meridian has no account that can serve the step, or none in its loaner tier. */
+const PARKS: ReadonlySet<string | undefined> = new Set(["no_routable_account", "loaner_tier_unavailable"])
 /** The `source.client` opencode writes when it recovers an interrupted exact resubmission. */
 const RECOVERY = "parked-child-recovery"
 const resubmittableRecoveries: ReadonlySet<string | undefined> = new Set(["never-dispatched", "source-changed"])
@@ -21,7 +21,7 @@ export function pauseAction(pause: {
   readonly recovery?: string
   readonly carriesRefusal: boolean
 }): PauseAction {
-  if (pause.client === NO_ROUTABLE_ACCOUNT) return "park"
+  if (PARKS.has(pause.client)) return "park"
   if (pause.client !== RECOVERY) return "other"
   if (pause.recovery === "outcome-unknown") return "relaunch-outcome-unknown"
   const kind = pause.evidenceKind ?? (pause.carriesRefusal ? pause.recovery : undefined)

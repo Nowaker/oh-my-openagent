@@ -198,6 +198,12 @@ test.each([
     expect(await ask("ses_stranger")).not.toContain(CANCEL)
   }))
 
+test("a child parked for an empty loaner tier is resubmitted like any other park", () => inScratchHome(async (home) => {
+  const { ask, posts } = await parkedChild(home, { client: "loaner_tier_unavailable", evidence: EVIDENCE, replies: [refusedReply("competing-input")] })
+  expect(await ask()).toContain("Resubmission refused (competing-input)")
+  expect(posts()).toBe(1)
+}))
+
 test("a refusal that leaves the outcome of an earlier request open does not also say to cancel and relaunch", () => inScratchHome(async (home) => {
   const { ask, posts } = await parkedChild(home, { evidence: EVIDENCE, replies: [{ response: { status: 502 } }, refusedReply("unsafe")] })
   expect(await ask()).toContain("uncertain")

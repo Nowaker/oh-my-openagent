@@ -50,7 +50,10 @@ describe("readChildPause holder", () => {
     expect(readChildPause(status({ kind: "tool", sessionID: PARENT }))?.holder).toBe("unrecorded")
   })
 
-  test("#given a park #when it is read #then it has no holder", () => {
-    expect(readChildPause(status({ kind: "api", client: "no_routable_account" }), PARENT)?.holder).toBeUndefined()
+  test.each(["no_routable_account", "loaner_tier_unavailable"])("#given a park for %s #when it is read #then it is a park and has no holder", (client) => {
+    const pause = readChildPause(status({ kind: "api", client }), PARENT)
+
+    expect(pause?.action).toBe("park")
+    expect(pause?.holder).toBeUndefined()
   })
 })
