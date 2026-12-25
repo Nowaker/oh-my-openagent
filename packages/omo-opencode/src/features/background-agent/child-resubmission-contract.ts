@@ -31,16 +31,17 @@ export function pauseAction(pause: {
   return resubmittableRecoveries.has(kind) ? "resubmit-recovery" : "relaunch"
 }
 
-const cancel = (taskID: string) => `cancel it with \`background_cancel(taskId="${taskID}")\``
-const RELAUNCH_COST = "Work it has already done may then run again. background_cancel stops only this child, not background tasks it started itself."
+const cancelCall = (taskID: string) => `\`background_cancel(taskId="${taskID}")\``
+const RELAUNCH_COST = "Work the paused child has already done may then run again. background_cancel stops only that child, not background tasks it started itself."
 const PROVIDER_VALUES = MODEL_PROVIDERS.map((provider) => `provider="${provider}"`).join(" or ")
 
 /**
  * What a parent can do instead of waiting for a parked child that cannot be resubmitted now, and what it costs. A new child
  * on the same provider would only wait for the same pool, and the task tool offers `provider` only where it is configured.
+ * The new one comes first, in the background, because the call can be refused and a foreground one returns only at its end.
  */
 export function relaunchInstead(taskID: string): string {
-  return `If you do not want to wait, ${cancel(taskID)} and relaunch it on another provider: a new \`task\` call with a category or subagent_type (not task_id or fork) and ${PROVIDER_VALUES}. On the same provider, or if your \`task\` tool has no \`provider\`, a new child waits for the same pool, so leave this one waiting. ${RELAUNCH_COST}`
+  return `If you do not want to wait, start a new \`task\` in the background on another provider: with a category or subagent_type (not task_id or fork) and ${PROVIDER_VALUES}. As soon as that call returns a task ID, cancel this one with ${cancelCall(taskID)}, or both may run. If the call is refused, or your \`task\` tool has no \`provider\`, leave this one waiting: on the same provider a new child waits for the same pool. ${RELAUNCH_COST}`
 }
 
 const PARK_GOES_ON = "A parked child goes on by itself once its pool can route again."
@@ -53,7 +54,7 @@ const PARK_GOES_ON = "A parked child goes on by itself once its pool can route a
 export function afterRefusal(action: PauseAction | undefined, taskID?: string): string | undefined {
   if (taskID === undefined) return action === "park" ? PARK_GOES_ON : undefined
   if (action === "park") return `${PARK_GOES_ON} ${relaunchInstead(taskID)}`
-  if (action === "resubmit-recovery") return `It does not go on by itself: ${cancel(taskID)} and relaunch it. ${RELAUNCH_COST}`
+  if (action === "resubmit-recovery") return `It does not go on by itself: cancel it with ${cancelCall(taskID)} and relaunch it. ${RELAUNCH_COST}`
   return undefined
 }
 

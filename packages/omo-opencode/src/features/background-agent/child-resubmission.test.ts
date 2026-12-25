@@ -201,7 +201,8 @@ test.each([
     const reply = await ask()
     expect(reply).toContain(`Resubmission refused (${code})`)
     expect(reply).toContain(CANCEL)
-    for (const provider of MODEL_PROVIDERS) expect(reply).toContain(`provider="${provider}"`)
+    // The new child first: its call can be refused, and then this one has to be left alone.
+    for (const provider of MODEL_PROVIDERS) expect(reply.split(CANCEL)[0]).toContain(`provider="${provider}"`)
     expect(isRetryableModelError({ message: reply })).toBe(false)
     expect(await ask("ses_stranger")).not.toContain(CANCEL)
   }))

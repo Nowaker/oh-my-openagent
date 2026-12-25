@@ -32,7 +32,7 @@ function createPluginContext(client: object): PluginInput {
 type Wake = { readonly notification: string; readonly shouldReply: boolean }
 
 function createManager(
-  state: { status: Record<string, unknown>; storedPause?: () => unknown; messages?: unknown[] | (() => unknown[]) },
+  state: { status: Record<string, unknown>; storedPause?: () => unknown; session?: () => unknown; messages?: unknown[] | (() => unknown[]) },
   sessionID: string,
   config?: object,
 ) {
@@ -40,7 +40,7 @@ function createManager(
   const client = {
     session: {
       status: async () => ({ data: { [sessionID]: state.status } }),
-      get: async () => ({ data: { id: sessionID, metadata: { pause: state.storedPause ? state.storedPause() : state.status.paused } } }),
+      get: async () => state.session?.() ?? ({ data: { id: sessionID, metadata: { pause: state.storedPause ? state.storedPause() : state.status.paused } } }),
       prompt: async () => ({}),
       promptAsync: async () => ({}),
       abort: async () => {
@@ -294,8 +294,8 @@ describe("BackgroundManager polling a child session that is paused", () => {
     for (const name of ["later-step", "unreadable"]) {
       expect(notices[name]).not.toContain("resubmit:")
       expect(notices[name]).toContain(`background_cancel(taskId="bg_${name}")`)
-      // A new child on the same provider would wait for the same pool.
-      for (const provider of MODEL_PROVIDERS) expect(notices[name]).toContain(`provider="${provider}"`)
+      // A new child on the same provider would wait for the same pool, and it has to be accepted before this one is cancelled.
+      for (const provider of MODEL_PROVIDERS) expect(notices[name]?.split("background_cancel(")[0]).toContain(`provider="${provider}"`)
     }
   })
 
@@ -339,6 +339,21 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(whileLifted).toBe(0)
     expect(wakes).toEqual([])
     expect(task.status).toBe("running")
+  })
+
+  test("#given a park whose session is answered with an error and no session #when polled #then the park is still announced", async () => {
+    // given
+    const session = () => ({ error: { name: "UnknownError" }, response: { status: 500 } })
+    const { manager, wakes } = createManager({ status: { type: "idle", paused: PARK }, session }, "ses-no-session")
+    manager["tasks"].set("bg_no_session", createRunningTask("ses-no-session", { id: "bg_no_session" }))
+
+    // when
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    // then
+    expect(wakes).toHaveLength(1)
+    expect(wakes[0]?.notification).toContain("[BACKGROUND TASK PAUSED]")
   })
 
   test("#given a recovery pause #when polled #then a resendable one says to resubmit, and one with no evidence ends the task", async () => {
