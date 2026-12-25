@@ -3,8 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { MODEL_PROVIDERS } from "../../config/schema/provider-models"
 import { isRetryableModelError } from "../../shared/model-error-classifier"
 import { createChildResubmitter } from "./child-resubmission"
+import { afterRefusal } from "./child-resubmission-contract"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import type { BackgroundTask } from "./types"
 
@@ -188,12 +190,13 @@ test.each([
   ["unsafe", "no stored evidence", {}],
   ["unsafe", "the engine's own check", { evidence: EVIDENCE, replies: [refusedReply("unsafe")] }],
   ["agent-change", "messages that name two agents", { evidence: EVIDENCE, retryAgent: "explore" }],
-] as const)("a parked child refused as %s for %s tells its parent how to relaunch it, in words no retry matches", (code, _why, input) =>
+] as const)("a parked child refused as %s for %s tells its parent how to relaunch it on another provider, in words no retry matches", (code, _why, input) =>
   inScratchHome(async (home) => {
     const { ask } = await parkedChild(home, { ...input, replies: "replies" in input ? [...input.replies] : [] })
     const reply = await ask()
     expect(reply).toContain(`Resubmission refused (${code})`)
     expect(reply).toContain(CANCEL)
+    for (const provider of MODEL_PROVIDERS) expect(reply).toContain(`provider="${provider}"`)
     expect(isRetryableModelError({ message: reply })).toBe(false)
     expect(await ask("ses_stranger")).not.toContain(CANCEL)
   }))
@@ -219,7 +222,10 @@ test("a recovery pause refused as unsafe is told to relaunch, but not what a par
     expect(reply).toContain("Resubmission refused (unsafe)")
     expect(reply).toContain(CANCEL)
   }
-  expect(recovered).not.toBe(parked)
+  // The park's own first sentence: that it goes on by itself.
+  const goesOn = afterRefusal("park", "bg_task")?.split(". ")[0] ?? ""
+  expect(parked).toContain(goesOn)
+  expect(recovered).not.toContain(goesOn)
 }))
 
 test("a child parked for an empty loaner tier is resubmitted like any other park", () => inScratchHome(async (home) => {

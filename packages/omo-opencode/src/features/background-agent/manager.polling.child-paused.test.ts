@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
 import type { PluginInput } from "@opencode-ai/plugin"
+import { MODEL_PROVIDERS } from "../../config/schema/provider-models"
 import { BackgroundManager } from "./manager"
 import { mergeParentWakeNotifications } from "./parent-wake-dedupe"
 import type { BackgroundTask } from "./types"
@@ -294,6 +295,8 @@ describe("BackgroundManager polling a child session that is paused", () => {
     for (const name of ["later-step", "newer-pause", "unreadable"]) {
       expect(notices[name]).not.toContain("resubmit:")
       expect(notices[name]).toContain(`background_cancel(taskId="bg_${name}")`)
+      // A new child on the same provider would wait for the same pool.
+      for (const provider of MODEL_PROVIDERS) expect(notices[name]).toContain(`provider="${provider}"`)
     }
   })
 
