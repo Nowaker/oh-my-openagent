@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createRunningJobsLedger } from "./wiring"
@@ -97,6 +97,72 @@ describe("createRunningJobsLedger", () => {
       ["ses_p", "[MONITOR LOST]"],
       ["ses_p", "[BASH COMMAND LOST]"],
     ])
+  })
+
+  test("#given a command that survives a restart beside one that does not #when a later process claims the session #then only the other is reported lost", async () => {
+    // given
+    const root = mkdtempSync(join(tmpdir(), "omo-running-jobs-wiring-"))
+    roots.push(root)
+    const notices: string[] = []
+    const backgroundManager = {
+      listUnfinishedTasks: () => [],
+      queueSessionNotice: async (_session: string, notice: string) => {
+        notices.push(notice)
+      },
+    }
+    const command = { sessionID: "ses_p", command: "make", outputPath: "/tmp/b", startedAt: 0, timeoutMs: null }
+    createRunningJobsLedger({
+      root,
+      backgroundManager,
+      bashBackgroundManager: { listAll: () => [{ ...command, id: "bash_kept", survivesRestart: true }, { ...command, id: "bash_ends" }] },
+      argv: [],
+    }).flush()
+    const jobs: { survivesRestart?: boolean }[] = JSON.parse(readFileSync(join(root, "ses_p.json"), "utf8")).jobs
+    expect(jobs.map((job) => job.survivesRestart)).toEqual([true, undefined])
+
+    // when
+    const next = createRunningJobsLedger({
+      root, backgroundManager, bashBackgroundManager: { listAll: () => [] }, argv: [], isAlive: () => false, pid: process.pid + 1,
+    })
+    await next.claimSession("ses_p")
+
+    // then
+    expect(notices.map((notice) => notice.match(/<task-id>(.+)<\/task-id>/)?.[1])).toEqual(["bash_ends"])
+  })
+
+  test("#given an opencode killed right after commands started #when a later process claims the session #then one that still runs, or that this process heard of, is not reported lost", async () => {
+    // given
+    const root = mkdtempSync(join(tmpdir(), "omo-running-jobs-wiring-"))
+    roots.push(root)
+    const shellJobsRoot = join(root, "shell-jobs")
+    const handle = (id: string, ready: boolean) => {
+      mkdirSync(join(shellJobsRoot, id), { recursive: true })
+      writeFileSync(join(shellJobsRoot, id, "handle.json"), JSON.stringify({ version: 1, ready }))
+    }
+    handle("bash_runs", true)
+    handle("bash_never_started", false)
+    const notices: string[] = []
+    const backgroundManager = {
+      listUnfinishedTasks: () => [],
+      queueSessionNotice: async (_session: string, notice: string) => {
+        notices.push(notice)
+      },
+    }
+    const command = { sessionID: "ses_p", command: "make", outputPath: "/tmp/b", startedAt: 0, timeoutMs: null }
+    const ids = ["bash_runs", "bash_never_started", "bash_no_record", "bash_ended_here"]
+    createRunningJobsLedger({
+      root, backgroundManager, bashBackgroundManager: { listAll: () => ids.map((id) => ({ ...command, id })) }, argv: [],
+    }).flush()
+
+    // when
+    const next = createRunningJobsLedger({
+      root, shellJobsRoot, backgroundManager, argv: [], isAlive: () => false, pid: process.pid + 1,
+      bashBackgroundManager: { listAll: () => [], heardOf: (id) => id === "bash_ended_here" },
+    })
+    await next.claimSession("ses_p")
+
+    // then
+    expect(notices.map((notice) => notice.match(/<task-id>(.+)<\/task-id>/)?.[1])).toEqual(["bash_never_started", "bash_no_record"])
   })
 
   test("#given a pending task #then it is recorded with its prompt and no child session", () => {
