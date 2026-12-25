@@ -241,6 +241,8 @@ export function createUnstableAgentBabysitterHook(ctx: BabysitterContext, option
     for (const task of tasks) {
       if (task.status !== "running") continue
       if (!isUnstableTask(task)) continue
+      // A paused child is not stuck, and its parent has the pause notice.
+      if (task.pausedAt !== undefined) continue
 
       const lastActivityAt = getTaskLastActivityAt(task)
       if (!lastActivityAt) continue

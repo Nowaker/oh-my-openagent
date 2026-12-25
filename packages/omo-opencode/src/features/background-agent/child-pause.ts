@@ -91,6 +91,7 @@ export function startChildWaitClock() {
   let pausedMs = 0
   let pausedSince: number | undefined
   let pause: ChildPause | undefined
+  let pauseFirstSeen = 0
   return {
     /** Takes the pause each poll read, or none. */
     observe(seen: ChildPause | undefined): void {
@@ -98,6 +99,8 @@ export function startChildWaitClock() {
         const now = Date.now()
         if (pausedSince !== undefined) pausedMs += now - pausedSince
         pausedSince = seen && !isFinalPause(seen) ? now : undefined
+        // Another pause that began between two polls starts anew.
+        if (seen?.at !== pause?.at) pauseFirstSeen = now
       }
       pause = seen
     },
@@ -105,6 +108,8 @@ export function startChildWaitClock() {
       const now = Date.now()
       return (pausedSince ?? now) - startedAt - pausedMs
     },
+    /** How long the child has been in the pause it is in now, since a poll first read it; 0 for none and for a final one. */
+    pausedForMs: (): number => (pausedSince === undefined ? 0 : pausedSince - pauseFirstSeen),
     /** The pause the last poll read. */
     pause: (): ChildPause | undefined => pause,
   }

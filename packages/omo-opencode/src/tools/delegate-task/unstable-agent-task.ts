@@ -20,6 +20,9 @@ import { resolveMetadataModel } from "./resolve-metadata-model"
 import { buildTaskMetadataBlock } from "../../features/tool-metadata-store/task-metadata-contract"
 import { getPersistedBackgroundTaskDescription } from "./background-task-description"
 
+/** How long one pause of the child may hold the parent; after it the call returns and the background manager reports the result. */
+const PAUSED_CHILD_HOLD_MS = 2 * 60_000
+
 export async function executeUnstableAgentTask(
   args: DelegateTaskArgs,
   ctx: ToolContextWithMetadata,
@@ -152,6 +155,19 @@ export async function executeUnstableAgentTask(
       // A paused child is not done, though its status says idle: it goes on when the pause ends.
       const pause = readHoldingPause(sessionStatus, parentContext.sessionID)
       clock.observe(pause)
+      if (clock.pausedForMs() >= PAUSED_CHILD_HOLD_MS) {
+        return `SUPERVISED TASK CONTINUES IN THE BACKGROUND
+
+${pausedAtTimeout(sessionID, pause).trimStart()}
+
+There is no result yet. The task was not stopped: it is still running as \`${task.id}\` and goes on when the pause ends. Its result then arrives by itself as a background task notification. Do not poll, and do not launch this work a second time.
+- Read what it has written so far: \`background_output(task_id="${task.id}", full_session=true)\`
+
+Agent: ${agentToUse}${args.category ? ` (category: ${args.category})` : ""}
+Model: ${actualModel}
+
+${taskMetadataBlock}`
+      }
       if (sessionStatus && (sessionStatus.type !== "idle" || pause !== undefined)) {
         stuck = false
         stablePolls = 0

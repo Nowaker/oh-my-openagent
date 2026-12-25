@@ -39,13 +39,14 @@ function monitor(input: {
   readonly status: () => unknown
   readonly messages: (limit: unknown) => unknown[]
   readonly syncPollTimeoutMs?: number
+  readonly cancelTask?: () => Promise<boolean>
 }) {
   const task = { id: "bg_paused", sessionId: "ses_paused", description: "paused task", agent: "sisyphus-junior", status: "running" }
   return executeUnstableAgentTask(
     args,
     { sessionID: "ses_parent", messageID: "msg_parent", agent: "sisyphus", abort: new AbortController().signal },
     unsafeTestValue({
-      manager: { launch: async () => task, getTask: () => task },
+      manager: { launch: async () => task, getTask: () => task, cancelTask: input.cancelTask },
       client: {
         session: {
           status: async () => ({ data: { ses_paused: input.status() } }),
@@ -97,24 +98,67 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
   test.each([
     ["a pause a person lifts later", PAUSE, "COMPLETED"],
     ["a pause nothing ends", { at: 1, state: "paused", mode: "soft", source: { kind: "api", client: "parked-child-recovery" }, recovery: "outcome-unknown" }, "TIMED OUT"],
-  ])("#given a child in %s for longer than the limit #when it is monitored #then only a final pause uses the limit up, and the timeout says who paused it", async (_name, paused, outcome) => {
+  ])("#given a child in %s for longer than the limit, but not than it may hold the parent #when it is monitored #then only a final pause uses the limit up, and the timeout says who paused it", async (_name, paused, outcome) => {
     // given
     const originalDateNow = Date.now
     let currentTime = 0
-    Date.now = () => (currentTime += 60_000)
+    Date.now = () => currentTime
     let polls = 0
     const status = { type: "idle", paused }
 
     try {
       // when
       const output = await monitor({
-        status: () => (++polls <= 40 ? status : { type: "idle" }),
+        status: () => {
+          currentTime += 10_000
+          return ++polls <= 10 ? status : { type: "idle" }
+        },
         messages: () => [USER, { ...TOOL_STEP, info: { ...TOOL_STEP.info, finish: "stop" } }],
+        syncPollTimeoutMs: 60_000,
       })
 
       // then
       expect(output).toContain(`SUPERVISED TASK ${outcome}`)
       expect(output.includes(readChildPause(status)?.by ?? "no pause was read")).toBe(outcome === "TIMED OUT")
+    } finally {
+      Date.now = originalDateNow
+    }
+  })
+
+  const paused = (at: number) => ({ type: "idle", paused: { ...PAUSE, at } })
+  test.each([
+    ["one pause of over 2 minutes", (poll: number) => (poll <= 40 ? paused(1) : { type: "idle" }), true],
+    ["two shorter pauses with a step between them", (poll: number) => (poll === 11 ? { type: "busy" } : poll <= 21 ? paused(poll < 11 ? 1 : 2) : { type: "idle" }), false],
+    ["two shorter pauses with no poll between them", (poll: number) => (poll <= 20 ? paused(poll <= 10 ? 1 : 2) : { type: "idle" }), false],
+  ] as const)("#given a child in %s #when it is monitored #then the parent is let go only once one pause has held it for 2 minutes, and the task goes on", async (_name, statusAt, handedOver) => {
+    // given
+    const originalDateNow = Date.now
+    let currentTime = 0
+    Date.now = () => currentTime
+    let polls = 0
+    let cancelled = 0
+
+    try {
+      // when
+      const output = await monitor({
+        status: () => {
+          currentTime += 10_000
+          return statusAt(++polls)
+        },
+        messages: () => [USER, { ...TOOL_STEP, info: { ...TOOL_STEP.info, finish: "stop" } }],
+        cancelTask: async () => (++cancelled, true),
+      })
+
+      // then
+      expect(cancelled).toBe(0)
+      expect(output.includes("SUPERVISED TASK COMPLETED")).toBe(!handedOver)
+      expect(output.includes("Reading the first file")).toBe(!handedOver)
+      expect(output.includes(readChildPause(paused(1))?.by ?? "no pause was read")).toBe(handedOver)
+      if (handedOver) {
+        expect(currentTime).toBe(10_000 + 120_000)
+        expect(output).toContain('background_output(task_id="bg_paused"')
+        expect(output).not.toMatch(/SUPERVISED TASK (FAILED|TIMED OUT|STOPPED)|background_cancel/)
+      }
     } finally {
       Date.now = originalDateNow
     }

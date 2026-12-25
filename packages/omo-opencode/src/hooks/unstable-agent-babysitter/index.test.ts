@@ -162,6 +162,24 @@ describe("unstable-agent-babysitter hook", () => {
     expect(text).toContain(OMO_INTERNAL_INITIATOR_MARKER)
   })
 
+  test.each([
+    ["paused", 1, 0],
+    ["unpaused again", undefined, 1],
+  ] as const)("for a quiet unstable task whose child is %s", async (_name, pausedAt, reminders) => {
+    // #given
+    setMainSession("main-1")
+    const promptCalls: Array<{ input: unknown }> = []
+    const hook = createUnstableAgentBabysitterHook(createMockPluginInput({ messagesBySession: { "main-1": [] }, promptCalls }), {
+      backgroundManager: createBackgroundManager([createTask({ pausedAt })]),
+    })
+
+    // #when
+    await hook.event({ event: { type: "session.idle", properties: { sessionID: "main-1" } } })
+
+    // #then
+    expect(promptCalls).toHaveLength(reminders)
+  })
+
   test("does not remind stable model tasks", async () => {
     // #given
     setMainSession("main-1")
