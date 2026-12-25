@@ -174,7 +174,8 @@ export function buildBackgroundTaskNotificationText(input: BackgroundTaskNotific
   const readMore = result?.truncated
     ? `The result above is cut short; read all of it with \`background_output(task_id="${task.id}")\`.`
     : `Full transcript: \`background_output(task_id="${task.id}", full_session=true)\`.`
-  const continueHint = task.sessionId
+  // A child a person ended is not to be continued unasked; its session ID is in the fields above for when they ask.
+  const continueHint = task.sessionId && !result?.ended
     ? ` Continue this child with \`task(task_id="${task.sessionId}", prompt="...")\`.`
     : ""
   const failureHint = needsDecision(input) ? `\n${FAILURE_HINT}` : ""
@@ -234,11 +235,15 @@ export function buildTaskGroupNotificationText(
       ? `Some results above are cut short; read them in full with ${truncated.join(", ")}.`
       : `Full transcripts: \`background_output(task_id="<task-id>", full_session=true)\`.`
 
+  const continueHint = members.every((member) => member.result?.ended)
+    ? ""
+    : ` Continue a child with \`task(task_id="<its session-id>", prompt="...")\`.`
+
   return `<system-reminder>
 ${headers.join("\n")}
 ${TASK_NOTIFICATION_PREAMBLE}
 ${envelope.join("\n")}
 ${timelines.map((timeline) => `${timeline}\n`).join("")}${remainingLine(last?.allComplete ?? true, last?.remainingCount ?? 0)}
-${readMore} Continue a child with \`task(task_id="<its session-id>", prompt="...")\`.${members.some(needsDecision) ? `\n${FAILURE_HINT}` : ""}
+${readMore}${continueHint}${members.some(needsDecision) ? `\n${FAILURE_HINT}` : ""}
 </system-reminder>`
 }

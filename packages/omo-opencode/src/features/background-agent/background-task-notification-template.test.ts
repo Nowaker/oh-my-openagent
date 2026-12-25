@@ -78,6 +78,20 @@ describe("buildBackgroundTaskNotificationText", () => {
       for (const notification of [alone, group]) expect(notification).not.toContain("ACTION REQUIRED")
       expect(withFailure).toContain("ACTION REQUIRED")
     })
+
+    test("#when building its notice, alone or in a group #then continuing it is no next step, but its session ID is there", () => {
+      // when
+      const alone = buildBackgroundTaskNotificationText(member("bg_1", "cancel"))
+      const group = buildTaskGroupNotificationText("grp_1", [member("bg_1", "cancel")])
+      const mixed = buildTaskGroupNotificationText("grp_1", [member("bg_1", "cancel"), member("bg_2")])
+
+      // then
+      for (const notification of [alone, group]) {
+        expect(tag(notification, "session-id")).toBe("ses_bg_1")
+        expect(notification).not.toContain("task(task_id=")
+      }
+      expect(mixed).toContain("task(task_id=")
+    })
   })
 
   describe("#given the last of the parent's tasks", () => {
