@@ -8,10 +8,10 @@ import { openedSession, RunningJobsLedger, type RunningJobsRecord } from "./ledg
 import type { ParentWakeReceipt, RunningJob } from "./types"
 
 /** The version of opencode's and its shell's files about a command that can outlive its opencode. */
-const SHELL_JOBS_PROTOCOL = 2
+const SHELL_JOBS_PROTOCOL = 3
 
 /** Tells the other plugins of this process that a command that outlives its opencode is not reported lost here. */
-const SHELL_JOBS_KNOWN = Symbol.for("oh-my-openagent.shell-jobs.v2")
+const SHELL_JOBS_KNOWN = Symbol.for("oh-my-openagent.shell-jobs.v3")
 
 /** How long after start a process claims the session it opened: its server must answer before a notice can wake it. */
 export const STARTUP_CLAIM_DELAY_MS = 5_000
@@ -166,7 +166,7 @@ export function createRunningJobsLedger(input: {
 /** Where the opencode fork keeps, per bash command, what a later opencode needs to follow it. */
 const shellJobsRoot = () => join(getDataDir(), "opencode", "shell-jobs")
 
-/** By the same file opencode itself goes by when it takes a command over, whether or not the command had started. */
+/** By the same file opencode itself goes by when it takes a command over. It is there right before the command starts. */
 function canBeFollowed(root: string, id: string): boolean | "unknown" {
   try {
     const handle: unknown = JSON.parse(readFileSync(join(root, id, "handle.json"), "utf8"))
