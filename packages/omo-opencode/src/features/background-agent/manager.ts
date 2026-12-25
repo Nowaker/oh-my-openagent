@@ -4486,7 +4486,7 @@ The task was re-queued on a fallback model after a retryable failure.
             }
             if (task.pausedAt !== pause.at) {
               const park = pause.action === "park" ? await readStoredPark(this.client, task, pause) : undefined
-              // Another pause holds the child by now, perhaps a person's; the next poll reads and announces that one.
+              // The park is over, or a pause such as a person's has replaced it; the next poll tells what is true then.
               if (park === "replaced") continue
               const answerReady = await this.hasFinishedAnswer(task, sessionID)
               // Recorded only once it is announced: a resume handoff released mid-read leaves it for the next poll.

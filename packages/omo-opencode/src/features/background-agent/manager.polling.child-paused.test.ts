@@ -40,7 +40,7 @@ function createManager(
   const client = {
     session: {
       status: async () => ({ data: { [sessionID]: state.status } }),
-      get: async () => ({ data: { id: sessionID, metadata: { pause: state.storedPause?.() } } }),
+      get: async () => ({ data: { id: sessionID, metadata: { pause: state.storedPause ? state.storedPause() : state.status.paused } } }),
       prompt: async () => ({}),
       promptAsync: async () => ({}),
       abort: async () => {
@@ -319,6 +319,26 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(wakes).toHaveLength(1)
     expect(wakes[0]?.notification).toContain("Paused by: a person")
     expect(wakes[0]?.notification).not.toContain("background_cancel")
+  })
+
+  test("#given a park that is lifted between the two reads of it #when polled #then nothing is told of it, nor of its end once the child is busy", async () => {
+    // given
+    const state = { status: { type: "idle", paused: PARK } as Record<string, unknown>, storedPause: () => undefined }
+    const { manager, wakes } = createManager(state, "ses-lifted")
+    const task = createRunningTask("ses-lifted")
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await poll(manager)
+    const whileLifted = wakes.length
+    state.status = { type: "busy" }
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    // then
+    expect(whileLifted).toBe(0)
+    expect(wakes).toEqual([])
+    expect(task.status).toBe("running")
   })
 
   test("#given a recovery pause #when polled #then a resendable one says to resubmit, and one with no evidence ends the task", async () => {

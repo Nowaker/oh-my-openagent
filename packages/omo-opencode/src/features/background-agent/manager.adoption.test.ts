@@ -31,7 +31,7 @@ test("#given a recorded run whose owner died while its child is parked #when an 
     session: {
       status: async () => ({ data: { [child]: { type: "idle", paused: PARK } } }),
       get: async ({ path }: { path: { id: string } }) => ({
-        data: path.id === child ? { id: child, parentID: parent, directory: home, title: "Recorded child" } : { id: path.id, time: {} },
+        data: path.id === child ? { id: child, parentID: parent, directory: home, title: "Recorded child", metadata: { pause: PARK } } : { id: path.id, time: {} },
       }),
       messages: async () => ({ data: [] }),
       todo: async () => ({ data: [] }),

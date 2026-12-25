@@ -116,8 +116,8 @@ export function pausedAtTimeout(sessionID: string, pause: ChildPause | undefined
 }
 
 /**
- * Whether the engine can resubmit this parked child, or "replaced" when another pause has taken the park's place since it
- * was read. Only the stored pause tells: `session.status()` drops the evidence, and a park on a later step of a turn never
+ * Whether the engine can resubmit this parked child, or "replaced" when the park was lifted or another pause has taken its
+ * place since it was read. Only the stored pause tells: `session.status()` drops the evidence, and a park on a later step of a turn never
  * has any, because an earlier step already ran.
  */
 export async function readStoredPark(
@@ -133,9 +133,9 @@ export async function readStoredPark(
       signal: AbortSignal.timeout(5000),
     })
     const session: unknown = response.data
-    const stored = isRecord(session) && isRecord(session.metadata) ? session.metadata.pause : undefined
-    if (!isRecord(stored)) return "not-resubmittable"
-    if (stored.at !== pause.at) return "replaced"
+    if (!isRecord(session)) return "not-resubmittable"
+    const stored = isRecord(session.metadata) ? session.metadata.pause : undefined
+    if (!isRecord(stored) || stored.at !== pause.at) return "replaced"
     return isRecord(stored.error) && isRecord(stored.error.resubmissionEvidence) ? "resubmittable" : "not-resubmittable"
   } catch (error) {
     log("[background-agent] Could not read a parked child's stored pause:", { sessionID: task.sessionId, error })
