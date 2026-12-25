@@ -364,8 +364,8 @@ bun run test:codex                # Codex Light gate: git-bash-mcp + lsp-tools-m
 bun run build                     # Build plugin (ESM bundle ← packages/omo-opencode/src/index.ts + .d.ts + cli bundle + schema)
 bun run build:all                 # Build + 12 generated platform launchers
 bun run build:binaries            # 12 generated platform launchers only (script/build-binaries.ts)
-bun run build:lsp-tools-mcp       # npm ci + build the vendored LSP MCP package
-bun run build:lsp-daemon          # npm ci + build the vendored per-user LSP daemon package
+bun run build:lsp-tools-mcp       # npm ci (skipped locally when node_modules matches the lockfile) + build the vendored LSP MCP package
+bun run build:lsp-daemon          # npm ci (skipped locally when node_modules matches the lockfile) + build the vendored per-user LSP daemon package
 bun run build:senpi-plugin       # Bundle the Senpi Pi plugin (chains build:ast-grep-mcp)
 bun run build:codex-install      # Generate packages/omo-codex/scripts/install-dist (published Node entrypoints)
 bun run build:schema              # Regenerate assets/oh-my-opencode.schema.json
