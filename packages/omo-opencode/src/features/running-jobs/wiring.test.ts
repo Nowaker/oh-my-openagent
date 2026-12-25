@@ -135,13 +135,12 @@ describe("createRunningJobsLedger", () => {
     const root = mkdtempSync(join(tmpdir(), "omo-running-jobs-wiring-"))
     roots.push(root)
     const shellJobsRoot = join(root, "shell-jobs")
-    const handle = (id: string, ready: boolean, version = 2) => {
+    const handle = (id: string, version = 3) => {
       mkdirSync(join(shellJobsRoot, id), { recursive: true })
-      writeFileSync(join(shellJobsRoot, id, "handle.json"), JSON.stringify({ version, ready }))
+      writeFileSync(join(shellJobsRoot, id, "handle.json"), JSON.stringify({ version }))
     }
-    handle("bash_runs", true)
-    handle("bash_starting", false)
-    handle("bash_unknown_format", true, 1)
+    handle("bash_runs")
+    handle("bash_unknown_format", 2)
     const notices: string[] = []
     const backgroundManager = {
       listUnfinishedTasks: () => [],
@@ -150,7 +149,7 @@ describe("createRunningJobsLedger", () => {
       },
     }
     const command = { sessionID: "ses_p", command: "make", outputPath: "/tmp/b", startedAt: 0, timeoutMs: null }
-    const ids = ["bash_runs", "bash_starting", "bash_unknown_format", "bash_no_record", "bash_ended_here"]
+    const ids = ["bash_runs", "bash_unknown_format", "bash_no_record", "bash_ended_here"]
     createRunningJobsLedger({
       root, backgroundManager, bashBackgroundManager: { listAll: () => ids.map((id) => ({ ...command, id })) }, argv: [],
     }).flush()
@@ -175,7 +174,7 @@ describe("createRunningJobsLedger", () => {
     roots.push(root)
     const shellJobsRoot = join(root, "shell-jobs")
     mkdirSync(join(shellJobsRoot, "bash_unreadable"), { recursive: true })
-    writeFileSync(join(shellJobsRoot, "bash_unreadable", "handle.json"), JSON.stringify({ version: 2, ready: true }))
+    writeFileSync(join(shellJobsRoot, "bash_unreadable", "handle.json"), JSON.stringify({ version: 3 }))
     const notices: string[] = []
     const backgroundManager = {
       listUnfinishedTasks: () => [{ id: "bg_1", parentSessionId: "ses_p", description: "count", agent: "explore", sessionId: "ses_child", prompt: "count", status: "running" }],
@@ -216,7 +215,7 @@ describe("createRunningJobsLedger", () => {
   test("#given a ledger that knows surviving commands #then other plugins of this process can see that", () => {
     const root = mkdtempSync(join(tmpdir(), "omo-running-jobs-wiring-"))
     roots.push(root)
-    const announced = Symbol.for("oh-my-openagent.shell-jobs.v2")
+    const announced = Symbol.for("oh-my-openagent.shell-jobs.v3")
     Reflect.deleteProperty(globalThis, announced)
     createRunningJobsLedger({
       root, argv: [], bashBackgroundManager: { listAll: () => [] },
