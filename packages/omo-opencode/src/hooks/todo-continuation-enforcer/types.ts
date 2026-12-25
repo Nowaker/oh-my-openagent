@@ -59,6 +59,7 @@ export interface MessageInfo {
   id?: string
   role?: string
   error?: { name?: string; data?: unknown }
+  finish?: unknown
   ended?: unknown
   summary?: unknown
   agent?: string

@@ -56,4 +56,6 @@ When a history read fails, the gate's or the hook's own, nothing was sent, so th
 
 - `default_mode.goal: true` auto-creates a goal from the first main-session message (`chat-message/loop-commands.ts`).
 - `accountUsage` accrues only while `status === active`; paused goals keep their accumulated totals.
+- Known limit: an abort that a program sends through the API looks like Portal's Stop, so unless it is OMO's own fallback it holds the goal until the user writes or, after a restart, until a later turn has answered.
+- Known limit: a stop is dated when its `session.error` arrives, so a prompt the user sends right after ESC can look older than the stop and then does not release the goal.
 - Ralph Loop behavioral parity preserved via `default_max_iterations` (default 100).

@@ -172,7 +172,7 @@ describe("todo-continuation-enforcer", () => {
       id: string
       role: "user" | "assistant"
       finish?: string
-      error?: { name: string; data?: { message: string; requester?: string } }
+      error?: { name: string; data?: { message: string; cause?: string; requester?: string } }
       ended?: string
       agent?: string
       summary?: boolean
@@ -1553,6 +1553,7 @@ describe("todo-continuation-enforcer", () => {
 
   test.each([
     ["a person cut off", { name: "MessageAbortedError", data: { message: "Aborted", requester: "tui" } }, 0],
+    ["a restart cut off", { name: "MessageAbortedError", data: { message: "Aborted", cause: "dispose" } }, 0],
     ["the provider refused", { name: "APIError", data: { message: "Overloaded" } }, 1],
   ] as const)("after a finished turn and a compaction that %s, should inject only what no person stopped", async (_name, error, injected) => {
     // given
@@ -1585,6 +1586,36 @@ describe("todo-continuation-enforcer", () => {
 
     // then
     expect(promptCalls).toHaveLength(1)
+  })
+
+  test.each([
+    ["a restart", [{ cause: "dispose" }], 1],
+    ["a killed process", [{ cause: "killed" }], 1],
+    ["a Stop through the API", [{ cause: "cancel", requester: "api" }], 0],
+    ["an ESC and then a restart", [{ cause: "cancel", requester: "tui" }, { cause: "dispose" }], 0],
+  ] as const)("after a finished turn, a compaction cut off by %s and one that finished, should inject only what no person stopped", async (_name, aborts, injected) => {
+    // given
+    const sessionID = "main-compaction-lost-then-done"
+    setMainSession(sessionID)
+    mockMessages = [
+      { info: { id: "msg-1", role: "user", agent: "sisyphus" } },
+      { info: { id: "msg-2", role: "assistant", agent: "sisyphus", finish: "stop" }, parts: [{ type: "text", text: "Done" }] },
+      ...aborts.flatMap((abort, index): MockMessage[] => [
+        { info: { id: `msg-3${index}`, role: "user" }, parts: [{ type: "compaction" }] },
+        { info: { id: `msg-4${index}`, role: "assistant", agent: "compaction", summary: true, error: { name: "MessageAbortedError", data: { message: "Aborted", ...abort } } } },
+      ]),
+      { info: { id: "msg-5", role: "user" }, parts: [{ type: "compaction" }] },
+      { info: { id: "msg-6", role: "assistant", agent: "compaction", summary: true, finish: "stop" }, parts: [{ type: "text", text: "Summary" }] },
+      { info: { id: "msg-7", role: "user", noReply: true }, parts: [{ type: "text", text: "A background task finished" }] },
+    ]
+    const hook = createTodoContinuationEnforcer(createMockPluginInput(), {})
+
+    // when - session goes idle
+    await hook.handler({ event: { type: "session.idle", properties: { sessionID } } })
+    await fakeTimers.advanceBy(2500, true)
+
+    // then
+    expect(promptCalls).toHaveLength(injected)
   })
 
   test("should not go on with a step a person stopped by an ESC during a compaction, also after a /compact, until a later turn has answered", async () => {

@@ -662,6 +662,7 @@ describe("createGoalHook", () => {
     const [request, summary] = compacted
     const failedSummary = (error: object) => ({ ...summary, info: { ...summary?.info, id: "msg_c0", finish: undefined, error } })
     const escaped = failedSummary({ name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } })
+    const lost = (cause: "dispose" | "killed") => failedSummary({ name: "MessageAbortedError", data: { message: "Aborted", cause } })
     const refused = failedSummary({ name: "APIError", data: { message: "Overloaded" } })
     const answered = { ...FINISHED_TURN, info: { ...FINISHED_TURN.info, id: "msg_a", time: { created: 7, completed: 8 } } }
     const notes = Array.from({ length: 20 }, (_, index) => ({
@@ -678,6 +679,10 @@ describe("createGoalHook", () => {
       ["finished before a compaction the user cut off", [USER_TURN, FINISHED_TURN, request, escaped], [], [20]],
       ["finished after a compaction the user cut off", [USER_TURN, FINISHED_TURN, request, escaped, answered], ["s1"], [20]],
       ["finished before a compaction the user cut off and then repeated", [USER_TURN, FINISHED_TURN, request, escaped, ...compacted], [], [20]],
+      ["finished before a compaction a restart cut off", [USER_TURN, FINISHED_TURN, request, lost("dispose")], [], [20]],
+      ["finished before a compaction a restart cut off and that was then repeated", [USER_TURN, FINISHED_TURN, request, lost("dispose"), ...compacted], ["s1"], [20]],
+      ["finished before a compaction a killed process cut off and that was then repeated", [USER_TURN, FINISHED_TURN, request, lost("killed"), ...compacted], ["s1"], [20]],
+      ["finished before a compaction the user cut off, one a restart cut off and one that finished", [USER_TURN, FINISHED_TURN, request, escaped, request, lost("dispose"), ...compacted], [], [20]],
       ["finished before a compaction the provider refused", [USER_TURN, FINISHED_TURN, request, refused], ["s1"], [20]],
       ["finished with room to spare in the first read", [USER_TURN, FINISHED_TURN, ...notes.slice(2)], ["s1"], [20]],
     ])(
