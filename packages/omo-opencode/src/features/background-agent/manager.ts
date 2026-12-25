@@ -87,6 +87,7 @@ import { isFailureParentWake, type PendingParentWake } from "./parent-wake-dedup
 import { registerManagerForCleanup, unregisterManagerForCleanup } from "./process-cleanup"
 import { removeTaskToastTracking } from "./remove-task-toast-tracking"
 import { MIN_SESSION_GONE_POLLS, verifySessionExists as verifySessionStillExists } from "./session-existence"
+import { createSilentChildWatch } from "./silent-child"
 import { taskOutputSince } from "./task-output-since"
 import { isAbortError } from "../../shared/is-abort-error"
 import {
@@ -418,6 +419,7 @@ export class BackgroundManager {
    * reads a child whose pause is announced only for these.
    */
   private readonly pausedTurnUnread = new WeakSet<BackgroundTask>()
+  private readonly watchSilence: ReturnType<typeof createSilentChildWatch>
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -482,6 +484,12 @@ export class BackgroundManager {
     this.directory = pluginContext.directory
     this.concurrencyManager = new ConcurrencyManager(options.config)
     this.config = options.config
+    this.watchSilence = createSilentChildWatch({
+      client: this.client,
+      directory: this.directory,
+      config: this.config,
+      tell: (task, notice) => this.queueChildStateNotice(task, notice, task.wake !== "none"),
+    })
     this.tmuxEnabled = options?.tmuxConfig?.enabled ?? false
     this.onSubagentSessionCreated = options?.onSubagentSessionCreated
     this.onSubagentSessionDeleted = options?.onSubagentSessionDeleted
@@ -3263,8 +3271,8 @@ The task was re-queued on a fallback model after a retryable failure.
     }
   }
 
-  /** Tells the parent its child was paused or runs again: not a result, so it never counts toward completion. */
-  private async queueChildPauseNotice(task: BackgroundTask, notification: string, shouldReply: boolean): Promise<void> {
+  /** Tells the parent that its child was paused, runs again or is silent: not a result, so it never counts toward completion. */
+  private async queueChildStateNotice(task: BackgroundTask, notification: string, shouldReply: boolean): Promise<void> {
     if (!this.enableParentSessionNotifications) return
     const parentPromptContext = await this.resolveParentWakePromptContext(task)
     this.queuePendingParentWake(task.parentSessionId, notification, parentPromptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS)
@@ -4350,6 +4358,7 @@ The task was re-queued on a fallback model after a retryable failure.
       sessionStatuses: allStatuses,
       abortSession: (sessionId) => this.abortSessionWithLogging(sessionId, "stale task poll"),
       isHandoffReserved: (sessionID) => this.resumeHandoffs.has(sessionID),
+      watchSilence: this.watchSilence,
     })
   }
 
@@ -4449,10 +4458,10 @@ The task was re-queued on a fallback model after a retryable failure.
 
       if (allStatuses === undefined) this.statusUnreadableSince ??= Date.now()
       else this.statusUnreadableSince = undefined
-      // The inactivity timeouts below run before the loop that sees a child unpaused and restarts its activity clock, so
-      // they leave a child last seen paused to it. Two exceptions, which they end: a status unreadable for longer than the
-      // stale timeout, with their notice, and a child this process no longer owns, which the loop never looks at. Its
-      // notice is left to the process that owns it.
+      // The checks below run before the loop that sees a child unpaused and restarts its activity clock, so they leave a
+      // child last seen paused to it. Two exceptions, which they end: a status unreadable for longer than the stale
+      // timeout, with their notice, and a child this process no longer owns, which the loop never looks at. Its notice is
+      // left to the process that owns it.
       const unreadableSince = this.statusUnreadableSince
       const holdPaused = (task: BackgroundTask): boolean =>
         unreadableSince === undefined
@@ -4508,7 +4517,7 @@ The task was re-queued on a fallback model after a retryable failure.
               }
               if (announced) continue
               task.pausedAt = pause.at
-              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady: answered !== undefined }), task.wake !== "none")
+              await this.queueChildStateNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady: answered !== undefined }), task.wake !== "none")
             }
             continue
           }
@@ -4516,7 +4525,7 @@ The task was re-queued on a fallback model after a retryable failure.
             const { pausedAt } = task
             task.pausedAt = undefined
             task.progress = { ...(task.progress ?? { toolCalls: 0 }), lastUpdate: new Date() }
-            await this.queueChildPauseNotice(task, childResumedNotice(task, pausedAt), false)
+            await this.queueChildStateNotice(task, childResumedNotice(task, pausedAt), false)
             if (!isCurrent()) continue
           }
           // Handle retry before checking running state

@@ -231,8 +231,12 @@ describe("BackgroundManager persisted session activity stale checks", () => {
     const manager = new BackgroundManager({
       pluginContext: createPluginContext(client),
       config: { staleTimeoutMs: 180_000 },
-      enableParentSessionNotifications: false,
+      enableParentSessionNotifications: true,
     })
+    const notices: string[] = []
+    manager["queuePendingParentWake"] = (_parent: string, notice: string) => {
+      notices.push(notice)
+    }
     const task = createRunningTask({
       startedAt: new Date(staleTime),
       progress: {
@@ -257,10 +261,11 @@ describe("BackgroundManager persisted session activity stale checks", () => {
     })
     await pollingManager.pollRunningTasks()
 
-    //#then - the wrong-session part does not refresh activity or prevent stale cancellation
-    expect(task.status).toBe("cancelled")
+    //#then - the wrong-session part does not refresh activity or keep the silence from the parent
+    expect(task.status).toBe("running")
     expect(task.progress?.lastUpdate.getTime()).toBe(staleTime)
-    expect(abortCallCount).toBe(1)
+    expect(notices).toHaveLength(1)
+    expect(abortCallCount).toBe(0)
 
     await manager.shutdown()
   })

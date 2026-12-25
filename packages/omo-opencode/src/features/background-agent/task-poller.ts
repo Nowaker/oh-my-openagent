@@ -6,9 +6,7 @@ import type { ConcurrencyManager } from "./concurrency"
 import type { OpencodeClient } from "./opencode-client"
 
 import {
-  DEFAULT_MESSAGE_STALENESS_TIMEOUT_MS,
   DEFAULT_SESSION_GONE_TIMEOUT_MS,
-  DEFAULT_STALE_TIMEOUT_MS,
   MIN_RUNTIME_BEFORE_STALE_MS,
   TERMINAL_TASK_TTL_MS,
   TASK_TTL_MS,
@@ -18,8 +16,6 @@ import { removeTaskToastTracking } from "./remove-task-toast-tracking"
 import { checkSessionExistence, MIN_SESSION_GONE_POLLS } from "./session-existence"
 
 import { isActiveSessionStatus } from "./session-status-classifier"
-import { getSessionActivityFromClient, type SessionActivityResolver } from "./session-activity"
-import { refreshTaskActivityFromSession } from "./task-activity-refresh"
 
 const TERMINAL_TASK_STATUSES = new Set<BackgroundTask["status"]>(["completed", "error", "cancelled", "interrupt"])
 
@@ -125,7 +121,7 @@ export function pruneStaleTasksAndNotifications(args: {
 
 export type SessionStatusMap = Record<string, { type: string; paused?: unknown }>
 
-async function interruptStaleTask(args: {
+async function interruptGoneTask(args: {
   task: BackgroundTask
   client: OpencodeClient
   directory?: string
@@ -133,33 +129,13 @@ async function interruptStaleTask(args: {
   notifyParentSession: (task: BackgroundTask) => Promise<void>
   onTaskInterrupted: (task: BackgroundTask) => void
   sessionID: string
-  reason: string
-  staleMinutes: number
-  timeoutConfigKey: "messageStalenessTimeoutMs" | "sessionGoneTimeoutMs" | "staleTimeoutMs"
-  errorSuffix: string
-  logReason: string
-  runId: string | undefined
-  attemptId: string | undefined
+  silentFor: string
+  isCurrent: () => boolean
   abortSession?: (sessionId: string) => Promise<boolean>
-  isHandoffReserved?: (sessionId: string) => boolean
 }): Promise<void> {
-  const {
-    task,
-    client,
-    directory,
-    concurrencyManager,
-    notifyParentSession,
-    onTaskInterrupted,
-    sessionID,
-    reason,
-    staleMinutes,
-    timeoutConfigKey,
-    errorSuffix,
-    logReason,
-  } = args
+  const { task, client, directory, concurrencyManager, notifyParentSession, onTaskInterrupted, sessionID, isCurrent } = args
+  const reason = "session gone from status registry"
 
-  const isCurrent = () => !args.isHandoffReserved?.(sessionID) && task.status === "running" && task.sessionId === sessionID &&
-    task.runId === args.runId && task.currentAttemptID === args.attemptId
   if (!isCurrent()) return
   const aborted = await (args.abortSession ? args.abortSession(sessionID) : abortWithTimeout(client, sessionID))
   if (!isCurrent()) return
@@ -183,7 +159,7 @@ async function interruptStaleTask(args: {
   if (!isCurrent()) return
 
   task.status = "cancelled"
-  task.error = `Stale timeout (${reason} for ${staleMinutes}min${errorSuffix}). This is a FINAL cancellation - do NOT create a replacement task. If the timeout is too short, increase 'background_task.${timeoutConfigKey}' in .omo/omo.jsonc.`
+  task.error = `Stale timeout (${reason} for ${args.silentFor}). This is a FINAL cancellation - do NOT create a replacement task. If the timeout is too short, increase 'background_task.sessionGoneTimeoutMs' in .omo/omo.jsonc.`
   task.completedAt = new Date()
 
   if (task.concurrencyKey) {
@@ -192,7 +168,7 @@ async function interruptStaleTask(args: {
   }
 
   onTaskInterrupted(task)
-  log(`[background-agent] Task ${task.id} interrupted: ${logReason}`)
+  log(`[background-agent] Task ${task.id} interrupted: ${reason}`)
 
   try {
     await notifyParentSession(task)
@@ -201,6 +177,10 @@ async function interruptStaleTask(args: {
   }
 }
 
+/**
+ * Ends the tasks whose session is gone and hands every busy child to `watchSilence`. A child that is silent, idle or
+ * whose status cannot be read is never stopped here.
+ */
 export async function checkAndInterruptStaleTasks(args: {
   tasks: Iterable<BackgroundTask>
   client: OpencodeClient
@@ -210,7 +190,7 @@ export async function checkAndInterruptStaleTasks(args: {
   notifyParentSession: (task: BackgroundTask) => Promise<void>
   sessionStatuses?: SessionStatusMap
   onTaskInterrupted?: (task: BackgroundTask) => void
-  getSessionActivity?: SessionActivityResolver
+  watchSilence?: (task: BackgroundTask, sessionID: string, status: unknown) => Promise<void>
   /** Whether the pause last seen on a child still holds it, though its status shows none now; default true. */
   holdPaused?: (task: BackgroundTask) => boolean
   abortSession?: (sessionId: string) => Promise<boolean>
@@ -226,130 +206,45 @@ export async function checkAndInterruptStaleTasks(args: {
     sessionStatuses,
     onTaskInterrupted = (task) => removeTaskToastTracking(task.id),
   } = args
-  const staleTimeoutMs = config?.staleTimeoutMs ?? DEFAULT_STALE_TIMEOUT_MS
+  if (sessionStatuses === undefined) return
   const sessionGoneTimeoutMs = config?.sessionGoneTimeoutMs ?? DEFAULT_SESSION_GONE_TIMEOUT_MS
   const now = Date.now()
-
-  const messageStalenessMs = config?.messageStalenessTimeoutMs ?? DEFAULT_MESSAGE_STALENESS_TIMEOUT_MS
-  const getSessionActivity =
-    args.getSessionActivity ?? ((id: string) => getSessionActivityFromClient(client, id, directory))
-  const staleInterruptions: Array<Promise<void>> = []
+  const interruptions: Array<Promise<void>> = []
 
   for (const task of tasks) {
     if (task.status !== "running") continue
 
-    const startedAt = task.startedAt
-    const sessionID = task.sessionId
-    const { runId, currentAttemptID: attemptId } = task
+    const { startedAt, sessionId: sessionID, runId, currentAttemptID: attemptId } = task
     if (!startedAt || !sessionID || args.isHandoffReserved?.(sessionID)) continue
     const isCurrent = () => !args.isHandoffReserved?.(sessionID) && task.status === "running" && task.sessionId === sessionID &&
       task.runId === runId && task.currentAttemptID === attemptId
 
-    // A paused child (a person, another session, a Meridian park) is waiting, not stalled; the parent was told why.
-    if (readChildPause(sessionStatuses?.[sessionID])) continue
+    // A paused child (a person, another session, a Meridian park) is waiting; the parent was told why.
+    const status = sessionStatuses[sessionID]
+    if (readChildPause(status)) continue
     if (task.pausedAt !== undefined && args.holdPaused?.(task) !== false) continue
-    const sessionStatus = sessionStatuses?.[sessionID]?.type
-    const sessionMissing = sessionStatuses !== undefined && sessionStatus === undefined
-    const runtime = now - startedAt.getTime()
-
-    if (sessionMissing) {
-      task.consecutiveMissedPolls = (task.consecutiveMissedPolls ?? 0) + 1
-    } else if (sessionStatuses !== undefined) {
+    if (status !== undefined) {
       task.consecutiveMissedPolls = 0
-    }
-
-    const sessionGone = sessionMissing && (task.consecutiveMissedPolls ?? 0) >= MIN_SESSION_GONE_POLLS
-    const shouldSkipInactivityTimeout = task.teamRunId !== undefined && !sessionGone
-    const shouldRefreshFromSessionActivity =
-      !sessionGone && sessionStatus !== undefined && isActiveSessionStatus(sessionStatus)
-
-    if (!task.progress?.lastUpdate) {
-      if (shouldSkipInactivityTimeout) continue
-      if (sessionMissing && !sessionGone) continue
-      if (!sessionGone && messageStalenessMs === 0) continue
-      const effectiveTimeout = sessionGone ? sessionGoneTimeoutMs : messageStalenessMs
-      if (runtime <= effectiveTimeout) continue
-
-      if (shouldRefreshFromSessionActivity) {
-        const activityRefresh = await refreshTaskActivityFromSession(task, getSessionActivity, isCurrent)
-        if (!isCurrent()) continue
-        if (activityRefresh.type === "unavailable") continue
-        if (activityRefresh.type === "activity" && now - activityRefresh.activityTime <= effectiveTimeout) continue
-      }
-
-      if (sessionGone) {
-        const existence = await checkSessionExistence(client, sessionID, directory)
-        if (!isCurrent()) continue
-        if (existence === "exists") {
-          task.consecutiveMissedPolls = 0
-          continue
-        }
-        if (existence === "unknown") continue
-      }
-
-      const staleMinutes = Math.round(runtime / 60000)
-      const reason = sessionGone ? "session gone from status registry" : "no activity"
-      staleInterruptions.push(
-        interruptStaleTask({
-          task,
-          client,
-          directory,
-          concurrencyManager,
-          notifyParentSession,
-          onTaskInterrupted,
-          sessionID,
-          runId,
-          attemptId,
-          abortSession: args.abortSession,
-          isHandoffReserved: args.isHandoffReserved,
-          reason,
-          staleMinutes,
-          timeoutConfigKey: sessionGone ? "sessionGoneTimeoutMs" : "messageStalenessTimeoutMs",
-          errorSuffix: " since start",
-          logReason: "no progress since start",
-        }),
-      )
+      if (task.teamRunId === undefined && isActiveSessionStatus(status.type)) await args.watchSilence?.(task, sessionID, status)
       continue
     }
 
-    if (shouldSkipInactivityTimeout) continue
+    task.consecutiveMissedPolls = (task.consecutiveMissedPolls ?? 0) + 1
+    if (task.consecutiveMissedPolls < MIN_SESSION_GONE_POLLS) continue
 
-    if (runtime < MIN_RUNTIME_BEFORE_STALE_MS) continue
-    if (!sessionGone && staleTimeoutMs === 0) continue
+    const runtime = now - startedAt.getTime()
+    const lastUpdate = task.progress?.lastUpdate
+    if (lastUpdate && runtime < MIN_RUNTIME_BEFORE_STALE_MS) continue
+    const silentMs = lastUpdate ? now - lastUpdate.getTime() : runtime
+    if (silentMs <= sessionGoneTimeoutMs) continue
 
-    let timeSinceLastUpdate = now - task.progress.lastUpdate.getTime()
-    const effectiveStaleTimeout = sessionGone ? sessionGoneTimeoutMs : staleTimeoutMs
-    if (timeSinceLastUpdate <= effectiveStaleTimeout) continue
-
-    if (shouldRefreshFromSessionActivity) {
-      const activityRefresh = await refreshTaskActivityFromSession(task, getSessionActivity, isCurrent)
-      if (!isCurrent()) continue
-      if (activityRefresh.type === "unavailable") continue
-      const refreshedLastUpdate =
-        task.progress?.lastUpdate.getTime() ??
-        (activityRefresh.type === "activity" ? activityRefresh.activityTime : undefined)
-      if (refreshedLastUpdate !== undefined && now - refreshedLastUpdate <= effectiveStaleTimeout) continue
-      if (refreshedLastUpdate !== undefined) {
-        timeSinceLastUpdate = now - refreshedLastUpdate
-      }
-    }
-
+    const existence = await checkSessionExistence(client, sessionID, directory)
     if (!isCurrent()) continue
+    if (existence === "exists") task.consecutiveMissedPolls = 0
+    if (existence !== "missing") continue
 
-    if (sessionGone) {
-      const existence = await checkSessionExistence(client, sessionID, directory)
-      if (!isCurrent()) continue
-      if (existence === "exists") {
-        task.consecutiveMissedPolls = 0
-        continue
-      }
-      if (existence === "unknown") continue
-    }
-
-    const staleMinutes = Math.round(timeSinceLastUpdate / 60000)
-    const reason = sessionGone ? "session gone from status registry" : "no activity"
-    staleInterruptions.push(
-      interruptStaleTask({
+    interruptions.push(
+      interruptGoneTask({
         task,
         client,
         directory,
@@ -357,20 +252,12 @@ export async function checkAndInterruptStaleTasks(args: {
         notifyParentSession,
         onTaskInterrupted,
         sessionID,
-        runId,
-        attemptId,
+        silentFor: `${Math.round(silentMs / 60000)}min${lastUpdate ? "" : " since start"}`,
+        isCurrent,
         abortSession: args.abortSession,
-        isHandoffReserved: args.isHandoffReserved,
-        reason,
-        staleMinutes,
-        timeoutConfigKey: sessionGone ? "sessionGoneTimeoutMs" : "staleTimeoutMs",
-        errorSuffix: "",
-        logReason: "stale timeout",
       }),
     )
   }
 
-  if (staleInterruptions.length > 0) {
-    await Promise.all(staleInterruptions)
-  }
+  await Promise.all(interruptions)
 }

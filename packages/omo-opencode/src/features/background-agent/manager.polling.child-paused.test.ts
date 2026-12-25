@@ -259,26 +259,27 @@ describe("BackgroundManager polling a child session that is paused", () => {
     }
   })
 
-  test("#given a parked child with no progress for hours #when polled #then the inactivity timeout leaves it alone", async () => {
+  test("#given a parked child with no progress for hours #when polled #then its parent hears nothing of its silence, unlike that of a busy child", async () => {
     // given
     const longAgo = new Date(Date.now() - 3 * 3_600_000)
     const config = { staleTimeoutMs: 60_000, messageStalenessTimeoutMs: 60_000 }
     const parked = createManager({ status: { type: "idle", paused: PARK } }, "ses-old-park", config)
     const parkedTask = createRunningTask("ses-old-park", { startedAt: longAgo, progress: { toolCalls: 1, lastUpdate: longAgo } })
     parked.manager["tasks"].set(parkedTask.id, parkedTask)
-    const idle = createManager({ status: { type: "busy" } }, "ses-old-busy", config)
-    const idleTask = createRunningTask("ses-old-busy", { startedAt: longAgo, progress: { toolCalls: 1, lastUpdate: longAgo } })
-    idle.manager["tasks"].set(idleTask.id, idleTask)
+    const busy = createManager({ status: { type: "busy" } }, "ses-old-busy", config)
+    const busyTask = createRunningTask("ses-old-busy", { startedAt: longAgo, progress: { toolCalls: 1, lastUpdate: longAgo } })
+    busy.manager["tasks"].set(busyTask.id, busyTask)
 
     // when
     await poll(parked.manager)
-    await poll(idle.manager)
+    await poll(busy.manager, 3)
     await parked.manager.shutdown()
-    await idle.manager.shutdown()
+    await busy.manager.shutdown()
 
     // then
-    expect(parkedTask.status).toBe("running")
-    expect(idleTask.status).not.toBe("running")
+    expect([parkedTask.status, busyTask.status]).toEqual(["running", "running"])
+    expect(parked.wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK PAUSED]"])
+    expect(busy.wakes.map((wake) => [wake.notification.split("\n")[1], wake.shouldReply])).toEqual([["[BACKGROUND TASK SILENT]", true]])
   })
 
   test("#given a task launched with wake none #when its child parks #then the notice waits for the parent's next turn", async () => {

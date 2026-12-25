@@ -148,7 +148,8 @@ export async function readStoredPark(
   }
 }
 
-function header(task: BackgroundTask, title: string): string {
+/** The head of a notice about a child that still runs. */
+export function childNoticeHeader(task: BackgroundTask, title: string): string {
   return `<system-reminder>
 [${title}]
 **ID:** \`${task.id}\`
@@ -195,7 +196,7 @@ export function childPausedNotice(
   const answer = answerReady
     ? `It had finished its answer when it was paused. You can read it now with \`background_output(task_id="${task.id}", full_session=true, from_end=true, message_limit=5)\`; the task reports it as its result once the pause ends.\n\n`
     : ""
-  return `${header(task, "BACKGROUND TASK PAUSED")}
+  return `${childNoticeHeader(task, "BACKGROUND TASK PAUSED")}
 - Paused at: ${new Date(pause.at).toISOString()}
 - Paused by: ${pause.by}${pause.reason ? `\n- Reason: ${pause.reason}` : ""}${pause.route ? `\n- Refused route: \`${pause.route}\`` : ""}
 
@@ -205,7 +206,7 @@ ${answer}${ends} The task is still running and is not cancelled for inactivity w
 
 export function childResumedNotice(task: BackgroundTask, pausedAt: number): string {
   const minutes = Math.max(1, Math.round((Date.now() - pausedAt) / 60_000))
-  return `${header(task, "BACKGROUND TASK RESUMED")}
+  return `${childNoticeHeader(task, "BACKGROUND TASK RESUMED")}
 
 Its session, paused at ${new Date(pausedAt).toISOString()}, was unpaused after about ${minutes} min and the task is running again; its result arrives as usual.
 </system-reminder>`

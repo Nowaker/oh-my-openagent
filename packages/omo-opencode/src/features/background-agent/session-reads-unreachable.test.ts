@@ -29,9 +29,9 @@ describe("session reads against an unreachable server", () => {
     expect(await checkSessionExistence(clientThatRejects(UNREACHABLE), "ses-1")).toBe("missing")
   })
 
-  test("#given the server cannot be reached #when reading activity #then no activity is reported", async () => {
+  test("#given the server cannot be reached #when reading activity #then the answer is unavailable", async () => {
     const lookup = await getSessionActivityFromClient(clientThatRejects(UNREACHABLE), "ses-1")
-    expect(lookup.type).toBe("missing")
+    expect(lookup.type).toBe("unavailable")
   })
 
   test("#given a rejected connection reported in the response #when checking existence #then it is treated the same as a thrown one", async () => {
