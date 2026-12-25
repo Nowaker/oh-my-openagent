@@ -233,7 +233,7 @@ This table is the `[opencode].agents` surface only. Shared-base agents use the c
 | `reasoningEffort` | string                  | Deprecated compatibility input; use `reasoning`                 |
 | `textVerbosity`   | string                  | Text verbosity: `low`, `medium`, `high`                         |
 | `providerOptions` | object                  | Provider-specific options                                       |
-| `ultrawork`       | object                  | Per-message ultrawork model and reasoning override              |
+| `ultrawork`       | object                  | Per-message ultrawork model and reasoning override; its reasoning also replaces an effort you picked for that message |
 | `compaction`      | object                  | Compaction model and reasoning override                         |
 
 #### Anthropic Extended Thinking

@@ -78,7 +78,7 @@ describe("scheduleDeferredModelOverride", () => {
     rmSync(tempDir, { recursive: true, force: true })
   })
 
-  function insertMessage(id: string, model: { providerID: string; modelID: string }) {
+  function insertMessage(id: string, model: { providerID: string; modelID: string; variant?: string }) {
     const db = new Database(dbPath)
     const stmt = db.prepare(`INSERT INTO message (id, session_id, data) VALUES (?, ?, ?)`)
     try {
@@ -171,9 +171,9 @@ describe("scheduleDeferredModelOverride", () => {
     expect(retryExhaustedCall).toBeDefined()
   })
 
-  test("should not update variant fields when variant is undefined", async () => {
+  test("should drop the replaced model's variant when variant is undefined", async () => {
     //#given
-    insertMessage("msg_003", { providerID: "anthropic", modelID: "claude-sonnet-4-6" })
+    insertMessage("msg_003", { providerID: "openai", modelID: "gpt-6.2-sol", variant: "xhigh" })
 
     //#when
     await scheduleDeferredModelOverride("msg_003", { providerID: "anthropic", modelID: "claude-opus-4-7" })

@@ -1,3 +1,4 @@
+import { lowerReasoningForModel } from "../../shared/agent-variant"
 import { log } from "../../shared/logger"
 import { getTaskToastManager } from "../../features/task-toast-manager"
 import type { ChatMessageHandlerOutput, ChatMessageInput } from "../../plugin/chat-message"
@@ -5,7 +6,7 @@ import type { ChatMessageHandlerOutput, ChatMessageInput } from "../../plugin/ch
 export async function applyFallbackToChatMessage(params: {
   input: ChatMessageInput
   output: ChatMessageHandlerOutput
-  fallback: { providerID: string; modelID: string; variant?: string }
+  fallback: { providerID: string; modelID: string; variant?: string; reasoning?: string }
   toast?: (input: {
     title: string
     message: string
@@ -24,17 +25,18 @@ export async function applyFallbackToChatMessage(params: {
   const { sessionID } = input
   if (!sessionID) return
 
+  const variant = fallback.variant ?? lowerReasoningForModel(fallback.reasoning, fallback).variant
   output.message["model"] = {
     providerID: fallback.providerID,
     modelID: fallback.modelID,
-    ...(fallback.variant !== undefined ? { variant: fallback.variant } : {}),
+    ...(variant !== undefined ? { variant } : {}),
   }
 
   if (toast) {
-    const key = `${sessionID}:${fallback.providerID}/${fallback.modelID}:${fallback.variant ?? ""}`
+    const key = `${sessionID}:${fallback.providerID}/${fallback.modelID}:${variant ?? ""}`
     if (lastToastKey.get(sessionID) !== key) {
       lastToastKey.set(sessionID, key)
-      const variantLabel = fallback.variant ? ` (${fallback.variant})` : ""
+      const variantLabel = variant ? ` (${variant})` : ""
       await Promise.resolve(
         toast({
           title: "Model fallback",
@@ -52,14 +54,14 @@ export async function applyFallbackToChatMessage(params: {
         sessionID,
         providerID: fallback.providerID,
         modelID: fallback.modelID,
-        variant: fallback.variant,
+        variant,
       }),
     )
   }
 
   const toastManager = getTaskToastManager()
   if (toastManager) {
-    const variantLabel = fallback.variant ? ` (${fallback.variant})` : ""
+    const variantLabel = variant ? ` (${variant})` : ""
     toastManager.updateTaskModelBySession(sessionID, {
       model: `${fallback.providerID}/${fallback.modelID}${variantLabel}`,
       type: "runtime-fallback",

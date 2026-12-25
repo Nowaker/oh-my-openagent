@@ -82,7 +82,8 @@ function tryUpdateMessageModel(
   variant?: string,
 ): boolean {
   const stmt = db.prepare(
-    `UPDATE message SET data = json_set(data, '$.model.providerID', ?, '$.model.modelID', ?) WHERE id = ?`,
+    // The variant belongs to the model it replaces.
+    `UPDATE message SET data = json_set(json_remove(data, '$.model.variant'), '$.model.providerID', ?, '$.model.modelID', ?) WHERE id = ?`,
   )
   try {
     const result = stmt.run(targetModel.providerID, targetModel.modelID, messageId)
