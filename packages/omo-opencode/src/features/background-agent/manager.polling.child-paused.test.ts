@@ -33,14 +33,14 @@ function createPluginContext(client: object): PluginInput {
 type Wake = { readonly notification: string; readonly shouldReply: boolean }
 
 function createManager(
-  state: { status: Record<string, unknown>; storedPause?: () => unknown; session?: () => unknown; messages?: unknown[] | (() => unknown[]); todos?: () => unknown[]; goal?: boolean },
+  state: { status: Record<string, unknown>; statuses?: () => unknown; storedPause?: () => unknown; session?: () => unknown; messages?: unknown[] | (() => unknown[]); todos?: () => unknown[]; goal?: boolean },
   sessionID: string,
   config?: object,
 ) {
   const aborted: string[] = []
   const client = {
     session: {
-      status: async () => ({ data: { [sessionID]: state.status } }),
+      status: async () => state.statuses?.() ?? ({ data: { [sessionID]: state.status } }),
       get: async () => state.session?.() ?? ({ data: { id: sessionID, metadata: { pause: state.storedPause ? state.storedPause() : state.status.paused } } }),
       prompt: async () => ({}),
       promptAsync: async () => ({}),
@@ -59,10 +59,24 @@ function createManager(
     hasActiveGoal: () => state.goal === true,
   })
   const wakes: Wake[] = []
+  const waiting: Array<{ readonly count: number; readonly resolve: () => void }> = []
   manager["queuePendingParentWake"] = (_parent: string, notification: string, _context: unknown, shouldReply: boolean) => {
     wakes.push({ notification, shouldReply })
+    for (const { count, resolve } of waiting) if (wakes.length >= count) resolve()
   }
-  return { manager, wakes, aborted }
+  /** Resolves once the parent was sent that many notices; the last one of a run is queued after its poll. */
+  const told = async (count: number): Promise<void> => {
+    if (wakes.length >= count) return
+    const { promise, resolve, reject } = Promise.withResolvers<void>()
+    waiting.push({ count, resolve })
+    const timeout = setTimeout(() => reject(new Error(`the parent was told ${wakes.length} of ${count} notices`)), 5_000)
+    try {
+      await promise
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+  return { manager, wakes, aborted, told }
 }
 
 function createRunningTask(sessionId: string, over: Partial<BackgroundTask> = {}): BackgroundTask {
@@ -773,8 +787,9 @@ describe("a child whose pause ended, until it is seen running", () => {
   const RESUMED = "[BACKGROUND TASK RESUMED]"
 
   async function pausedChild(sessionID: string, messages: unknown[]) {
-    const state = { status: { type: "idle", paused: paused(started + 50) } as Record<string, unknown>, messages }
-    const rig = createManager({ get status() { return state.status }, messages: () => state.messages }, sessionID)
+    const state: { status: Record<string, unknown>; messages: unknown[]; statuses?: () => unknown; read?: () => unknown[] } =
+      { status: { type: "idle", paused: paused(started + 50) }, messages }
+    const rig = createManager({ get status() { return state.status }, statuses: () => state.statuses?.(), messages: () => state.read?.() ?? state.messages }, sessionID)
     const task = createRunningTask(sessionID, { startedAt: new Date(started), runOutputSince: started })
     rig.manager["tasks"].set(task.id, task)
     await poll(rig.manager)
@@ -828,7 +843,7 @@ describe("a child whose pause ended, until it is seen running", () => {
     expect(heads(wakes)).toEqual([PAUSED, RESUMED])
   })
 
-  test("#given a subagent of its own still runs #when the unpaused child stays idle #then it is not ended until that one is gone", async () => {
+  test("#given a subagent of its own still runs #when the unpaused child stays idle #then it is not ended before that one is gone for the whole wait", async () => {
     const { manager, wakes, state, task } = await pausedChild("ses-own-work", cutOff)
     const own = createRunningTask("ses-own-work-child", { parentSessionId: "ses-own-work" })
     manager["tasks"].set(own.id, own)
@@ -840,26 +855,31 @@ describe("a child whose pause ended, until it is seen running", () => {
     const waiting = { heads: heads(wakes), status: task.status }
     own.status = "completed"
     await poll(manager)
+    const rightAfter = task.status
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS)
     const status = task.status
     await manager.shutdown()
 
     expect(waiting).toEqual({ heads: [PAUSED], status: "running" })
-    expect(status).toBe("interrupt")
+    expect([rightAfter, status]).toEqual(["running", "interrupt"])
   })
 
   test.each([
     ["in the middle of its turn", cutOff],
     ["before it wrote anything", []],
-  ])("#given a pause that is cleared without anything running the child %s #when it stayed idle over the whole wait #then the task ends as interrupted with that reason, and never as RESUMED or COMPLETED", async (name, messages) => {
-    const { manager, wakes, state, task } = await pausedChild(`ses-nothing-runs-${name.length}`, messages)
+  ])("#given a pause that is cleared without anything running the child %s #when it stayed idle over the whole wait #then the task ends as interrupted with that reason, never as RESUMED or COMPLETED, and the child is not aborted", async (name, messages) => {
+    const { manager, wakes, aborted, told, state, task } = await pausedChild(`ses-nothing-runs-${name.length}`, messages)
 
     state.status = { type: "idle" }
     await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
     const before = task.status
-    await poll(manager, 2)
+    await poll(manager)
+    await told(2)
+    const abortedByPoll = [...aborted]
     await manager.shutdown()
 
     expect(before).toBe("running")
+    expect(abortedByPoll).toEqual([])
     expect(task.status).toBe("interrupt")
     expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]"])
     expect(wakes[1]?.notification).toContain(new Date(started + 50).toISOString())
@@ -886,11 +906,66 @@ describe("a child whose pause ended, until it is seen running", () => {
     expect(heads(wakes)).toEqual([PAUSED, RESUMED])
   })
 
+  const answered = [...cutOff, step("msg_4", "msg_1", 40_000, "stop")]
+  test.each([
+    ["a prompt is stored", { messages: [...cutOff, prompt("msg_3", 40_000)] }, UNANSWERED_PROMPT_IDLE_POLLS + 5, "running", []],
+    ["a first prompt is stored", { before: [], messages: [prompt("msg_3", 40_000)] }, UNANSWERED_PROMPT_IDLE_POLLS + 5, "running", []],
+    ["the child starts and finishes", { messages: answered }, 1, "completed", ["[BACKGROUND TASK COMPLETED]"]],
+  ] as const)("#given %s during the last status request, which answers idle #when polls go on #then the task is not interrupted and the child is not aborted", async (name, change, polls, expected, results) => {
+    const { manager, wakes, aborted, told, state, task } = await pausedChild(`ses-last-look-${name.length}`, "before" in change ? [...change.before] : cutOff)
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+
+    let requests = 0
+    state.statuses = () => {
+      // The poll's own read is the first one, the last look before the end the second.
+      if (++requests === 2) state.messages = [...change.messages]
+      return undefined
+    }
+    await poll(manager)
+    const atLastLook = { requests, status: task.status, heads: heads(wakes), aborted: [...aborted] }
+    await poll(manager, polls)
+    await told(1 + results.length)
+    const status = task.status
+    await manager.shutdown()
+
+    expect(atLastLook).toEqual({ requests: 2, status: "running", heads: [PAUSED], aborted: [] })
+    expect(status).toBe(expected)
+    expect(heads(wakes)).toEqual([PAUSED, ...results])
+  })
+
+  test.each(["status", "history"] as const)("#given the last read of the %s fails #when the poll would end the child #then the task stays open and its wait starts over", async (failing) => {
+    const { manager, wakes, aborted, told, state, task } = await pausedChild(`ses-last-look-fails-${failing}`, cutOff)
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+
+    let requests = 0
+    const lastLook = () => {
+      if (++requests === 2) throw new Error("database is locked")
+    }
+    if (failing === "status") state.statuses = lastLook
+    else state.read = () => (lastLook(), state.messages)
+    await poll(manager)
+    const atLastLook = { requests, status: task.status }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS - 1)
+    const beforeNextLook = task.status
+    await poll(manager)
+    await told(2)
+    const abortedByPoll = [...aborted]
+    await manager.shutdown()
+
+    expect(atLastLook).toEqual({ requests: 2, status: "running" })
+    expect([beforeNextLook, task.status]).toEqual(["running", "interrupt"])
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]"])
+    expect(abortedByPoll).toEqual([])
+  })
+
   test("#given a child paused after its answer #when the pause ends and nothing is left to run #then its result is reported without RESUMED", async () => {
-    const { manager, wakes, state } = await pausedChild("ses-answered", [prompt("msg_1", 10), step("msg_2", "msg_1", 20, "stop")])
+    const { manager, wakes, told, state } = await pausedChild("ses-answered", [prompt("msg_1", 10), step("msg_2", "msg_1", 20, "stop")])
 
     state.status = { type: "idle" }
-    await poll(manager, 2)
+    await poll(manager)
+    await told(2)
     await manager.shutdown()
 
     expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK COMPLETED]"])

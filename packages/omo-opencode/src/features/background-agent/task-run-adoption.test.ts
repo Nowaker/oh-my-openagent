@@ -335,10 +335,10 @@ test("two owners that both retry after the old one is gone adopt its child once"
   const seen: Seen = { adopted: [], notices: [] }
   const statuses = { ses_contended_later: { type: "busy" } }
   const both = [recovery(statuses, seen), recovery(statuses, seen)]
-  // The one that adopts answers for its run from then on, as a live owner does.
-  const adopting = new TaskWorkerOwnership(async () => "owned")
-  const identity = { owner: await adopting.open() }
-  for (const recovering of both) Object.assign(recovering["deps"], { ownerIdentity: async () => identity })
+  // Each has an identity of its own, and the one that adopts answers for its run from then on, as a live owner does.
+  const responders = both.map(() => new TaskWorkerOwnership(async () => "owned"))
+  const owners = await Promise.all(responders.map((responder) => responder.open()))
+  for (const [index, recovering] of both.entries()) Object.assign(recovering["deps"], { ownerIdentity: async () => ({ owner: owners[index] }) })
   try {
     await Promise.all(both.map((recovering) => recovering.startup(parent)))
     leaving.close()
@@ -349,10 +349,11 @@ test("two owners that both retry after the old one is gone adopt its child once"
   } finally {
     for (const recovering of both) recovering.close()
     leaving.close()
-    adopting.close()
+    for (const responder of responders) responder.close()
   }
 
   expect(seen).toEqual({ adopted: ["ses_contended_later"], notices: [] })
+  expect(owners.map(({ id }) => id)).toContain(new TaskRunStore().list(parent)[0]?.owner.id ?? "none")
 }))
 
 test("a startup pass that keeps failing gives up after its retries and leaves the run to parent activity", () => inScratchData(async () => {

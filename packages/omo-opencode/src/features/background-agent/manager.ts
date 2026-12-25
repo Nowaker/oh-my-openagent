@@ -95,6 +95,7 @@ import {
   CHILD_HISTORY_WINDOW,
   earlierMessages,
   endedEarly,
+  idleProgress,
   isCompaction,
   isOpenToolCall,
   isUnfinishedStep,
@@ -2981,19 +2982,30 @@ The fallback retry session is now created and can be inspected directly.
     }
   }
 
-  /** Ends a run whose child's pause is gone although nothing took its turn up, unless the child has started since the poll read it. */
-  private async interruptNotResumed(task: BackgroundTask, sessionID: string, pausedAt: number, isCurrent: () => boolean): Promise<void> {
+  /**
+   * Ends a run whose child's pause is gone although nothing took its turn up. What the poll saw is read again first, the
+   * history after the status: a prompt or an answer stored meanwhile, work of its own or a failed read leaves the run open
+   * and starts its wait over. The child is idle, so it is not aborted: that could only hit a prompt that has just arrived.
+   */
+  private async interruptNotResumed(task: BackgroundTask, sessionID: string, pausedAt: number, seen: ChildHistory, isCurrent: () => boolean): Promise<void> {
     const statuses = await this.readSessionStatuses()
-    if (!statuses || !isCurrent()) return
-    const status = statuses[sessionID]
-    if (readChildPause(status, task.parentSessionId) || (status && isActiveSessionStatus(status.type))) return
-    await this.interruptTaskFromAsyncPromptFailure(task, notResumedError(pausedAt), "unpaused child that did not go on")
+    if (!isCurrent()) return
+    const status = statuses?.[sessionID]
+    const history = statuses ? await this.readChildHistory(sessionID) : "unreadable"
+    if (!isCurrent()) return
+    if (history === "unreadable" || idleProgress(history.messages).mark !== idleProgress(seen.messages).mark || this.hasOwnWork(sessionID) ||
+      readChildPause(status, task.parentSessionId) || (status && isActiveSessionStatus(status.type))) {
+      resetTurnWaits(task)
+      return
+    }
+    await this.interruptTaskFromAsyncPromptFailure(task, notResumedError(pausedAt), "unpaused child that did not go on", { abort: false })
   }
 
   private async interruptTaskFromAsyncPromptFailure(
     task: BackgroundTask,
     errorMessage: string,
     reason: string,
+    { abort = true }: { readonly abort?: boolean } = {},
   ): Promise<void> {
     if (task.sessionId && this.resumeHandoffs.has(task.sessionId)) return
     // Reserve a notification-preparation slot for the parent BEFORE flipping the
@@ -3052,7 +3064,7 @@ The fallback retry session is now created and can be inspected directly.
     if (task.sessionId) {
       clearDelegatedChildSessionBootstrap(task.sessionId)
       SessionCategoryRegistry.remove(task.sessionId)
-      await this.abortSessionWithLogging(task.sessionId, `${reason} cleanup`)
+      if (abort) await this.abortSessionWithLogging(task.sessionId, `${reason} cleanup`)
     }
 
     this.updateBackgroundTaskMarker(notice.task.parentSessionId)
@@ -4616,7 +4628,7 @@ The task was re-queued on a fallback model after a retryable failure.
             if (settleLastTurn(task, lastTurn ?? { kind: "unfinished" }) === "wait") continue
             // A prompt that never started may be lost, but nothing says so: the silence notice covers it.
             if (lastTurn?.kind === "waiting") observed = { status: { type: "idle" } }
-            else if (!this.hasOwnWork(sessionID)) await this.interruptNotResumed(task, sessionID, task.unpausedFrom, isCurrent)
+            else await this.interruptNotResumed(task, sessionID, task.unpausedFrom, history, isCurrent)
             continue
           }
           const hasValidOutput = await this.validateSessionHasOutput(sessionID, taskOutputSince(task), history)
