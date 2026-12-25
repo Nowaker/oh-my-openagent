@@ -7,8 +7,11 @@ import { formatLostJobNotice } from "./lost-notice"
 import { openedSession, RunningJobsLedger, type RunningJobsRecord } from "./ledger"
 import type { ParentWakeReceipt, RunningJob } from "./types"
 
+/** The version of opencode's and its shell's files about a command that can outlive its opencode. */
+const SHELL_JOBS_PROTOCOL = 2
+
 /** Tells the other plugins of this process that a command that outlives its opencode is not reported lost here. */
-const SHELL_JOBS_KNOWN = Symbol.for("oh-my-openagent.shell-jobs.v1")
+const SHELL_JOBS_KNOWN = Symbol.for("oh-my-openagent.shell-jobs.v2")
 
 /** How long after start a process claims the session it opened: its server must answer before a notice can wake it. */
 export const STARTUP_CLAIM_DELAY_MS = 5_000
@@ -167,7 +170,7 @@ const shellJobsRoot = () => join(getDataDir(), "opencode", "shell-jobs")
 function canBeFollowed(root: string, id: string): boolean {
   try {
     const handle: unknown = JSON.parse(readFileSync(join(root, id, "handle.json"), "utf8"))
-    return typeof handle === "object" && handle !== null && "version" in handle && handle.version === 1
+    return typeof handle === "object" && handle !== null && "version" in handle && handle.version === SHELL_JOBS_PROTOCOL
   } catch (error) {
     if (error instanceof SyntaxError || (error instanceof Error && "code" in error && error.code === "ENOENT")) return false
     throw error
