@@ -111,6 +111,7 @@ export function resolvePinnedSubagentModel(
   executorCtx: ExecutorContext,
   provider: ModelProvider,
 ): { readonly categoryModel: DelegatedModelConfig } | { readonly error: string } {
-  const pin = resolveProviderModelPin(executorCtx.providerModels, provider, "agents", getAgentConfigKey(agentToUse))
+  const agent = getAgentConfigKey(agentToUse, executorCtx.agentOverrides)
+  const pin = resolveProviderModelPin(executorCtx.providerModels, provider, "agents", agent)
   return "error" in pin ? pin : { categoryModel: pin.model }
 }

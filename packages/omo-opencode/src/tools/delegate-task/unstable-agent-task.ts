@@ -1,5 +1,6 @@
 import type { DelegateTaskArgs, ToolContextWithMetadata, DelegatedModelConfig } from "./types"
 import type { ExecutorContext, ParentContext, SessionMessage } from "./executor-types"
+import type { FallbackEntry } from "../../shared/model-requirements"
 import { DEFAULT_SYNC_POLL_TIMEOUT_MS, getTimingConfig, resolveSyncPollBudgetMs } from "./timing"
 import { buildTaskPrompt } from "./prompt-builder"
 import { cancelUnstableAgentTask } from "./cancel-unstable-agent-task"
@@ -29,6 +30,7 @@ export async function executeUnstableAgentTask(
   categoryModel: DelegatedModelConfig | undefined,
   systemContent: string | undefined,
   actualModel: string | undefined,
+  fallbackChain?: FallbackEntry[],
 ): Promise<string> {
   const { manager, client, syncPollTimeoutMs, sisyphusAgentConfig } = executorCtx
   let cleanupReason: string | undefined
@@ -48,6 +50,7 @@ export async function executeUnstableAgentTask(
       parentAgent: parentContext.agent,
       parentTools: getSessionTools(parentContext.sessionID),
       model: categoryModel,
+      fallbackChain,
       skills: args.load_skills.length > 0 ? args.load_skills : undefined,
       skillContent: systemContent,
       category: args.category,
@@ -57,17 +60,17 @@ export async function executeUnstableAgentTask(
 
     const timing = getTimingConfig()
     const waitStart = Date.now()
-    let sessionID = task.sessionId
-    while (!sessionID && Date.now() - waitStart < timing.WAIT_FOR_SESSION_TIMEOUT_MS) {
+    let startedSessionID = task.sessionId
+    while (!startedSessionID && Date.now() - waitStart < timing.WAIT_FOR_SESSION_TIMEOUT_MS) {
       if (ctx.abort?.aborted) {
         cleanupReason = "Parent aborted while waiting for unstable task session start"
         return `Task aborted while waiting for session to start.\n\nTask ID: ${task.id}`
       }
       await new Promise((resolve) => setTimeout(resolve, timing.WAIT_FOR_SESSION_INTERVAL_MS))
       const updated = manager.getTask(task.id)
-      sessionID = updated?.sessionId
+      startedSessionID = updated?.sessionId
     }
-    if (!sessionID) {
+    if (!startedSessionID) {
       cleanupReason = "Unstable task session start timed out before session became available"
       return formatDetailedError(
         new Error(`Task failed to start within timeout (30s). Task ID: ${task.id}, Status: ${task.status}`),
@@ -80,7 +83,14 @@ export async function executeUnstableAgentTask(
       )
     }
 
-    const bgTaskMeta = {
+    /** The child's session and model now: a retry on a fallback model runs in a session of its own. */
+    let sessionID = startedSessionID
+    const modelNow = () => manager.getTask(task.id)?.model ?? categoryModel
+    const modelName = () => {
+      const model = modelNow()
+      return model ? `${model.providerID}/${model.modelID}` : actualModel
+    }
+    const publishSession = () => publishToolMetadata(ctx, {
       title: args.description,
       metadata: {
         prompt: args.prompt,
@@ -96,12 +106,12 @@ export async function executeUnstableAgentTask(
         backgroundTaskId: task.id,
         sessionId: sessionID,
         command: args.command,
-        model: resolveMetadataModel(categoryModel, parentContext.model),
+        model: resolveMetadataModel(modelNow(), parentContext.model),
       },
-    }
-    await publishToolMetadata(ctx, bgTaskMeta)
+    })
+    await publishSession()
 
-    const taskMetadataBlock = buildTaskMetadataBlock({
+    const taskMetadataBlock = () => buildTaskMetadataBlock({
       sessionId: sessionID,
       backgroundTaskId: task.id,
       agent: agentToUse,
@@ -120,6 +130,12 @@ export async function executeUnstableAgentTask(
     /** The child is idle on the same unfinished turn as a poll ago. */
     let stuck = false
 
+    /** Between a failed model and its fallback the task has no session, and the failed one says nothing about it. */
+    const retried = () => {
+      const now = manager.getTask(task.id)
+      return now?.status === "pending" || (now?.sessionId !== undefined && now.sessionId !== sessionID)
+    }
+
     const timeoutBudgetMs = resolveSyncPollBudgetMs(syncPollTimeoutMs, DEFAULT_SYNC_POLL_TIMEOUT_MS)
     while (clock.elapsedMs() < timeoutBudgetMs) {
       if (ctx.abort?.aborted) {
@@ -128,6 +144,13 @@ export async function executeUnstableAgentTask(
       }
 
       const currentTask = manager.getTask(task.id)
+      if (currentTask?.sessionId && currentTask.sessionId !== sessionID) {
+        sessionID = currentTask.sessionId
+        stuck = false
+        stablePolls = 0
+        lastMark = undefined
+        await publishSession()
+      }
       if (
         currentTask &&
         (currentTask.status === "interrupt" || currentTask.status === "error" || currentTask.status === "cancelled")
@@ -144,6 +167,8 @@ export async function executeUnstableAgentTask(
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(timingCfg.POLL_INTERVAL_MS, Math.max(1, remainingBudgetMs))),
       )
+
+      if (retried()) continue
 
       const statusResult = await client.session.status()
       const allStatuses = normalizeSDKResponse(statusResult, {} as Record<string, { type: string }>)
@@ -165,6 +190,7 @@ export async function executeUnstableAgentTask(
       const msgs = normalizeSDKResponse(messagesCheck, [] as Parameters<typeof idleProgress>[0], {
         preferResponseOnMissingData: true,
       })
+      if (retried()) continue
       // The newest messages, not their count, show progress: a limited read stops counting at its limit.
       const progress = idleProgress(msgs)
       stuck = progress.unfinished && progress.mark === lastMark
@@ -202,11 +228,11 @@ ${terminalStatus.error ? `Error: ${terminalStatus.error}` : ""}
 
 Duration: ${duration}
 Agent: ${agentToUse}${args.category ? ` (category: ${args.category})` : ""}
-Model: ${actualModel}
+Model: ${modelName()}
 
 The task session may contain partial results.
 
-${taskMetadataBlock}`
+${taskMetadataBlock()}`
     }
 
     if (!completedDuringMonitoring) {
@@ -219,11 +245,11 @@ Timeout budget: ${timeoutBudgetMs}ms
 
 Duration: ${duration}
 Agent: ${agentToUse}${args.category ? ` (category: ${args.category})` : ""}
-Model: ${actualModel}
+Model: ${modelName()}
 
 The task session may still contain partial results.
 
-${taskMetadataBlock}`
+${taskMetadataBlock()}`
     }
 
     const messagesResult = await client.session.messages({ path: { id: sessionID } })
@@ -268,7 +294,7 @@ ${why}
 Session ID: ${sessionID}
 Duration: ${duration}
 Agent: ${agentToUse}${args.category ? ` (category: ${args.category})` : ""}
-Model: ${actualModel}
+Model: ${modelName()}
 
 ---
 
@@ -276,12 +302,12 @@ PARTIAL RESULT:
 
 ${textContent || "(No text output)"}
 
-${taskMetadataBlock}`
+${taskMetadataBlock()}`
     }
 
     return `SUPERVISED TASK COMPLETED SUCCESSFULLY
 
-IMPORTANT: This model (${actualModel}) is marked as unstable/experimental.
+IMPORTANT: This model (${modelName()}) is marked as unstable/experimental.
 Your run_in_background=false was automatically converted to background mode for reliability monitoring.
 
 Duration: ${duration}
@@ -299,7 +325,7 @@ RESULT:
 
 ${textContent || "(No text output)"}
 
-${taskMetadataBlock}`
+${taskMetadataBlock()}`
   } catch (error) {
     if (!cleanupReason) {
       cleanupReason = "exception"

@@ -5,6 +5,7 @@ import { __resetModelCache } from "../../shared/model-availability"
 import * as storageDetection from "../../shared/opencode-storage-detection"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import * as availableModels from "./available-models"
 import { resolveTaskModelPick, type TaskModelTarget } from "./task-model-default"
 import { __resetTimingConfig, __setTimingConfig } from "./timing"
 import { createDelegateTask } from "./tools"
@@ -37,6 +38,7 @@ const PROVIDER_MODELS: ProviderModelsConfig = {
 const CATALOG: Record<string, Record<string, string[]>> = {
   openai: { "gpt-6.1-sol": ["low", "high"], "gpt-6-luna-fast": ["low"], "gpt-6.2-sol": ["high", "xhigh"] },
   anthropic: { "claude-haiku-5-5": [], "claude-sonnet-5-5": ["medium"] },
+  "openai-prioritized": { "gpt-6.2-sol": ["high", "xhigh"] },
 }
 const AGENTS = [
   { name: "explore", mode: "subagent", model: { providerID: "openai", modelID: "gpt-6-luna-fast" }, variant: "low" },
@@ -58,8 +60,17 @@ const toolContext = {
 
 function createHarness(
   options: Partial<DelegateTaskToolOptions> = {},
-  { parentModel, broken }: { readonly parentModel?: Model; readonly broken?: "agents" | "config" | "messages" } = {},
+  {
+    parentModel,
+    broken,
+    agents = AGENTS,
+  }: {
+    readonly parentModel?: Model
+    readonly broken?: "agents" | "config" | "messages" | "message"
+    readonly agents?: ReadonlyArray<object>
+  } = {},
 ) {
+  const routeReads: unknown[] = []
   const launches: LaunchInput[] = []
   const prompts: LaunchInput[] = []
   const prompt = async ({ body }: { body: LaunchInput }) => {
@@ -68,7 +79,7 @@ function createHarness(
   }
   const failed = { error: { name: "UnknownError", data: { message: "database is locked" } } }
   const client = {
-    app: { agents: async () => (broken === "agents" ? failed : { data: AGENTS }) },
+    app: { agents: async () => (broken === "agents" ? failed : { data: agents }) },
     config: {
       get: async () => (broken === "config" ? failed : { data: { model: "anthropic/claude-sonnet-5-5" } }),
       providers: async () => ({
@@ -90,6 +101,11 @@ function createHarness(
       create: async () => ({ data: { id: "ses_child" } }),
       prompt,
       promptAsync: prompt,
+      message: async ({ path }: { path: object }) => {
+        routeReads.push(path)
+        if (broken === "message") return failed
+        return { data: { info: { role: "assistant", providerID: parentModel?.providerID ?? "anthropic" } } }
+      },
       messages: async ({ path }: { path: { id: string } }) =>
         broken === "messages"
           ? failed
@@ -133,7 +149,7 @@ function createHarness(
       ...options,
     }),
   )
-  return { tool, client, launches, prompts }
+  return { tool, client, launches, prompts, routeReads }
 }
 
 /** The engine's lookup, which records what it is asked. */
@@ -154,11 +170,15 @@ function lookup(answer: (target: TaskModelTarget) => Promise<Pick | undefined> =
 async function run(
   tool: ReturnType<typeof createDelegateTask>,
   args: Record<string, unknown>,
-  { taskModelDefault }: { readonly taskModelDefault?: unknown } = {},
+  { taskModelDefault, autoSwitch }: { readonly taskModelDefault?: unknown; readonly autoSwitch?: unknown } = {},
 ): Promise<string> {
   const result = await tool.execute(
     unsafeTestValue({ description: "pick test", prompt: "say hi", load_skills: [], ...args }),
-    unsafeTestValue({ ...toolContext, ...(taskModelDefault ? { taskModelDefault } : {}) }),
+    unsafeTestValue({
+      ...toolContext,
+      ...(taskModelDefault ? { taskModelDefault } : {}),
+      ...(autoSwitch ? { autoSwitch } : {}),
+    }),
   )
   return typeof result === "string" ? result : JSON.stringify(result)
 }
@@ -269,6 +289,32 @@ describe("a model picked for a subtask", () => {
     else expect(prompts[0]).toMatchObject({ model: { providerID: "openai", modelID: "gpt-6.2-sol" }, variant: "xhigh" })
   })
 
+  test("on a loaner tier stays on that tier, with the same model on the usual provider first when it fails", async () => {
+    const tier = { providerID: "openai-prioritized", modelID: "gpt-6.2-sol", variant: "high" }
+    const { tool, launches, prompts } = createHarness({
+      userCategories: { quick: { model: "openai/gpt-6.2-sol", variant: "high" } },
+      syncPollTimeoutMs: 50,
+    })
+    const engine = lookup(async () => ({ model: "openai-prioritized/gpt-6.2-sol", variant: "high" }))
+    await run(tool, { category: "quick" }, engine)
+    await run(tool, { subagent_type: "explore" }, engine)
+    await run(tool, { category: "quick", run_in_background: false }, engine)
+    expect(launches.map(({ model }) => model)).toEqual([tier, tier])
+    expect(launches[0]?.fallbackChain?.[0]).toMatchObject({ providers: ["openai"], model: "gpt-6.2-sol" })
+    expect(prompts[0]).toMatchObject({ model: { providerID: tier.providerID, modelID: tier.modelID }, variant: "high" })
+  })
+
+  test("is found by the config key of an agent with a name of its own", async () => {
+    const { tool, launches } = createHarness(
+      { agentOverrides: { explore: { displayName: "Kundschafter" } } },
+      { agents: [{ name: "Kundschafter", mode: "subagent" }] },
+    )
+    const engine = lookup()
+    await run(tool, { subagent_type: "Kundschafter" }, engine)
+    expect(engine.asked).toEqual([{ kind: "agent", name: "explore" }])
+    expect(launches.map(({ agent, model }) => [agent, model])).toEqual([["Kundschafter", PICKED_MODEL]])
+  })
+
   test("is asked for once per fan-out call and anew on the next one", async () => {
     const { tool, launches } = createHarness()
     let pick: Pick | undefined = PICK
@@ -301,13 +347,15 @@ describe("no model is asked for", () => {
     expect(engine.asked).toEqual([])
   })
 
-  test.each(["anthropic-cybersec", "anthropic-restricted"])("under a parent on %s", async (providerID) => {
-    const { tool, launches } = createHarness({}, { parentModel: { providerID, modelID: "claude-opus-5-5" } })
+  test("for Hephaestus under a name of its own", async () => {
+    const { tool, launches } = createHarness(
+      { agentOverrides: { hephaestus: { displayName: "Schmied" } } },
+      { agents: [{ name: "Schmied", mode: "all" }] },
+    )
     const engine = lookup()
-    await run(tool, { category: "quick" }, engine)
-    await run(tool, { subagent_type: "explore" }, engine)
+    await run(tool, { subagent_type: "Schmied" }, engine)
     expect(engine.asked).toEqual([])
-    expect(launches.map(({ model }) => model?.modelID)).toEqual(["gpt-6.1-sol", "gpt-6-luna-fast"])
+    expect(launches.map(({ agent }) => agent)).toEqual(["Schmied"])
   })
 
   test("from an engine with another version of the lookup", async () => {
@@ -316,6 +364,43 @@ describe("no model is asked for", () => {
     await run(tool, { category: "quick" }, { taskModelDefault: { ...taskModelDefault, version: 1 } })
     expect(asked).toEqual([])
     expect(launches[0]?.model).toEqual(JUNIOR_MODEL)
+  })
+})
+
+describe("the route of the calling session", () => {
+  test.each(["anthropic-cybersec", "anthropic-restricted"])("on %s is kept, whatever is picked", async (providerID) => {
+    const { tool, launches } = createHarness({}, { parentModel: { providerID, modelID: "claude-opus-5-5" } })
+    const results = [
+      await run(tool, { category: "quick" }, lookup()),
+      await run(tool, { subagent_type: "explore" }, lookup()),
+      await run(tool, { category: "quick" }, lookup(() => Promise.reject(new Error("database is locked")))),
+    ]
+    expect(launches.map(({ model }) => model?.modelID)).toEqual(["gpt-6.1-sol", "gpt-6-luna-fast", "gpt-6.1-sol"])
+    expect(results.join()).not.toContain("picked")
+  })
+
+  test("is read from the calling turn alone, and only when something is picked", async () => {
+    const { tool, routeReads } = createHarness()
+    await run(tool, { category: "quick" }, lookup(async () => undefined))
+    expect(routeReads).toEqual([])
+    await run(tool, { category: "quick" }, lookup())
+    expect(routeReads).toEqual([{ id: toolContext.sessionID, messageID: toolContext.messageID }])
+  })
+
+  test("leaves the setting when it cannot be read, and the result says why", async () => {
+    const { tool, launches } = createHarness({}, { broken: "message" })
+    const result = await run(tool, { category: "quick" }, lookup())
+    expect(launches[0]?.model).toEqual(JUNIOR_MODEL)
+    expect(result).toContain("the provider this session runs on could not be read; using openai/gpt-6.1-sol low.")
+  })
+
+  test("is the engine's when it switched the session", async () => {
+    const preferred = { agent: "sisyphus", providerID: "anthropic", modelID: "claude-opus-5-5", variant: "high" }
+    const effective = { agent: "hephaestus", providerID: "openai", modelID: "gpt-6.2-sol", variant: "xhigh" }
+    const { tool, launches, routeReads } = createHarness({}, { broken: "message" })
+    await run(tool, { category: "quick" }, { ...lookup(), autoSwitch: { version: 1, preferred, effective } })
+    expect(launches[0]?.model).toEqual(PICKED_MODEL)
+    expect(routeReads).toEqual([])
   })
 })
 
@@ -352,9 +437,9 @@ describe("a pick that cannot be used", () => {
     jest.useFakeTimers()
     try {
       const waiting = resolveTaskModelPick(
-        lookup(() => new Promise(() => {})).taskModelDefault,
+        { ...toolContext, taskModelDefault: lookup(() => new Promise(() => {})).taskModelDefault },
         { kind: "agent", name: "explore" },
-        createHarness().client,
+        unsafeTestValue(createHarness().client),
       )
       jest.advanceTimersByTime(2_000)
       expect(await waiting).toEqual({ kind: "unused", reason: "no answer in 2000 ms" })
@@ -417,6 +502,38 @@ describe("the rows a model can be picked for", () => {
     await run(tool, { category: "turns" })
     await run(tool, { category: "turns" })
     expect(launches.map(({ model }) => model?.modelID)).toEqual(["gpt-6.2-sol", "claude-sonnet-5-5"])
+  })
+
+  test("carry the config key of a renamed agent, once, and leave out the excluded ones under any name", async () => {
+    const { tool } = createHarness(
+      {
+        ...options,
+        agentOverrides: {
+          explore: { displayName: "Kundschafter", model: "openai/gpt-6.2-sol", variant: "high" },
+          sisyphus: { displayName: "Dirigent" },
+        },
+      },
+      {
+        agents: [
+          { name: "Kundschafter", mode: "subagent", model: { providerID: "openai", modelID: "gpt-6.2-sol" } },
+          { name: "explore", mode: "subagent" },
+          { name: "Dirigent", mode: "all" },
+        ],
+      },
+    )
+    const { rows } = await tool.taskModelRows({ sessionID: toolContext.sessionID })
+    expect(rows.filter(({ kind }) => kind === "agent")).toEqual([
+      { kind: "agent", name: "explore", model: "openai/gpt-6.2-sol", variant: "high" },
+    ])
+  })
+
+  test("are all made from one reading of the available models", async () => {
+    const { tool } = createHarness(options)
+    const reads = spyOn(availableModels, "getAvailableModelsForDelegateTask")
+    spies.push(reads)
+    const { rows } = await tool.taskModelRows({ sessionID: toolContext.sessionID })
+    expect(rows.length).toBeGreaterThan(2)
+    expect(reads).toHaveBeenCalledTimes(1)
   })
 
   test("say when picks do not apply in the session", async () => {

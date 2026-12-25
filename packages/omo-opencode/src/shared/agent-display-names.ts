@@ -120,10 +120,19 @@ function resolveKnownAgentConfigKey(agentName: string): string | undefined {
 /**
  * Resolve an agent name (display name or config key) to its lowercase config key.
  * "Atlas - Plan Executor" -> "atlas", "Atlas (Plan Executor)" -> "atlas", "atlas" -> "atlas"
+ *
+ * @param overrides - The agents' settings: a name given there as `displayName` resolves to the agent it renames.
  */
-export function getAgentConfigKey(agentName: string): string {
+export function getAgentConfigKey(
+  agentName: string,
+  overrides?: Record<string, { displayName?: string } | undefined>,
+): string {
   const lower = stripAgentListSortPrefix(agentName).trim().toLowerCase()
-  return resolveKnownAgentConfigKey(agentName) ?? lower
+  const renamed = Object.entries(overrides ?? {}).find(
+    ([, override]) =>
+      override?.displayName && stripAgentListSortPrefix(override.displayName).trim().toLowerCase() === lower,
+  )
+  return resolveKnownAgentConfigKey(renamed?.[0] ?? agentName) ?? renamed?.[0].toLowerCase() ?? lower
 }
 
 /**

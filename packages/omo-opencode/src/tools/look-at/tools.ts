@@ -9,8 +9,14 @@ import { normalizeArgs, validateArgs } from "./look-at-arguments"
 import { prepareLookAtInput } from "./look-at-input-preparer"
 import { runLookAtSession } from "./look-at-session-runner"
 import { getMissingLookAtFilePath } from "./missing-file-error"
-import { resolveAgentModelPick } from "../delegate-task/agent-model-pick"
-import { acceptsTaskModelPicks, withUnusedPickNote } from "../delegate-task/task-model-default"
+import {
+  acceptsTaskModelPicks,
+  passOverPick,
+  resolveTaskModelPick,
+  type TaskModelTarget,
+  withUnusedPickNote,
+} from "../delegate-task/task-model-default"
+import { whyModelCannotRead } from "./model-input-support"
 
 export { normalizeArgs, validateArgs } from "./look-at-arguments"
 
@@ -20,6 +26,8 @@ export type LookAtOptions = {
   /** Reload `provider_models` per call so config edits apply without rebuilding tools. */
   readonly loadProviderModels?: () => ProviderModelsConfig | undefined
 }
+
+const PICK_TARGET: TaskModelTarget = { kind: "agent", name: MULTIMODAL_LOOKER_AGENT }
 
 const providerArgSchema = {
   provider: tool.schema
@@ -77,9 +85,11 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
       log(`[look_at] Analyzing ${sourceDescription}, goal: ${args.goal}`)
 
       try {
-        const pick = provider
-          ? undefined
-          : await resolveAgentModelPick(ctx.client, toolContext, MULTIMODAL_LOOKER_AGENT)
+        let pick = provider ? undefined : await resolveTaskModelPick(toolContext, PICK_TARGET, ctx.client)
+        if (pick?.kind === "used") {
+          const reason = await whyModelCannotRead(ctx.client, pick.model, preparedInput.inputParts)
+          if (reason) pick = passOverPick(PICK_TARGET, reason, pick.picked)
+        }
         const result = await runLookAtSession({
           ctx,
           toolContext,

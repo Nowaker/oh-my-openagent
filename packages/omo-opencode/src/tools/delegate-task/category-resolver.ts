@@ -30,8 +30,8 @@ export async function resolveCategoryExecution(
   executorCtx: ExecutorContext,
   inheritedModel: string | undefined,
   systemDefaultModel: string | undefined,
-  /** Looks only: a round-robin list keeps its turn. */
-  options: { readonly peek?: boolean } = {},
+  /** `peek` looks only: a round-robin list keeps its turn. `availableModels` is a snapshot the caller already has. */
+  options: { readonly peek?: boolean; readonly availableModels?: Set<string> } = {},
 ): Promise<CategoryResolutionResult> {
   const { client, sisyphusJuniorModel } = executorCtx
   let userCategories = executorCtx.userCategories
@@ -54,7 +54,7 @@ export async function resolveCategoryExecution(
     }
   }
 
-  const availableModels = await getAvailableModelsForDelegateTask(client)
+  const availableModels = options.availableModels ?? (await getAvailableModelsForDelegateTask(client))
 
   const resolved = resolveCategoryConfig(categoryName, {
     userCategories,

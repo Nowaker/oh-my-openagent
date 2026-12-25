@@ -1,9 +1,11 @@
 import type { ToolDefinition } from "@opencode-ai/plugin"
 import { getAgentConfigKey } from "../../shared/agent-display-names"
+import { isCybersecModel } from "../../shared/cybersec-inheritance"
 import { readEngineCatalog } from "../../shared/engine-catalog"
 import { log } from "../../shared/logger"
 import type { FallbackEntry } from "../../shared/model-requirements"
-import type { DelegatedModelConfig } from "./types"
+import { type CallingTurn, readParentProvider, withReadDeadline } from "./parent-provider"
+import type { DelegatedModelConfig, OpencodeClient } from "./types"
 
 /** What a person picks a model for: a category, or an agent by its config key. */
 export type TaskModelTarget = { readonly kind: "category" | "agent"; readonly name: string }
@@ -15,10 +17,15 @@ export type TaskModelDefault = {
   resolve(target: TaskModelTarget): Promise<{ readonly model: string; readonly variant: string | null } | undefined>
 }
 
+type UnusedPick = { readonly kind: "unused"; readonly picked?: string; readonly reason: string }
+
 export type TaskModelPick =
-  | { readonly kind: "used"; readonly model: DelegatedModelConfig }
+  | { readonly kind: "used"; readonly picked: string; readonly model: DelegatedModelConfig }
   /** Something is picked, or may be, and the task cannot run on it. */
-  | { readonly kind: "unused"; readonly picked?: string; readonly reason: string }
+  | UnusedPick
+
+/** The context of a tool call, with the lookup when the engine offers one. */
+export type TaskModelPickCall = CallingTurn & { readonly taskModelDefault?: TaskModelDefault }
 
 /** The agents a session is run by, and the one behind every category: nobody picks a subtask model for them. */
 const AGENTS_WITHOUT_PICK: ReadonlySet<string> = new Set([
@@ -28,10 +35,10 @@ const AGENTS_WITHOUT_PICK: ReadonlySet<string> = new Set([
   "atlas",
   "sisyphus-junior",
 ])
-const RESOLVE_DEADLINE_MS = 2_000
 
-export function canPickModelFor(agentName: string): boolean {
-  return !AGENTS_WITHOUT_PICK.has(getAgentConfigKey(agentName))
+/** `agent` is a config key; a name given in the settings is resolved to it first. */
+export function canPickModelFor(agent: string): boolean {
+  return !AGENTS_WITHOUT_PICK.has(getAgentConfigKey(agent))
 }
 
 /** Tells the engine to offer its lookup to this tool. */
@@ -39,51 +46,49 @@ export function acceptsTaskModelPicks<T extends ToolDefinition>(definition: T): 
   return { ...definition, taskModelDefault: 2 }
 }
 
-async function withDeadline<T>(answer: Promise<T>): Promise<T> {
-  let deadline: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<never>((_, reject) => {
-    deadline = setTimeout(() => reject(new Error(`no answer in ${RESOLVE_DEADLINE_MS} ms`)), RESOLVE_DEADLINE_MS)
-  })
-  try {
-    return await Promise.race([answer, late])
-  } finally {
-    clearTimeout(deadline)
-  }
+export function passOverPick(target: TaskModelTarget, reason: string, picked?: string): UnusedPick {
+  log("[task] The picked subtask model was not used", { ...target, picked, reason })
+  return { kind: "unused", ...(picked === undefined ? {} : { picked }), reason }
 }
 
-/** The model picked for this target, undefined when there is none or the engine offers no lookup. */
+/**
+ * The model picked for this target; undefined when there is none, the engine offers no lookup, or the caller runs on a
+ * cybersec or restricted route, which its subtasks keep.
+ */
 export async function resolveTaskModelPick(
-  lookup: TaskModelDefault | undefined,
+  call: TaskModelPickCall | undefined,
   target: TaskModelTarget,
-  client: unknown,
+  client: OpencodeClient,
 ): Promise<TaskModelPick | undefined> {
-  if (lookup?.version !== 2 || (target.kind === "agent" && !canPickModelFor(target.name))) return undefined
+  const lookup = call?.taskModelDefault
+  if (!call || lookup?.version !== 2 || (target.kind === "agent" && !canPickModelFor(target.name))) return undefined
 
-  let picked: string | undefined
-  const unused = (reason: string): TaskModelPick => {
-    log("[task] The picked subtask model was not used", { ...target, picked, reason })
-    return { kind: "unused", ...(picked === undefined ? {} : { picked }), reason }
-  }
-  try {
-    const pick = await withDeadline(lookup.resolve(target))
-    if (!pick) return undefined
-    const { model, variant } = pick
-    picked = variant === null ? model : `${model} ${variant}`
+  const answer = await withReadDeadline(() => lookup.resolve(target)).then(
+    (pick) => pick && { pick },
+    (error: unknown) => ({ failure: error instanceof Error ? error.message : String(error) }),
+  )
+  if (!answer) return undefined
 
-    const separator = model.indexOf("/")
-    if (separator < 1 || separator === model.length - 1) return unused(`"${model}" is not a provider/model name`)
-    const providerID = model.slice(0, separator)
-    const modelID = model.slice(separator + 1)
-    const catalog = await readEngineCatalog(client)
-    if (!catalog) return unused("the models of this machine could not be read")
-    const variants = catalog.get(providerID)?.get(modelID)
-    if (!variants) return unused(`${model} is not available on this machine`)
-    if (variant !== null && !variants.includes(variant)) return unused(`${model} has no variant "${variant}"`)
-    // OpenCode gives a prompt without a variant its agent's own, so the model's default is asked for by name.
-    return { kind: "used", model: { providerID, modelID, variant: variant ?? "default" } }
-  } catch (error) {
-    return unused(error instanceof Error ? error.message : String(error))
-  }
+  const parentProvider = await readParentProvider(call, client)
+  if (isCybersecModel({ providerID: parentProvider })) return undefined
+  if ("failure" in answer) return passOverPick(target, answer.failure)
+
+  const { model, variant } = answer.pick
+  const picked = variant === null ? model : `${model} ${variant}`
+  const unused = (reason: string) => passOverPick(target, reason, picked)
+  if (parentProvider === undefined) return unused("the provider this session runs on could not be read")
+
+  const separator = model.indexOf("/")
+  if (separator < 1 || separator === model.length - 1) return unused(`"${model}" is not a provider/model name`)
+  const providerID = model.slice(0, separator)
+  const modelID = model.slice(separator + 1)
+  const catalog = await readEngineCatalog(client)
+  if (!catalog) return unused("the models of this machine could not be read")
+  const variants = catalog.get(providerID)?.get(modelID)
+  if (!variants) return unused(`${model} is not available on this machine`)
+  if (variant !== null && !variants.includes(variant)) return unused(`${model} has no variant "${variant}"`)
+  // OpenCode gives a prompt without a variant its agent's own, so the model's default is asked for by name.
+  return { kind: "used", picked, model: { providerID, modelID, variant: variant ?? "default" } }
 }
 
 /** The fallbacks of a task on a picked model: what the setting would have run on first, then the setting's own. */

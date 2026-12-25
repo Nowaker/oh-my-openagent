@@ -5,6 +5,7 @@ import { mergeCategories } from "../../shared/merge-categories"
 import { normalizeSDKResponse } from "../../shared/normalize-sdk-response"
 import { isRecord } from "../../shared/record-type-guard"
 import { resolveCategoryExecution } from "./category-resolver"
+import { getAvailableModelsForDelegateTask } from "./available-models"
 import type { ExecutorContext } from "./executor-types"
 import { readSessionModel } from "./fork-subagent"
 import { SISYPHUS_JUNIOR_AGENT } from "./sisyphus-junior-agent"
@@ -68,9 +69,10 @@ function describe(
  * a round-robin list is used; it rejects when the agents, the configuration or the session cannot be read.
  */
 export async function readTaskModelRows(executorCtx: ExecutorContext, sessionID: string): Promise<TaskModelRows> {
-  const { client } = executorCtx
-  const [parent, agentsData, configData] = await Promise.all([
+  const { client, agentOverrides } = executorCtx
+  const [parent, availableModels, agentsData, configData] = await Promise.all([
     readSessionModel(client, sessionID, NEWEST_MESSAGES),
+    getAvailableModelsForDelegateTask(client),
     client.app.agents().then((response) => dataOf(response, "The agents")),
     client.config.get().then((response) => dataOf(response, "The configuration")),
   ])
@@ -79,7 +81,9 @@ export async function readTaskModelRows(executorCtx: ExecutorContext, sessionID:
   const systemDefaultModel = isRecord(configData) && typeof configData.model === "string" ? configData.model : undefined
   const listed: ListedAgent[] =
     executorCtx.claudeCodeAgentsEnabled === false ? served : mergeWithClaudeCodeAgents(served, executorCtx.directory)
-  const junior = served.find((agent) => getAgentConfigKey(agent.name) === getAgentConfigKey(SISYPHUS_JUNIOR_AGENT))
+  const resolution = { peek: true, availableModels }
+  const keyOf = (agent: ListedAgent) => getAgentConfigKey(agent.name, agentOverrides)
+  const junior = served.find((agent) => keyOf(agent) === getAgentConfigKey(SISYPHUS_JUNIOR_AGENT))
 
   const categories = Object.keys(mergeCategories(executorCtx.userCategories)).map(
     async (name): Promise<TaskModelRow> => {
@@ -89,19 +93,22 @@ export async function readTaskModelRows(executorCtx: ExecutorContext, sessionID:
         executorCtx,
         undefined,
         systemDefaultModel,
-        { peek: true },
+        resolution,
       )
       return error === undefined
         ? describe(target, categoryModel, junior)
         : { ...target, model: null, variant: null, unavailable: error.split("\n", 1)[0] ?? error }
     },
   )
-  const agents = listCallableAgents(listed)
-    .filter((agent) => canPickModelFor(agent.name))
-    .map(async (agent): Promise<TaskModelRow> => {
-      const { categoryModel } = await resolveSubagentModel(agent.name, agent, executorCtx, { peek: true })
-      return describe({ kind: "agent", name: getAgentConfigKey(agent.name) }, categoryModel, agent)
-    })
+  const callable = new Map<string, ListedAgent>()
+  for (const agent of listCallableAgents(listed)) {
+    const key = keyOf(agent)
+    if (canPickModelFor(key) && !callable.has(key)) callable.set(key, agent)
+  }
+  const agents = [...callable].map(async ([name, agent]): Promise<TaskModelRow> => {
+    const { categoryModel } = await resolveSubagentModel(agent.name, agent, executorCtx, resolution)
+    return describe({ kind: "agent", name }, categoryModel, agent)
+  })
 
   return {
     rows: [...(await Promise.all(categories)), ...(await Promise.all(agents))],

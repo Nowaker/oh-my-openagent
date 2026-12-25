@@ -20,14 +20,19 @@ import { waitForCompletion } from "./completion-poller"
 import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
 import { inheritCybersecFallbackChain, inheritCybersecModel, isCybersecModel } from "../../shared/cybersec-inheritance"
 import { keepEngineCatalog } from "../../shared/engine-catalog"
-import { resolveAgentModelPick } from "../delegate-task/agent-model-pick"
+import { readSessionModel } from "../delegate-task/fork-subagent"
 import { resolveParentContext } from "../delegate-task/parent-context-resolver"
 import {
   acceptsTaskModelPicks,
   describeModel,
   fallbacksAfterPick,
+  resolveTaskModelPick,
+  type TaskModelPickCall,
   withUnusedPickNote,
 } from "../delegate-task/task-model-default"
+
+/** Enough to find a session's last turn. */
+const NEWEST_MESSAGES = 32
 
 function createSyncExecutorDeps(
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor,
@@ -159,7 +164,7 @@ export function createCallOmoAgent(
       session_id: tool.schema.string().describe("Existing Task session to continue").optional(),
     },
     async execute(args: CallOmoAgentArgs, toolContext) {
-      const toolCtx = toolContext as ToolContextWithMetadata
+      const toolCtx = toolContext as ToolContextWithMetadata & TaskModelPickCall
       log(`[call_omo_agent] Starting with agent: ${args.subagent_type}, background: ${args.run_in_background}`)
 
       if (typeof args.subagent_type !== "string" || args.subagent_type.trim() === "") {
@@ -176,6 +181,23 @@ export function createCallOmoAgent(
 
       const normalizedAgent = strippedAgentType.toLowerCase()
       args = { ...args, subagent_type: normalizedAgent }
+      const runSync = (
+        fallbackChain: FallbackEntry[] | undefined,
+        model: DelegatedModelConfig,
+        reservation?: Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>>,
+      ): Promise<string> =>
+        executeSync(
+          args,
+          toolCtx,
+          ctx,
+          createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
+            manager: backgroundManager,
+            ms: foregroundHandoffMs,
+          }),
+          fallbackChain,
+          reservation,
+          model,
+        )
 
       // Check if agent is disabled
       if (
@@ -186,6 +208,19 @@ export function createCallOmoAgent(
 
       if (args.run_in_background && args.session_id) {
         return `Error: session_id is not supported in background mode. Use run_in_background=false to continue an existing session.`
+      }
+
+      // A continued session stays on the model and effort of its last turn, without the fallbacks of a new launch, as in
+      // `task`. Only a session without a turn gets a model below.
+      if (args.session_id) {
+        let last: DelegatedModelConfig | undefined
+        try {
+          last = await readSessionModel(ctx.client, args.session_id, NEWEST_MESSAGES)
+        } catch (error) {
+          return `Error: Could not read the model session ${args.session_id} runs on: ${error instanceof Error ? error.message : String(error)}`
+        }
+        // Without a variant OpenCode would apply the agent's own, so the model's default is asked for by name.
+        if (last) return await runSync(undefined, { ...last, variant: last.variant ?? "default" })
       }
 
       const catalog = await ctx.client.config?.providers?.().catch((error: unknown) => {
@@ -204,8 +239,9 @@ export function createCallOmoAgent(
         agentOverrides,
         userCategories,
       })
-      // A continued session keeps the model it runs on.
-      const pick = args.session_id ? undefined : await resolveAgentModelPick(ctx.client, toolCtx, normalizedAgent)
+      const pick = args.session_id
+        ? undefined
+        : await resolveTaskModelPick(toolCtx, { kind: "agent", name: normalizedAgent }, ctx.client)
       const { model: resolvedModel, fallbackChain } =
         pick?.kind === "used"
           ? { model: pick.model, fallbackChain: fallbacksAfterPick(pick.model, resolved) }
@@ -225,38 +261,14 @@ export function createCallOmoAgent(
         let spawnReservation: Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>> | undefined
         try {
           spawnReservation = await backgroundManager.reserveSubagentSpawn(toolCtx.sessionID)
-          return noted(
-            await executeSync(
-              args,
-              toolCtx,
-              ctx,
-              createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
-                manager: backgroundManager,
-                ms: foregroundHandoffMs,
-              }),
-              fallbackChain,
-              spawnReservation,
-              resolvedModel,
-            ),
-          )
+          return noted(await runSync(fallbackChain, resolvedModel, spawnReservation))
         } catch (error) {
           spawnReservation?.rollback()
           return `Error: ${error instanceof Error ? error.message : String(error)}`
         }
       }
 
-      return await executeSync(
-        args,
-        toolCtx,
-        ctx,
-        createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
-          manager: backgroundManager,
-          ms: foregroundHandoffMs,
-        }),
-        fallbackChain,
-        undefined,
-        resolvedModel,
-      )
+      return await runSync(fallbackChain, resolvedModel)
     },
   })
   return acceptsTaskModelPicks(definition)

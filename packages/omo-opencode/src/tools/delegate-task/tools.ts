@@ -31,8 +31,8 @@ import {
   describeModel,
   resolveTaskModelPick,
   withUnusedPickNote,
-  type TaskModelDefault,
   type TaskModelPick,
+  type TaskModelPickCall,
 } from "./task-model-default"
 import { readTaskModelRows, type TaskModelRows } from "./task-model-rows"
 
@@ -167,7 +167,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
       ? { ...delegateTaskArgsSchema, ...providerArgSchema }
       : delegateTaskArgsSchema,
     async execute(args, toolContext) {
-      const ctx: ToolContextWithMetadata & { readonly taskModelDefault?: TaskModelDefault } = toolContext
+      const ctx: ToolContextWithMetadata & TaskModelPickCall = toolContext
       const delegateTaskArgs = await prepareDelegateTaskArgs(args, ctx)
 
       const runInBackground = delegateTaskArgs.run_in_background === true
@@ -238,8 +238,6 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
         : undefined
 
       const modelOptions = withCurrentModels(options)
-      // A parent on a cybersec or restricted route keeps its subtasks there, whatever is picked.
-      const taskModelDefault = isCybersecModel(parentContext.model) ? undefined : ctx.taskModelDefault
 
       let agentToUse: string
       let categoryModel: DelegatedModelConfig | undefined
@@ -255,7 +253,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
         const { name, exists } = resolveCategoryName(delegateTaskArgs.category, modelOptions.userCategories)
         // Asked before the category is resolved: one whose required model is missing still runs on a pick.
         if (exists && !delegateTaskArgs.provider) {
-          pick = await resolveTaskModelPick(taskModelDefault, { kind: "category", name }, options.client)
+          pick = await resolveTaskModelPick(ctx, { kind: "category", name }, options.client)
         }
         let resolution = delegateTaskArgs.provider
           ? resolvePinnedCategoryExecution(delegateTaskArgs, modelOptions, delegateTaskArgs.provider)
@@ -306,7 +304,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
           modelOptions,
           parentContext.agent,
           categoryExamples,
-          { taskModelDefault },
+          { pickCall: ctx },
         )
         if (resolution.error) {
           return resolution.error
@@ -319,7 +317,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
 
       const forceMonitoredBackground =
         isUnstableAgent && isExplicitSyncRun(delegateTaskArgs.run_in_background) && !delegateTaskArgs.items?.length
-      if (isCybersecModel(parentContext.model) && !forceMonitoredBackground) {
+      if (isCybersecModel(parentContext.model)) {
         /* With no resolved model the child runs on the engine's default model,
            so that is the one that would leave the parent's provider. */
         const derived = categoryModel ?? parseModelString(systemDefaultModel ?? "")
@@ -353,6 +351,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
           categoryModel,
           systemContent,
           actualModel,
+          fallbackChain,
         ))
       }
 

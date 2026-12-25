@@ -40,8 +40,8 @@ export async function resolveSubagentExecution(
       return { agentToUse, categoryModel: pinned.categoryModel }
     }
     const pick = await resolveTaskModelPick(
-      options.taskModelDefault,
-      { kind: "agent", name: getAgentConfigKey(agentToUse) },
+      options.pickCall,
+      { kind: "agent", name: getAgentConfigKey(agentToUse, executorCtx.agentOverrides) },
       executorCtx.client,
     )
     const { categoryModel, fallbackChain, agentCategoryConfig } = await resolveSubagentModel(

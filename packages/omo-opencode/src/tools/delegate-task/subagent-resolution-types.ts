@@ -1,14 +1,14 @@
 import type { FallbackEntry } from "../../shared/model-requirements"
 import type { AgentInfo } from "./subagent-discovery"
 import type { CategoryConfig } from "../../config/schema"
-import type { TaskModelDefault, TaskModelPick } from "./task-model-default"
+import type { TaskModelPick, TaskModelPickCall } from "./task-model-default"
 import type { DelegatedModelConfig } from "./types"
 
 export interface ResolveSubagentExecutionOptions {
   allowSisyphusJuniorDirect?: boolean
   allowPrimaryAgentDelegation?: boolean
-  /** The engine's lookup of picked models; without it the agent runs on its setting. */
-  taskModelDefault?: TaskModelDefault
+  /** The tool call that may bring a picked model; without it the agent runs on its setting. */
+  pickCall?: TaskModelPickCall
 }
 
 export interface ResolveSubagentExecutionResult {
