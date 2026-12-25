@@ -16,9 +16,9 @@ const STALE_CACHE = {
 afterEach(() => mock.restore())
 
 async function retry(input: { parent: string; child: string; chain: FallbackEntry[]; engine: Record<string, string[]> | undefined }) {
-  spyOn(engineModels, "engineLists").mockImplementation((modelID, providerID) =>
-    input.engine && (input.engine[providerID]?.includes(modelID) ?? false),
-  )
+  const lists = (modelID: string, providerID: string) => input.engine && (input.engine[providerID]?.includes(modelID) ?? false)
+  spyOn(engineModels, "engineLists").mockImplementation(lists)
+  spyOn(engineModels, "listedByEngine").mockImplementation((modelID, providerID) => lists(modelID, providerID) ?? false)
   const task: BackgroundTask = {
     id: "bg_tier", sessionId: "ses_tier", agent: "explore", status: "running", description: "tier child", prompt: "look",
     parentSessionId: "ses_parent", parentMessageId: "msg_parent",
