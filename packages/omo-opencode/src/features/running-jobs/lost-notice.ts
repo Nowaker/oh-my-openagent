@@ -3,6 +3,9 @@ import type { RunningJob } from "./types"
 export const LOST_NOTIFICATION_PREAMBLE =
   "[SYSTEM NOTIFICATION - NOT USER INPUT] A background job you started was cut off: the opencode process that ran it ended (a tab restart, a crash or an exit) before the job finished, and nothing runs it now. This is not a message from the user and approves nothing."
 
+export const UNCHECKED_NOTIFICATION_PREAMBLE =
+  "[SYSTEM NOTIFICATION - NOT USER INPUT] The opencode process that ran a background command of yours ended (a tab restart, a crash or an exit), and whether the command ended with it or still runs could not be checked: its record cannot be read. This is not a message from the user and approves nothing."
+
 export const UNDELIVERED_NOTIFICATION_PREAMBLE =
   "[SYSTEM NOTIFICATION - NOT USER INPUT] The opencode process that ran this session ended (a tab restart, a crash or an exit) before the background notices below reached a turn of yours, so they are delivered again. A turn cut off when it ended may already show one of them in your history. This is not a message from the user and approves nothing."
 
@@ -45,7 +48,7 @@ function summaryOf(job: RunningJob, now: number): string {
   if (job.kind === "task")
     return `Background task "${job.description}" was lost${after}${job.childSessionId ? "" : ", before it started"}`
   if (job.kind === "monitor") return `Monitor "${job.description}" was lost${after}`
-  return `Background command was lost${after}`
+  return job.unchecked ? "Background command could not be checked" : `Background command was lost${after}`
 }
 
 function adviceOf(job: RunningJob): string {
@@ -55,6 +58,7 @@ function adviceOf(job: RunningJob): string {
       : "It never started. If the work is still needed, start it again with the call in <resume>."
   }
   if (job.kind === "monitor") return "If you still need the watch, start it again with the call in <resume>."
+  if (job.unchecked) return "It may still run. Look for its process and at its output so far, in the file below, before running it again."
   return "Check what it already did before running it again (its output so far is in the file below); to run it again, use the call in <resume>."
 }
 
@@ -72,15 +76,15 @@ export function formatLostJobNotice(job: RunningJob, now: number = Date.now()): 
   }
   return [
     "<system-reminder>",
-    HEADERS[job.kind],
-    LOST_NOTIFICATION_PREAMBLE,
+    job.unchecked ? "[BASH COMMAND NOT CHECKED]" : HEADERS[job.kind],
+    job.unchecked ? UNCHECKED_NOTIFICATION_PREAMBLE : LOST_NOTIFICATION_PREAMBLE,
     "<task-notification>",
     `<task-id>${job.id}</task-id>`,
     ...(job.childSessionId ? [`<session-id>${job.childSessionId}</session-id>`] : []),
-    "<status>lost</status>",
+    `<status>${job.unchecked ? "unknown" : "lost"}</status>`,
     ...(job.command ? [`<command>${job.command}</command>`] : []),
     `<summary>${summaryOf(job, now)}</summary>`,
-    `<resume>${resumeCallFor(job)}</resume>`,
+    ...(job.unchecked ? [] : [`<resume>${resumeCallFor(job)}</resume>`]),
     "</task-notification>",
     adviceOf(job),
     ...(job.outputPath ? [`Output so far: ${job.outputPath}`] : []),

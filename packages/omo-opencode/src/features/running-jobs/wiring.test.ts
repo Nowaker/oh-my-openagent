@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createRunningJobsLedger } from "./wiring"
@@ -164,6 +164,53 @@ describe("createRunningJobsLedger", () => {
 
     // then
     expect(notices.map((notice) => notice.match(/<task-id>(.+)<\/task-id>/)?.[1])).toEqual(["bash_unknown_format", "bash_no_record"])
+  })
+
+  test.each([
+    ["one handle", (shellJobsRoot: string) => join(shellJobsRoot, "bash_unreadable", "handle.json"), ["bash_no_record"]],
+    ["the whole directory", (shellJobsRoot: string) => shellJobsRoot, []],
+  ] as const)("#given %s that cannot be read #when a later process claims the session #then only what depends on it is told as unchecked, and every other job as ever", async (_case, unreadable, lostCommands) => {
+    // given
+    const root = mkdtempSync(join(tmpdir(), "omo-running-jobs-wiring-"))
+    roots.push(root)
+    const shellJobsRoot = join(root, "shell-jobs")
+    mkdirSync(join(shellJobsRoot, "bash_unreadable"), { recursive: true })
+    writeFileSync(join(shellJobsRoot, "bash_unreadable", "handle.json"), JSON.stringify({ version: 2, ready: true }))
+    const notices: string[] = []
+    const backgroundManager = {
+      listUnfinishedTasks: () => [{ id: "bg_1", parentSessionId: "ses_p", description: "count", agent: "explore", sessionId: "ses_child", prompt: "count", status: "running" }],
+      queueSessionNotice: async (_session: string, notice: string) => {
+        notices.push(notice)
+      },
+    }
+    const command = { sessionID: "ses_p", command: "make", outputPath: "/tmp/b", startedAt: 0, timeoutMs: null }
+    createRunningJobsLedger({
+      root, backgroundManager, argv: [],
+      monitorManager: { listRunning: () => [{ id: "mon_1", parentSessionId: "ses_p", label: "ticks", command: "tail -f x", startedAt: new Date(0) }] },
+      bashBackgroundManager: { listAll: () => ["bash_unreadable", "bash_no_record"].map((id) => ({ ...command, id })) },
+    }).flush()
+    const path = unreadable(shellJobsRoot)
+    chmodSync(path, 0o000)
+
+    // when
+    try {
+      await createRunningJobsLedger({
+        root, shellJobsRoot, backgroundManager, argv: [], isAlive: () => false, pid: process.pid + 1, bashBackgroundManager: { listAll: () => [] },
+      }).claimSession("ses_p")
+    } finally {
+      chmodSync(path, 0o700)
+    }
+
+    // then
+    const told = (header: string) => notices.filter((notice) => notice.includes(header)).map((notice) => notice.match(/<task-id>(.+)<\/task-id>/)?.[1])
+    expect(told("[BACKGROUND TASK LOST]")).toEqual(["bg_1"])
+    expect(told("[MONITOR LOST]")).toEqual(["mon_1"])
+    expect(told("[BASH COMMAND LOST]")).toEqual([...lostCommands])
+    expect(told("[BASH COMMAND NOT CHECKED]")).toEqual(["bash_unreadable", "bash_no_record"].filter((id) => !(lostCommands as readonly string[]).includes(id)))
+    expect(notices).toHaveLength(4)
+    const unchecked = notices.find((notice) => notice.includes("[BASH COMMAND NOT CHECKED]"))
+    expect(unchecked).toContain("<status>unknown</status>")
+    expect(unchecked).not.toContain("<resume>")
   })
 
   test("#given a ledger that knows surviving commands #then other plugins of this process can see that", () => {

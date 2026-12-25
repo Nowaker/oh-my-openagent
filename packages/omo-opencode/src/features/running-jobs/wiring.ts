@@ -133,7 +133,7 @@ export function createRunningJobsLedger(input: {
     ...(input.isAlive ? { isAlive: input.isAlive } : {}),
     ...(input.reserveOwnerWork ? { reserveOwnerWork: input.reserveOwnerWork } : {}),
     ...(recoverInterruptedTaskRuns ? { recoverInterruptedTaskRuns } : {}),
-    runsOn: (id) => input.bashBackgroundManager.heardOf?.(id) === true || canBeFollowed(input.shellJobsRoot ?? shellJobsRoot(), id),
+    runsOn: (id) => input.bashBackgroundManager.heardOf?.(id) || canBeFollowed(input.shellJobsRoot ?? shellJobsRoot(), id),
     onLost: (sessionID, jobs) => {
       log("[running-jobs] Reporting jobs an earlier process left unfinished:", {
         sessionID,
@@ -167,12 +167,13 @@ export function createRunningJobsLedger(input: {
 const shellJobsRoot = () => join(getDataDir(), "opencode", "shell-jobs")
 
 /** By the same file opencode itself goes by when it takes a command over, whether or not the command had started. */
-function canBeFollowed(root: string, id: string): boolean {
+function canBeFollowed(root: string, id: string): boolean | "unknown" {
   try {
     const handle: unknown = JSON.parse(readFileSync(join(root, id, "handle.json"), "utf8"))
     return typeof handle === "object" && handle !== null && "version" in handle && handle.version === SHELL_JOBS_PROTOCOL
   } catch (error) {
     if (error instanceof SyntaxError || (error instanceof Error && "code" in error && error.code === "ENOENT")) return false
-    throw error
+    log("[running-jobs] Could not read whether a command still runs:", { id, error: String(error) })
+    return "unknown"
   }
 }

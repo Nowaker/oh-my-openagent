@@ -26,6 +26,8 @@ export interface RunningJob {
   readonly outputPath?: string
   /** A bash command that runs on without this process: the session's next one follows it again, so it is not lost. */
   readonly survivesRestart?: true
+  /** Set by the process that tells its session: whether the bash command still runs could not be read. */
+  readonly unchecked?: true
   /** A wake's notices, which a later process delivers again when this one ended before the session read them. */
   readonly notifications?: readonly string[]
   readonly receipts?: readonly ParentWakeReceipt[]
