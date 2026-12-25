@@ -17,7 +17,7 @@ Sisyphus-Junior is spawned automatically when you specify a category. Pick the a
 }
 
 export function validateSubagentRequest(
-  args: DelegateTaskArgs,
+  args: Pick<DelegateTaskArgs, "subagent_type">,
   parentAgent: string | undefined,
   categoryExamples: string,
   options: ResolveSubagentExecutionOptions,

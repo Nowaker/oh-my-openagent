@@ -20,6 +20,7 @@ import { applyCategoryParams } from "./delegated-model-config"
 import { applyFallbackEntrySettings } from "./fallback-entry-settings"
 import { lowerReasoningForModel } from "../../shared/agent-variant"
 import { distributeTaskModels } from "./models-distribution"
+import { resolveTaskModelDefault, type TaskModelDefaultContext } from "./task-model-default"
 
 function getConfiguredModel(entry: string | { model: string } | undefined): string | undefined {
   return typeof entry === "string" ? entry : entry?.model
@@ -30,6 +31,7 @@ export async function resolveCategoryExecution(
   executorCtx: ExecutorContext,
   inheritedModel: string | undefined,
   systemDefaultModel: string | undefined,
+  sessionDefault?: TaskModelDefaultContext,
 ): Promise<CategoryResolutionResult> {
   const { client, sisyphusJuniorModel } = executorCtx
   let userCategories = executorCtx.userCategories
@@ -126,7 +128,26 @@ Available categories: ${allCategoryNames}`)
   const overrideModel = sisyphusJuniorModel
   const explicitCategoryModel = hasCanonicalModels ? configuredPrimaryModel : userCategories?.[args.category!]?.model
 
-  if (!requirement) {
+  const categoryRequirement = CATEGORY_MODEL_REQUIREMENTS[categoryName]
+  const savedDefault =
+    sessionDefault &&
+    configuredCategory?.model === undefined &&
+    configuredCategory?.models === undefined &&
+    !categoryRequirement?.requiresAnyModel &&
+    builtinCategoryGateModels(categoryName, categoryRequirement?.requiresModel).length === 0
+      ? await resolveTaskModelDefault(sessionDefault, executorCtx, { categoryName, availableModels })
+      : undefined
+  const savedRoute = savedDefault?.kind === "used" ? savedDefault : undefined
+
+  if (savedRoute) {
+    actualModel = `${savedRoute.model.providerID}/${savedRoute.model.modelID}`
+    modelInfo = { model: actualModel, type: "user-defined", source: "override" }
+    categoryModel = applyCategoryParams(savedRoute.model, {
+      ...resolved.config,
+      reasoning: undefined,
+      reasoningEffort: undefined,
+    })
+  } else if (!requirement) {
     // Precedence: explicit category model > sisyphus-junior default > category resolved model
     // This keeps `sisyphus-junior.model` useful as a global default while allowing
     // per-category overrides via `categories[category].model`.
@@ -271,7 +292,7 @@ Available categories: ${categoryNames.join(", ")}`)
     })
   }
 
-  if (categoryModel) {
+  if (categoryModel && !savedRoute) {
     if (categoryModel.reasoning !== undefined) {
       categoryModel = {
         ...categoryModel,
@@ -283,13 +304,15 @@ Available categories: ${categoryNames.join(", ")}`)
   }
 
   return {
-    agentToUse: SISYPHUS_JUNIOR_AGENT,
+    agentToUse: savedRoute?.agent ?? SISYPHUS_JUNIOR_AGENT,
     categoryModel,
     categoryPromptAppend,
     maxPromptTokens: resolved.config.max_prompt_tokens,
     modelInfo,
     actualModel,
     isUnstableAgent,
+    ...(savedRoute ? { usedTaskModelDefault: true } : {}),
+    ...(savedDefault?.kind === "unused" ? { unusedTaskModelDefault: savedDefault } : {}),
     // Don't use hardcoded fallback chain when resolution was skipped (cold cache)
     fallbackChain:
       configuredFallbackChain ??
