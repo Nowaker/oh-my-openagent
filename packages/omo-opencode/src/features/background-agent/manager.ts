@@ -1798,7 +1798,7 @@ The fallback retry session is now created and can be inspected directly.
       this.updateTaskParent(existing, input.parentSessionId)
     }
     const runId = crypto.randomUUID()
-    await this.beginDurableRun({ ...existing, runId, startedAt: input.startedAt })
+    await this.beginDurableRun({ ...existing, runId, startedAt: input.startedAt, resultWake: undefined })
     if (this.shutdownTriggered) throw new TaskRecoveryError(input.sessionId, "owner shutting down")
     this.beginTaskRun(existing, { runId, status: "running", startedAt: input.startedAt })
     existing.progress = { toolCalls: 0, lastUpdate: new Date() }
@@ -1969,6 +1969,7 @@ The fallback retry session is now created and can be inspected directly.
       runId,
       parentSessionId: input.parentSessionId,
       wake: input.wake ?? existingTask.wake,
+      resultWake: undefined,
       startedAt: undefined,
       queuedAt: new Date(),
     })
@@ -2555,7 +2556,7 @@ The fallback retry session is now created and can be inspected directly.
         task.runId !== candidate.previousRunId || !this.canObserveDirectChildTurn(task, sessionID)) return
 
     const runId = crypto.randomUUID()
-    await this.beginDurableRun({ ...task, runId, startedAt: candidate.startedAt })
+    await this.beginDurableRun({ ...task, runId, startedAt: candidate.startedAt, resultWake: undefined })
     if (
       this.directChildTurns.get(task) !== candidate ||
       task.runId !== candidate.previousRunId ||

@@ -5,6 +5,7 @@ import { basename, join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
+import { TaskRunStore } from "../running-jobs/task-run-store"
 import { BackgroundManager } from "./manager"
 import type { BackgroundTask } from "./types"
 
@@ -239,6 +240,50 @@ describe("BackgroundManager result wake", () => {
     await r.end(task, "fail")
     await r.flush()
     expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
+  })
+
+  describe("a new run of a task does not take over what was chosen for the run before", () => {
+    const again = (r: ReturnType<typeof rig>) => {
+      const task = r.task("bg_1", { status: "completed", completedAt: new Date(), resultWake: "queue" })
+      const recovery = r.manager["taskRecovery"]
+      spyOn(recovery, "owns").mockReturnValue(true)
+      spyOn(recovery, "persist").mockResolvedValue(undefined)
+      const sessionId = task.sessionId ?? ""
+      const expectFresh = (before: string | undefined) => {
+        expect(task.runId).not.toBe(before)
+        const record = new TaskRunStore().read(r.parent, task.runId ?? "")
+        expect(record).toMatchObject({ taskId: "bg_1" })
+        expect(record).not.toHaveProperty("resultWake")
+        expect(r.list().find(({ id, status }) => id === "bg_1" && status === "running")).toMatchObject({ wake: "turn" })
+        r.manager["taskRunRecovery"].discard(task)
+      }
+      return { task, sessionId, before: task.runId, expectFresh }
+    }
+
+    test("when a foreground continuation of it goes to the background", async () => {
+      const r = rig()
+      const { sessionId, before, expectFresh } = again(r)
+      await r.manager.adoptForegroundSession({ taskId: "bg_new", sessionId, parentSessionId: r.parent, description: "job", agent: "explore",
+        wake: "each", startedAt: new Date() })
+      expectFresh(before)
+    })
+
+    test("when it is resumed", async () => {
+      const r = rig()
+      const { sessionId, before, expectFresh } = again(r)
+      await r.manager.resume({ sessionId, prompt: "go on", parentSessionId: r.parent, parentMessageId: "msg_1" })
+      expectFresh(before)
+    })
+
+    test("when its child answers a prompt of its own", async () => {
+      const r = rig()
+      const { task, sessionId, before, expectFresh } = again(r)
+      const candidate = { messageID: "msg_child", previousRunId: before, startedAt: new Date(), prompt: { created: Date.now(), waited: { text: "more" } } }
+      spyOn(unsafeTestValue<{ canObserveDirectChildTurn: () => boolean }>(r.manager), "canObserveDirectChildTurn").mockReturnValue(true)
+      r.manager["directChildTurns"].set(task, unsafeTestValue(candidate))
+      await r.manager["confirmDirectChildTurn"](task, sessionId, unsafeTestValue(candidate))
+      expectFresh(before)
+    })
   })
 
   test("a cancel whose tool call reports it leaves no row", async () => {
