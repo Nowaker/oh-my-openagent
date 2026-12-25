@@ -274,7 +274,6 @@ describe("BackgroundManager polling a child session that is paused", () => {
     const stored: Record<string, () => unknown> = {
       "first-step": () => withEvidence,
       "later-step": () => PARK,
-      "newer-pause": () => ({ ...withEvidence, at: PARK.at + 1 }),
       unreadable: () => { throw new Error("session.get failed") },
     }
     const notices: Record<string, string | undefined> = {}
@@ -292,12 +291,34 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(notices["first-step"]).toContain("resubmit: { provider, model, variant? }")
     expect(notices["first-step"]).not.toContain("background_cancel")
     // Without a resubmit, cancelling and relaunching is the only thing the parent can do besides waiting.
-    for (const name of ["later-step", "newer-pause", "unreadable"]) {
+    for (const name of ["later-step", "unreadable"]) {
       expect(notices[name]).not.toContain("resubmit:")
       expect(notices[name]).toContain(`background_cancel(taskId="bg_${name}")`)
       // A new child on the same provider would wait for the same pool.
       for (const provider of MODEL_PROVIDERS) expect(notices[name]).toContain(`provider="${provider}"`)
     }
+  })
+
+  test("#given a person's pause that replaces a park between the two reads of it #when polled #then nothing is told of the park, and the next poll announces the person's pause", async () => {
+    // given
+    const person = { at: PARK.at + 1, state: "paused", mode: "soft", source: { kind: "tui" } }
+    const state = { status: { type: "idle", paused: PARK } as Record<string, unknown>, storedPause: () => person }
+    const { manager, wakes } = createManager(state, "ses-replaced")
+    const task = createRunningTask("ses-replaced")
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await poll(manager)
+    const whileReplaced = wakes.length
+    state.status = { type: "idle", paused: person }
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    // then
+    expect(whileReplaced).toBe(0)
+    expect(wakes).toHaveLength(1)
+    expect(wakes[0]?.notification).toContain("Paused by: a person")
+    expect(wakes[0]?.notification).not.toContain("background_cancel")
   })
 
   test("#given a recovery pause #when polled #then a resendable one says to resubmit, and one with no evidence ends the task", async () => {

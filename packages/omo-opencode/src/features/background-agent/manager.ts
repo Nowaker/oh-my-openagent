@@ -61,7 +61,7 @@ import { ConcurrencyManager } from "./concurrency"
 import { DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
-import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, parkIsResubmittable, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
+import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -4485,12 +4485,14 @@ The task was re-queued on a fallback model after a retryable failure.
               continue
             }
             if (task.pausedAt !== pause.at) {
-              const resubmittable = pause.action === "park" && (await parkIsResubmittable(this.client, task, pause))
+              const park = pause.action === "park" ? await readStoredPark(this.client, task, pause) : undefined
+              // Another pause holds the child by now, perhaps a person's; the next poll reads and announces that one.
+              if (park === "replaced") continue
               const answerReady = await this.hasFinishedAnswer(task, sessionID)
               // Recorded only once it is announced: a resume handoff released mid-read leaves it for the next poll.
               if (!isCurrent()) continue
               task.pausedAt = pause.at
-              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, { resubmittable, answerReady }), task.wake !== "none")
+              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady }), task.wake !== "none")
             }
             continue
           }

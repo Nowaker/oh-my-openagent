@@ -116,11 +116,16 @@ export function pausedAtTimeout(sessionID: string, pause: ChildPause | undefined
 }
 
 /**
- * Whether the engine can resubmit this parked child. Only the stored pause tells: `session.status()` drops the evidence,
- * and a park on a later step of a turn never has any, because an earlier step already ran.
+ * Whether the engine can resubmit this parked child, or "replaced" when another pause has taken the park's place since it
+ * was read. Only the stored pause tells: `session.status()` drops the evidence, and a park on a later step of a turn never
+ * has any, because an earlier step already ran.
  */
-export async function parkIsResubmittable(client: OpencodeClient, task: BackgroundTask, pause: ChildPause): Promise<boolean> {
-  if (!task.sessionId) return false
+export async function readStoredPark(
+  client: OpencodeClient,
+  task: BackgroundTask,
+  pause: ChildPause,
+): Promise<"resubmittable" | "not-resubmittable" | "replaced"> {
+  if (!task.sessionId) return "not-resubmittable"
   try {
     const response = await client.session.get({
       path: { id: task.sessionId },
@@ -129,10 +134,12 @@ export async function parkIsResubmittable(client: OpencodeClient, task: Backgrou
     })
     const session: unknown = response.data
     const stored = isRecord(session) && isRecord(session.metadata) ? session.metadata.pause : undefined
-    return isRecord(stored) && stored.at === pause.at && isRecord(stored.error) && isRecord(stored.error.resubmissionEvidence)
+    if (!isRecord(stored)) return "not-resubmittable"
+    if (stored.at !== pause.at) return "replaced"
+    return isRecord(stored.error) && isRecord(stored.error.resubmissionEvidence) ? "resubmittable" : "not-resubmittable"
   } catch (error) {
     log("[background-agent] Could not read a parked child's stored pause:", { sessionID: task.sessionId, error })
-    return false
+    return "not-resubmittable"
   }
 }
 
