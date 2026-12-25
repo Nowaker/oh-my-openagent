@@ -69,6 +69,17 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
    * the stop later than the event, or not at all on a stalled database, so the goal waits until the user writes again.
    */
   const stops = new Map<string, { readonly at: number; readonly messageIDs: Set<string> }>()
+  /** Sessions whose goal file was read for a stop an earlier process saved. */
+  const restored = new Set<string>()
+
+  function stopOf(sessionID: string) {
+    if (!restored.has(sessionID)) {
+      restored.add(sessionID)
+      const at = controller.getGoal(sessionID)?.stoppedAt
+      if (at !== undefined && !stops.has(sessionID)) stops.set(sessionID, { at, messageIDs: new Set() })
+    }
+    return stops.get(sessionID)
+  }
 
   const scheduleRetry =
     options.scheduleRetry ??
@@ -134,7 +145,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
   }
 
   function stillActive(sessionID: string): boolean {
-    return !disposed && controller.getGoal(sessionID)?.status === "active" && !stops.has(sessionID)
+    return !disposed && controller.getGoal(sessionID)?.status === "active" && stopOf(sessionID) === undefined
   }
 
   function noteError(properties: unknown): void {
@@ -143,8 +154,12 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
     if (sessionID === undefined || !ABORT_ERROR_NAMES.has(error?.name)) return
     // OMO's own model fallback aborts through the API, as Portal's Stop does, so only its note tells the two apart. An
     // abort that names the terminal is the user's, whatever was noted.
-    if (endedEarly({ error }) === undefined && takeOwnFallbackAbort(sessionID)) return
-    stops.set(sessionID, { at: Date.now(), messageIDs: new Set() })
+    const byUser = endedEarly({ error }) !== undefined
+    if (!byUser && takeOwnFallbackAbort(sessionID)) return
+    const at = Date.now()
+    stops.set(sessionID, { at, messageIDs: new Set() })
+    // Only an abort known to be the user's outlives this process: a forced restart aborts too, and then goes on.
+    if (byUser) controller.saveStop(sessionID, at)
   }
 
   /**
@@ -153,7 +168,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
    */
   function noteUserMessage(properties: unknown): void {
     const sessionID = resolveMessageEventSessionID(properties)
-    const stop = sessionID === undefined ? undefined : stops.get(sessionID)
+    const stop = sessionID === undefined ? undefined : stopOf(sessionID)
     if (stop === undefined || !isRecord(properties) || !isRecord(properties.info)) return
     const { info } = properties
     const created = isRecord(info.time) ? info.time.created : undefined
@@ -164,11 +179,13 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
   /** A message the user wrote after the stop lets the goal go on. */
   function notePart(properties: unknown): void {
     const sessionID = resolveMessageEventSessionID(properties)
-    const stop = sessionID === undefined ? undefined : stops.get(sessionID)
+    const stop = sessionID === undefined ? undefined : stopOf(sessionID)
     if (sessionID === undefined || stop === undefined || !isRecord(properties) || !isRecord(properties.part)) return
     const { part } = properties
     if (typeof part.messageID !== "string" || !stop.messageIDs.has(part.messageID)) return
-    if (isWrittenByUser(part)) stops.delete(sessionID)
+    if (!isWrittenByUser(part)) return
+    stops.delete(sessionID)
+    if (controller.getGoal(sessionID)?.stoppedAt !== undefined) controller.saveStop(sessionID, null)
   }
 
   /** `attempt` counts the retries after an unreadable history; a new session.idle starts over. */
@@ -233,6 +250,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
 
   async function handleSessionDeleted(sessionID: string): Promise<void> {
     stops.delete(sessionID)
+    restored.delete(sessionID)
     cancelRetry(sessionID)
     controller.clearGoal(sessionID)
   }

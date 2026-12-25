@@ -70,7 +70,7 @@ const FINISHED_TURN = {
 /** A goal hook whose history reads return `historyAt(n)` for the n-th read; records each continuation sent. */
 function goalHookWithReads(
   historyAt: (read: number, hook: ReturnType<typeof createGoalHook>) => unknown[],
-  options: { readonly status?: () => unknown; readonly send?: () => Promise<unknown> } = {},
+  options: { readonly directory?: string; readonly status?: () => unknown; readonly send?: () => Promise<unknown> } = {},
 ) {
   const prompts: string[] = []
   /** The retries the hook scheduled, in order; a test runs each one itself. */
@@ -80,7 +80,7 @@ function goalHookWithReads(
   let reads = 0
   let cancelledRetries = 0
   const ctx = {
-    directory: mkdtempSync(join(tmpdir(), "goal-hook-")),
+    directory: options.directory ?? mkdtempSync(join(tmpdir(), "goal-hook-")),
     client: {
       session: {
         ...(options.status && { status: async () => ({ data: { s1: options.status?.() } }) }),
@@ -339,6 +339,30 @@ describe("createGoalHook", () => {
         expect(prompts).toEqual([])
       },
     )
+
+    test.each([
+      ["an ESC at the terminal", "tui", []],
+      ["an abort through the API, which a forced restart sends too", "api", ["s1"]],
+    ])("#given %s and then a restart #when a turn has finished and the session goes idle #then only the ESC still holds the goal, until the user writes", async (_name, requester, sent) => {
+      // given
+      const directory = mkdtempSync(join(tmpdir(), "goal-hook-"))
+      const before = goalHookWithReads(() => [USER_TURN, FINISHED_TURN], { directory })
+      before.hook.setGoal("s1", "Ship it")
+      const error = { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester } }
+      await before.hook.event({ event: { type: "session.error", properties: { sessionID: "s1", error } } })
+      const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN], { directory })
+
+      // when
+      await hook.event({ event: idle })
+      const afterRestart = [...prompts]
+      for (const event of stored([written])) await hook.event({ event })
+      if (afterRestart.length === 0) await hook.event({ event: idle })
+
+      // then
+      expect(afterRestart).toEqual(sent)
+      expect(prompts).toEqual(["s1"])
+      expect(hook.getGoal("s1")).not.toHaveProperty("stoppedAt")
+    })
 
     test("#given an abort in a session that is then paused and unpaused #when it goes idle #then the goal still waits for the user's message", async () => {
       // given

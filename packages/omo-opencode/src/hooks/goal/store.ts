@@ -81,6 +81,7 @@ export function updateGoal(ref: GoalStoreRef, update: GoalUpdate): Goal | null {
     status: update.status ?? existing.status,
     tokensUsed: update.tokensUsed ?? existing.tokensUsed,
     timeUsedSeconds: update.timeUsedSeconds ?? existing.timeUsedSeconds,
+    stoppedAt: update.stoppedAt === null ? undefined : (update.stoppedAt ?? existing.stoppedAt),
     updatedAt: now,
   }
 

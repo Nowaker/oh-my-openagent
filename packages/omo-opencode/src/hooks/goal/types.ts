@@ -16,6 +16,8 @@ const GoalSchema = z.object({
   updatedAt: z.number().int().nonnegative(),
   lastStartedAt: z.number().int().nonnegative().optional(),
   completedAt: z.number().int().nonnegative().optional(),
+  /** When the user stopped the turn, in ms, until they write again. */
+  stoppedAt: z.number().int().nonnegative().optional(),
 })
 
 export type Goal = z.infer<typeof GoalSchema>
@@ -45,6 +47,8 @@ export type GoalUpdate = {
   readonly status?: GoalStatus
   readonly tokensUsed?: number
   readonly timeUsedSeconds?: number
+  /** `null` takes a saved stop away. */
+  readonly stoppedAt?: number | null
 }
 
 const GoalToolSnapshotSchema = z.object({

@@ -89,6 +89,11 @@ export function createGoalController(options: GoalControllerOptions) {
       return goal
     },
 
+    /** Saves when the user stopped the goal's turn, or with `null` that they wrote again; does nothing without a goal. */
+    saveStop(sessionID: string, stoppedAt: number | null): void {
+      updateGoal(storeRef(sessionID), { stoppedAt })
+    },
+
     accountUsage(sessionID: string, usage: TokenUsageSnapshot, elapsedSeconds: number): Goal | null {
       const ref = storeRef(sessionID)
       const goal = readGoal(ref)
