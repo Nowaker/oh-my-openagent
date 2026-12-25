@@ -6,6 +6,7 @@ import * as storageDetection from "../../shared/opencode-storage-detection"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import * as availableModels from "./available-models"
+import { runsOnPickedModel } from "./picked-model-record"
 import { resolveTaskModelPick, type TaskModelTarget } from "./task-model-default"
 import { __resetTimingConfig, __setTimingConfig } from "./timing"
 import { createDelegateTask } from "./tools"
@@ -25,7 +26,7 @@ type LaunchInput = {
 }
 type Pick = { readonly model: string; readonly variant: string | null }
 const PICK: Pick = { model: "openai/gpt-6.2-sol", variant: "xhigh" }
-const PICKED_MODEL = { providerID: "openai", modelID: "gpt-6.2-sol", variant: "xhigh" }
+const PICKED_MODEL = { providerID: "openai", modelID: "gpt-6.2-sol", variant: "xhigh", picked: true }
 const JUNIOR_MODEL = { providerID: "openai", modelID: "gpt-6.1-sol", variant: "low" }
 
 const PROVIDER_MODELS: ProviderModelsConfig = {
@@ -290,7 +291,7 @@ describe("a model picked for a subtask", () => {
   })
 
   test("on a loaner tier stays on that tier, with the same model on the usual provider first when it fails", async () => {
-    const tier = { providerID: "openai-prioritized", modelID: "gpt-6.2-sol", variant: "high" }
+    const tier = { providerID: "openai-prioritized", modelID: "gpt-6.2-sol", variant: "high", picked: true }
     const { tool, launches, prompts } = createHarness({
       userCategories: { quick: { model: "openai/gpt-6.2-sol", variant: "high" } },
       syncPollTimeoutMs: 50,
@@ -302,17 +303,24 @@ describe("a model picked for a subtask", () => {
     expect(launches.map(({ model }) => model)).toEqual([tier, tier])
     expect(launches[0]?.fallbackChain?.[0]).toMatchObject({ providers: ["openai"], model: "gpt-6.2-sol" })
     expect(prompts[0]).toMatchObject({ model: { providerID: tier.providerID, modelID: tier.modelID }, variant: "high" })
+    // Whoever continues the foreground child can tell that a person picked its tier.
+    expect(runsOnPickedModel("ses_child", tier)).toBe(true)
+    expect(runsOnPickedModel("ses_child", { ...tier, providerID: "openai" })).toBe(false)
   })
 
-  test("is found by the config key of an agent with a name of its own", async () => {
+  test.each(["Kundschafter", "explore"])("serves a renamed agent asked for as %s", async (subagent_type) => {
     const { tool, launches } = createHarness(
-      { agentOverrides: { explore: { displayName: "Kundschafter" } } },
+      { agentOverrides: { explore: { displayName: "Kundschafter", model: "openai/gpt-6.1-sol", variant: "high" } } },
       { agents: [{ name: "Kundschafter", mode: "subagent" }] },
     )
     const engine = lookup()
-    await run(tool, { subagent_type: "Kundschafter" }, engine)
+    await run(tool, { subagent_type }, engine)
+    await run(tool, { subagent_type })
     expect(engine.asked).toEqual([{ kind: "agent", name: "explore" }])
-    expect(launches.map(({ agent, model }) => [agent, model])).toEqual([["Kundschafter", PICKED_MODEL]])
+    expect(launches.map(({ agent, model }) => [agent, model])).toEqual([
+      ["Kundschafter", PICKED_MODEL],
+      ["Kundschafter", { providerID: "openai", modelID: "gpt-6.1-sol", variant: "high" }],
+    ])
   })
 
   test("is asked for once per fan-out call and anew on the next one", async () => {

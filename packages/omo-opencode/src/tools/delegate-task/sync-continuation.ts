@@ -149,7 +149,12 @@ export async function executeSyncContinuation(
     const sameSavedModel =
       resumeModel?.providerID === saved?.model?.providerID && resumeModel?.modelID === saved?.model?.modelID
     const modelConfig = resumeModel
-      ? { ...saved?.model, ...resumeModel, variant: sameSavedModel ? saved?.model?.variant : undefined }
+      ? {
+          ...saved?.model,
+          ...resumeModel,
+          variant: sameSavedModel ? saved?.model?.variant : undefined,
+          picked: sameSavedModel ? saved?.model?.picked : undefined,
+        }
       : undefined
     const lowered = applySessionPromptParams(continuationID, modelConfig)
     resumeVariant =

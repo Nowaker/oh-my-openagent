@@ -130,11 +130,29 @@ export async function executeUnstableAgentTask(
     /** The child is idle on the same unfinished turn as a poll ago. */
     let stuck = false
 
+    let attemptID = manager.getTask(task.id)?.currentAttemptID
     /** Between a failed model and its fallback the task has no session, and the failed one says nothing about it. */
     const retried = () => {
       const now = manager.getTask(task.id)
-      return now?.status === "pending" || (now?.sessionId !== undefined && now.sessionId !== sessionID)
+      return (
+        now?.status === "pending" ||
+        (now?.sessionId !== undefined && now.sessionId !== sessionID) ||
+        (now?.currentAttemptID !== undefined && attemptID !== undefined && now.currentAttemptID !== attemptID)
+      )
     }
+    const failure = () => {
+      const now = manager.getTask(task.id)
+      return now?.status === "interrupt" || now?.status === "error" || now?.status === "cancelled"
+        ? { status: now.status, error: now.error }
+        : undefined
+    }
+    /** The child's messages for the result; undefined when a retry took over while they were read. */
+    const readAnswer = async (): Promise<SessionMessage[] | undefined> => {
+      const response = await client.session.messages({ path: { id: sessionID } })
+      if (retried()) return undefined
+      return normalizeSDKResponse(response, [] as SessionMessage[], { preferResponseOnMissingData: true })
+    }
+    let messages: SessionMessage[] | undefined
 
     const timeoutBudgetMs = resolveSyncPollBudgetMs(syncPollTimeoutMs, DEFAULT_SYNC_POLL_TIMEOUT_MS)
     while (clock.elapsedMs() < timeoutBudgetMs) {
@@ -146,18 +164,14 @@ export async function executeUnstableAgentTask(
       const currentTask = manager.getTask(task.id)
       if (currentTask?.sessionId && currentTask.sessionId !== sessionID) {
         sessionID = currentTask.sessionId
+        attemptID = currentTask.currentAttemptID
         stuck = false
         stablePolls = 0
         lastMark = undefined
         await publishSession()
       }
-      if (
-        currentTask &&
-        (currentTask.status === "interrupt" || currentTask.status === "error" || currentTask.status === "cancelled")
-      ) {
-        terminalStatus = { status: currentTask.status, error: currentTask.error }
-        break
-      }
+      terminalStatus = failure()
+      if (terminalStatus) break
       if (currentTask?.status === "completed") {
         completedDuringMonitoring = true
         break
@@ -202,11 +216,15 @@ export async function executeUnstableAgentTask(
       } else if (!progress.unfinished) {
         stablePolls++
         if (stablePolls >= timingCfg.STABILITY_POLLS_REQUIRED) {
+          messages = await readAnswer()
+          if (!messages) continue
           completedDuringMonitoring = true
           break
         }
       } else if (Date.now() - markSince >= UNFINISHED_STEP_IDLE_MS) {
         // A child that stays idle on an unfinished turn stopped there; its partial answer is the result, marked as such.
+        messages = await readAnswer()
+        if (!messages) continue
         completedDuringMonitoring = true
         stoppedMidTurn = true
         break
@@ -218,6 +236,12 @@ export async function executeUnstableAgentTask(
       completedDuringMonitoring = true
       stoppedMidTurn = true
     }
+    if (completedDuringMonitoring && !messages) {
+      messages = await readAnswer()
+      completedDuringMonitoring = messages !== undefined
+    }
+    // A failure the manager knows of by now comes before an answer read earlier.
+    terminalStatus ??= failure()
 
     if (terminalStatus) {
       const duration = formatDuration(startTime)
@@ -235,7 +259,7 @@ The task session may contain partial results.
 ${taskMetadataBlock()}`
     }
 
-    if (!completedDuringMonitoring) {
+    if (!completedDuringMonitoring || !messages) {
       cleanupReason = "Monitored unstable background task exceeded timeout budget"
       const duration = formatDuration(startTime)
       return `SUPERVISED TASK TIMED OUT
@@ -251,11 +275,6 @@ The task session may still contain partial results.
 
 ${taskMetadataBlock()}`
     }
-
-    const messagesResult = await client.session.messages({ path: { id: sessionID } })
-    const messages = normalizeSDKResponse(messagesResult, [] as SessionMessage[], {
-      preferResponseOnMissingData: true,
-    })
 
     const assistantMessages = messages
       .filter((m) => m.info?.role === "assistant")

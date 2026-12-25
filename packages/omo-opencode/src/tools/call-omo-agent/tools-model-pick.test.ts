@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import * as parentContextResolver from "../delegate-task/parent-context-resolver"
+import { SyncResumeStore } from "../delegate-task/sync-resume-store"
+import { readContinuedModel } from "./continued-model"
 import { createCallOmoAgent } from "./tools"
 
 type Launch = { model?: object; fallbackChain?: Array<{ providers: string[]; model: string; variant?: string }> }
@@ -86,7 +88,7 @@ describe("call_omo_agent with a model picked for its agent", () => {
     })
     expect(tool).toMatchObject({ taskModelDefault: 2 })
     expect(asked).toEqual([{ kind: "agent", name: "explore" }])
-    expect(launches[0]?.model).toEqual({ providerID, modelID: "gpt-6.2-sol", variant: "high" })
+    expect(launches[0]?.model).toEqual({ providerID, modelID: "gpt-6.2-sol", variant: "high", picked: true })
     expect(launches[0]?.fallbackChain?.[0]).toEqual({ providers: ["anthropic"], model: "claude-haiku-5-5" })
     expect(result).not.toContain("not used")
     expect(catalogReads).toBe(1)
@@ -118,20 +120,23 @@ describe("call_omo_agent with a model picked for its agent", () => {
 describe("call_omo_agent continuing a session", () => {
   const CHILD = "ses_child"
   /** Continues a child whose last turn is given. The prompt is refused, so that the call ends there. */
-  async function continueChild(messages: () => Promise<unknown>) {
+  async function continueChild(
+    messages: () => Promise<unknown>,
+    { stored, catalog = true }: { readonly stored?: object; readonly catalog?: boolean } = {},
+  ) {
+    const chains: Array<ReadonlyArray<{ providers: string[]; model: string }> | undefined> = []
     const prompts: Array<{ model?: object; variant?: string }> = []
     const asked: unknown[] = []
-    let catalogReads = 0
     const client = {
       app: { agents: async () => ({ data: [{ name: "explore", mode: "subagent" }] }) },
       config: {
         providers: async () => {
-          catalogReads++
+          if (!catalog) throw new Error("the catalog is not there")
           return { data: { providers: [{ id: "openai", models: { "gpt-6-luna-fast": {} } }] } }
         },
       },
       session: {
-        get: async () => ({ data: { id: CHILD } }),
+        get: async () => ({ data: { id: CHILD, ...(stored ? { model: stored } : {}) } }),
         status: async () => ({ data: {} }),
         messages,
         prompt: async ({ body }: { body: { model?: object; variant?: string } }) => {
@@ -140,9 +145,17 @@ describe("call_omo_agent continuing a session", () => {
         },
       },
     }
-    const tool = createCallOmoAgent(unsafeTestValue({ client, directory: "/test" }), unsafeTestValue({}), [], {
-      explore: { model: "openai/gpt-6-luna-fast", variant: "low" },
-    })
+    const tool = createCallOmoAgent(
+      unsafeTestValue({ client, directory: "/test" }),
+      unsafeTestValue({}),
+      [],
+      { explore: { model: "openai/gpt-6-luna-fast", variant: "low", fallback_models: ["openai/gpt-6.1-sol"] } },
+      undefined,
+      unsafeTestValue({
+        setSessionFallbackChain: (_session: string, chain: (typeof chains)[number]) => chains.push(chain),
+        clearSessionFallbackChain: () => {},
+      }),
+    )
     const result = await tool.execute(
       { description: "t", prompt: "go on", subagent_type: "explore", run_in_background: false, session_id: CHILD },
       unsafeTestValue({
@@ -153,7 +166,7 @@ describe("call_omo_agent continuing a session", () => {
         taskModelDefault: { version: 2, resolve: async (target: unknown) => void asked.push(target) },
       }),
     )
-    return { prompts, asked, catalogReads, result: String(result) }
+    return { prompts, asked, chains, result: String(result) }
   }
   const model = { providerID: "openai-prioritized", modelID: "gpt-6.2-sol" }
   const turn = (variant?: string) => async () => ({
@@ -167,24 +180,77 @@ describe("call_omo_agent continuing a session", () => {
   })
   afterEach(() => releaseAllPromptAsyncReservationsForTesting())
 
+  const SETTING = { model: { providerID: "openai", modelID: "gpt-6-luna-fast" }, variant: "low" }
+
   test.each([
     ["its effort", "high", "high"],
     ["the model's default effort", undefined, "default"],
-  ])("keeps the model of its last turn with %s, without looking for a new one", async (_name, last, variant) => {
-    const { prompts, asked, catalogReads } = await continueChild(turn(last))
+  ])("keeps the model of its last turn with %s, and the setting comes after a failure", async (_name, last, variant) => {
+    const { prompts, asked, chains } = await continueChild(turn(last))
     expect(prompts).toEqual([{ model, variant }])
     expect(asked).toEqual([])
-    expect(catalogReads).toBe(0)
+    expect(chains.map((chain) => chain?.map((entry) => entry.model))).toEqual([["gpt-6-luna-fast", "gpt-6.1-sol"]])
   })
 
-  test("is refused when its last turn cannot be read", async () => {
-    const { prompts, result } = await continueChild(async () => ({ error: { message: "database is locked" } }))
-    expect(prompts).toEqual([])
-    expect(result).toContain("database is locked")
+  test("needs no catalog", async () => {
+    const { prompts } = await continueChild(turn("high"), { catalog: false })
+    expect(prompts).toEqual([{ model, variant: "high" }])
+  })
+
+  const stored = { id: "gpt-6.2-sol", providerID: "openai-prioritized", variant: "high" }
+  /** Only the first read fails: the prompt gate has its own, and sends nothing into a history it cannot read. */
+  const failingOnce = () => {
+    let reads = 0
+    return async () => (reads++ === 0 ? { error: { message: "database is locked" } } : turn("low")())
+  }
+  const nameless = async () => ({ data: [{ info: { id: "msg_1", role: "user" }, parts: [] }] })
+  test.each([
+    ["cannot be read just then", failingOnce()],
+    ["names no model", nameless],
+  ])("goes on with the model stored for it when its history %s", async (_name, history) => {
+    const { prompts } = await continueChild(history, { stored })
+    expect(prompts).toEqual([{ model, variant: "high" }])
+  })
+
+  test("goes on without naming a model when nothing says which one it runs on", async () => {
+    const { prompts } = await continueChild(nameless)
+    expect(prompts).toEqual([{ model: undefined, variant: undefined }])
+  })
+
+  test("goes on after two seconds without an answer", async () => {
+    jest.useFakeTimers()
+    try {
+      const reading = readContinuedModel(
+        unsafeTestValue({ session: { messages: () => new Promise(() => {}), get: async () => ({ data: { model: stored } }) } }),
+        CHILD,
+      )
+      jest.advanceTimersByTime(2_000)
+      expect(await reading).toEqual({ model: { ...model, variant: "high" } })
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test("still knows that a person picked the model, until it runs on another one", async () => {
+    const session = `ses_${crypto.randomUUID()}`
+    new SyncResumeStore().write({
+      version: 1,
+      sessionId: session,
+      agent: "explore",
+      tools: {},
+      model: { ...model, variant: "high", picked: true },
+    })
+    const read = (messages: () => Promise<unknown>) =>
+      readContinuedModel(unsafeTestValue({ session: { messages, get: async () => ({ data: {} }) } }), session)
+    expect(await read(turn("high"))).toEqual({ model: { ...model, variant: "high", picked: true } })
+    const other = { info: { id: "msg_3", role: "user", model: { providerID: "openai", modelID: "gpt-6.1-sol" } }, parts: [] }
+    expect(await read(async () => ({ data: [other] }))).toEqual({
+      model: { providerID: "openai", modelID: "gpt-6.1-sol", variant: "default" },
+    })
   })
 
   test("gives a session without a turn the agent's setting", async () => {
-    const { prompts } = await continueChild(async () => ({ data: [] }))
-    expect(prompts).toEqual([{ model: { providerID: "openai", modelID: "gpt-6-luna-fast" }, variant: "low" }])
+    const { prompts } = await continueChild(async () => ({ data: [] }), { stored })
+    expect(prompts).toEqual([SETTING])
   })
 })

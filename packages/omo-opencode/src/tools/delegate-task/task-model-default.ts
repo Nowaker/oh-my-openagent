@@ -88,7 +88,7 @@ export async function resolveTaskModelPick(
   if (!variants) return unused(`${model} is not available on this machine`)
   if (variant !== null && !variants.includes(variant)) return unused(`${model} has no variant "${variant}"`)
   // OpenCode gives a prompt without a variant its agent's own, so the model's default is asked for by name.
-  return { kind: "used", picked, model: { providerID, modelID, variant: variant ?? "default" } }
+  return { kind: "used", picked, model: { providerID, modelID, variant: variant ?? "default", picked: true } }
 }
 
 /** The fallbacks of a task on a picked model: what the setting would have run on first, then the setting's own. */

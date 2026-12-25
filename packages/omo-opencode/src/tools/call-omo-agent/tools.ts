@@ -14,13 +14,13 @@ import { log, parseModelString } from "../../shared"
 import { executeBackground } from "./background-executor"
 import { executeSync } from "./sync-executor"
 import { resolveCallableAgents } from "./agent-resolver"
+import { readContinuedModel } from "./continued-model"
 import { createOrGetSession } from "./session-creator"
 import { processMessages } from "./message-processor"
 import { waitForCompletion } from "./completion-poller"
 import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
 import { inheritCybersecFallbackChain, inheritCybersecModel, isCybersecModel } from "../../shared/cybersec-inheritance"
 import { keepEngineCatalog } from "../../shared/engine-catalog"
-import { readSessionModel } from "../delegate-task/fork-subagent"
 import { resolveParentContext } from "../delegate-task/parent-context-resolver"
 import {
   acceptsTaskModelPicks,
@@ -30,9 +30,6 @@ import {
   type TaskModelPickCall,
   withUnusedPickNote,
 } from "../delegate-task/task-model-default"
-
-/** Enough to find a session's last turn. */
-const NEWEST_MESSAGES = 32
 
 function createSyncExecutorDeps(
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor,
@@ -183,7 +180,7 @@ export function createCallOmoAgent(
       args = { ...args, subagent_type: normalizedAgent }
       const runSync = (
         fallbackChain: FallbackEntry[] | undefined,
-        model: DelegatedModelConfig,
+        model: DelegatedModelConfig | undefined,
         reservation?: Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>>,
       ): Promise<string> =>
         executeSync(
@@ -210,23 +207,15 @@ export function createCallOmoAgent(
         return `Error: session_id is not supported in background mode. Use run_in_background=false to continue an existing session.`
       }
 
-      // A continued session stays on the model and effort of its last turn, without the fallbacks of a new launch, as in
-      // `task`. Only a session without a turn gets a model below.
-      if (args.session_id) {
-        let last: DelegatedModelConfig | undefined
-        try {
-          last = await readSessionModel(ctx.client, args.session_id, NEWEST_MESSAGES)
-        } catch (error) {
-          return `Error: Could not read the model session ${args.session_id} runs on: ${error instanceof Error ? error.message : String(error)}`
-        }
-        // Without a variant OpenCode would apply the agent's own, so the model's default is asked for by name.
-        if (last) return await runSync(undefined, { ...last, variant: last.variant ?? "default" })
-      }
+      const read = args.session_id ? await readContinuedModel(ctx.client, args.session_id) : "new"
+      const continued = read === "new" ? undefined : read
 
       const catalog = await ctx.client.config?.providers?.().catch((error: unknown) => {
         log("[call_omo_agent] Could not read configured models", { agent: normalizedAgent, error: String(error) })
         return undefined
       })
+      // A continued session has its model; the catalog only serves its fallbacks.
+      if (!catalog?.data && continued) return await runSync(undefined, continued.model)
       if (!catalog?.data) return `Error: Could not read configured models for agent "${normalizedAgent}".`
       keepEngineCatalog(ctx.client, catalog)
       const availableModels = new Set(
@@ -239,6 +228,14 @@ export function createCallOmoAgent(
         agentOverrides,
         userCategories,
       })
+      if (continued) {
+        // The session keeps its model and effort. The agent's setting only supplies what comes after a failure.
+        const { model, fallbackChain } = await inheritParentCybersec(ctx.client, toolCtx, normalizedAgent, availableModels, {
+          model: continued.model,
+          fallbackChain: continued.model ? fallbacksAfterPick(continued.model, resolved) : resolved.fallbackChain,
+        })
+        return await runSync(fallbackChain, model)
+      }
       const pick = args.session_id
         ? undefined
         : await resolveTaskModelPick(toolCtx, { kind: "agent", name: normalizedAgent }, ctx.client)

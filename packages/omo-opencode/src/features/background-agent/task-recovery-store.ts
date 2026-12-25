@@ -48,6 +48,7 @@ export const TaskRecoverySchema = z
         maxTokens: z.number().optional(),
         thinking: z.object({ type: z.enum(["enabled", "disabled"]), budgetTokens: z.number().optional() }).optional(),
         tools: z.record(z.string(), z.boolean()).optional(),
+        picked: z.literal(true).optional(),
       })
       .strict()
       .optional(),

@@ -7,6 +7,7 @@ import { __resetModelCache } from "../../shared/model-availability"
 import * as storageDetection from "../../shared/opencode-storage-detection"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { runsOnPickedModel } from "./picked-model-record"
 import { __resetTimingConfig, __setTimingConfig } from "./timing"
 import { createDelegateTask } from "./tools"
 
@@ -78,12 +79,24 @@ function createEngine() {
   const prompted: Sent[] = []
   const answered = new Set<string>()
   const waiting = new Map<number, () => void>()
+  /** Runs while the wait reads the whole history for its result, before that read answers. */
+  const hooks: { duringFinalRead?: (session: string) => Promise<void> } = {}
   const promptAsync = async ({ path, body }: { path: { id: string }; body: Body }) => {
     if (path.id === PARENT) return {}
     prompted.push({ session: path.id, model: `${body.model?.providerID}/${body.model?.modelID} ${body.variant}` })
     waiting.get(prompted.length)?.()
     return {}
   }
+  const historyOf = (session: string) => ({
+    data: answered.has(session)
+      ? [
+          {
+            info: { id: `msg_${session}`, role: "assistant", finish: "stop", time: { created: 1, completed: 2 } },
+            parts: [{ type: "text", text: `answer of ${session}` }],
+          },
+        ]
+      : [],
+  })
   const client = {
     app: { agents: async () => ({ data: [] }) },
     config: {
@@ -107,16 +120,10 @@ function createEngine() {
         return { data: { id: session } }
       },
       message: async () => ({ data: { info: { role: "assistant", providerID: "anthropic" } } }),
-      messages: async ({ path }: { path: { id: string } }) => ({
-        data: answered.has(path.id)
-          ? [
-              {
-                info: { id: `msg_${path.id}`, role: "assistant", finish: "stop", time: { created: 1, completed: 2 } },
-                parts: [{ type: "text", text: `answer of ${path.id}` }],
-              },
-            ]
-          : [],
-      }),
+      messages: async ({ path, query }: { path: { id: string }; query?: object }) => {
+        if (!query && answered.has(path.id)) await hooks.duringFinalRead?.(path.id)
+        return historyOf(path.id)
+      },
       status: async () => ({
         data: Object.fromEntries(
           created.map(({ session }) => [session, { type: answered.has(session) ? "idle" : "busy" }]),
@@ -152,6 +159,7 @@ function createEngine() {
     }),
   )
   return {
+    hooks,
     created,
     prompted,
     run: async (pick: string, run_in_background: boolean) =>
@@ -215,6 +223,24 @@ describe("a picked model in the real background manager", () => {
     expect(result).toContain("session_id: ses_child_2")
   })
 
+  test("goes on to the fallback's answer when the model fails while the result is read", async () => {
+    const engine = createEngine()
+    engine.hooks.duringFinalRead = async (session) => {
+      if (session !== "ses_child_1") return
+      engine.failOnQuota(session)
+      await engine.prompts(2)
+      engine.answer("ses_child_2")
+    }
+    const call = engine.run("openai/gpt-6.2-sol", false)
+    await engine.prompts(1)
+    engine.answer("ses_child_1")
+    const result = await call
+
+    expect(result).toContain("answer of ses_child_2")
+    expect(result).not.toContain("answer of ses_child_1")
+    expect(result).toContain("session_id: ses_child_2")
+  })
+
   test.each([true, false])("sends a pick on a loaner tier to that tier (in the background: %s)", async (background) => {
     const engine = createEngine()
     const call = engine.run(`${TIER}/claude-opus-5-5`, background)
@@ -225,5 +251,7 @@ describe("a picked model in the real background manager", () => {
     const sent = [{ session: "ses_child_1", model: `${TIER}/claude-opus-5-5 high` }]
     expect(engine.created).toEqual(sent)
     expect(engine.prompted).toEqual(sent)
+    // Both the background task's record and the monitored one say that a person picked the tier.
+    expect(runsOnPickedModel("ses_child_1", { providerID: TIER, modelID: "claude-opus-5-5" })).toBe(true)
   })
 })

@@ -1,6 +1,8 @@
 import type { FallbackEntry } from "./model-requirements"
 
 export interface DelegatedModelConfig {
+  /** A person picked this model for the subtask's row, so the subtask stays on its provider whatever its parent runs on. */
+  picked?: true
   providerID: string
   modelID: string
   variant?: string

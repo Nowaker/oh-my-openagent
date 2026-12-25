@@ -46,18 +46,21 @@ export function mergeWithClaudeCodeAgents(serverAgents: AgentInfo[], directory: 
   return Array.from(mergedAgentMap.values())
 }
 
-function buildComparableNames(agentName: string): Set<string> {
+/** The agents' settings, whose `displayName` is the name an agent is registered under. */
+type AgentNames = Parameters<typeof getAgentConfigKey>[1]
+
+function buildComparableNames(agentName: string, names: AgentNames): Set<string> {
   return new Set(
-    [agentName, getAgentDisplayName(agentName), getAgentConfigKey(agentName)].map((name) =>
+    [agentName, getAgentDisplayName(agentName), getAgentConfigKey(agentName, names)].map((name) =>
       stripAgentListSortPrefix(name).trim().toLowerCase(),
     ),
   )
 }
 
-function matchesRequestedAgent(agent: AgentInfo, requestedAgentName: string): boolean {
-  const comparableNames = buildComparableNames(requestedAgentName)
+function matchesRequestedAgent(agent: AgentInfo, requestedAgentName: string, names: AgentNames): boolean {
+  const comparableNames = buildComparableNames(requestedAgentName, names)
   const listedAgentName = stripAgentListSortPrefix(agent.name).trim().toLowerCase()
-  const listedAgentConfigKey = getAgentConfigKey(agent.name).trim().toLowerCase()
+  const listedAgentConfigKey = getAgentConfigKey(agent.name, names).trim().toLowerCase()
 
   return comparableNames.has(listedAgentName) || comparableNames.has(listedAgentConfigKey)
 }
@@ -78,14 +81,24 @@ function isVisibleToTask(agent: AgentInfo): boolean {
   return agent.hidden !== true || isDemotedPlanAgent(agent)
 }
 
-export function findPrimaryAgentMatch(agents: AgentInfo[], requestedAgentName: string): AgentInfo | undefined {
-  return agents.find((agent) => agent.mode === "primary" && matchesRequestedAgent(agent, requestedAgentName))
+export function findPrimaryAgentMatch(
+  agents: AgentInfo[],
+  requestedAgentName: string,
+  names?: AgentNames,
+): AgentInfo | undefined {
+  return agents.find((agent) => agent.mode === "primary" && matchesRequestedAgent(agent, requestedAgentName, names))
 }
 
-export function findCallableAgentMatch(agents: AgentInfo[], requestedAgentName: string): AgentInfo | undefined {
+export function findCallableAgentMatch(
+  agents: AgentInfo[],
+  requestedAgentName: string,
+  names?: AgentNames,
+): AgentInfo | undefined {
   return agents.find(
     (agent) =>
-      isTaskCallableAgentMode(agent.mode) && isVisibleToTask(agent) && matchesRequestedAgent(agent, requestedAgentName),
+      isTaskCallableAgentMode(agent.mode) &&
+      isVisibleToTask(agent) &&
+      matchesRequestedAgent(agent, requestedAgentName, names),
   )
 }
 
