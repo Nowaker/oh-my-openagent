@@ -23,7 +23,7 @@ const PROVIDER_MODELS: ProviderModelsConfig = {
   anthropic: { categories: { quick: { model: "anthropic/claude-haiku-5-5" } } },
 }
 
-function createHarness(options?: { providerModels?: ProviderModelsConfig }) {
+function createHarness(options?: { providerModels?: ProviderModelsConfig }, parentProviderID = "anthropic") {
   const bodies: PromptBody[] = []
   const pinnedDuringPrompt: Array<string | undefined> = []
   const sessionID = `ses_look_${bodies.length}_${Math.random().toString(36).slice(2)}`
@@ -41,7 +41,20 @@ function createHarness(options?: { providerModels?: ProviderModelsConfig }) {
             ],
           }),
         },
+        config: {
+          providers: async () => ({
+            data: {
+              providers: [
+                { id: "anthropic-unrestricted", models: { "claude-opus-5-5": {} } },
+                { id: "openai-unrestricted", models: { "gpt-6.1-sol": {} } },
+              ],
+            },
+          }),
+        },
         session: {
+          message: async () => ({
+            data: { info: { id: "parent-message", role: "assistant", providerID: parentProviderID, modelID: "claude-opus-5-5" } },
+          }),
           get: async () => ({ data: { directory: "/project" } }),
           create: async () => ({ data: { id: sessionID } }),
           prompt: async (input: { body: PromptBody }) => {
@@ -111,5 +124,22 @@ describe("look_at provider override", () => {
     expect(result).toContain('provider "anthropic"')
     expect(result).toContain('agent "multimodal-looker"')
     expect(result).toContain("provider_models.anthropic.agents.multimodal-looker")
+  })
+})
+
+describe("look_at under a parent on a loaner tier", () => {
+  test("the registered model runs on the parent's tier", async () => {
+    const harness = createHarness(undefined, "openai-unrestricted")
+    await harness.tool.execute({ file_path: "/test/cat.png", goal: "what is it" }, toolContext)
+    expect(harness.bodies[0]?.model).toEqual({ providerID: "anthropic-unrestricted", modelID: "claude-opus-5-5" })
+  })
+
+  test("a provider pin keeps its model and variant and moves to the tier", async () => {
+    const harness = createHarness({ providerModels: PROVIDER_MODELS }, "anthropic-unrestricted")
+    await harness.tool.execute(
+      unsafeTestValue({ file_path: "/test/cat.png", goal: "what is it", provider: "openai" }),
+      toolContext,
+    )
+    expect(harness.bodies[0]).toMatchObject({ model: { providerID: "openai-unrestricted", modelID: "gpt-6.1-sol" }, variant: "low" })
   })
 })

@@ -82,6 +82,11 @@ describe("messages transform assistant prefill alias repair", () => {
   test("#given Anthropic-backed alias providers end with a rejecting assistant tail #when messages transform runs #then it appends a synthetic user recovery turn", async () => {
     //#given
     const scenarios: Array<{ name: string; providerID: string; modelID: string }> = [
+      ...["prioritized", "unrestricted", "cybersec", "restricted"].map((route) => ({
+        name: `meridian ${route} route`,
+        providerID: `anthropic-${route}`,
+        modelID: "claude-opus-4-8",
+      })),
       {
         name: "opencode anthropic npm alias",
         providerID: "opencode",

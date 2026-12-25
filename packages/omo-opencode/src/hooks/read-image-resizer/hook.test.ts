@@ -116,6 +116,34 @@ describe("createReadImageResizerHook", () => {
     expect(mockParseImageDimensions).not.toHaveBeenCalled()
   })
 
+  it.each(["anthropic-prioritized", "anthropic-unrestricted", "anthropic-cybersec", "anthropic-restricted"])(
+    "resizes for a Claude model reached through %s",
+    async (providerID) => {
+      //#given
+      mockGetSessionModel.mockReturnValue({ providerID, modelID: "claude-opus-5-5" })
+      mockParseImageDimensions.mockReturnValue({ width: 3000, height: 2000 })
+      mockCalculateTargetDimensions.mockReturnValue({ width: 1568, height: 1045 })
+      mockResizeImage.mockResolvedValue({
+        resizedDataUrl: "data:image/png;base64,resized",
+        original: { width: 3000, height: 2000 },
+        resized: { width: 1568, height: 1045 },
+      })
+      const hook = createReadImageResizerHook(createMockContext())
+      const output: ToolOutput = {
+        title: "Read",
+        output: "original output",
+        metadata: {},
+        attachments: [{ mime: "image/png", url: "data:image/png;base64,old", filename: "image.png" }],
+      }
+
+      //#when
+      await hook["tool.execute.after"](createInput("Read"), output)
+
+      //#then
+      expect(output.attachments?.[0]?.url).toBe("data:image/png;base64,resized")
+    },
+  )
+
   it("skips when session model is unknown", async () => {
     //#given
     mockGetSessionModel.mockReturnValue(undefined)

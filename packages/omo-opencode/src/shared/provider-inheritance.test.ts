@@ -78,3 +78,57 @@ describe("anthropic-restricted parents", () => {
     ])
   })
 })
+
+describe.each(["prioritized", "unrestricted"])("parents on the %s loaner tier", (tier) => {
+  const engine = new Set([
+    `anthropic-${tier}/claude-opus-5-5`,
+    `openai-${tier}/gpt-6-luna-fast`,
+    `openai-${tier}/gpt-6.2-sol`,
+  ])
+  const tierContext = {
+    sessionID: "ses_parent",
+    agent: "explore",
+    listed: (modelID: string, providerID: string) => engine.has(`${providerID}/${modelID}`),
+  }
+
+  it.each(["anthropic", "openai"])("on %s keep children of either family on the tier, settings unchanged", (vendor) => {
+    const parent = { providerID: `${vendor}-${tier}`, modelID: "any" }
+    const claude = { providerID: "anthropic", modelID: "claude-opus-5-5", variant: "high" }
+    const gpt = { providerID: "openai", modelID: "gpt-6-luna-fast", reasoningEffort: "low", temperature: 0.2 }
+    expect(inheritProviderModel(parent, claude, tierContext)).toEqual({ ...claude, providerID: `anthropic-${tier}` })
+    expect(inheritProviderModel(parent, gpt, tierContext)).toEqual({ ...gpt, providerID: `openai-${tier}` })
+  })
+
+  it("leave an unlisted model plain", () => {
+    const child = { providerID: "openai", modelID: "gpt-7-unknown" }
+    expect(inheritProviderModel({ providerID: `openai-${tier}`, modelID: "any" }, child, tierContext)).toBe(child)
+  })
+
+  it.each([
+    "anthropic-prioritized",
+    "openai-unrestricted",
+    "anthropic-cybersec",
+    "anthropic-restricted",
+    "google",
+    "anthropic-n-dh-p20",
+  ])("never move a child already on %s", (providerID) => {
+    const child = { providerID, modelID: "claude-opus-5-5" }
+    const all = { ...tierContext, listed: () => true }
+    expect(inheritProviderModel({ providerID: `openai-${tier}`, modelID: "any" }, child, all)).toBe(child)
+  })
+
+  it("move both families in the fallback chain, entry by entry", () => {
+    const chain = [
+      { providers: ["anthropic", "github-copilot"], model: "claude-opus-5-5", variant: "max" },
+      { providers: ["openai"], model: "gpt-6.2-sol" },
+      { providers: ["openai"], model: "gpt-7-unknown" },
+      { providers: ["openai-prioritized"], model: "gpt-6.2-sol" },
+    ]
+    expect(inheritProviderFallbackChain({ providerID: `anthropic-${tier}`, modelID: "any" }, chain, tierContext)).toEqual([
+      { providers: [`anthropic-${tier}`, "github-copilot"], model: "claude-opus-5-5", variant: "max" },
+      { providers: [`openai-${tier}`], model: "gpt-6.2-sol" },
+      { providers: ["openai"], model: "gpt-7-unknown" },
+      { providers: ["openai-prioritized"], model: "gpt-6.2-sol" },
+    ])
+  })
+})

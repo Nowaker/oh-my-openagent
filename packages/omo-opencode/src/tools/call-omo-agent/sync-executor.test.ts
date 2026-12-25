@@ -2,6 +2,7 @@
 
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { describe, test, expect, mock } from "bun:test"
+import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 
 type ExecuteSync = typeof import("./sync-executor").executeSync
 
@@ -203,7 +204,8 @@ describe("executeSync", () => {
     expect(promptInput?.body.agent).toBe("explore")
     expect(promptInput?.body.tools.question).toBe(false)
     expect(promptInput?.body.tools.task).toBe(false)
-    expect(promptInput?.body.parts).toEqual([{ type: "text", text: "find something" }])
+    // Marked as OMO's own, so the engine does not take its model for a choice and write it to the session.
+    expect(promptInput?.body.parts).toEqual([createInternalAgentTextPart("find something")])
   })
 
   test("removes invisible agent characters before sending the sync prompt", async () => {

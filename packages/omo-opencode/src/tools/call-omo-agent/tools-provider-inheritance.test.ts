@@ -21,6 +21,8 @@ const ctx = {
           providers: [
             { id: "anthropic", models: { "claude-sonnet-5-5": {}, "claude-haiku-5-5": {} } },
             { id: "anthropic-cybersec", models: { "claude-sonnet-5-5": {} } },
+            { id: "openai", models: { "gpt-6-luna-fast": {}, "gpt-7-new": {} } },
+            { id: "openai-unrestricted", models: { "gpt-6-luna-fast": {} } },
           ],
         },
       }),
@@ -28,6 +30,9 @@ const ctx = {
   },
   directory: "/test",
 } as unknown as PluginInput
+
+let lastResult: unknown
+let continued = 0
 
 async function launchExplore(parentModel: { providerID: string; modelID: string }, model: string): Promise<LaunchInput> {
   spyOn(parentContextResolver, "resolveParentContext").mockResolvedValue({
@@ -38,7 +43,7 @@ async function launchExplore(parentModel: { providerID: string; modelID: string 
   )
   const manager = { launch, getTask: mock(() => undefined) } as unknown as BackgroundManager
   const tool = createCallOmoAgent(ctx, manager, [], { explore: { model } })
-  await tool.execute(
+  lastResult = await tool.execute(
     { description: "t", prompt: "p", subagent_type: "explore", run_in_background: true },
     { sessionID: "parent", messageID: "msg", agent: "sisyphus", abort: new AbortController().signal } as never,
   )
@@ -68,5 +73,93 @@ describe("call_omo_agent under an anthropic-cybersec parent", () => {
   test("leaves a parent that is not on cybersec alone", async () => {
     const launched = await launchExplore({ providerID: "anthropic", modelID: "claude-opus-5-5" }, "anthropic/claude-sonnet-5-5")
     expect(launched.model).toEqual({ providerID: "anthropic", modelID: "claude-sonnet-5-5" })
+  })
+})
+
+describe("call_omo_agent under a parent on a loaner tier", () => {
+  const parent = { providerID: "anthropic-unrestricted", modelID: "claude-opus-5-5" }
+  beforeEach(() => {
+    clearCallableAgentsCache()
+  })
+  afterEach(() => {
+    ;(parentContextResolver.resolveParentContext as unknown as { mockRestore?: () => void }).mockRestore?.()
+  })
+
+  test("moves the agent's GPT model to the same tier", async () => {
+    const launched = await launchExplore(parent, "openai/gpt-6-luna-fast")
+    expect(launched.model).toEqual({ providerID: "openai-unrestricted", modelID: "gpt-6-luna-fast" })
+    expect(String(lastResult)).not.toContain("openai/gpt-6-luna-fast")
+  })
+
+  test("keeps an unlisted model plain and names it in the start result", async () => {
+    const launched = await launchExplore(parent, "openai/gpt-7-new")
+    expect(launched.model).toEqual({ providerID: "openai", modelID: "gpt-7-new" })
+    expect(String(lastResult)).toContain("openai/gpt-7-new")
+    expect(String(lastResult)).toContain("openai-unrestricted")
+  })
+})
+
+describe("call_omo_agent continuing an existing session", () => {
+  const SOL = "gpt-6-luna-fast"
+
+  async function continueChild(
+    child: { parent: string; first: string | null; stored: string; newest: string },
+    configured = `openai/${SOL}`,
+  ) {
+    clearCallableAgentsCache()
+    const sessionID = `ses_call_child_${++continued}`
+    const sent: Array<{ model?: unknown }> = []
+    const prompt = mock(async (input: { body: { model?: unknown } }) => {
+      sent.push(input.body)
+      return { error: { name: "TestStop", data: { message: "stopped by the test" } } }
+    })
+    const message = (id: string, providerID: string) => ({ info: { id, role: "user", model: { providerID, modelID: SOL } }, parts: [] })
+    const client = {
+      ...ctx.client,
+      session: {
+        get: async () => ({ data: { id: sessionID, directory: "/test", model: { id: SOL, providerID: child.stored } } }),
+        message: async () => ({ data: { info: { role: "assistant", providerID: child.parent, modelID: "parent-model" } } }),
+        messages: async (input: { query?: { order?: string } }) => {
+          if (input.query?.order !== "asc") return { data: [message("msg_newest", child.newest)] }
+          if (child.first === null) throw new Error("history offline")
+          return { data: [message("msg_first", child.first)] }
+        },
+        status: async () => ({ data: {} }),
+        abort: async () => ({}),
+        prompt,
+        promptAsync: prompt,
+      },
+    }
+    const tool = createCallOmoAgent({ ...ctx, client } as unknown as PluginInput, {} as unknown as BackgroundManager, [], {
+      explore: { model: configured },
+    })
+    await tool.execute(
+      { description: "t", prompt: "p", subagent_type: "explore", run_in_background: false, session_id: sessionID },
+      { sessionID: "parent", messageID: "msg", agent: "sisyphus", abort: new AbortController().signal } as never,
+    )
+    return sent[0]?.model
+  }
+
+  test.each([
+    ["follows its parent onto a tier", { parent: "anthropic-unrestricted", first: "openai", stored: "openai", newest: "openai" }, "openai-unrestricted"],
+    ["follows its parent off a tier", { parent: "anthropic", first: "openai-unrestricted", stored: "openai-unrestricted", newest: "openai-unrestricted" }, "openai"],
+    ["stays where someone else put it", { parent: "anthropic", first: "openai", stored: "openai-unrestricted", newest: "openai-unrestricted" }, "openai-unrestricted"],
+    ["stays where it is when its history cannot tell", { parent: "anthropic", first: null, stored: "openai-unrestricted", newest: "openai-unrestricted" }, "openai-unrestricted"],
+  ])("%s", async (_what, child, providerID) => {
+    expect(await continueChild(child)).toEqual({ providerID, modelID: SOL })
+  })
+
+  test.each(["anthropic-cybersec", "anthropic-restricted"])("takes a child off the tier once its parent moved to %s", async (parent) => {
+    const child = { parent, first: "openai-unrestricted", stored: "openai-unrestricted", newest: "openai-unrestricted" }
+    expect(await continueChild(child)).toEqual({ providerID: "openai", modelID: SOL })
+    expect(await continueChild({ ...child, first: "openai" })).toEqual({ providerID: "openai-unrestricted", modelID: SOL })
+  })
+
+  test("keeps the child of a cybersec parent on anthropic-cybersec, as a new one", async () => {
+    const child = { parent: "anthropic-cybersec", first: "anthropic-cybersec", stored: "anthropic-cybersec", newest: "anthropic-cybersec" }
+    expect(await continueChild(child, "anthropic/claude-sonnet-5-5")).toEqual({
+      providerID: "anthropic-cybersec",
+      modelID: "claude-sonnet-5-5",
+    })
   })
 })
