@@ -48,6 +48,7 @@ type ModelFallbackHookArgs = {
   toast?: FallbackToast
   onApplied?: FallbackCallback
   controllerAccessor?: ModelFallbackControllerAccessor
+  client?: unknown
 }
 
 export function setSessionFallbackChain(
@@ -151,6 +152,7 @@ export function createModelFallbackHook(args?: ModelFallbackHookArgs): ModelFall
         toast,
         onApplied,
         lastToastKey: controller.lastToastKey,
+        client: args?.client,
       })
     },
   }

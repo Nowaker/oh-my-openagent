@@ -202,6 +202,26 @@ describe("no-sisyphus-gpt hook", () => {
     expect(output.message.model.variant).toBe(variant)
   })
 
+  test.each([
+    ["openai", "high"],
+    ["openai-restricted", undefined],
+  ])("sets the default effort only when %s itself offers it", async (providerID, variant) => {
+    const all = [
+      { id: "openai", models: { "gpt-6.2-sol": { variants: { high: {} } } } },
+      { id: "openai-restricted", models: { "gpt-6.2-sol": { variants: { low: {} } } } },
+    ]
+    const client = { tui: { showToast: async () => ({}) }, provider: { list: async () => ({ data: { all } }) } }
+    const model = { providerID, modelID: "gpt-6.2-sol" }
+    const output = createOutput({ ...model })
+
+    await createNoSisyphusGptHook(unsafeTestValue<PluginInput>({ client }))["chat.message"](
+      { sessionID: "ses_offered", agent: SISYPHUS_DISPLAY, model },
+      output,
+    )
+
+    expect(output.message.model.variant).toBe(variant)
+  })
+
   test("gives no default effort to a message that asked for more thinking", async () => {
     const model = { providerID: "openai", modelID: "gpt-5.5" }
     const output = {
