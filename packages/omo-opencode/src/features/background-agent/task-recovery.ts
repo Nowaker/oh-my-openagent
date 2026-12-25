@@ -173,7 +173,8 @@ export class TaskRecovery {
     }
   }
 
-  async persist(task: BackgroundTask, tools: Record<string, boolean>, cwd: string): Promise<void> {
+  /** Once `signal` has aborted, nothing is written any more. */
+  async persist(task: BackgroundTask, tools: Record<string, boolean>, cwd: string, signal?: AbortSignal): Promise<void> {
     const sessionId = task.sessionId
     if (!sessionId) throw new TaskRecoveryError(task.id, "missing child identity")
     await this.store.locked(sessionId, async () => {
@@ -203,12 +204,14 @@ export class TaskRecovery {
         concurrencyGroup: task.concurrencyGroup,
         sessionPermission: task.sessionPermission,
       }
+      signal?.throwIfAborted()
       this.store.write(record)
       this.generations.set(sessionId, generation)
     })
   }
 
-  async recover(sessionId: string): Promise<BackgroundTask> {
+  /** `signal` ends the reads. Once it has aborted, nothing is written any more. */
+  async recover(sessionId: string, signal?: AbortSignal): Promise<BackgroundTask> {
     if (this.closed) throw new TaskRecoveryError(sessionId, "owner shut down")
     return this.store.locked(sessionId, async () => {
       const record = this.store.read(sessionId)
@@ -222,13 +225,13 @@ export class TaskRecovery {
         (await probeTaskOwner({ ...record, recordedAt: statSync(this.store.path(sessionId)).mtimeMs })) !== "dead"
       )
         throw new TaskRecoveryError(sessionId, "owner is live or its liveness is unknown")
-      const response = await this.client.session.get({ path: { id: sessionId }, query: { directory: record.cwd } })
+      const response = await this.client.session.get({ path: { id: sessionId }, query: { directory: record.cwd }, signal })
       const session = RecoverableSessionSchema.safeParse(response.data)
       if (response.error || !session.success || session.data.id !== sessionId)
         throw new TaskRecoveryError(sessionId, "child session is missing or cannot be read")
       const mismatch = childMismatch(session.data, record)
       if (mismatch !== undefined) throw new TaskRecoveryError(sessionId, mismatch)
-      const messages = await this.client.session.messages({ path: { id: sessionId }, query: { directory: record.cwd } })
+      const messages = await this.client.session.messages({ path: { id: sessionId }, query: { directory: record.cwd }, signal })
       const history = HistorySchema.safeParse(messages.data)
       if (messages.error || !history.success) {
         const details = history.success
@@ -246,8 +249,10 @@ export class TaskRecovery {
           ? { providerID: last.providerID, modelID: last.modelID, variant: last.variant ?? undefined }
           : undefined)
       if (this.closed) throw new TaskRecoveryError(sessionId, "recovering owner shut down")
+      const ownerProcess = await currentOwnerProcess()
+      signal?.throwIfAborted()
       const generation = randomUUID()
-      this.store.write({ ...record, model, owner, ownerProcess: await currentOwnerProcess(), generation })
+      this.store.write({ ...record, model, owner, ownerProcess, generation })
       this.generations.set(sessionId, generation)
       return {
         id: record.taskId,

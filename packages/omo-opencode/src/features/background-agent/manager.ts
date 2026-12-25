@@ -150,6 +150,9 @@ import type {
 
 type OpencodeClient = PluginInput["client"]
 
+/** How long the takeover of a foreground child may wait for the server before the call goes on without it. */
+const ADOPTION_DEADLINE_MS = 5_000
+
 type TaskNotice = {
   readonly task: BackgroundTask & { runId: string }
   readonly result: ReturnType<typeof readTaskNotificationResult> | undefined
@@ -1766,23 +1769,33 @@ The fallback retry session is now created and can be inspected directly.
     if (!existing) {
       return await this.trackExternalTask({ ...input, taskId: `bg_${crypto.randomUUID().slice(0, 8)}`, adopted: true })
     }
-    existing.wake = input.wake
-    if (!TERMINAL_BACKGROUND_TASK_STATUSES.has(existing.status)) {
+    const alreadyRuns = () => {
+      if (TERMINAL_BACKGROUND_TASK_STATUSES.has(existing.status)) return false
+      existing.wake = input.wake
       this.takeHeldSlot(existing, input.heldSlot)
-      return existing
+      return true
     }
-
+    if (alreadyRuns()) return existing
+    // The finished task must not be removed while the server is asked about its child.
     const completionTimer = this.completionTimers.get(existing.id)
     if (completionTimer) {
       clearTimeout(completionTimer)
       this.completionTimers.delete(existing.id)
     }
+    // Before any change, because it can fail, and then the finished task stays as it is.
+    const cwd = await this.recordAdoptedChild(existing, input.sessionId).catch((error: unknown) => {
+      if (completionTimer && TERMINAL_BACKGROUND_TASK_STATUSES.has(existing.status)) this.scheduleTaskRemoval(existing.id)
+      throw error
+    })
+    if (alreadyRuns()) return existing
+    existing.wake = input.wake
+
     if (existing.parentSessionId !== input.parentSessionId) {
       this.cleanupPendingByParent(existing)
       this.updateTaskParent(existing, input.parentSessionId)
     }
     const runId = crypto.randomUUID()
-    existing.cwd = await this.recordAdoptedChild(existing, input.sessionId)
+    existing.cwd = cwd
     await this.beginDurableRun({ ...existing, runId, startedAt: input.startedAt })
     if (this.shutdownTriggered) throw new TaskRecoveryError(input.sessionId, "owner shutting down")
     this.beginTaskRun(existing, { runId, status: "running", startedAt: input.startedAt })
@@ -1803,19 +1816,39 @@ The fallback retry session is now created and can be inspected directly.
 
   /**
    * Writes the ownership record that recovery needs to go on with a child after a restart; `launch` writes it for its own.
-   * Returns the child's directory when it is not this manager's.
+   * Returns the child's directory when it is not this manager's. A server that does not answer in time ends it with an
+   * error, and then nothing is written later either.
    */
   private async recordAdoptedChild(task: BackgroundTask, sessionId: string): Promise<string | undefined> {
+    const limit = new AbortController()
+    const late = Promise.withResolvers<never>()
+    limit.signal.addEventListener("abort", () => late.reject(limit.signal.reason), { once: true })
+    const timer = setTimeout(
+      () => limit.abort(new TaskRecoveryError(sessionId, `the server did not answer in ${ADOPTION_DEADLINE_MS} ms`)),
+      ADOPTION_DEADLINE_MS,
+    )
+    try {
+      return await Promise.race([this.writeAdoptedChildRecord(task, sessionId, limit.signal), late.promise])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async writeAdoptedChildRecord(
+    task: BackgroundTask,
+    sessionId: string,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
     // A child used again after its runtime was retired has a record without an owner here; `recover` proves whose it is.
-    if (this.taskRecovery.hasRecord(sessionId) && !this.taskRecovery.generation(sessionId)) await this.taskRecovery.recover(sessionId)
-    const { data: child } = await this.client.session.get({ path: { id: sessionId } }).catch((error: unknown) => {
+    if (this.taskRecovery.hasRecord(sessionId) && !this.taskRecovery.generation(sessionId)) await this.taskRecovery.recover(sessionId, signal)
+    const { data: child } = await this.client.session.get({ path: { id: sessionId }, signal }).catch((error: unknown) => {
       log("[background-agent] Could not read an adopted child's session; recording it as this directory's:", { sessionId, error: String(error) })
       return { data: undefined }
     })
     const directory = child?.directory ?? task.cwd ?? this.directory
     const tools = getSessionTools(sessionId) ?? { ...getAgentToolRestrictions(task.agent), task: false, question: false }
     // The record names the session the child was created in, which is not the caller for a child continued from elsewhere.
-    await this.taskRecovery.persist({ ...task, sessionId, parentSessionId: child?.parentID ?? task.parentSessionId }, tools, directory)
+    await this.taskRecovery.persist({ ...task, sessionId, parentSessionId: child?.parentID ?? task.parentSessionId }, tools, directory, signal)
     return directory === this.directory ? undefined : directory
   }
 

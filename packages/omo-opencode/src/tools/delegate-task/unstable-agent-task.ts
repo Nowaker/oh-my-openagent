@@ -184,14 +184,14 @@ ${taskMetadataBlock()}`
         (now?.currentAttemptID !== undefined && attemptID !== undefined && now.currentAttemptID !== attemptID)
       )
     }
-    /** The child's messages for the result, unless a retry took over while they were read, or none came in time. */
-    const readAnswer = async (): Promise<SessionMessage[] | "retried" | "unread"> => {
+    /** The child's messages for the result, unless it goes on after all, on a retry or for a subagent, or none came in time. */
+    const readAnswer = async (): Promise<SessionMessage[] | "goes-on" | "unread"> => {
       const response = await answerInTime(client.session.messages({ path: { id: sessionID } }))
-      if (retried()) return "retried"
+      if (retried() || childGoesOn()) return "goes-on"
       if (response === undefined) return "unread"
       return normalizeSDKResponse(response, [] as SessionMessage[], { preferResponseOnMissingData: true })
     }
-    let messages: SessionMessage[] | "retried" | "unread" | undefined
+    let messages: SessionMessage[] | "goes-on" | "unread" | undefined
 
     const timeoutBudgetMs = resolveSyncPollBudgetMs(syncPollTimeoutMs, DEFAULT_SYNC_POLL_TIMEOUT_MS)
     while (clock.elapsedMs() < timeoutBudgetMs) {
@@ -213,8 +213,11 @@ ${taskMetadataBlock()}`
       terminalStatus = failure()
       if (terminalStatus) break
       if (currentTask?.status === "completed" && !childGoesOn()) {
-        completedDuringMonitoring = true
-        break
+        messages = await readAnswer()
+        if (messages !== "goes-on") {
+          completedDuringMonitoring = true
+          break
+        }
       }
 
       const remainingBudgetMs = timeoutBudgetMs - clock.elapsedMs()
@@ -269,14 +272,14 @@ ${taskMetadataBlock()}`
         stablePolls++
         if (stablePolls >= timingCfg.STABILITY_POLLS_REQUIRED) {
           messages = await readAnswer()
-          if (messages === "retried") continue
+          if (messages === "goes-on") continue
           completedDuringMonitoring = true
           break
         }
       } else if (Date.now() - markSince >= UNFINISHED_STEP_IDLE_MS) {
         // A child that stays idle on an unfinished turn stopped there; its partial answer is the result, marked as such.
         messages = await readAnswer()
-        if (messages === "retried") continue
+        if (messages === "goes-on") continue
         completedDuringMonitoring = true
         stoppedMidTurn = true
         break

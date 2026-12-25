@@ -182,13 +182,15 @@ describe("executeSync", () => {
 
   describe("#given a prompt that blocks for the child's whole turn", () => {
     /** Runs the call against a prompt that never returns, and records what happens to the child. */
-    async function callBlocked(input: { limitMs: number; managed?: boolean; isNew?: boolean; abort?: AbortController; abortDuring?: "gate" | "prompt" }) {
+    async function callBlocked(input: { limitMs: number; managed?: boolean; isNew?: boolean; abort?: AbortController; abortDuring?: "gate" | "prompt"; stuckGate?: boolean }) {
       const executeSync = await importExecuteSync()
       // The prompt never settles, so its session stays reserved and must not be used twice.
       const sessionID = `ses-blocked-${crypto.randomUUID()}`
       const adopted: string[] = []
       const stopped: string[] = []
       let prompting = false
+      const gate = Promise.withResolvers<void>()
+      if (!input.stuckGate) gate.resolve()
       const manager = {
         adoptForegroundSession: async ({ sessionId, wake }: { sessionId: string; wake: string }) => {
           adopted.push(sessionId)
@@ -208,6 +210,7 @@ describe("executeSync", () => {
         },
         status: async () => {
           if (input.abortDuring === "gate") input.abort?.abort()
+          await gate.promise
           return { data: prompting ? { [sessionID]: { type: "busy" } } : {} }
         },
         messages: async () => ({ data: [] }),
@@ -226,7 +229,8 @@ describe("executeSync", () => {
         },
       ).catch((error: Error) => `threw: ${error.message}`)
       // The gate goes on after the call has answered, and lets go of the session once it has decided.
-      while (input.abortDuring === "gate" && getActiveReservation(sessionID)) await new Promise(setImmediate)
+      gate.resolve()
+      while ((input.abortDuring === "gate" || input.stuckGate) && getActiveReservation(sessionID)) await new Promise(setImmediate)
       return { result, adopted, stopped, sessionID, prompting }
     }
 
@@ -240,6 +244,13 @@ describe("executeSync", () => {
     test("#when the limit passes and there is no background manager #then the call ends with an error", async () => {
       const { result, sessionID } = await callBlocked({ limitMs: 5, managed: false })
       expect(result).toContain(`threw: The child ${sessionID} did not finish`)
+    })
+
+    test("#when the limit passes before the gate lets the prompt go #then nothing is sent or taken over, and the call says so", async () => {
+      const { result, adopted, prompting } = await callBlocked({ limitMs: 5, stuckGate: true })
+      expect(result).toContain("Nothing was started")
+      expect(prompting).toBe(false)
+      expect(adopted).toEqual([])
     })
 
     test.each([true, false])("#when the call is aborted #then the child is stopped (created for the call: %s)", async (isNew) => {

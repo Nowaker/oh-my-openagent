@@ -330,4 +330,17 @@ describe("executeUnstableAgentTask cleanup", () => {
       expect(cancelled).toEqual([])
     },
   )
+
+  test.each(["running", "completed"])("waits on when a subagent of the child's own starts during the last read (task %s)", async (status) => {
+    let active = false
+    let finalReads = 0
+    const messages = async (request?: { query?: unknown }) => {
+      if (request?.query === undefined) active = ++finalReads === 1
+      else if (finalReads > 0) active = false
+      return { data: [ANSWER] }
+    }
+    const { result } = await monitor({ task: { ...running(), status }, messages, manager: { hasActiveChildTasks: () => active } })
+    expect(result).toContain("THE_ANSWER")
+    expect(finalReads).toBe(2)
+  })
 })

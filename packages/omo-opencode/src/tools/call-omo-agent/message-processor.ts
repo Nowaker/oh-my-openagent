@@ -140,7 +140,10 @@ export async function processMessages(
 }
 
 async function readMessages(sessionID: string, ctx: PluginInput) {
-  const result = await ctx.client.session.messages({ path: { id: sessionID } })
+  const result = await answerInTime(ctx.client.session.messages({ path: { id: sessionID } }))
+  if (!result) {
+    throw new Error(`The child ${sessionID} ended its turn, but its messages could not be read in time. Call again with session_id="${sessionID}" and ask for the result.`)
+  }
   if (result.error) {
     log(`[call_omo_agent] Messages error:`, result.error)
     throw new Error(`Failed to get messages: ${result.error}`)

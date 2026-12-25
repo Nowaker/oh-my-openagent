@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, jest, test } from "bun:test"
 import { tmpdir } from "node:os"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { setSessionTools } from "../../shared/session-tools-store"
@@ -204,6 +204,51 @@ describe("BackgroundManager.adoptForegroundSession", () => {
       } finally {
         await manager.shutdown()
         new TaskRecoveryStore().remove(CHILD)
+      }
+    })
+
+    test.each(["new", "finished before"])("#when the server never answers #then the takeover fails in time and writes nothing later (child %s)", async (child) => {
+      const answer = Promise.withResolvers<unknown>()
+      const asked = Promise.withResolvers<void>()
+      const manager = createManager(undefined, {
+        get: () => {
+          asked.resolve()
+          return answer.promise
+        },
+      })
+      const finished: BackgroundTask = {
+        id: "bg_before", sessionId: CHILD, parentSessionId: "ses_before", parentMessageId: "msg", description: "earlier",
+        prompt: "p", agent: "explore", status: "completed", wake: "each",
+      }
+      if (child !== "new") manager["tasks"].set(finished.id, finished)
+      const before = { ...finished }
+      jest.useFakeTimers()
+      try {
+        if (child !== "new") manager["scheduleTaskRemoval"](finished.id)
+        const adopting = manager.adoptForegroundSession(input)
+        const failed = expect(adopting).rejects.toThrow("did not answer in 5000 ms")
+        await asked.promise
+        // A finished task is not removed during the wait, and is again once the takeover has failed.
+        expect(manager["completionTimers"].has(finished.id)).toBe(false)
+        jest.advanceTimersByTime(5_000)
+        await failed
+        expect(manager["completionTimers"].has(finished.id)).toBe(child !== "new")
+        jest.useRealTimers()
+
+        const persist = manager["taskRecovery"].persist.bind(manager["taskRecovery"])
+        const writing = Promise.withResolvers<unknown>()
+        manager["taskRecovery"].persist = (...args) => {
+          const write = persist(...args)
+          writing.resolve(write.catch((error: unknown) => error))
+          return write
+        }
+        answer.resolve({ data: { id: CHILD } })
+        expect(await writing.promise).toBeInstanceOf(Error)
+        expect(new TaskRecoveryStore().read(CHILD)).toBeUndefined()
+        expect([...manager["tasks"].values()]).toEqual(child === "new" ? [] : [before])
+      } finally {
+        jest.useRealTimers()
+        await manager.shutdown()
       }
     })
 

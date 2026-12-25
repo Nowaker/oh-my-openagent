@@ -226,6 +226,7 @@ export async function executeSync(
     const earlier = session.isNew ? undefined : await readEarlierMessages(sessionID, ctx)
     let syncReply: SyncReply | undefined
     let stillPrompting = false
+    let calledOff = false
     try {
       if (!hasPrompt(ctx.client.session)) {
         return `Error: Failed to send prompt: prompt is not available on this OpenCode client.\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
@@ -241,8 +242,8 @@ export async function executeSync(
         queueBehavior: "defer",
         // A child created for this call has no earlier turn whose open tool call the prompt could cut into.
         checkToolState: !session.isNew,
-        // The gate reads status and history first. An abort during that must keep the prompt from being sent afterwards.
-        shouldDispatch: () => !toolContext.abort?.aborted,
+        // The gate reads status and history first. A call that has answered meanwhile must not have its prompt sent later.
+        shouldDispatch: () => !calledOff && !toolContext.abort?.aborted,
         onDispatchStarted: () => {
           prompted = true
         },
@@ -260,12 +261,16 @@ export async function executeSync(
       })
       const dispatched = await raceSignals(promptDispatch, [toolContext.abort, handoffTimer.signal, dispatchLimit.signal])
       if (dispatched === STOPPED_WAITING) {
+        calledOff = !prompted
         promptDispatch.catch((error: unknown) => {
           log("[call_omo_agent] Prompt of a child the call no longer waits for failed:", { sessionID, error: String(error) })
         })
         if (toolContext.abort?.aborted) {
           const what = prompted ? "Task aborted." : "Task aborted before its prompt was sent. The child did no work for it."
           return `${what}\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
+        }
+        if (calledOff) {
+          return `Error: The prompt was not sent: the state of session ${sessionID} could not be checked in ${formatDuration(startTime)}. Nothing was started; call again.\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
         }
         stillPrompting = true
       } else {
