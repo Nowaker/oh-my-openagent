@@ -10,4 +10,8 @@ By [`ses_d62dc5dbcffe4NT1yWubfKxJjy`](https://portal.vibeterm.hania-arch.ts.nowa
 
 Open, not part of this branch:
 
+- In 2 of 6 runs with a real opencode on 2026-12-25 (OMO `5cf434740c`), a parent heard nothing of its paused subagent for 180 s after its opencode was replaced. It did not come back in 20 later runs, with that OMO or this one, so its cause is unknown, and nothing here claims to fix it. If it does, keep the log of the new opencode before it rotates: `oh-my-opencode.log` in that process's `TMPDIR`, which in a Vibeterm tab is `<project>/.vibeterm/tmp` (older parts end in `.1` and `.2`). Look for the parent's session id from the start of the new process on:
+  - `Adopted a recorded background run`: the run was taken over, and the notice got lost after that. `Sent deferred parent wake`, `Holding owed parent wake` and `Failed to send deferred parent wake` say where.
+  - no such line, but `Left recorded runs to parent activity after startup retries`, `Could not adopt a recorded background run`, `Could not adopt recorded background runs at start` or `Could not reconcile durable run notices`: the takeover failed, for the reason given there.
+  - none of them: the startup pass did not run or found no record. Compare with the files in `omo/running-jobs/runs` under the data directory.
 - After an opencode is replaced, a parent can hear of the same pause two or three times: the new one sends the `[BACKGROUND TASK PAUSED]` that the old one still owed, and announces the pause of the subagent it takes over itself. Seen with a real opencode on 2026-12-25, before and after this change.

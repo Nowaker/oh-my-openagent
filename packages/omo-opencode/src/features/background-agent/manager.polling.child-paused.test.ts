@@ -1071,6 +1071,37 @@ describe("a child whose pause ended, until it is seen running", () => {
     expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
   })
 
+  test("#given a late answer whose record is stored although storing it reports a failure #when the answer is reported #then the record is settled, so that the next opencode does not call the run interrupted", async () => {
+    const sessionID = "ses-record-stored-then-fails"
+    const { manager, wakes, told, state, task } = await pausedChild(sessionID, cutOff)
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await told(2)
+
+    const store = manager["taskRunRecovery"]["store"]
+    const write = store.write.bind(store)
+    let failures = 0
+    store.write = (record) => {
+      write(record)
+      // The directory sync comes after the rename that publishes the record.
+      if (failures++ === 0) throw new Error("EIO: i/o error, fsync")
+    }
+    const reopen = nextRun(manager)
+    state.messages = answered
+    update(manager, sessionID, answered[2]!)
+    await reopen
+    const stored = store.read("parent-session", task.runId!)
+    await poll(manager)
+    await told(3)
+    const reported = store.read("parent-session", task.runId!)
+    await manager.shutdown()
+
+    expect(stored).toMatchObject({ taskId: task.id, childSessionId: sessionID })
+    expect(stored?.terminal).toBeUndefined()
+    expect(reported?.terminal?.notification).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+  })
+
   test("#given a run ended because nothing went on over a day ago #when its removal is due #then it is dropped", async () => {
     const { manager, told, state, task } = await pausedChild("ses-given-up-long-ago", cutOff)
     state.status = { type: "idle" }

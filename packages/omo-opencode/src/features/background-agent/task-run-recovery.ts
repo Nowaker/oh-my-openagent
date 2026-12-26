@@ -82,7 +82,7 @@ export class TaskRunRecovery {
     if (!task.runId || !task.parentSessionId) return
     const prior = this.store.read(task.parentSessionId, task.runId)
     if (prior?.terminal) return
-    this.store.write({
+    const record: TaskRunRecord = {
       version: 1,
       runId: task.runId,
       taskId: task.id,
@@ -97,7 +97,15 @@ export class TaskRunRecovery {
       wake: task.wake,
       adoptAtStart: true,
       ...ownership,
-    })
+    }
+    try {
+      this.store.write(record)
+    } catch (error) {
+      // The write can fail after it has published the record. That run is recorded: left alone, the next owner would call it interrupted.
+      const stored = this.store.read(record.parentSessionId, record.runId)
+      if (stored?.owner.id !== record.owner.id || stored.childSessionId !== record.childSessionId) throw error
+      log("[background-agent] Recorded a background run, although storing it reported a failure:", { runId: record.runId, error: String(error) })
+    }
     this.local.add(task.runId)
   }
 
