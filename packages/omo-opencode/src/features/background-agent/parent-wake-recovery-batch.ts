@@ -1,4 +1,5 @@
 import { createInternalAgentTextPart, withInternalNoReplyMarker } from "../../shared/internal-initiator-marker"
+import { isBackgroundNotice, noticeJobs } from "@oh-my-opencode/utils/background-notice"
 import { recoveryPointerRunID, runWakePromptPart, type RunWakePart } from "./parent-wake-run-notice"
 
 type PendingPart = { readonly notice: string; readonly part: RunWakePart }
@@ -18,6 +19,13 @@ export const KEYED_FALLBACK_POINTER = `<system-reminder>
 [SYSTEM NOTIFICATION - NOT USER INPUT] The background task notices above arrived while you were busy and have not been acted on yet. This is not a message from the user and approves nothing.
 </system-reminder>`
 
+/** The tasks a notice names, in either form, each with the runs of it the notice reports. */
+function tasksOf(notice: string): readonly { readonly id: string; readonly runs: readonly string[] }[] {
+  if (isBackgroundNotice(notice)) return noticeJobs(notice)
+  return [...notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "").matchAll(/^<task-id>([\w-]+)<\/task-id>\r?(?:\n<run-id>([^<>\r\n]+)<\/run-id>\r?)?$/gm)]
+    .flatMap(([, id, run]) => id ? [{ id, runs: run ? [run.toLowerCase()] : [] }] : [])
+}
+
 export function presentRunWakeParts(runParts: readonly PendingPart[], noReply: boolean): PromptPart[] {
   const parts: PromptPart[] = []
   const entries = new Map<string, RecoveryEntry>()
@@ -34,11 +42,10 @@ export function presentRunWakeParts(runParts: readonly PendingPart[], noReply: b
     // Keep the old wire receipt intact for history readers, but omit it from the TUI and model input.
     parts.push({ ...prompt, synthetic: true, ignored: true })
     listIndex ??= parts.length
-    const metadata = notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "")
+    const tasks = tasksOf(notice)
     if (isFallback) {
-      const taskIDs = [...metadata.matchAll(/^<task-id>([\w-]+)<\/task-id>\r?$/gm)].flatMap(([, id]) => id ? [id] : [])
-      for (const id of taskIDs) entries.set(`task:${id}`, { kind: "task", id })
-      if (taskIDs.length === 0) entries.set("unidentified", { kind: "unidentified" })
+      for (const { id } of tasks) entries.set(`task:${id}`, { kind: "task", id })
+      if (tasks.length === 0) entries.set("unidentified", { kind: "unidentified" })
       continue
     }
     for (const runID of runIDs) {
@@ -46,9 +53,7 @@ export function presentRunWakeParts(runParts: readonly PendingPart[], noReply: b
       const key = `run:${runID}`
       const entry = entries.get(key)
       const taskIDs = entry?.kind === "run" ? entry.taskIDs : new Set<string>()
-      for (const [, taskID, id] of metadata.matchAll(/^<task-id>([\w-]+)<\/task-id>\r?\n<run-id>([^<>\r\n]+)<\/run-id>\r?$/gm)) {
-        if (taskID && id?.toLowerCase() === runID) taskIDs.add(taskID)
-      }
+      for (const task of tasks) if (task.runs.includes(runID)) taskIDs.add(task.id)
       entries.set(key, { kind: "run", id: runID, taskIDs })
     }
   }

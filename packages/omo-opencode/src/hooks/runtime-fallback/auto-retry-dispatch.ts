@@ -10,7 +10,7 @@ import {
   OMO_RUNTIME_FALLBACK_RETRY_MARKER,
   RUNTIME_FALLBACK_RETRY_CONTINUATION_TEXT,
 } from "../../shared/runtime-fallback-retry-marker"
-import { hasInternalInitiatorMarker } from "../../shared/internal-initiator-marker"
+import { isInternalTextPart } from "../../shared/internal-initiator-marker"
 import {
   dispatchInternalPrompt,
   isInternalPromptDispatchAccepted,
@@ -100,7 +100,7 @@ export function createAutoRetryDispatcher(
       const retryParts =
         fetchedParts.length > 0
           ? fetchedParts.map((part) =>
-              hasInternalInitiatorMarker(part.text) && !hasRuntimeFallbackRetryMarker(part.text)
+              isInternalTextPart(part) && !hasRuntimeFallbackRetryMarker(part.text)
                 ? { ...part, text: `${part.text}\n${OMO_RUNTIME_FALLBACK_RETRY_MARKER}` }
                 : part,
             )

@@ -58,7 +58,7 @@ function getSessionIDFromEvent(properties: unknown): string | undefined {
 function isWrittenByUser(part: Record<string, unknown>): boolean {
   if (part.type === "file" || part.type === "agent" || part.type === "subtask") return true
   if (part.type !== "text" || typeof part.text !== "string" || part.ignored === true || isVibetermNotice(part)) return false
-  return isRealUserTextPart({ type: "text", text: part.text, synthetic: part.synthetic === true })
+  return isRealUserTextPart({ type: "text", text: part.text, synthetic: part.synthetic === true, metadata: part.metadata })
 }
 
 export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): GoalHook {

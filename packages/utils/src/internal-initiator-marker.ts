@@ -1,3 +1,5 @@
+import { isDeliveredNotice, noticeMark } from "./background-notice"
+
 export const OMO_INTERNAL_INITIATOR_MARKER = "<!-- OMO_INTERNAL_INITIATOR -->"
 
 export const OMO_INTERNAL_NOREPLY_MARKER = "<!-- OMO_INTERNAL_NOREPLY -->"
@@ -11,6 +13,7 @@ export type InternalInitiatorTextPartLike = {
   type?: string
   text?: string
   synthetic?: boolean
+  metadata?: unknown
 }
 
 export type InternalInitiatorMessageLike = {
@@ -33,8 +36,14 @@ export function isTextPartLike(
   return part.type === "text" && typeof part.text === "string"
 }
 
+/** Whether OMO, or Vibeterm on its behalf, wrote this text part: marked in its text, or a background notice, which its metadata names. */
+export function isInternalTextPart(part: InternalInitiatorTextPartLike): boolean {
+  return isTextPartLike(part) &&
+    (hasInternalInitiatorMarker(part.text) || noticeMark(part) !== undefined || isDeliveredNotice(part))
+}
+
 export function isSyntheticOrInternalTextPart(part: InternalInitiatorTextPartLike): boolean {
-  return isTextPartLike(part) && (part.synthetic === true || hasInternalInitiatorMarker(part.text))
+  return isTextPartLike(part) && (part.synthetic === true || isInternalTextPart(part))
 }
 
 export function isRealUserTextPart(
@@ -55,8 +64,11 @@ export function isSyntheticOrInternalUserMessage(message: InternalInitiatorMessa
   return role === "user" && isSyntheticOrInternalOnlyTextParts(message.parts)
 }
 
-function isNoReplyTextPart(part: InternalInitiatorTextPartLike): boolean {
-  return isTextPartLike(part) && hasInternalNoReplyMarker(part.text)
+/** Whether OMO sent this part without wanting a reply. A background notice says so in its metadata; its text is a program's. */
+export function isNoReplyTextPart(part: InternalInitiatorTextPartLike): boolean {
+  if (!isTextPartLike(part)) return false
+  const mark = noticeMark(part)
+  return mark ? mark.noReply === true : hasInternalNoReplyMarker(part.text)
 }
 
 export function isTerminalNoReplyUserMessage(message: InternalInitiatorMessageLike): boolean {

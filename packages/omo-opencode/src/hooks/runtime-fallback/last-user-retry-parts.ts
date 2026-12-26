@@ -3,10 +3,11 @@ import {
   clearDelegatedChildSessionBootstrap,
   getDelegatedChildSessionBootstrap,
 } from "../../shared/delegated-child-session-bootstrap"
+import { noticeMetadata, type NoticeMark } from "@oh-my-opencode/utils/background-notice"
 import { hasCompactionPart } from "../../shared/compaction-marker"
 import { hasSubstantivePromptText } from "../../shared/runtime-fallback-retry-marker"
 
-type RetryPart = { type: "text"; text: string }
+type RetryPart = { type: "text"; text: string; metadata?: { backgroundNotice: NoticeMark } }
 
 export type LastUserRetryPayload = {
   retryParts: RetryPart[]
@@ -37,10 +38,10 @@ export function getLastUserRetryPayload(messagesResponse: unknown, sessionID?: s
 
   const retryParts = (lastUserParts ?? [])
     .filter(
-      (part): part is { type: "text"; text: string } =>
+      (part): part is { type: "text"; text: string; metadata?: unknown } =>
         part.type === "text" && typeof part.text === "string" && part.text.length > 0,
     )
-    .map((part) => ({ type: "text" as const, text: part.text }))
+    .map((part) => ({ type: "text" as const, text: part.text, ...noticeMetadata(part) }))
 
   if (retryParts.length > 0) {
     if (sessionID) {

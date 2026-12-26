@@ -56,6 +56,7 @@ export type MonitorSessionMessage = {
     type?: string
     text?: string
     synthetic?: boolean
+    metadata?: unknown
     content?: unknown
     state?: { status?: unknown }
   }>

@@ -4,7 +4,10 @@ import { OMO_INTERNAL_INITIATOR_MARKER } from "../shared"
 import { createChatHeadersHandler } from "./chat-headers"
 
 describe("createChatHeadersHandler", () => {
-  test("sets x-initiator=agent for Copilot internal marker messages", async () => {
+  test.each([
+    ["internal marker messages", { text: `notification\n${OMO_INTERNAL_INITIATOR_MARKER}` }],
+    ["background notices", { text: "notification", metadata: { backgroundNotice: { head: "h" } } }],
+  ])("sets x-initiator=agent for Copilot %s", async (_what, part) => {
     const handler = createChatHeadersHandler({
       ctx: {
         client: {
@@ -14,7 +17,7 @@ describe("createChatHeadersHandler", () => {
                 parts: [
                   {
                     type: "text",
-                    text: `notification\n${OMO_INTERNAL_INITIATOR_MARKER}`,
+                    ...part,
                   },
                 ],
               },

@@ -1,6 +1,6 @@
-import { stripInternalInitiatorMarkers } from "../../shared/internal-initiator-marker"
-import { OLD_RESULTS_LIST_LINE } from "./background-task-notification-template"
-import { identifyRunWakePart, isTextAsSent, terminalRunIDs } from "./parent-wake-run-notice"
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
+import { OLD_RESULTS_LIST_LINE, OLD_RESULTS_STATUS } from "./background-task-notification-template"
+import { identifyRunWakePart, isTextAsSent, shownNotice, storedNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
 
 /**
@@ -66,11 +66,11 @@ export function oldResultStanding(sessionID: string, runID: string, { messages, 
   const original = identifyRunWakePart(sessionID, sent)
   const notices = messages.flatMap((row, index) => role(row) !== "user" ? [] : (row.parts ?? []).flatMap((part) => {
     if (part.type !== "text" || !part.text || part.ignored) return []
-    const text = stripInternalInitiatorMarkers(part.text)
+    const text = storedNotice(part)
     const key = part.metadata?.omoParentWake
-    return terminalRunIDs(text).includes(runID) && (key === identifyRunWakePart(sessionID, text).key || (key === original.key && isTextAsSent(text, original.text))) ? [{ index, text }] : []
+    return terminalRunIDs(text).includes(runID) && (key === identifyRunWakePart(sessionID, text).key || (key === original.key && isTextAsSent(shownNotice(text), original.text))) ? [{ index, text }] : []
   }))
   const standing = standingOf(notices.map(({ index }) => index), messages)
   if (standing !== "unseen") return standing
-  return notices.some(({ text }) => text.includes(OLD_RESULTS_LIST_LINE)) ? "listed" : "unseen"
+  return notices.some(({ text }) => noticeField(text, "status") === OLD_RESULTS_STATUS || text.includes(OLD_RESULTS_LIST_LINE)) ? "listed" : "unseen"
 }

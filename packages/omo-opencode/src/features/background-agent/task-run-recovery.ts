@@ -1,7 +1,7 @@
 import { statSync } from "node:fs"
 import { z } from "zod"
 import { log } from "../../shared/logger"
-import { isSyntheticOrInternalTextPart, stripInternalInitiatorMarkers } from "../../shared/internal-initiator-marker"
+import { isSyntheticOrInternalTextPart } from "../../shared/internal-initiator-marker"
 import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store"
 import { buildBackgroundTaskNotificationText, buildOldResultsNotificationText, type OldTaskResult } from "./background-task-notification-template"
 import { formatDuration } from "./duration-formatter"
@@ -9,7 +9,7 @@ import type { OpencodeClient } from "./opencode-client"
 import { type ParentHistoryChanges, UnchangedHistory } from "./parent-wake-history-changes"
 import { oldResultStanding } from "./old-result-standing"
 import { historyFloorFromRunStarts } from "./parent-wake-history-floor"
-import { identifyRunWakePart, terminalRunIDs } from "./parent-wake-run-notice"
+import { identifyRunWakePart, shownNotice, storedNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import { resumeStoredParentWake } from "./resume-stored-parent-wake"
 import type { UndeliveredParentWake } from "./parent-wake-notifier"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
@@ -383,11 +383,11 @@ export class TaskRunRecovery {
           } else unfinished = true
         }
       }
-      if (decision.kind === "send" && (displaced || (undelivered(record) && (recovered || decision.part.text !== stripInternalInitiatorMarkers(notice))))) {
+      if (decision.kind === "send" && (displaced || (undelivered(record) && (recovered || decision.part.text !== shownNotice(notice))))) {
         this.holds.delete(record.runId)
         unfinished = true
         await this.deps.queue(parentSessionId, notice, wantsReply,
-          displaced || decision.part.text !== stripInternalInitiatorMarkers(notice) ? true : undefined)
+          displaced || decision.part.text !== shownNotice(notice) ? true : undefined)
       }
       this.retry(parentSessionId, startup)
     }
@@ -501,7 +501,7 @@ function storedResultForRun(sessionID: string, runID: string, history: readonly 
     if ((message.info?.role ?? message.role) !== "user") continue
     for (const part of message.parts ?? []) {
       if (part.type !== "text" || !part.text) continue
-      const notice = stripInternalInitiatorMarkers(part.text)
+      const notice = storedNotice(part)
       if (!terminalRunIDs(notice).includes(runID)) continue
       if (identifyRunWakePart(sessionID, notice).key === part.metadata?.omoParentWake) return { kind: "keyed", notice }
       if (part.metadata?.omoParentWake === undefined && isSyntheticOrInternalTextPart(part) &&

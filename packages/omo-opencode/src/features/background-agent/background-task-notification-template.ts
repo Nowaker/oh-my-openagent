@@ -1,3 +1,4 @@
+import { isBackgroundNotice, noticeJobs } from "@oh-my-opencode/utils/background-notice"
 import { type EndedEarly, endedEarlyNote } from "./session-stopped-on-error"
 import type { BackgroundTaskAttempt, BackgroundTaskStatus } from "./types"
 
@@ -149,6 +150,9 @@ export interface OldTaskResult {
 
 export const OLD_RESULTS_LIST_LINE = "These background tasks ended over a day ago, and you may not have seen their results. Read the ones you still need; nothing is required for the rest."
 
+/** How such a list opens in the form of `utils/background-notice`. */
+export const OLD_RESULTS_STATUS = "ended over a day ago, you may not have seen the results"
+
 /** Results an earlier process left, as one list. The run IDs let recovery settle every run by this one notice. */
 export function buildOldResultsNotificationText(results: readonly OldTaskResult[]): string {
   const entries = results.map((result) => `<task-notification>
@@ -169,6 +173,10 @@ const TASK_FIELDS = /^<task-id>([\w-]+)<\/task-id>\r?\n<run-id>([^<>\r\n]+)<\/ru
 
 /** The tasks a stored notice names, for a run whose own record is gone. */
 export function tasksInNotice(notice: string): OldTaskResult[] {
+  if (isBackgroundNotice(notice)) {
+    return noticeJobs(notice).flatMap(({ id, runs, fields }) => runs.map((runId) => ({ taskId: id, runId,
+      ...(fields.session ? { sessionId: fields.session } : {}), summary: fields.task ?? id })))
+  }
   return [...notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "").matchAll(TASK_FIELDS)].flatMap(([, taskId, runId, sessionId, summary]) =>
     taskId && runId && summary !== undefined ? [{ taskId, runId: runId.toLowerCase(), ...(sessionId ? { sessionId } : {}), summary }] : [])
 }

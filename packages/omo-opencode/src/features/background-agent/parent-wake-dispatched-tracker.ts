@@ -131,7 +131,8 @@ export class ParentWakeDispatchedTracker {
       }
       const evidence: { displacedToolReply?: boolean } = {}
       const state = history ? storedRunNotice(part, history.messages, evidence) : undefined
-      const displaced = evidence.displacedToolReply && terminalRunIDs(part.text).length > 0
+      const displaced = evidence.displacedToolReply && !isRunRecoveryPointer(part.text) &&
+        wake.notifications.some((notice) => terminalRunIDs(notice).length > 0)
       if (state === "consumed" || (!wake.shouldReply && (state === "no-reply" || state === "reply" || state === "failed-reply"))) {
         receipts.delete(wake)
       } else if (wake.shouldReply && history?.complete &&

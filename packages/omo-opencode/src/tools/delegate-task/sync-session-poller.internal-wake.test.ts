@@ -39,7 +39,11 @@ describe("pollSyncSession internal all-complete wakes", () => {
     __resetTimingConfig()
   })
 
-  test("#given terminal assistant turn followed by internal all-complete wake #when polling #then the sync task completes", async () => {
+  test.each([
+    ["in its text", { text: internalAllCompleteWake }],
+    ["in its metadata", { text: "done", metadata: { backgroundNotice: { noReply: true,
+      head: "[vibeterm_metadata]\ncall: background_task\nstatus: completed\nall_done: true\n[/vibeterm_metadata]" } } }],
+  ])("#given terminal assistant turn followed by internal all-complete wake, marked %s #when polling #then the sync task completes", async (_where, wake) => {
     // given
     __setTimingConfig({
       POLL_INTERVAL_MS: 1,
@@ -53,7 +57,7 @@ describe("pollSyncSession internal all-complete wakes", () => {
       },
       {
         info: { id: "msg_003", role: "user", time: { created: 3000 } },
-        parts: [{ type: "text", text: internalAllCompleteWake }],
+        parts: [{ type: "text", ...wake }],
       },
     ])
 

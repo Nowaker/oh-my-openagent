@@ -69,6 +69,10 @@
       "types": "./src/git-worktree/*.ts",
       "import": "./src/git-worktree/*.ts"
     },
+    "./background-notice": {
+      "types": "./src/background-notice.ts",
+      "import": "./src/background-notice.ts"
+    },
     "./internal-initiator-marker": {
       "types": "./src/internal-initiator-marker.ts",
       "import": "./src/internal-initiator-marker.ts"

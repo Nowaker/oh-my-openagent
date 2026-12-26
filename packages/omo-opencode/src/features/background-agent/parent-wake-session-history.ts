@@ -10,6 +10,7 @@ import {
   latestAssistantTurnIsCompletedEmptyNoProgress,
 } from "./parent-wake-history-state"
 import type { PendingParentWake } from "./parent-wake-dedupe"
+import { shownNotice } from "./parent-wake-run-notice"
 import { getParentWakeMessageCreatedAt } from "./parent-wake-message-activity"
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 
@@ -235,7 +236,7 @@ function parentWakeMessageContainsNotification(message: ParentWakeSessionMessage
   return (
     message.parts?.some(
       (part) =>
-        typeof part.text === "string" && wake.notifications.some((notification) => part.text?.includes(notification)),
+        typeof part.text === "string" && wake.notifications.some((notification) => part.text?.includes(shownNotice(notification))),
     ) ?? false
   )
 }
