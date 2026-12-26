@@ -238,6 +238,16 @@ describe("BunFileChecks", () => {
     expect(runs.map(({ args }) => args.includes("--noResolve"))).toEqual([true, false])
   })
 
+  it("#given a good proof run #when the last run checked fewer files than were named #then none is called clean", async () => {
+    const root = project()
+    const { checks, runs, started } = heldChecks()
+    const result = checks.check(join(root, "a.ts"), BUN)
+    ;(await started(1)).finish()
+    ;(await started(2)).finish(answer(0, [], "✓ No type errors in 0 files [1ms]\n"))
+    expect(await result).toEqual({ items: [], notChecked: "nothing shows that bun check checked it." })
+    expect(runs).toHaveLength(2)
+  })
+
   it("#given a run that takes too long #when its time is over #then it is ended, its callers are told what to run, and the next run starts", async () => {
     process.env[CHECK_COMMAND_PREFIX_ENV] = "queue --"
     const root = createProject({ "bun.lock": "", "it's slow.ts": "", "next.ts": "" })

@@ -189,8 +189,10 @@ export class BunFileChecks {
     const bunCheck = async (args: string[]) => readBunCheckRun(await this.run(bunPath, args, root, signal), root)
 
     // The proof first: the answer is then that of the last run, which has seen the imports as they are now.
-    const proven = files.length > 0 && provesEach(await bunCheck(checkArguments(files, ["--noResolve"])), files)
+    const checkable = files.length > 0 && provesEach(await bunCheck(checkArguments(files, ["--noResolve"])), files)
     const run = files.length === 0 ? undefined : await bunCheck(checkArguments(files))
+    // The last run counts imports as well, so its count can only show that some file was left out.
+    const proven = checkable && run !== undefined && run.checkedFiles >= files.length
     const results = new Map(files.flatMap((file) => (run === undefined ? [] : [[file, resultForFile(run, file)]])))
 
     // Without the files whose own errors stopped this run, the next one may check the others together.
