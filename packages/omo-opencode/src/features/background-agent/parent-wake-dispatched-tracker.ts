@@ -108,7 +108,11 @@ export class ParentWakeDispatchedTracker {
     this.clearEmptyRunWakes(sessionID, receipts)
   }
 
-  reconcileRunWakes(sessionID: string, history: ParentWakeHistory | undefined, undoPending = false): PendingParentWake[] {
+  /**
+   * `undoPending` is whether the parent has an undo that is not final yet; leave it out when that was not asked. Old
+   * receipts are then left alone: a row such an undo cuts is still in the history, and its receipt must outlive it.
+   */
+  reconcileRunWakes(sessionID: string, history: ParentWakeHistory | undefined, undoPending?: boolean): PendingParentWake[] {
     const receipts = this.runWakes.get(sessionID)
     const retry: PendingParentWake[] = []
     if (!receipts) return retry
@@ -117,6 +121,7 @@ export class ParentWakeDispatchedTracker {
       const part = wake.dispatchedRunPrompt
       if (!part) continue
       if (wake.oldReceipt) {
+        if (undoPending === undefined) continue
         const state = history ? storedRunNotice(part, history.messages) : undefined
         if (!history?.complete || undoPending || state === "conflicting" || state === "unidentified" || !settleOldReceipt(sessionID, wake, history, lost)) {
           wake.holdReason = undoPending ? "parent-undo-pending" : state === "conflicting" ? "stored-notice-conflict"

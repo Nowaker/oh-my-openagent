@@ -152,7 +152,8 @@ export async function readPromptHistorySafety<TInput>(args: {
     const blocks = assistantTurnBlocksPrompt(data)
     if (blocks !== undefined) return blocks ? "blocked" : "safe"
     if (query.limit !== undefined) return query.limit > 0 && data.length >= query.limit ? "clipped" : "safe"
-    // Any other length is the start of the history, or a server that ignores the limit and sent all of it.
+    // Any other length is the start of the history, or a server that ignores the limit and sent all of it. OpenCode's
+    // page() returns fewer rows than the limit only at the start.
     if (data.length !== HISTORY_PAGE_ROWS) return "safe"
     const oldest = messageID(data[0])
     if (abort.signal.aborted || oldest === undefined || (before !== undefined && data.some((row) => messageID(row) === before))) return "unknown"

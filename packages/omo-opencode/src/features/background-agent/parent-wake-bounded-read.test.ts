@@ -84,10 +84,10 @@ function finishedRun(recovery: TaskRunRecovery, task: BackgroundTask & { runId: 
   return notice
 }
 
-function notifierFor(fixture: ReturnType<typeof longParent>, onPrompt?: (request: Prompt) => void) {
+function notifierFor(fixture: ReturnType<typeof longParent>, onPrompt?: (request: Prompt) => void, session: Partial<NotifierClient["session"]> = {}) {
   const prompts: Prompt[] = []
   const client: NotifierClient = { session: { messages: fixture.messages, status: async () => ({ data: {} }),
-    promptAsync: async (request) => { prompts.push(request); onPrompt?.(request); return { data: {} } } } }
+    promptAsync: async (request) => { prompts.push(request); onPrompt?.(request); return { data: {} } }, ...session } }
   const notifier = new ParentWakeNotifier(
     { client, directory: tmpdir(), enqueueNotificationForParent: async (_sessionID, operation) => { await operation() } },
     { pendingRetryMs: 1_000, acceptedMessageSkewMs: 100, toolCallDeferMaxMs: 5_000, failureRequeueWindowMs: 5_000,
@@ -274,6 +274,33 @@ describe("a delivery over a day old that is no background result", () => {
       notifier.shutdown()
     }
   })
+})
+
+test("#given an undo that is not final and cuts an old notice #when an unrelated result is flushed #then the old receipt is kept until the undo is taken back", async () => {
+  const parent = `ses_${randomUUID()}`
+  const notice = "<system-reminder>\n[BACKGROUND JOBS LOST]\nOpenCode stopped while a monitor was running.\n</system-reminder>"
+  const fixture = longParent(12_000)
+  fixture.deliver(parent, notice, 1_000)
+  const undo: { revert: { messageID: string } | null } = { revert: { messageID: id(1_000) } }
+  const { notifier, prompts } = notifierFor(fixture, undefined, { get: async () => ({ data: { id: parent, revert: undo.revert } }) })
+  const owed = () => notifier.listUndeliveredWakes().flatMap(({ notifications }) => notifications)
+  try {
+    notifier.restoreReceipt(parent, { notice, part: identifyRunWakePart(parent, notice), shouldReply: true, dispatchedAt: fixture.timeOf(1_000) })
+    notifier.queuePendingParentWake(parent, noticeFor(runTask(parent)), {}, true, 60_000)
+    await notifier.flushPendingParentWake(parent)
+    expect(prompts).toHaveLength(1)
+    expect(owed()).toContain(notice)
+
+    await notifier.flushPendingParentWake(parent)
+    expect(owed()).toContain(notice)
+
+    undo.revert = null
+    await notifier.flushPendingParentWake(parent)
+    expect(owed()).not.toContain(notice)
+    expect(prompts).toHaveLength(1)
+  } finally {
+    notifier.shutdown()
+  }
 })
 
 describe("the parent history reader", () => {
