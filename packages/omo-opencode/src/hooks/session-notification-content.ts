@@ -1,10 +1,14 @@
 import { normalizeSDKResponse } from "../shared"
+import { readRecentSessionMessages } from "../shared/recent-session-messages"
 
 type ReadyNotificationContext = {
   client: {
     session: {
       get?: (input: { path: { id: string } }) => Promise<unknown>
-      messages?: (input: { path: { id: string }; query: { directory: string } }) => Promise<unknown>
+      messages?: (input: {
+        path: { id: string }
+        query: { directory?: string; limit: number; before?: string }
+      }) => Promise<unknown>
     }
   }
   directory: string
@@ -21,6 +25,7 @@ type SessionMessagePart = {
 
 type SessionMessage = {
   info?: {
+    id?: string
     role?: string
     error?: unknown
   }
@@ -94,21 +99,17 @@ async function readSessionTitle(ctx: ReadyNotificationContext, sessionID: string
 }
 
 async function readSessionMessages(ctx: ReadyNotificationContext, sessionID: string): Promise<SessionMessage[]> {
-  if (typeof ctx.client.session.messages !== "function") {
+  const { session } = ctx.client
+  if (typeof session.messages !== "function") {
     return []
   }
 
   try {
-    const response = await ctx.client.session.messages({
-      path: { id: sessionID },
-      query: { directory: ctx.directory },
-    })
-
-    const messages = normalizeSDKResponse(response, [] as SessionMessage[], {
-      preferResponseOnMissingData: true,
-    })
-
-    return Array.isArray(messages) ? messages : []
+    return await readRecentSessionMessages<SessionMessage>(
+      { session: { messages: session.messages.bind(session) } },
+      { sessionID, directory: ctx.directory },
+      (recent) => findLastMessage(recent, "user") !== undefined && findLastMessage(recent, "assistant") !== undefined,
+    )
   } catch (error) {
     if (!(error instanceof Error)) {
       throw error
