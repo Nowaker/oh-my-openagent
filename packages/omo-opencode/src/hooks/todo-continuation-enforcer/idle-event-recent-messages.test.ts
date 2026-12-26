@@ -33,11 +33,14 @@ function history(...runs: readonly (readonly [string, number])[]): Row[] {
 }
 
 function served(rows: readonly Row[]) {
-  const requests: { limit: number; before?: string }[] = []
-  const client = { session: { messages: async ({ query }: { query: { limit: number; before?: string } }) => {
+  const requests: ({ limit?: number; before?: string } | undefined)[] = []
+  const client = { session: { messages: async ({ query }: { query?: { limit?: number; before?: string } }) => {
     requests.push(query)
-    const end = query.before === undefined ? rows.length : rows.findIndex(({ info }) => info.id === query.before)
-    return { data: rows.slice(Math.max(0, end - query.limit), end) }
+    const end = query?.before === undefined ? rows.length : rows.findIndex(({ info }) => info.id === query.before)
+    const start = Math.max(0, end - (query?.limit ?? rows.length))
+    return { data: rows.slice(start, end), response: { headers: new Headers(
+      start ? { "x-next-cursor": rows[start].info.id } : { "x-total-count": String(rows.length) },
+    ) } }
   } } }
   return { client, requests }
 }
@@ -83,10 +86,10 @@ describe("the idle check reads only the newest messages", () => {
     }
   })
 
-  test("#given an older page that cannot be read #when the newest one does not settle it #then the check fails instead of guessing", async () => {
+  test("#given an older page and full history cannot be read #when the newest one does not settle it #then the check fails instead of guessing", async () => {
     const { client } = served(history(["answer", 1], ["notice", 80]))
     const failing = { session: { messages: async (input: Parameters<typeof client.session.messages>[0]) =>
-      input.query.before === undefined ? client.session.messages(input) : { error: { name: "UnknownError" } } } }
+      input.query?.limit && !input.query.before ? client.session.messages(input) : { error: { name: "UnknownError" } } } }
     await expect(recent(failing)).rejects.toThrow("Reading messages before")
   })
 
@@ -95,11 +98,11 @@ describe("the idle check reads only the newest messages", () => {
     ["repeats the newest page", () => ({ data: unsettled.slice(-50) })],
     ["has no messages in it", () => ({ data: undefined })],
     ["is not a list", () => ({ data: {} })],
-  ])("#given an older page that %s #when the newest one does not settle it #then the check fails instead of guessing", async (_name, older) => {
+  ])("#given an older page that %s #when the newest one does not settle it #then the full history is used", async (_name, older) => {
     const { client } = served(unsettled)
     const broken = { session: { messages: async (input: Parameters<typeof client.session.messages>[0]) =>
-      input.query.before === undefined ? client.session.messages(input) : older() } }
-    await expect(recent(broken)).rejects.toThrow("Reading messages before")
+      input.query?.before === undefined ? client.session.messages(input) : older() } }
+    expect(decisions(await recent(broken))).toEqual(decisions(unsettled))
   })
 
   test("#given a server that ignores the limit #when a session goes idle #then its whole answer is used", async () => {
