@@ -191,6 +191,26 @@ describe("a finished run's record", () => {
   })
 })
 
+test("#given an old run that is still waiting and a new finished one #when recovery runs #then the parent is read back to the new one only", async () => {
+  const parent = `ses_${randomUUID()}`
+  const fixture = longParent(12_000)
+  const { recovery } = recoveryFor(parent, fixture)
+  const store = new TaskRunStore()
+  const waiting = runTask(parent), task = runTask(parent)
+  store.write({ version: 1, runId: waiting.runId, taskId: waiting.id, parentSessionId: parent, directory: tmpdir(), childSessionId: "ses_child",
+    agent: "explore", description: "Waiting", startedAt: fixture.timeOf(100), owner: { ...owner, hostname: "another-machine" } })
+  fixture.deliver(parent, finishedRun(recovery, task, fixture.timeOf(11_000)), 11_100)
+  try {
+    await recovery.recover(parent)
+
+    expect(fixture.served.pages).toBe(2)
+    expect(store.list(parent).map(({ runId }) => runId)).toEqual([waiting.runId])
+  } finally {
+    recovery.close()
+    for (const { runId } of [waiting, task]) store.remove(parent, runId)
+  }
+})
+
 describe("a delivery whose run record is gone", () => {
   test("#given only a reminder's receipt was restored and the result was stored long before it #when it is checked #then the result is found, not listed as lost", async () => {
     const parent = `ses_${randomUUID()}`
