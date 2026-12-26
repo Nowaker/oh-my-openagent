@@ -57,4 +57,43 @@ describe("task subagent_type fork", () => {
     // then
     expect(model).toEqual({ providerID: "openai", modelID: "gpt-fake", variant: "high" })
   })
+
+  test("#given a parent variant on an older page #when reading the fork route #then stops once that variant is found", async () => {
+    const rows = Array.from({ length: 600 }, (_, index) => ({
+      info: {
+        id: `msg_${index}`,
+        ...(index === 599 && { model: { providerID: "openai", modelID: "gpt-fake" } }),
+        ...(index === 539 && { model: { providerID: "openai", modelID: "gpt-fake", variant: "high" } }),
+        ...(index === 598 && { model: { providerID: "openai", modelID: "different", variant: "low" } }),
+      },
+    }))
+    const requests: Array<{ limit?: number; before?: string } | undefined> = []
+    const messages = async ({ query }: { query?: { limit?: number; before?: string } }) => {
+      requests.push(query)
+      const end = query?.before ? rows.findIndex(({ info }) => info.id === query.before) : rows.length
+      const start = Math.max(0, end - (query?.limit ?? rows.length))
+      return { data: rows.slice(start, end), response: { headers: new Headers(start ? { "x-next-cursor": `msg_${start}` } : {}) } }
+    }
+
+    expect(await readParentModel(unsafeTestValue<OpencodeClient>({ session: { messages } }), "ses_parent"))
+      .toEqual({ providerID: "openai", modelID: "gpt-fake", variant: "high" })
+    expect(requests).toEqual([{ limit: 50 }, { limit: 50, before: "msg_550" }])
+  })
+
+  test("keeps the parent model when no optional variant is found within 500 of 600 messages", async () => {
+    const model = { providerID: "openai", modelID: "gpt-fake" }
+    const rows = Array.from({ length: 600 }, (_, index) => ({ info: {
+      id: `msg_${index}`, ...(index === 599 && { model }),
+    } }))
+    const requests: Array<{ limit?: number; before?: string } | undefined> = []
+    const messages = async ({ query }: { query?: NonNullable<(typeof requests)[number]> }) => {
+      requests.push(query)
+      const end = query?.before ? rows.findIndex(({ info }) => info.id === query.before) : rows.length
+      const start = Math.max(0, end - (query?.limit ?? rows.length))
+      return { data: rows.slice(start, end), response: { headers: new Headers(start ? { "x-next-cursor": `msg_${start}` } : {}) } }
+    }
+    expect(await readParentModel(unsafeTestValue<OpencodeClient>({ session: { messages } }), "ses_parent")).toEqual(model)
+    expect(requests).toHaveLength(10)
+    expect(requests.at(-1)).toEqual({ limit: 50, before: "msg_150" })
+  })
 })

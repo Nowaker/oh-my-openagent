@@ -1,7 +1,8 @@
 import type { DelegatedModelConfig, OpencodeClient } from "./types"
 import type { ParentContext } from "./executor-types"
-import { resolvePromptContextFromSessionMessages } from "../../features/background-agent/compaction-aware-message-resolver"
-import { log, normalizeSDKResponse } from "../../shared"
+import { resolvePromptContextFromSessionMessages, resolvePromptModelFromSessionPage } from "../../features/background-agent/compaction-aware-message-resolver"
+import { log } from "../../shared"
+import { scanSessionMessagePages } from "../../shared/recent-session-messages"
 
 type PromptContextMessage = Parameters<typeof resolvePromptContextFromSessionMessages>[0][number]
 
@@ -17,22 +18,23 @@ export function isForkSubagent(subagentType: string | undefined): boolean {
  * configured model instead of the parent's.
  */
 export async function readParentModel(client: OpencodeClient, sessionID: string): Promise<ParentContext["model"]> {
+  let model: ReturnType<typeof resolvePromptModelFromSessionPage>
   try {
-    const messages = normalizeSDKResponse(
-      await client.session.messages({ path: { id: sessionID } }),
-      [] as PromptContextMessage[],
+    await scanSessionMessagePages<PromptContextMessage>(
+      client,
+      { sessionID, caller: "readParentModel" },
+      (page, { afterBudget, firstPage }) => {
+        model = resolvePromptModelFromSessionPage(page, firstPage ? undefined : model)
+        if (model?.variant) return "stop"
+        if (model && afterBudget) return "limit"
+      },
     )
-    const model = resolvePromptContextFromSessionMessages(Array.isArray(messages) ? messages : [], sessionID)?.model
-    if (!model?.providerID || !model.modelID) return undefined
-    return {
-      providerID: model.providerID,
-      modelID: model.modelID,
-      ...(model.variant ? { variant: model.variant } : {}),
-    }
+    model ??= resolvePromptContextFromSessionMessages([], sessionID)?.model
   } catch (error) {
     log("[task] Could not read the parent's model for a fork:", { sessionID, error: String(error) })
-    return undefined
   }
+  if (!model?.providerID || !model.modelID) return undefined
+  return { providerID: model.providerID, modelID: model.modelID, ...(model.variant ? { variant: model.variant } : {}) }
 }
 
 export function resolveForkExecution(

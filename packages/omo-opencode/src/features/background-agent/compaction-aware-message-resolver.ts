@@ -9,6 +9,7 @@ export { isCompactionAgent } from "../../shared/compaction-marker"
 type SessionMessage = {
   id?: string
   info?: {
+    id?: string
     agent?: string
     model?: {
       providerID?: string
@@ -130,6 +131,11 @@ export function resolvePromptContextFromSessionMessages(
   const convertedMessages = messages.map(convertSessionMessageToStoredMessage).reverse()
 
   return mergeStoredMessages(convertedMessages, sessionID)
+}
+
+export function resolvePromptModelFromSessionPage(messages: SessionMessage[], newer: StoredMessage["model"]) {
+  const page = messages.map(convertSessionMessageToStoredMessage).reverse()
+  return mergeStoredMessages(newer ? [{ model: newer }, ...page] : page)?.model
 }
 
 export function findNearestMessageExcludingCompaction(messageDir: string, sessionID?: string): StoredMessage | null {
