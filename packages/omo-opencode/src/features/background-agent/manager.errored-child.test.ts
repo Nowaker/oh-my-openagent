@@ -9,7 +9,7 @@ import { DEFAULT_STALE_TIMEOUT_MS } from "./constants"
 import { hideBackgroundCompactions } from "../../shared/background-compaction"
 import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import { MIN_SESSION_GONE_POLLS } from "./session-existence"
-import { MIN_ERRORED_IDLE_POLLS, UNANSWERED_PROMPT_IDLE_POLLS } from "./session-stopped-on-error"
+import { MIN_ERRORED_IDLE_POLLS, OPEN_TODOS_IDLE_POLLS, UNANSWERED_PROMPT_IDLE_POLLS } from "./session-stopped-on-error"
 import type { BackgroundTask } from "./types"
 
 const OUTCOME_UNKNOWN =
@@ -1253,6 +1253,61 @@ describe("a background child whose run ended on an error", () => {
 
       // then
       expect(polled).toBe(status)
+    })
+
+    describe("#given an answered turn with an open todo that no reminder takes up", () => {
+      const answeredWithOpenTodo = (sessionID: string) => {
+        const status: Record<string, unknown> = { type: "idle" }
+        const [prompt, last] = childHistory(Date.now() - 60_000, "partial", undefined)
+        const todos = [
+          { id: "1", content: "Measure", status: "completed", priority: "high" },
+          { id: "2", content: "Check the docs", status: "pending", priority: "high" },
+        ]
+        const child = setUp({ sessionID, status, resumed: false, todos, messages: [prompt!, { ...last!, info: { ...last!.info, finish: "stop" } }] })
+        return { ...child, status }
+      }
+
+      test("#when the wait for one is over #then the task completes once, and its notice has the answer and names that todo", async () => {
+        const child = answeredWithOpenTodo("ses_todo_left")
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS - 1)
+        expect(child.task.status).toBe("running")
+        await poll(child.manager, 1)
+        await child.firstNotice()
+        await child.manager.shutdown()
+        expect(child.task.status).toBe("completed")
+        expect(child.releases()).toBe(1)
+        expect(child.notices).toHaveLength(1)
+        expect(child.notices[0]).toContain("Partial words")
+        expect(child.notices[0]).toContain('"Check the docs"')
+        expect(child.notices[0]).not.toContain('"Measure"')
+      })
+
+      test("#when the child works again during the wait #then the wait starts over", async () => {
+        const child = answeredWithOpenTodo("ses_todo_taken_up")
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS - 1)
+        child.status.type = "busy"
+        await poll(child.manager, 1)
+        child.status.type = "idle"
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS - 1)
+        const waiting = child.task.status
+        await child.manager.shutdown()
+        expect(waiting).toBe("running")
+      })
+
+      test("#when a subagent of its own still runs #then the wait starts only after that", async () => {
+        const child = answeredWithOpenTodo("ses_todo_own_work")
+        let ownWork = true
+        child.manager["hasActiveChildTasks"] = () => ownWork
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS)
+        ownWork = false
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS - 1)
+        const waiting = child.task.status
+        await poll(child.manager, 1)
+        await child.firstNotice()
+        await child.manager.shutdown()
+        expect(waiting).toBe("running")
+        expect(child.task.status).toBe("completed")
+      })
     })
 
     test("#given a step that ended with stop but made a tool call #when session.idle and the next poll see it #then the child is held until its answer", async () => {

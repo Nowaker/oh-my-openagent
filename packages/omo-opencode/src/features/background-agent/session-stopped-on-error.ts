@@ -156,6 +156,11 @@ export const MIN_ERRORED_IDLE_POLLS = 10
 // 3s poll interval covers several such retries; past that, nothing is running it.
 export const UNANSWERED_PROMPT_IDLE_POLLS = 100
 
+// An answered turn that left todos open. The todo reminder takes them up within seconds, or after its compaction guard of
+// one minute, and may never come, because its host can refuse it. ~2 min at the 3s poll interval covers both waits; past
+// that, nothing sets the child going again.
+export const OPEN_TODOS_IDLE_POLLS = 40
+
 function describeSessionError(error: unknown): string {
   if (!isRecord(error)) {
     return String(error)

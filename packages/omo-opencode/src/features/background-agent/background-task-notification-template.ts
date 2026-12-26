@@ -11,6 +11,8 @@ export interface BackgroundTaskNotificationTask {
   status: BackgroundTaskStatus
   error?: string
   attempts?: BackgroundTaskAttempt[]
+  /** The todos the child left open when it ended its turn, in its words. */
+  openTodos?: readonly string[]
 }
 
 /** The child's final answer, already cut to the notification cap. */
@@ -87,6 +89,18 @@ export interface BackgroundTaskNotificationInput {
   grouped?: boolean
 }
 
+const MAX_NAMED_TODOS = 5
+const MAX_TODO_LENGTH = 200
+
+function openTodosNote(todos: readonly string[]): string {
+  const named = todos.slice(0, MAX_NAMED_TODOS).map((todo) => {
+    const line = todo.replace(/\s+/g, " ").trim()
+    return `"${line.length > MAX_TODO_LENGTH ? `${line.slice(0, MAX_TODO_LENGTH - 1)}…` : line}"`
+  })
+  const more = todos.length > MAX_NAMED_TODOS ? ` and ${todos.length - MAX_NAMED_TODOS} more` : ""
+  return `The child ended its turn with ${todos.length} open todo${todos.length === 1 ? "" : "s"}, and nothing set it going again: ${named.join(", ")}${more}. It may have finished without ticking them off, or something is missing: compare them with its result.`
+}
+
 function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
   const { task, duration, statusText, result, usage, answeredPrompts = 0 } = input
   const status = statusText.toLowerCase()
@@ -102,6 +116,7 @@ function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
       ? [`<note>The child answered ${answeredPrompts} prompts in this run, and the result is only its answer to the last one. Read the others with background_output(task_id="${task.id}", full_session=true).</note>`]
       : []),
     ...(result?.ended ? [`<note>${endedEarlyNote(result.ended)}</note>`] : []),
+    ...(task.openTodos?.length ? [`<note>${openTodosNote(task.openTodos)}</note>`] : []),
     `<usage>${formatUsage(duration, usage)}</usage>`,
   ]
 }

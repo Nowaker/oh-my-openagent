@@ -102,6 +102,7 @@ import {
   messagesOfRun,
   MIN_ERRORED_IDLE_POLLS,
   readLastTurn,
+  OPEN_TODOS_IDLE_POLLS,
   UNANSWERED_PROMPT_IDLE_POLLS,
 } from "./session-stopped-on-error"
 import { handleSessionIdleBackgroundEvent } from "./session-idle-event-handler"
@@ -216,11 +217,12 @@ function isUnsettled(turn: LastTurn | undefined): boolean {
   return turn?.kind === "errored" || turn?.kind === "unfinished" || turn?.kind === "waiting"
 }
 
-/** A busy or paused child, or one a recovery took over, starts both of its idle waits over. */
+/** A busy or paused child, or one a recovery took over, starts its idle waits over. */
 function resetTurnWaits(task: BackgroundTask): void {
   task.consecutiveErroredIdlePolls = 0
   task.unansweredPromptIdlePolls = 0
   task.unansweredPromptID = undefined
+  task.openTodosIdlePolls = 0
 }
 
 /**
@@ -425,6 +427,8 @@ export class BackgroundManager {
   private readonly pausedTurnUnread = new WeakSet<BackgroundTask>()
   private readonly silentChildren: ReturnType<typeof createSilentChildWatch>
   private readonly hasActiveGoal: (sessionID: string) => boolean
+  /** Whether a session has a subagent, a result on its way, a command or a monitor of its own, which will prompt it again. */
+  private readonly hasOwnWork: (sessionID: string) => boolean
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -488,15 +492,16 @@ export class BackgroundManager {
     this.concurrencyManager = new ConcurrencyManager(options.config)
     this.config = options.config
     this.hasActiveGoal = options.hasActiveGoal ?? (() => false)
+    this.hasOwnWork = (sessionID) =>
+      this.hasActiveChildTasks(sessionID) ||
+      this.hasPendingParentWake(sessionID) ||
+      options.hasRunningCommand?.(sessionID) === true
     this.silentChildren = createSilentChildWatch({
       client: this.client,
       directory: this.directory,
       config: this.config,
       tasks: () => this.tasks.values(),
-      hasOwnWork: (sessionID) =>
-        this.hasActiveChildTasks(sessionID) ||
-        this.hasPendingParentWake(sessionID) ||
-        options.hasRunningCommand?.(sessionID) === true,
+      hasOwnWork: this.hasOwnWork,
       readStatuses: (signal) => this.readSessionStatuses(signal),
       prepareNotice: (task, signal) => this.prepareChildStateNotice(task, task.wake !== "none", signal),
     })
@@ -1832,6 +1837,7 @@ The fallback retry session is now created and can be inspected directly.
     task.runOutputSince = run.startedAt?.getTime() ?? Date.now()
     task.earlierMessages = undefined
     task.answeredPrompts = undefined
+    task.openTodos = undefined
     this.wholeHistories.delete(task)
     task.completedAt = undefined
     task.error = undefined
@@ -2308,9 +2314,14 @@ The fallback retry session is now created and can be inspected directly.
   }
 
   private async checkSessionTodos(sessionID: string): Promise<boolean> {
+    return (await this.readOpenTodos(sessionID)).length > 0
+  }
+
+  /** What a session's todos that are neither completed nor cancelled say; none when they cannot be read. */
+  private async readOpenTodos(sessionID: string): Promise<readonly string[]> {
     const observedIncompleteTodos = this.observedIncompleteTodosBySession.get(sessionID)
     if (observedIncompleteTodos === false) {
-      return false
+      return []
     }
 
     try {
@@ -2320,19 +2331,18 @@ The fallback retry session is now created and can be inspected directly.
       const todos = normalizeSDKResponse(response, [] as Todo[], { preferResponseOnMissingData: true })
       if (!todos || todos.length === 0) {
         this.observedIncompleteTodosBySession.set(sessionID, false)
-        return false
+        return []
       }
 
       const incomplete = todos.filter((t) => t.status !== "completed" && t.status !== "cancelled")
-      const hasIncompleteTodos = incomplete.length > 0
-      this.observedIncompleteTodosBySession.set(sessionID, hasIncompleteTodos)
-      return hasIncompleteTodos
+      this.observedIncompleteTodosBySession.set(sessionID, incomplete.length > 0)
+      return incomplete.map((t) => t.content)
     } catch (error) {
       log("[background-agent] Failed to check session todos:", {
         sessionID,
         error,
       })
-      return false
+      return []
     }
   }
 
@@ -4029,6 +4039,7 @@ The task was re-queued on a fallback model after a retryable failure.
         description: task.description,
         status: task.status,
         error: task.error,
+        openTodos: task.openTodos,
         attempts: task.attempts?.filter((attempt) => !attempt.runId || attempt.runId === task.runId),
       },
       duration,
@@ -4647,11 +4658,17 @@ The task was re-queued on a fallback model after a retryable failure.
           }
 
           // Nothing takes up the todos of a turn a person ended: the todo reminder leaves it alone too.
-          const hasIncompleteTodos = !turn?.ended && (await this.checkSessionTodos(sessionID))
+          const openTodos = turn?.ended ? [] : await this.readOpenTodos(sessionID)
           if (!isCurrent()) continue
-          if (hasIncompleteTodos) {
-            log("[background-agent] Task has incomplete todos via polling, waiting:", task.id)
-            continue
+          if (openTodos.length > 0) {
+            // A team member is prompted by its team; the others only by the reminder or by work of their own.
+            task.openTodosIdlePolls = task.teamRunId !== undefined || this.hasOwnWork(sessionID) ? 0 : (task.openTodosIdlePolls ?? 0) + 1
+            if (task.openTodosIdlePolls < OPEN_TODOS_IDLE_POLLS) {
+              log("[background-agent] Task has incomplete todos via polling, waiting:", task.id)
+              continue
+            }
+            log("[background-agent] Nothing took up the child's open todos, its last answer counts:", { taskId: task.id, sessionID })
+            task.openTodos = openTodos
           }
 
           this.rememberWaitingPrompts(task, lastTurn)

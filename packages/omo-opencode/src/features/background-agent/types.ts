@@ -125,6 +125,10 @@ export interface BackgroundTask {
   unansweredPromptIdlePolls?: number
   /** The newest prompt after the child's last turn that the engine has not started, or `step:<id>` of such a step */
   unansweredPromptID?: string
+  /** Consecutive idle polls on which the child's turn was over while todos were open and nothing of its own ran */
+  openTodosIdlePolls?: number
+  /** The todos still open when the current run was completed without them; its notice names them. */
+  openTodos?: readonly string[]
   /** The `at` of the child's pause the parent was told about; cleared when it was told the child runs again. */
   pausedAt?: number
 }

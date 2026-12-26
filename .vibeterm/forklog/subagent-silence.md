@@ -4,6 +4,7 @@
 - The reads behind the notice run beside the poll, after its completions and errors, at most one check per subagent at a time. Each read is aborted after 5 seconds, and at shutdown; a check that failed is repeated after a minute, so a read that never answers holds up nobody else. What a poll saw counts only for the run, session and attempt it read.
 - The status is read once more right before the notice is queued. A notice that still waits for the parent is dropped when the subagent has gone on or ended meanwhile.
 - An idle subagent is reported only when it has no result and the poll has ruled out a waiting prompt, open todos and a goal, from what it could read.
+- A subagent that answered with todos still open is completed after 40 idle polls, about two minutes, and its notice names them. The todo reminder may never come: Vibeterm refuses it for a subagent it has no continuation record of, and a prompt that `task` sends creates none, because it is marked as internal. The wait starts over when the subagent works, and doesn't run while a subagent, command or monitor of its own does. Team members keep waiting for their team.
 
 Accepted limits:
 
