@@ -1,10 +1,10 @@
 import { log } from "../../shared"
 import { TaskRunStore } from "../running-jobs/task-run-store"
 import { buildOldResultsNotificationText, tasksInNotice, type OldTaskResult } from "./background-task-notification-template"
-import { oldResultStanding } from "./old-result-standing"
+import { oldNoticeStanding, oldResultStanding } from "./old-result-standing"
 import { cloneParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { unrefTimerHandle } from "./parent-wake-timer-handle"
-import { isRunRecoveryPointer, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
+import { isRunRecoveryPointer, recoveryPointerRunID, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
 
@@ -325,7 +325,7 @@ export class ParentWakeDispatchedTracker {
 function settleOldReceipt(sessionID: string, wake: PendingParentWake, history: ParentWakeHistory, lost: Map<string, OldTaskResult>): boolean {
   const store = new TaskRunStore()
   const runs = wake.notifications.flatMap((notice) => terminalRunIDs(notice).map((runID) => ({ runID, notice })))
-  if (runs.length === 0) return false
+  if (runs.length === 0) return settleOldNotice(sessionID, wake, history)
   for (const { runID, notice } of runs) {
     if (store.read(sessionID, runID)) continue
     const task = tasksInNotice(notice).find(({ runId }) => runId === runID)
@@ -337,5 +337,15 @@ function settleOldReceipt(sessionID: string, wake: PendingParentWake, history: P
     }
     log("[background-agent] Settled an old result without a turn:", { parentSessionID: sessionID, childSessionID: task?.sessionId, runID, reason: standing, record: false })
   }
+  return true
+}
+
+/** An old notice that is no background result has no run to look up. It is settled once its parent has it, and held while that is unproven. */
+function settleOldNotice(sessionID: string, wake: PendingParentWake, history: ParentWakeHistory): boolean {
+  const part = wake.dispatchedRunPrompt
+  if (!part || wake.notifications.some((notice) => recoveryPointerRunID(notice) !== undefined)) return false
+  const standing = oldNoticeStanding(part.key, history)
+  if (standing !== "visible" && standing !== "read") return false
+  log("[background-agent] Settled an old notice without a turn:", { parentSessionID: sessionID, reason: standing })
   return true
 }

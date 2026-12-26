@@ -232,6 +232,44 @@ describe("a delivery whose run record is gone", () => {
   })
 })
 
+describe("a delivery over a day old that is no background result", () => {
+  const LOST_JOB = "<system-reminder>\n[BACKGROUND JOBS LOST]\nOpenCode stopped while a monitor was running.\n</system-reminder>"
+  const compactAt = (fixture: ReturnType<typeof longParent>, at: number) => {
+    fixture.history[at] = { info: { id: id(at), role: "user", time: { created: fixture.timeOf(at) } }, parts: [{ id: `prt_c${at}`, type: "compaction" }] }
+    fixture.history[at + 1] = { info: { id: id(at + 1), role: "assistant", parentID: id(at), summary: true, finish: "stop",
+      time: { created: fixture.timeOf(at + 1), completed: fixture.timeOf(at + 1) + 500 } }, parts: [{ id: `prt_s${at}`, type: "text", text: "summary" }] }
+  }
+
+  test.each([
+    { stored: "and is still visible", settled: true, change: () => {} },
+    { stored: "and was read before a compaction cut it away", settled: true, change: (fixture: ReturnType<typeof longParent>) => compactAt(fixture, 1_100) },
+    { stored: "and was cut away before anything read it", settled: false, change: (fixture: ReturnType<typeof longParent>) => compactAt(fixture, 1_001) },
+    { stored: "but was edited since", settled: false, change: (fixture: ReturnType<typeof longParent>) => {
+      const part = fixture.history[1_000]?.parts?.[0]
+      fixture.history[1_000] = { ...fixture.history[1_000], parts: [{ ...part, text: part?.text?.replace("a monitor", "a command") }] }
+    } },
+    { stored: "but was removed since", settled: false, change: (fixture: ReturnType<typeof longParent>) => { fixture.history.splice(1_000, 1) } },
+  ])("#given it was stored once $stored #when its receipt is checked #then settled is $settled and nothing is sent", async ({ settled, change }) => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(12_000)
+    fixture.deliver(parent, LOST_JOB, 1_000)
+    change(fixture)
+    const { notifier, prompts } = notifierFor(fixture)
+    try {
+      notifier.restoreReceipt(parent, { notice: LOST_JOB, part: identifyRunWakePart(parent, LOST_JOB), shouldReply: true, dispatchedAt: fixture.timeOf(1_000) })
+      await notifier.flushPendingParentWake(parent)
+      expect(notifier.hasRunReceipts(parent)).toBe(!settled)
+      expect(prompts).toEqual([])
+
+      fixture.served.pages = 0
+      await notifier.flushPendingParentWake(parent)
+      if (settled) expect(fixture.served.pages).toBe(0)
+    } finally {
+      notifier.shutdown()
+    }
+  })
+})
+
 describe("the parent history reader", () => {
   const input = () => ({ sessionID: `ses_${randomUUID()}`, directory: tmpdir(), scanOlder: true })
 
