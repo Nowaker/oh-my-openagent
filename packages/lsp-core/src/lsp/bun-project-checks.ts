@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { awaitWithSignal } from "./client-startup.js"
 import { createSpawnCommand, killProcessTree } from "./process.js"
 import { resolveServerBinary } from "./server-installation.js"
 
@@ -24,7 +25,7 @@ const BIN_SUFFIXES = process.platform === "win32" ? [".exe", ".bunx", ".cmd", ""
 const PROBE_TIMEOUT_MS = 10_000
 const UNFORMATTED_PROBE = "const a=1\n"
 
-const probeCache = new Map<string, Promise<boolean>>()
+const probeCache = new Map<string, Promise<boolean | undefined>>()
 
 export function __resetBunCommandProbeCacheForTests(): void {
   probeCache.clear()
@@ -133,39 +134,59 @@ function binaryIdentity(bunPath: string): string {
   }
 }
 
+/** `bunHasCommand` for a caller that needs to know that there was no answer, which is undefined here. */
+export async function probeBunCommand(
+  bunPath: string,
+  command: BunProjectCommand,
+  {
+    timeoutMs = PROBE_TIMEOUT_MS,
+    signal,
+  }: { readonly timeoutMs?: number; readonly signal?: AbortSignal | undefined } = {},
+): Promise<boolean | undefined> {
+  const key = `${bunPath}\0${binaryIdentity(bunPath)}\0${command}`
+  const cached = probeCache.get(key)
+  if (cached !== undefined) return awaitWithSignal(cached, signal)
+  const timeout = AbortSignal.timeout(timeoutMs)
+  const probe = probeOnce(bunPath, command, signal === undefined ? timeout : AbortSignal.any([timeout, signal]))
+  // One that ends with its caller is not shared before it has answered.
+  if (signal === undefined) probeCache.set(key, probe)
+  const answer = await probe
+  if (answer !== undefined) probeCache.set(key, Promise.resolve(answer))
+  else if (probeCache.get(key) === probe) probeCache.delete(key)
+  return answer
+}
+
 // Feature detection by exit code, in an empty directory: next to a same-named project script an
 // older Bun runs that script for `--help` and exits 0. Asynchronous, so a probe never blocks the
 // event loop; cached per binary and command, and re-probed when the binary file changes. Only a
 // definite answer is kept: a probe that timed out or could not spawn is retried on the next call.
-export function bunHasCommand(
+export async function bunHasCommand(
   bunPath: string,
   command: BunProjectCommand,
-  timeoutMs: number = PROBE_TIMEOUT_MS,
+  timeoutMs?: number,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  const key = `${bunPath}\0${binaryIdentity(bunPath)}\0${command}`
-  const cached = probeCache.get(key)
-  if (cached !== undefined) return cached
-  const probe = probeOnce(bunPath, command, timeoutMs).then((answer) => {
-    if (answer === undefined) probeCache.delete(key)
-    return answer === true
-  })
-  probeCache.set(key, probe)
-  return probe
+  return (
+    (await probeBunCommand(bunPath, command, { ...(timeoutMs === undefined ? {} : { timeoutMs }), signal })) === true
+  )
 }
 
 // `format` must also prove it rewrites a file in place: a bun whose `format --write` printed to stdout
 // instead, or ignored the flag, would leave every file unchanged and silently stop formatting.
-async function probeOnce(bunPath: string, command: BunProjectCommand, timeoutMs: number): Promise<boolean | undefined> {
+async function probeOnce(
+  bunPath: string,
+  command: BunProjectCommand,
+  signal: AbortSignal,
+): Promise<boolean | undefined> {
   const emptyDir = mkdtempSync(join(tmpdir(), "omo-bun-probe-"))
-  const timeout = AbortSignal.timeout(timeoutMs)
   try {
-    const help = await runBunCommand(bunPath, [command, "--help"], emptyDir, timeout)
+    const help = await runBunCommand(bunPath, [command, "--help"], emptyDir, signal)
     if (help.exitCode === null) return undefined
     if (help.exitCode !== 0) return false
     if (command !== "format") return true
     const probeFile = join(emptyDir, "probe.ts")
     writeFileSync(probeFile, UNFORMATTED_PROBE)
-    const write = await runBunCommand(bunPath, ["format", "--write", "probe.ts"], emptyDir, timeout)
+    const write = await runBunCommand(bunPath, ["format", "--write", "probe.ts"], emptyDir, signal)
     if (write.exitCode === null) return undefined
     return write.exitCode === 0 && readFileSync(probeFile, "utf8") !== UNFORMATTED_PROBE
   } catch {
@@ -179,16 +200,17 @@ export async function resolveBunProjectCommand(
   command: BunProjectCommand,
   cwd: string,
   options: BunProjectChecksOptions = {},
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   if (findBunProjectRoot(cwd, options.homeDir) === undefined) return undefined
   if (projectShadowsBunCommand(command, cwd)) return undefined
-  const bunPath = (options.resolveBun ?? defaultResolveBun)(cwd)
+  const bunPath = bunFor(cwd, options)
   if (!bunPath) return undefined
-  return (await bunHasCommand(bunPath, command)) ? bunPath : undefined
+  return (await bunHasCommand(bunPath, command, undefined, signal)) ? bunPath : undefined
 }
 
-function defaultResolveBun(cwd: string): string | null {
-  return resolveServerBinary(["bun"], cwd)
+export function bunFor(cwd: string, options: BunProjectChecksOptions = {}): string | null {
+  return options.resolveBun === undefined ? resolveServerBinary(["bun"], cwd) : options.resolveBun(cwd)
 }
 
 export function runBunCommand(

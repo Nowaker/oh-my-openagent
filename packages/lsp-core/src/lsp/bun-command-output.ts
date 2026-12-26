@@ -10,6 +10,7 @@ export interface BunCheckReport {
   readonly diagnostics: readonly FileDiagnostic[]
   /** Errors that name no file, such as a type library that is not installed. */
   readonly projectErrors: readonly string[]
+  readonly unknownLines: readonly string[]
 }
 
 const TSC_PROJECT_ERROR = /^error (TS\d+: .*)$/
@@ -19,7 +20,8 @@ const TSC_SEVERITY: Record<string, number> = { error: 1, warning: 2, message: 3 
 export function parseBunCheckReport(stdout: string, cwd: string): BunCheckReport {
   const results: Array<{ file: string; diagnostic: Diagnostic }> = []
   const projectErrors: string[] = []
-  let previous: Diagnostic | undefined
+  const unknownLines: string[] = []
+  let previous: Diagnostic | "project error" | undefined
   for (const line of stdout.split(/\r?\n/)) {
     const match = TSC_LINE.exec(line)
     if (match) {
@@ -38,12 +40,14 @@ export function parseBunCheckReport(stdout: string, cwd: string): BunCheckReport
     const projectError = TSC_PROJECT_ERROR.exec(line)
     if (projectError) {
       projectErrors.push(projectError[1] ?? "")
-      previous = undefined
+      previous = "project error"
     } else if (previous !== undefined && /^\s+\S/.test(line)) {
-      previous.message = `${previous.message}\n${line.trim()}`
+      if (previous !== "project error") previous.message = `${previous.message}\n${line.trim()}`
+    } else if (line.trim() !== "") {
+      unknownLines.push(line)
     }
   }
-  return { diagnostics: results, projectErrors }
+  return { diagnostics: results, projectErrors, unknownLines }
 }
 
 interface EslintJsonMessage {

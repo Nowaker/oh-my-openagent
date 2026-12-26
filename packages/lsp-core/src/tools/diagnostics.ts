@@ -1,6 +1,4 @@
-import { existsSync } from "node:fs"
-
-import { BunFileChecks, bunFileCheckTarget } from "../lsp/bun-file-checks.js"
+import { BunFileChecks } from "../lsp/bun-file-checks.js"
 import type { LspDiagnosticsResult } from "../lsp/client.js"
 import {
   formatServerLookupError,
@@ -92,14 +90,10 @@ export async function executeLspDiagnostics(
       return text(output.output, details)
     }
 
-    const target = await bunFileCheckTarget(absPath, bunOptions)
-    if (target !== undefined) {
-      const checks = bunOptions.fileChecks ?? (sharedFileChecks ??= new BunFileChecks())
-      // A missing file would keep the others in its run from being confirmed.
-      const result = existsSync(absPath)
-        ? await checks.check(target, signal)
-        : { items: [], notChecked: `there is no file ${absPath}.` }
-      const answer = fileAnswer(result, { serverId: "bun check", filePath, absPath, severity })
+    const fileChecks = bunOptions.fileChecks ?? (sharedFileChecks ??= new BunFileChecks())
+    const checked = await fileChecks.check(absPath, bunOptions, signal)
+    if (checked !== undefined) {
+      const answer = fileAnswer(checked, { serverId: "bun check", filePath, absPath, severity })
       return text(answer.text, { ...answer.details, projectCommands: ["bun check"] })
     }
 
