@@ -5,6 +5,7 @@ import { isOpenToolCall } from "./session-stopped-on-error"
 const PERSON_REFUSED = /The user (?:rejected permission|dismissed this question)/
 
 const role = (row: ParentWakeSessionMessage) => row.info?.role ?? row.role
+const idOf = (row: ParentWakeSessionMessage) => row.info?.id ?? row.id
 const createdAt = (row: ParentWakeSessionMessage | undefined) => row?.info?.time?.created ?? row?.time?.created
 
 /** The step's time when it completed without an error and no person ended the turn at it. */
@@ -18,22 +19,41 @@ function cleanStep(row: ParentWakeSessionMessage): { readonly from: number; read
   return toolsDone ? { from, to } : undefined
 }
 
+type IsAnswerText = (part: NonNullable<ParentWakeSessionMessage["parts"]>[number]) => boolean
+
 /**
- * Whether the turn that replied to this message went on under a newer one and ended in an answer. OpenCode links each
+ * Whether the turn that had this message went on to an answer although a newer message took it over. OpenCode links each
  * step to the newest message, so one that arrives while a step runs takes the turn over, and no later step names the
- * first message again although the model has it. The newer message must have arrived during the step before, or follow an
- * automatic compaction the turn itself set off; otherwise another turn may have answered it.
+ * first message again although the model has it.
  */
-export function turnCarriedOnToAnswer(messages: readonly ParentWakeSessionMessage[], messageID: string,
-  isAnswerText: (part: NonNullable<ParentWakeSessionMessage["parts"]>[number]) => boolean): boolean {
+export function turnCarriedOnToAnswer(messages: readonly ParentWakeSessionMessage[], messageID: string, isAnswerText: IsAnswerText): boolean {
   const replies = messages.filter((row) => role(row) === "assistant" && row.info?.parentID === messageID)
   const last = replies.at(-1)
-  if (!last || !replies.every(cleanStep) || !isToolStep(last)) return false
-  let step = cleanStep(last)
-  let parentID: string | undefined = messageID
+  if (last) return replies.every(cleanStep) && isToolStep(last) && goesOnToAnswer(messages, last, isAnswerText)
+
+  // No step names it: it may have arrived while a step ran, together with a newer message that the next step names.
+  const at = messages.findIndex((row) => role(row) === "user" && idOf(row) === messageID)
+  const arrived = createdAt(messages[at])
+  const running = messages.slice(0, Math.max(0, at)).findLast((row) => role(row) === "assistant")
+  const span = running && cleanStep(running)
+  if (!running || !span || !isToolStep(running) || typeof arrived !== "number" || arrived < span.from || arrived > span.to) return false
+  // Only a step linked to this message or a newer one proves that the model had it.
+  const next = messages.slice(at + 1).find((row) => role(row) === "assistant")
+  const linkedAt = messages.findIndex((row) => role(row) === "user" && idOf(row) === next?.info?.parentID)
+  return linkedAt >= at && next?.info?.summary !== true && goesOnToAnswer(messages, running, isAnswerText)
+}
+
+/**
+ * Whether the turn of this tool step ended in an answer. A newer message that takes the turn over must have arrived
+ * during the step before, or follow an automatic compaction the turn itself set off; otherwise another turn may have
+ * answered it.
+ */
+function goesOnToAnswer(messages: readonly ParentWakeSessionMessage[], from: ParentWakeSessionMessage, isAnswerText: IsAnswerText): boolean {
+  let step = cleanStep(from)
+  let parentID = from.info?.parentID
   let laterMessage = false
   let compacted = false
-  for (const row of messages.slice(messages.indexOf(last) + 1)) {
+  for (const row of messages.slice(messages.indexOf(from) + 1)) {
     if (!step) return false
     if (role(row) === "user") {
       const compaction = row.parts?.find(({ type }) => type === "compaction")
@@ -51,7 +71,7 @@ export function turnCarriedOnToAnswer(messages: readonly ParentWakeSessionMessag
     }
     if (row.info?.parentID !== parentID) {
       parentID = row.info?.parentID
-      const created = createdAt(messages.find((item) => role(item) === "user" && (item.info?.id ?? item.id) === parentID))
+      const created = createdAt(messages.find((item) => role(item) === "user" && idOf(item) === parentID))
       if (typeof created !== "number" || created < step.from || (created > step.to && !compacted)) return false
     }
     if (!isToolStep(row)) {

@@ -66,6 +66,34 @@ describe("a notice whose turn went on under a newer message", () => {
     expect(decide(history).kind).not.toBe("settled")
   })
 
+  describe("that arrived while a step of a running turn ran", () => {
+    const running = (info: Record<string, unknown> = {}, parts?: Parts) => [user("msg_ask", -20), step("msg_run", "msg_ask", -10, 5, info, parts), noticeRow(), user("msg_new", 3)]
+
+    test.each<[string, Row[]]>([
+      ["the next step answers the newer message", [...running(), answer("msg_b", "msg_new", 6)]],
+      ["the turn takes more steps first", [...running(), step("msg_b", "msg_new", 6, 12), answer("msg_c", "msg_new", 13)]],
+      ["another message takes over later", [...running(), step("msg_b", "msg_new", 6, 12), user("msg_newer", 9), answer("msg_c", "msg_newer", 13)]],
+      ["a compaction follows a step that had it", [...running(), step("msg_b", "msg_new", 6, 12), ...compaction(13), user("msg_continue", 30), answer("msg_c", "msg_continue", 31)]],
+    ])("is read when %s", (_name, history) => {
+      expect(decide(history)).toEqual({ kind: "settled" })
+    })
+
+    test.each<[string, Row[]]>([
+      ["the turn is still running", [...running(), step("msg_b", "msg_new", 6, 12)]],
+      ["no step followed", running()],
+      ["the turn broke off and a later one answered", [...running(), step("msg_b", "msg_new", 6, 12), user("msg_later", 40), answer("msg_c", "msg_later", 41)]],
+      ["the step after it failed", [...running(), step("msg_b", "msg_new", 6, 12, { error: { name: "APIError" } }), answer("msg_c", "msg_new", 13)]],
+      ["the person stopped the turn after reading it", [...running(), step("msg_b", "msg_new", 6, 12, { ended: "reject" }), answer("msg_c", "msg_new", 13)]],
+      ["the answer failed", [...running(), answer("msg_b", "msg_new", 6, { error: { name: "APIError" } })]],
+      ["the running step itself broke off", [...running({ error: { name: "MessageAbortedError" } }), answer("msg_b", "msg_new", 6)]],
+      ["the turn had already answered", [...running({ finish: "stop" }, [{ type: "text", text: "Done" }]), answer("msg_b", "msg_new", 6)]],
+      ["the next step is linked to an older message", [...running(), answer("msg_b", "msg_ask", 6)]],
+      ["a compaction came before any step had it", [...running(), ...compaction(6), user("msg_continue", 30), answer("msg_b", "msg_continue", 31)]],
+    ])("stays owed when %s", (_name, history) => {
+      expect(decide(history).kind).not.toBe("settled")
+    })
+  })
+
   test("a stored notice with changed content stays a conflict", () => {
     const [row, ...rest] = [...start, answer("msg_b", "msg_new", 21)]
     const part = row?.parts?.[0]
