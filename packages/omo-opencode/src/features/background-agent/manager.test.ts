@@ -2,6 +2,7 @@ import { tmpdir } from "node:os"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { describe, test, expect, beforeEach, afterEach, afterAll, spyOn, mock } from "bun:test"
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
@@ -981,7 +982,7 @@ describe("BackgroundManager retry observability", () => {
       tools: { bash: true, edit: false },
     })
     expect(shouldReply).toBe(false)
-    expect(notification).toContain("[BACKGROUND TASK RETRYING]")
+    expect(notification).toContain("\nstatus: queued again on a fallback model\n")
     expect(notification).toContain("ses_retry_visibility")
     expect(notification).toContain("genai-proxy-openai/gpt-5.6-luna-fast")
     expect(notification).toContain("anthropic/claude-haiku-4-5")
@@ -1215,7 +1216,7 @@ describe("BackgroundManager retry observability", () => {
     //#then
     const retryReadyCall = cast<Array<[string, string, Record<string, unknown>, boolean, number | undefined]>>(
       queuePendingParentWake.mock.calls,
-    ).find((call) => call[1].includes("[BACKGROUND TASK RETRY SESSION READY]"))
+    ).find((call) => call[1].includes("\nstatus: running again on a fallback model, attempt 2\n"))
     const retryReadyNotification = retryReadyCall?.[1]
     const expectedRetryLink = `http://127.0.0.1:4096/${Buffer.from(tmpdir()).toString("base64url")}/session/ses_retry_created`
     expect(retryReadyNotification).toBeDefined()
@@ -1225,7 +1226,6 @@ describe("BackgroundManager retry observability", () => {
       variant: "xhigh",
       tools: { bash: true, edit: false },
     })
-    expect(retryReadyNotification).toContain("**Retry attempt:** 2")
     expect(retryReadyNotification).toContain("ses_retry_created")
     expect(retryReadyNotification).toContain(expectedRetryLink)
     expect(retryReadyNotification).toContain("ses_retry_visibility")
@@ -1307,7 +1307,7 @@ describe("BackgroundManager retry observability", () => {
       queuePendingParentWake.mock.calls,
     )
       .map((call) => call[1])
-      .find((notification) => notification.includes("[BACKGROUND TASK RETRY SESSION READY]"))
+      .find((notification) => notification.includes("\nstatus: running again on a fallback model, attempt 2\n"))
     const expectedRetryLink = `http://127.0.0.1:4096/${Buffer.from(parentDirectory).toString("base64url")}/session/ses_retry_created_parent_dir`
     expect(retryReadyNotification).toBeDefined()
     expect(retryReadyNotification).toContain(expectedRetryLink)
@@ -2268,7 +2268,7 @@ describe("BackgroundManager.notifyParentSession - aborted parent", () => {
 
       //#then
       expect(manager.listUndeliveredParentWakes()).toEqual([expect.objectContaining({ sessionID: "session-parent",
-        holdReason: "admission-unconfirmed", notifications: [expect.stringContaining("[ALL BACKGROUND TASKS COMPLETE]")] })])
+        holdReason: "admission-unconfirmed", notifications: [expect.stringContaining("\nall_done: true\n")] })])
       expect(submissions).toBe(1)
       history.push({ info: { role: "assistant", parentID: "msg_aborted_wake", finish: "stop", time: { completed: 1 } },
         parts: [{ type: "text", text: "Handled the background result" }] })
@@ -6320,9 +6320,9 @@ describe("BackgroundManager.handleEvent - session.error", () => {
         expect(getPendingByParent(manager).get(task.parentSessionId)).toBeUndefined()
         expect(notice.body?.noReply).toBe(false)
         const text = notice.body?.parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n")
-        expect(text).toContain(`<task-id>${task.id}</task-id>`)
-        expect(text).toContain("<status>error</status>")
-        expect(text).toContain(`<error>${errorMessage}</error>`)
+        expect(text).toContain(`\nid: ${task.id}\n`)
+        expect(text).toContain("\nstatus: failed\n")
+        expect(noticeField(text ?? "", "error")).toBe(errorMessage)
       } finally {
         await manager.shutdown()
       }
@@ -7334,8 +7334,8 @@ describe("BackgroundManager.pruneStaleTasksAndNotifications - removes pruned tas
     expect(retainedTask?.status).toBe("error")
     expect(getTaskMap(manager).has(staleTask.id)).toBe(true)
     expect(notifications).toHaveLength(1)
-    expect(notifications[0]).toContain("[BACKGROUND TASK ERROR]")
-    expect(notifications[0]).toContain("[ALL BACKGROUND TASKS COMPLETE]")
+    expect(notifications[0]).toContain("\nstatus: failed\n")
+    expect(notifications[0]).not.toContain("still_running")
     expect(notifications[0]).toContain(staleTask.description)
     expect(getCompletionTimers(manager).has(staleTask.id)).toBe(true)
     expect(removeTaskCalls).toContain(staleTask.id)

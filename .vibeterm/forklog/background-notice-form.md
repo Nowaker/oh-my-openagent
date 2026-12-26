@@ -1,0 +1,10 @@
+# Notices about background work: a short head, the output below
+
+- By [`ses_d4db25453ffeQLQKp15dE0RNTM`](https://portal.vibeterm.mini.ts.nowaker.net/session/ses_d4db25453ffeQLQKp15dE0RNTM), branch `notice-format`. Damian asked on 2026-12-26 for something "more human readable and less token heavy" than nested tags, bracketed lines and hidden comments: "maybe vt meta which is a nice yaml, and output can be on the bottom?"
+- `packages/utils/src/background-notice.ts` writes and reads the form: one `[vibeterm_metadata]` block of plain YAML on the first line, then `---`, then what the program or subagent wrote. Vibeterm writes the same form for commands (`_lib/background-notice` in opencode-tools). Change both together.
+- Between processes a notice is one string, the whole of it. What is sent leaves out `run:` and `all_done:`; the whole head goes into the part's `metadata.backgroundNotice`, with `noReply` where no reply is wanted. `noticeOfPart` puts text and head together again, so the receipt key (`omoParentWake`, a hash of the whole notice) still finds a notice in the history.
+- That a part is a notice is read from its metadata, never from its text: a person can paste one, and a program can print one. Tags in values and output are broken with a backslash, and so are lines in a group member's result that look like the line above a member.
+- The old form is still read everywhere, because stored notices keep it. The hidden recovery receipts (`recoveryPointerText`, `KEYED_FALLBACK_POINTER`) are still written in it: they are never shown, OpenCode and Portal match their exact text, and changing it loses old admissions.
+- A retry on a fallback model sends `backgroundNotice` along (`last-user-retry-parts.ts`, `auto-retry-metadata.ts`); without it the notice would come back as a prompt.
+
+Order: OpenCode, Vibeterm and Portal have to read the form before an OMO that writes it is installed. An OpenCode that doesn't takes the notice's agent and model for the session's choice.

@@ -40,7 +40,7 @@ function stored(notice: string, noReply: boolean) {
 
 test("a notice with its facts in a head reports its own runs, whatever its result quotes", () => {
   expect(terminalRunIDs(taskNotice())).toEqual([RUNS[0]])
-  expect(tasksInNotice(taskNotice())).toEqual([{ taskId: "bg_1", runId: RUNS[0], sessionId: "ses_child", summary: "Look" }])
+  expect(tasksInNotice(taskNotice())).toEqual([{ taskId: "bg_1", runId: RUNS[0], sessionId: "ses_child", title: "Look" }])
   expect(isFailureParentWake({ shouldReply: true, notifications: [taskNotice()] })).toBe(false)
   expect(isFailureParentWake({ shouldReply: true, notifications: [taskNotice("1 completed, 1 failed")] })).toBe(true)
 })

@@ -67,6 +67,10 @@ function runTask(parentSessionId: string, description = "Read"): BackgroundTask 
 const noticeFor = (task: BackgroundTask) =>
   buildBackgroundTaskNotificationText({ task, duration: "1s", statusText: "COMPLETED", allComplete: true, remainingCount: 0 })
 
+/** A notice in the form used before, which kept a quoted tag as it was. */
+const oldNoticeFor = (task: BackgroundTask & { runId: string }) =>
+  `<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<task-id>${task.id}</task-id>\n<run-id>${task.runId}</run-id>\n<summary>${task.description}</summary>\n</system-reminder>`
+
 /** What Vibeterm did to a stored notice that quotes its metadata tag in the middle of a sentence. */
 const quotedTagSplit = (text: string) => text.replaceAll(" `[vibeterm_metadata]", " `\n\n[vibeterm_metadata]")
 
@@ -82,8 +86,7 @@ function recoveryFor(parent: string, fixture: ReturnType<typeof longParent>) {
 }
 
 /** A run this process finished, whose record is still stored. */
-function finishedRun(recovery: TaskRunRecovery, task: BackgroundTask & { runId: string }, startedAt: number): string {
-  const notice = noticeFor(task)
+function finishedRun(recovery: TaskRunRecovery, task: BackgroundTask & { runId: string }, startedAt: number, notice = noticeFor(task)): string {
   recovery.start({ ...task, startedAt: new Date(startedAt) }, { owner })
   recovery.terminal({ ...task }, { notification: notice, shouldReply: true })
   return notice
@@ -107,7 +110,7 @@ describe("a finished run's record", () => {
     const fixture = longParent(6_000)
     const { recovery, queued } = recoveryFor(parent, fixture)
     const task = runTask(parent, "Review the text that quotes a `[vibeterm_metadata]` block")
-    const notice = finishedRun(recovery, task, fixture.timeOf(1_000))
+    const notice = finishedRun(recovery, task, fixture.timeOf(1_000), oldNoticeFor(task))
     fixture.deliver(parent, notice, 1_200, quotedTagSplit)
     expect(fixture.history[1_200]?.parts?.[0]?.text).toContain("\n\n[vibeterm_metadata]")
     try {
@@ -145,7 +148,7 @@ describe("a finished run's record", () => {
 
   test("#given a stored notice that differs from the one sent #when it is compared #then only a moved metadata tag is accepted", () => {
     const parent = `ses_${randomUUID()}`
-    const notice = noticeFor(runTask(parent, "foo bar: a `[vibeterm_metadata]` block"))
+    const notice = oldNoticeFor(runTask(parent, "foo bar: a `[vibeterm_metadata]` block"))
     const identity = identifyRunWakePart(parent, notice)
     const part = { ...runWakePromptPart(identity, false), id: "prt_a" }
     const stored = (text: string) => storedRunNotice(identity, [{ info: { id: "msg_a", role: "user", time: { created: 1 } }, parts: [{ ...part, text }] }])
@@ -182,7 +185,7 @@ describe("a finished run's record", () => {
     const fixture = longParent(3_000)
     const { recovery, queued } = recoveryFor(parent, fixture)
     const delivered = runTask(parent, "quotes a `[vibeterm_metadata]` block"), open = runTask(parent)
-    fixture.deliver(parent, finishedRun(recovery, delivered, fixture.timeOf(1_000)), 1_200, quotedTagSplit)
+    fixture.deliver(parent, finishedRun(recovery, delivered, fixture.timeOf(1_000), oldNoticeFor(delivered)), 1_200, quotedTagSplit)
     finishedRun(recovery, open, fixture.timeOf(1_100))
     try {
       await recovery.recover(parent)
@@ -711,7 +714,7 @@ describe("a delivery whose run record is gone", () => {
     fixture.deliver(parent, notice, 11_990)
     const original = fixture.history[11_990]
     const part = original?.parts?.[0]
-    fixture.history[11_990] = { ...original, parts: [{ ...part, text: part?.text?.replace("COMPLETED", "CANCELLED") }] }
+    fixture.history[11_990] = { ...original, parts: [{ ...part, text: part?.text?.replace("completed", "cancelled") }] }
     const { notifier, prompts } = notifierFor(fixture)
     using clock = movedClock()
     try {
@@ -744,7 +747,7 @@ describe("a delivery whose run record is gone", () => {
     }
 
     test("#given it cannot be settled #when it is checked again #then the parent is not read back to the run once more", async () => {
-      const { parent, fixture, task, notice } = restored((parent, notice, fixture) => fixture.deliver(parent, notice, 1_000, (text) => text.replace("COMPLETED", "CANCELLED")))
+      const { parent, fixture, task, notice } = restored((parent, notice, fixture) => fixture.deliver(parent, notice, 1_000, (text) => text.replace("completed", "cancelled")))
       const { notifier, prompts } = notifierFor(fixture)
       try {
         notifier.restoreReceipt(parent, receiptFor(parent, notice, fixture.timeOf(1_000)))
@@ -867,7 +870,7 @@ describe("a delivery whose run record is gone", () => {
 
     const part = fixture.history[2_000]?.parts?.[0]
     if (!part?.text) throw new Error("fixture notice missing")
-    fixture.history[2_000] = { ...fixture.history[2_000], parts: [{ ...part, text: part.text.replace("COMPLETED", "CANCELLED") }] }
+    fixture.history[2_000] = { ...fixture.history[2_000], parts: [{ ...part, text: part.text.replace("completed", "cancelled") }] }
     expect(await read()).toBe("conflicting")
     fixture.history.splice(2_000, 1)
     expect(await read()).toBe("absent")

@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import { describe, expect, spyOn, test } from "bun:test"
 import { tmpdir } from "node:os"
 import type { PluginInput } from "@opencode-ai/plugin"
@@ -116,7 +117,7 @@ describe("BackgroundManager polling a child session that is paused", () => {
     // then
     expect(wakes).toHaveLength(1)
     expect(wakes[0]?.shouldReply).toBe(true)
-    expect(wakes[0]?.notification).toContain("[BACKGROUND TASK PAUSED]")
+    expect(wakes[0]?.notification).toContain("\nstatus: paused\n")
     expect(wakes[0]?.notification).toContain("Meridian, which has no account that can serve openai/gpt-6.2-sol")
     expect(wakes[0]?.notification).toContain("No routable ChatGPT account: every seat is spent")
     expect(task.status).toBe("running")
@@ -128,9 +129,9 @@ describe("BackgroundManager polling a child session that is paused", () => {
     await manager.shutdown()
 
     // then
-    expect(wakes.map((wake) => [wake.notification.split("\n")[1], wake.shouldReply])).toEqual([
-      ["[BACKGROUND TASK PAUSED]", true],
-      ["[BACKGROUND TASK RESUMED]", false],
+    expect(wakes.map((wake) => [noticeField(wake.notification, "status"), wake.shouldReply])).toEqual([
+      ["paused", true],
+      ["running again", false],
     ])
     expect(task.status).toBe("running")
     expect(task.progress?.lastUpdate.getTime() ?? 0).toBeGreaterThanOrEqual(before)
@@ -156,11 +157,11 @@ describe("BackgroundManager polling a child session that is paused", () => {
 
     // then
     const merged = wakes.reduce<string[]>((held, wake) => mergeParentWakeNotifications(held, wake.notification), [])
-    expect(merged.map((notification) => notification.split("\n")[1])).toEqual([
-      "[BACKGROUND TASK PAUSED]",
-      "[BACKGROUND TASK RESUMED]",
-      "[BACKGROUND TASK PAUSED]",
-      "[BACKGROUND TASK RESUMED]",
+    expect(merged.map((notification) => noticeField(notification, "status"))).toEqual([
+      "paused",
+      "running again",
+      "paused",
+      "running again",
     ])
     for (const [index, notification] of merged.entries()) {
       expect(notification).toContain(new Date(pausedAt[Math.floor(index / 2)]!).toISOString())
@@ -200,7 +201,7 @@ describe("BackgroundManager polling a child session that is paused", () => {
     // then
     expect(state).toEqual({ status: "running", aborted: [], reads: readsForNotice })
     expect(wakes).toHaveLength(1)
-    expect(wakes[0]?.notification).toContain("[BACKGROUND TASK PAUSED]")
+    expect(wakes[0]?.notification).toContain("\nstatus: paused\n")
     expect(wakes[0]?.notification.includes(`background_output(task_id="${task.id}"`)).toBe(ready)
   })
 
@@ -240,11 +241,11 @@ describe("BackgroundManager polling a child session that is paused", () => {
 
     // then
     expect(status).toBe("completed")
-    expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual([
-      ...(announcedFirst ? ["[BACKGROUND TASK PAUSED]"] : []),
-      "[BACKGROUND TASK COMPLETED]",
+    expect(wakes.map((wake) => noticeField(wake.notification, "status"))).toEqual([
+      ...(announcedFirst ? ["paused"] : []),
+      "completed",
     ])
-    expect(wakes.at(-1)?.notification).toMatch(/<note>.+<\/note>/)
+    expect(wakes.at(-1)?.notification).toMatch(/^(?:ended_early|answered|open_todos): /m)
   })
 
   test("#given a prompt or a resubmission stored after the turn a person ended #when the paused child is polled #then the task goes on", async () => {
@@ -274,7 +275,7 @@ describe("BackgroundManager polling a child session that is paused", () => {
 
       // then
       expect([name, status]).toEqual([name, "running"])
-      expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK PAUSED]"])
+      expect(wakes.map((wake) => noticeField(wake.notification, "status"))).toEqual(["paused"])
     }
   })
 
@@ -297,8 +298,8 @@ describe("BackgroundManager polling a child session that is paused", () => {
 
     // then
     expect([parkedTask.status, busyTask.status]).toEqual(["running", "running"])
-    expect(parked.wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK PAUSED]"])
-    expect(busy.wakes.map((wake) => [wake.notification.split("\n")[1], wake.shouldReply])).toEqual([["[BACKGROUND TASK SILENT]", true]])
+    expect(parked.wakes.map((wake) => noticeField(wake.notification, "status"))).toEqual(["paused"])
+    expect(busy.wakes.map((wake) => [noticeField(wake.notification, "status"), wake.shouldReply])).toEqual([["running, but silent", true]])
   })
 
   test("#given an idle child without a result for hours #when polled #then its parent is told once, unless a child of its own still runs", async () => {
@@ -322,7 +323,7 @@ describe("BackgroundManager polling a child session that is paused", () => {
     await waiting.manager.shutdown()
 
     // then
-    expect(alone.wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK SILENT]"])
+    expect(alone.wakes.map((wake) => noticeField(wake.notification, "status"))).toEqual(["running, but silent"])
     expect(waiting.wakes).toEqual([])
   })
 
@@ -369,7 +370,7 @@ describe("BackgroundManager polling a child session that is paused", () => {
 
     // then
     expect(toldUnread).toBe(0)
-    expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK SILENT]"])
+    expect(wakes.map((wake) => noticeField(wake.notification, "status"))).toEqual(["running, but silent"])
   })
 
   test("#given a silent child whose session read never answers #when polled #then another child still completes in the same round", async () => {
@@ -402,7 +403,7 @@ describe("BackgroundManager polling a child session that is paused", () => {
     // then
     expect(checking).toBe(true)
     expect(status).toEqual(["running", "completed"])
-    expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK COMPLETED]"])
+    expect(wakes.map((wake) => noticeField(wake.notification, "status"))).toEqual(["completed"])
   })
 
   test("#given a task launched with wake none #when its child parks #then the notice waits for the parent's next turn", async () => {
@@ -462,7 +463,7 @@ describe("BackgroundManager polling a child session that is paused", () => {
 
     // then
     expect(duringHandoff).toBe(0)
-    expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK PAUSED]"])
+    expect(wakes.map((wake) => noticeField(wake.notification, "status"))).toEqual(["paused"])
   })
 
   test("#given a park #when polled #then a resubmit is offered only while its stored pause carries the evidence for one", async () => {
@@ -515,7 +516,7 @@ describe("BackgroundManager polling a child session that is paused", () => {
     // then
     expect(whileReplaced).toBe(0)
     expect(wakes).toHaveLength(1)
-    expect(wakes[0]?.notification).toContain("Paused by: a person")
+    expect(wakes[0]?.notification).toContain("\npaused_by: a person\n")
     expect(wakes[0]?.notification).not.toContain("background_cancel")
   })
 
@@ -551,7 +552,7 @@ describe("BackgroundManager polling a child session that is paused", () => {
 
     // then
     expect(wakes).toHaveLength(1)
-    expect(wakes[0]?.notification).toContain("[BACKGROUND TASK PAUSED]")
+    expect(wakes[0]?.notification).toContain("\nstatus: paused\n")
   })
 
   test("#given a recovery pause #when polled #then a resendable one says to resubmit, and one with no evidence ends the task", async () => {
@@ -654,10 +655,10 @@ describe("a child paused by a person, a tool or its parent", () => {
     // then
     expect(status).toBe("running")
     expect(abortedBeforeShutdown).toEqual([])
-    expect(wakes.map((wake) => wake.notification).filter((text) => text.includes("[BACKGROUND TASK COMPLETED]"))).toEqual([])
+    expect(wakes.map((wake) => wake.notification).filter((text) => text.includes("\nstatus: completed\n"))).toEqual([])
     expect(wakes).toHaveLength(1)
-    expect(wakes[0]?.notification).toContain("[BACKGROUND TASK PAUSED]")
-    expect(wakes[0]?.notification).toContain(`Paused by: ${by}`)
+    expect(wakes[0]?.notification).toContain("\nstatus: paused\n")
+    expect(wakes[0]?.notification).toContain(`\npaused_by: ${by}\n`)
     expect(wakes[0]?.notification).toContain("Stopping for a moment")
   })
 })
@@ -704,7 +705,7 @@ describe("a child unpaused mid-turn, before it turns busy", () => {
     manager["tasks"].set(task.id, task)
     await idle(manager, sessionID)
     await poll(manager, 1)
-    const pausedNotices = wakes.filter((wake) => wake.notification.includes("[BACKGROUND TASK PAUSED]")).length
+    const pausedNotices = wakes.filter((wake) => wake.notification.includes("\nstatus: paused\n")).length
 
     // when
     state.status = { type: "idle" }
@@ -712,7 +713,7 @@ describe("a child unpaused mid-turn, before it turns busy", () => {
     if (route === "session.idle") await idle(manager, sessionID)
     await poll(manager, 3)
     const inGap = { status: task.status, aborted: [...aborted] }
-    const completedInGap = wakes.filter((wake) => wake.notification.includes("[BACKGROUND TASK COMPLETED]")).length
+    const completedInGap = wakes.filter((wake) => wake.notification.includes("\nstatus: completed\n")).length
     messages.push({
       info: { id: "msg_3", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: started + 40, completed: started + 45 } },
       parts: [{ type: "text", text: "The diff looks right" }],
@@ -769,7 +770,7 @@ describe("a child that turns busy between the poll's status read and its history
     // then
     expect(status).toBe("running")
     expect(abortedBeforeShutdown).toEqual([])
-    expect(wakes.map((wake) => wake.notification).filter((text) => text.includes("[BACKGROUND TASK COMPLETED]"))).toEqual([])
+    expect(wakes.map((wake) => wake.notification).filter((text) => text.includes("\nstatus: completed\n"))).toEqual([])
   })
 })
 
@@ -783,9 +784,9 @@ describe("a child whose pause ended, until it is seen running", () => {
   })
   const cutOff = [prompt("msg_1", 10), step("msg_2", "msg_1", 20, "tool-calls")]
   const answered = [...cutOff, step("msg_4", "msg_1", 40_000, "stop")]
-  const heads = (wakes: readonly Wake[]) => wakes.map((wake) => wake.notification.split("\n")[1])
-  const PAUSED = "[BACKGROUND TASK PAUSED]"
-  const RESUMED = "[BACKGROUND TASK RESUMED]"
+  const heads = (wakes: readonly Wake[]) => wakes.map((wake) => noticeField(wake.notification, "status"))
+  const PAUSED = "paused"
+  const RESUMED = "running again"
 
   async function pausedChild(sessionID: string, messages: unknown[]) {
     const state: { status: Record<string, unknown>; messages: unknown[]; statuses?: () => unknown; read?: () => unknown[]; storedPause?: () => unknown } =
@@ -854,7 +855,7 @@ describe("a child whose pause ended, until it is seen running", () => {
 
     expect(waiting).toEqual({ heads: [PAUSED], status: "running" })
     expect(settled).toEqual({ status: "completed", aborted: [] })
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK COMPLETED]", "[BACKGROUND TASK COMPLETED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "completed", "completed"])
   })
 
   test("#given a subagent of its own still runs #when the unpaused child stays idle #then it is not ended before that one is gone for the whole wait", async () => {
@@ -892,7 +893,7 @@ describe("a child whose pause ended, until it is seen running", () => {
     expect(before).toBe("running")
     expect(abortedByPoll).toEqual([])
     expect(task.status).toBe("interrupt")
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "interrupted"])
     expect(wakes[1]?.notification).toContain(new Date(started + 50).toISOString())
     expect(wakes[1]?.notification).toContain("did not go on")
   })
@@ -909,7 +910,7 @@ describe("a child whose pause ended, until it is seen running", () => {
     await manager.shutdown()
 
     expect(waiting).toEqual({ heads: [PAUSED], status: "running" })
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK COMPLETED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "completed"])
   })
 
   const running = { ...step("msg_4", "msg_1", 40_000, "stop"), info: { id: "msg_4", role: "assistant", parentID: "msg_1", time: { created: started + 40_000 } }, parts: [] }
@@ -957,7 +958,7 @@ describe("a child whose pause ended, until it is seen running", () => {
     await manager.shutdown()
 
     expect(waiting).toEqual({ heads: [PAUSED], status: "running" })
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK COMPLETED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "completed"])
   })
 
   test("#given a run ended at a step with some text that had not finished #when that step is stored again, then finishes in place, then is stored once more #then its parent gets the late result once", async () => {
@@ -982,7 +983,7 @@ describe("a child whose pause ended, until it is seen running", () => {
     await manager.shutdown()
 
     expect({ ended, afterSameStep, afterResult }).toEqual({ ended: "interrupt", afterSameStep: false, afterResult: false })
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "interrupted", "completed"])
   })
 
   test("#given a run ended because nothing went on #when the child goes on with its first prompt long after, and its old step is only stored again before that #then the late answer reaches the parent once, as a result", async () => {
@@ -1014,7 +1015,7 @@ describe("a child whose pause ended, until it is seen running", () => {
 
     expect({ ended, afterOldStep, known, reopened }).toEqual({ ended: "interrupt", afterOldStep: false, known: true, reopened: "running" })
     expect(task.status).toBe("completed")
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "interrupted", "completed"])
   })
 
   test.each([
@@ -1049,7 +1050,7 @@ describe("a child whose pause ended, until it is seen running", () => {
     await manager.shutdown()
 
     expect(known).toBe(true)
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "interrupted", "completed"])
   })
 
   test("#given a late answer whose run cannot be recorded #when it arrives #then its parent still gets it", async () => {
@@ -1068,7 +1069,7 @@ describe("a child whose pause ended, until it is seen running", () => {
     await told(3)
     await manager.shutdown()
 
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "interrupted", "completed"])
   })
 
   test("#given a late answer whose record is stored although storing it reports a failure #when the answer is reported #then the record is settled, so that the next opencode does not call the run interrupted", async () => {
@@ -1098,8 +1099,8 @@ describe("a child whose pause ended, until it is seen running", () => {
 
     expect(stored).toMatchObject({ taskId: task.id, childSessionId: sessionID })
     expect(stored?.terminal).toBeUndefined()
-    expect(reported?.terminal?.notification).toContain("[BACKGROUND TASK COMPLETED]")
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+    expect(reported?.terminal?.notification).toContain("\nstatus: completed\n")
+    expect(heads(wakes)).toEqual([PAUSED, "interrupted", "completed"])
   })
 
   test("#given a run ended because nothing went on over a day ago #when its removal is due #then it is dropped", async () => {
@@ -1141,7 +1142,7 @@ describe("a child whose pause ended, until it is seen running", () => {
     await manager.shutdown()
 
     expect(atLastLook).toEqual({ reads: 2, status: "running", heads: [PAUSED], aborted: [] })
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK COMPLETED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "completed"])
   })
 
   test("#given a pause that is over before it could be announced follows the first one #when the child runs #then its parent still hears RESUMED", async () => {
@@ -1202,7 +1203,7 @@ describe("a child whose pause ended, until it is seen running", () => {
     await manager.shutdown()
 
     expect(task.status).toBe("interrupt")
-    expect(heads(wakes)).toEqual(["[BACKGROUND TASK INTERRUPTED]"])
+    expect(heads(wakes)).toEqual(["interrupted"])
     expect(wakes[0]?.notification).toContain(new Date(at).toISOString())
   })
 
@@ -1228,7 +1229,7 @@ describe("a child whose pause ended, until it is seen running", () => {
 
   test.each([
     ["a prompt is stored", { messages: [...cutOff, prompt("msg_3", 40_000)] }, UNANSWERED_PROMPT_IDLE_POLLS - 1, "running", []],
-    ["the child starts and finishes", { messages: answered }, 1, "completed", ["[BACKGROUND TASK COMPLETED]"]],
+    ["the child starts and finishes", { messages: answered }, 1, "completed", ["completed"]],
   ] as const)("#given %s during the last status request, which answers idle #when polls go on #then the task is not interrupted and the child is not aborted", async (name, change, polls, expected, results) => {
     const { manager, wakes, aborted, told, state, task } = await pausedChild(`ses-last-look-${name.length}`, cutOff)
     state.status = { type: "idle" }
@@ -1274,7 +1275,7 @@ describe("a child whose pause ended, until it is seen running", () => {
 
     expect(atLastLook).toEqual({ requests: 2, status: "running" })
     expect([beforeNextLook, task.status]).toEqual(["running", "interrupt"])
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "interrupted"])
     expect(abortedByPoll).toEqual([])
   })
 
@@ -1286,6 +1287,6 @@ describe("a child whose pause ended, until it is seen running", () => {
     await told(2)
     await manager.shutdown()
 
-    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK COMPLETED]"])
+    expect(heads(wakes)).toEqual([PAUSED, "completed"])
   })
 })

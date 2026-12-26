@@ -8,6 +8,7 @@ import { resolveDispatchClient } from "../../shared/live-server-route"
 import {
   createInternalAgentTextPart,
   getAgentToolRestrictions,
+  createNoticeTextPart,
   hasInternalInitiatorMarker,
   isAmbiguousPostDispatchPromptFailure,
   log,
@@ -61,7 +62,7 @@ import { ConcurrencyManager } from "./concurrency"
 import { GIVEN_UP_RUN_KEPT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
-import { childPausedNotice, childResumedNotice, isFinalPause, isPassingPause, notResumedError, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
+import { childNotice, childPausedNotice, childResumedNotice, isFinalPause, isPassingPause, notResumedError, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -1209,29 +1210,19 @@ export class BackgroundManager {
 
     if (task.retryNotification) {
       const attemptNumber = boundAttempt.attemptNumber
-      const retrySessionUrl = buildLocalSessionUrl(childDirectory, sessionID)
       const previousAttempt = getPreviousAttempt(task, boundAttempt.attemptId)
       const failedSessionID = previousAttempt?.sessionId ?? task.retryNotification.previousSessionID
-      const failedSessionLine = failedSessionID ? `\n- Failed session: \`${failedSessionID}\`` : ""
       const failedModel = formatAttemptModelSummary(previousAttempt) ?? task.retryNotification.failedModel
-      const failedModelLine = failedModel ? `\n- Failed model: \`${failedModel}\`` : ""
       const failedError = previousAttempt?.error ?? task.retryNotification.failedError
-      const failedErrorLine = failedError ? `\n- Error: ${failedError}` : ""
       const retryModel = formatAttemptModelSummary(boundAttempt) ?? task.retryNotification.nextModel
       using preparation = this.trackNotificationPreparation(task.parentSessionId)
       const parentPromptContext = await this.resolveParentWakePromptContext(task)
       this.queuePendingParentWake(
         task.parentSessionId,
-        `<system-reminder>
-[BACKGROUND TASK RETRY SESSION READY]
-**ID:** \`${task.id}\`
-**Description:** ${task.description}
-**Retry attempt:** ${attemptNumber}
-**Retry session:** \`${sessionID}\`
-**Retry link:** ${retrySessionUrl}${failedSessionLine}${failedModelLine}${failedErrorLine}${retryModel ? `\n- Model: \`${retryModel}\`` : ""}
-
-The fallback retry session is now created and can be inspected directly.
-</system-reminder>`,
+        childNotice({ id: task.id, description: task.description, sessionId: sessionID }, `running again on a fallback model, attempt ${attemptNumber}`, [
+          ["model", retryModel], ["link", buildLocalSessionUrl(childDirectory, sessionID), 1000],
+          ["failed_session", failedSessionID], ["failed_model", failedModel], ["error", failedError, 1000],
+        ], ""),
         parentPromptContext,
         false,
         PENDING_PARENT_WAKE_DEBOUNCE_MS,
@@ -2429,12 +2420,11 @@ The fallback retry session is now created and can be inspected directly.
 
     const key = this.parentWakeTextDeltaBufferKey(sessionID, partInfo)
     const candidate = `${this.parentWakeTextDeltaBuffers.get(key) ?? ""}${partInfo.delta}`
-    const expectedInternalWakeText = createInternalAgentTextPart(wake.notifications.join("\n\n")).text
-    const expectedVisibleInternalWakeText = expectedInternalWakeText.replace(/<\/?system-reminder>/g, "")
     const shouldHold =
-      expectedInternalWakeText.startsWith(candidate) ||
-      expectedVisibleInternalWakeText.startsWith(candidate) ||
-      hasInternalInitiatorMarker(candidate)
+      wake.notifications.some((notice) => {
+        const { text } = createNoticeTextPart(notice)
+        return text.startsWith(candidate) || text.replace(/<\/?system-reminder>/g, "").startsWith(candidate)
+      }) || hasInternalInitiatorMarker(candidate)
     if (shouldHold) {
       this.parentWakeTextDeltaBuffers.set(key, candidate)
     } else {
@@ -3342,21 +3332,11 @@ The fallback retry session is now created and can be inspected directly.
         preparation = this.trackNotificationPreparation(task.parentSessionId)
         const currentAttempt = getCurrentAttempt(task)
         const previousAttempt = getPreviousAttempt(task, currentAttempt?.attemptId)
-        const sourceText = source ? ` via ${source}` : ""
-        const failedSessionLine = previousAttempt?.sessionId
-          ? `\n- Failed session: \`${previousAttempt.sessionId}\``
-          : ""
-        const failedModel = formatAttemptModelSummary(previousAttempt)
-        const failedModelLine = failedModel ? `\n- Failed model: \`${failedModel}\`` : ""
-        const failedErrorLine = previousAttempt?.error ? `\n- Error: ${previousAttempt.error}` : ""
-        const nextModel = formatAttemptModelSummary(currentAttempt)
-        retryingNotification = `<system-reminder>
-[BACKGROUND TASK RETRYING]
-**ID:** \`${task.id}\`
-**Description:** ${task.description}${sourceText}${failedSessionLine}${failedModelLine}${failedErrorLine}${nextModel ? `\n- Next model: \`${nextModel}\`` : ""}
-
-The task was re-queued on a fallback model after a retryable failure.
-</system-reminder>`
+        retryingNotification = childNotice({ id: task.id, description: task.description }, "queued again on a fallback model", [
+          ["found_by", source], ["next_model", formatAttemptModelSummary(currentAttempt)],
+          ["failed_session", previousAttempt?.sessionId], ["failed_model", formatAttemptModelSummary(previousAttempt)],
+          ["error", previousAttempt?.error, 1000],
+        ], "")
       },
     })
     try {

@@ -96,15 +96,15 @@ export function tasksIn(notice: string): readonly { readonly id: string; readonl
     .flatMap(([, id, run]) => id ? [{ id, runs: run ? [run.toLowerCase()] : [] }] : [])
 }
 
-/** How the visible list of a batch of reminders names one. Stored lists are found by it again: a change loses the older ones. */
-export const listEntry = {
+/** How a stored list from before the short form names a reminder. Nothing writes these lines any more; a change loses those lists. */
+const listEntry = {
   run: (runID: string) => `- <resume-run-id>${runID}</resume-run-id>`,
   task: (taskID: string) => `- background_output(task_id="${taskID}")`,
   unnamed: "- For results without a task or run ID, look for the original background task notification in the conversation history. If it is unavailable, the reminder alone does not identify the task.",
 }
 
 /** The `call:` of a list in the short form. Its `run` field has every run it stands for, in the part's mark only; the model gets the tasks. */
-const LIST_CALL = "background_reminder"
+export const LIST_CALL = "background_reminder"
 
 /** How a list names a reminder: the field and IDs of the short form, and the lines of the one before it. */
 type ListedAs = { readonly key: "run" | "tasks" | "unnamed"; readonly ids: readonly string[]; readonly lines: readonly string[] }

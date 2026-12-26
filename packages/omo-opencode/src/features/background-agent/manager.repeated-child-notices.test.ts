@@ -1,3 +1,4 @@
+import { noticeJobs } from "@oh-my-opencode/utils/background-notice"
 import { describe, expect, jest, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -38,14 +39,9 @@ const realClearTimeout = clearTimeout
 const drainReadyWork = () => new Promise<void>((resolve) => realSetImmediate(resolve))
 
 function terminalNotices(parts: readonly TextPart[]) {
-  return parts.flatMap((part) =>
-    Array.from((part.text ?? "").matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g), ([, fields]) => ({
-      taskId: fields?.match(/<task-id>([^<]*)<\/task-id>/)?.[1],
-      sessionId: fields?.match(/<session-id>([^<]*)<\/session-id>/)?.[1],
-      status: fields?.match(/<status>([^<]*)<\/status>/)?.[1],
-      result: fields?.match(/<result>([\s\S]*?)<\/result>/)?.[1]?.trim(),
-    })),
-  )
+  return parts.flatMap((part) => noticeJobs(part.text ?? "").map(({ id, fields }) => ({
+    taskId: id, sessionId: fields.session, status: fields.status, result: part.text?.split("\n\n---\n\n")[1]?.trim(),
+  })))
 }
 
 function createFixture() {

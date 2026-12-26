@@ -1,3 +1,4 @@
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -92,10 +93,10 @@ describe("createRunningJobsLedger", () => {
 
     // then
     expect(next).toBeInstanceOf(RunningJobsLedger)
-    expect(notices.map(([session, notice]) => [session, notice.split("\n")[1]])).toEqual([
-      ["ses_p", "[BACKGROUND TASK LOST]"],
-      ["ses_p", "[MONITOR LOST]"],
-      ["ses_p", "[BASH COMMAND LOST]"],
+    expect(notices.map(([session, notice]) => [session, noticeField(notice, "call"), noticeField(notice, "status")?.split(" ")[0]])).toEqual([
+      ["ses_p", "background_task", "lost"],
+      ["ses_p", "vibeterm_monitor_event", "lost"],
+      ["ses_p", "vibeterm_bash_exit", "lost"],
     ])
   })
 
@@ -182,8 +183,8 @@ describe("createRunningJobsLedger", () => {
     // then
     expect(notices).toHaveLength(1)
     expect(notices[0]?.[0]).toBe("ses_p")
-    expect(notices[0]?.[1].split("\n")[1]).toBe("[BACKGROUND NOTICE UNDELIVERED]")
-    expect(notices[0]?.[1]).toContain(notice)
+    expect(noticeField(notices[0]?.[1] ?? "", "call")).toBe("background_reminder")
+    expect(notices[0]?.[1]).toContain("<task-id>bg_7e6b181a</task-id>")
   })
 
   test("a mixed wake restores its keyed legacy receipt instead of replaying the notice", async () => {

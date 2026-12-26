@@ -705,9 +705,8 @@ process does. OMO records each session's unfinished jobs in
 of a change, removed when the session has none, left as it is when the process
 shuts down). The next process of the session (the session it opens with `-s`,
 or a session's first message in it) reads a file left by a process that is no
-longer running and wakes the session with one `<task-notification>` per job,
-headed `[BACKGROUND TASK LOST]`, `[MONITOR LOST]` or `[BASH COMMAND LOST]`,
-whose `<resume>` holds the exact call that resumes it: `task(task_id=...)` for a
+longer running and wakes the session with one notice per job, whose `status`
+starts with `lost` and whose text ends with the exact call that resumes it: `task(task_id=...)` for a
 task, the original `monitor(...)` or `bash(..., run_in_background=true)` call
 otherwise. A tool that restarts tabs can read the same file to hold a restart
 while a session has jobs running.

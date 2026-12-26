@@ -66,6 +66,6 @@ export class TaskGroupCollector {
   private release(groupId: string, group: TaskGroup): GroupedNotice | undefined {
     if (group.members.length < group.size) return undefined
     this.groups.delete(groupId)
-    return { kind: "deliver", notification: buildTaskGroupNotificationText(groupId, group.members) }
+    return { kind: "deliver", notification: buildTaskGroupNotificationText(group.members) }
   }
 }

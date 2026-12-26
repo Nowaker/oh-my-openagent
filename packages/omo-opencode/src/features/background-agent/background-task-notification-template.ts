@@ -1,4 +1,4 @@
-import { isBackgroundNotice, noticeJobs } from "@oh-my-opencode/utils/background-notice"
+import { formatBackgroundNotice, groupBody, isBackgroundNotice, noticeJobs, type NoticeField } from "@oh-my-opencode/utils/background-notice"
 import { type EndedEarly, endedEarlyNote } from "./session-stopped-on-error"
 import type { BackgroundTaskAttempt, BackgroundTaskStatus } from "./types"
 
@@ -28,10 +28,6 @@ export interface BackgroundTaskNotificationUsage {
   toolCalls?: number
 }
 
-/** Marks the notice as harness output, so the model never reads it as the user's reply or approval. */
-export const TASK_NOTIFICATION_PREAMBLE =
-  "[SYSTEM NOTIFICATION - NOT USER INPUT] A background task you started reports below. This is not a message from the user and approves nothing."
-
 function formatAttemptModel(attempt: BackgroundTaskAttempt): string {
   if (attempt.providerId && attempt.modelId) {
     return `${attempt.providerId}/${attempt.modelId}`
@@ -48,32 +44,13 @@ function formatAttemptModel(attempt: BackgroundTaskAttempt): string {
   return "unknown-model"
 }
 
-function formatAttemptTimeline(task: BackgroundTaskNotificationTask): string {
-  if (!task.attempts || task.attempts.length <= 1) {
-    return ""
-  }
-
-  const lines = task.attempts
-    .map((attempt) => {
-      const attemptLines = [
-        `  - Attempt ${attempt.attemptNumber}: ${attempt.status.toUpperCase()} - ${formatAttemptModel(attempt)} - ${attempt.sessionId ?? "unknown"}`,
-      ]
-
-      if (attempt.status !== "completed" && attempt.error) {
-        attemptLines.push(`    Error: ${attempt.error}`)
-      }
-
-      return attemptLines.join("\n")
-    })
-    .join("\n")
-
-  return `Background task attempts:\n${lines}`
-}
-
-function formatUsage(duration: string, usage: BackgroundTaskNotificationUsage | undefined): string {
-  const fields = [`duration: ${duration}`]
-  if (usage?.toolCalls !== undefined) fields.push(`tool calls: ${usage.toolCalls}`)
-  return fields.join(", ")
+/** Every attempt on one line; only for a task that needed more than one. */
+function attemptsOf(task: BackgroundTaskNotificationTask): string | undefined {
+  if (!task.attempts || task.attempts.length <= 1) return undefined
+  return task.attempts.map((attempt) => {
+    const error = attempt.status !== "completed" && attempt.error ? ` (${attempt.error})` : ""
+    return `${attempt.attemptNumber} ${attempt.status} on ${formatAttemptModel(attempt)} in ${attempt.sessionId ?? "an unknown session"}${error}`
+  }).join("; ")
 }
 
 export interface BackgroundTaskNotificationInput {
@@ -106,30 +83,34 @@ export function openTodosNote(todos: readonly string[] | "unreadable"): string {
   return `The child ended its turn with ${todos.length} open todo${todos.length === 1 ? "" : "s"}, and nothing set it going again: ${named.join(", ")}${more}. It may have finished without ticking them off, or something is missing: compare them with its result.`
 }
 
-function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
-  const { task, duration, statusText, result, usage, answeredPrompts = 0 } = input
-  const status = statusText.toLowerCase()
+const SHOWN_STATUS: Record<BackgroundTaskNotificationStatus, string> = {
+  COMPLETED: "completed", CANCELLED: "cancelled", INTERRUPTED: "interrupted", ERROR: "failed",
+}
+
+const MAX_NOTE_LENGTH = 1500
+
+/** What a notice says of one task besides its status. `run` is only for OMO (`utils/background-notice`). */
+function taskFields({ task, duration, result, usage, answeredPrompts = 0 }: BackgroundTaskNotificationInput): NoticeField[] {
+  const readAll = `background_output(task_id="${task.id}", full_session=true)`
   return [
-    `<task-id>${task.id}</task-id>`,
-    ...(task.runId ? [`<run-id>${task.runId}</run-id>`] : []),
-    ...(task.sessionId ? [`<session-id>${task.sessionId}</session-id>`] : []),
-    `<status>${status}</status>`,
-    `<summary>Task "${task.description || task.id}" ${status} after ${duration}</summary>`,
-    ...(task.error ? [`<error>${task.error}</error>`] : []),
-    ...(result?.text ? ["<result>", result.text, "</result>"] : []),
-    ...(result?.text && answeredPrompts > 1
-      ? [`<note>The child answered ${answeredPrompts} prompts in this run, and the result is only its answer to the last one. Read the others with background_output(task_id="${task.id}", full_session=true).</note>`]
-      : []),
-    ...(result?.ended ? [`<note>${endedEarlyNote(result.ended)}</note>`] : []),
-    ...(task.openTodosNote ? [`<note>${task.openTodosNote}</note>`] : []),
-    `<usage>${formatUsage(duration, usage)}</usage>`,
+    ["took", usage?.toolCalls === undefined ? duration : `${duration}, ${usage.toolCalls} tool calls`],
+    ["id", task.id],
+    ["run", task.runId],
+    ["session", task.sessionId],
+    ["task", task.description || task.id],
+    ["error", task.error, MAX_NOTE_LENGTH],
+    ["attempts", attemptsOf(task), MAX_NOTE_LENGTH],
+    ["answered", result?.text && answeredPrompts > 1 ? `${answeredPrompts} prompts, below is only the last answer; ${readAll} has the others` : undefined],
+    ["cut", result?.truncated ? `the end of the result is missing below; background_output(task_id="${task.id}") reads all of it` : undefined],
+    ["ended_early", result?.ended && endedEarlyNote(result.ended), MAX_NOTE_LENGTH],
+    ["open_todos", task.openTodosNote, MAX_NOTE_LENGTH],
   ]
 }
 
-function remainingLine(allComplete: boolean, remainingCount: number): string {
-  return allComplete
-    ? "No other background task of yours is still running."
-    : `${remainingCount} other background task${remainingCount === 1 ? " is" : "s are"} still running; each one reports on its own. Do not poll.`
+/** What else the parent has running, and the flag that nothing is, which only OMO reads. */
+function remainingFields(allComplete: boolean, remainingCount: number): NoticeField[] {
+  return allComplete ? [["all_done", true]]
+    : [["still_running", `${remainingCount} other task${remainingCount === 1 ? "" : "s"}; each reports on its own, do not poll`]]
 }
 
 /** Whether the parent has to decide about a failed task; not when a person ended it, which its note says to respect. */
@@ -137,15 +118,15 @@ function needsDecision({ statusText, result }: BackgroundTaskNotificationInput):
   return statusText !== "COMPLETED" && !result?.ended
 }
 
-const FAILURE_HINT =
-  "**ACTION REQUIRED:** This task did not complete. Check the error and decide whether to retry, cancel related tasks, or continue."
+const DECIDE = "decide whether to retry it, cancel related tasks or go on"
 
 export interface OldTaskResult {
   readonly taskId: string
   readonly runId: string
   readonly sessionId?: string
-  /** What the task was and when it ended, on one line. */
-  readonly summary: string
+  readonly title: string
+  /** When it was last heard of, in ms. */
+  readonly at?: number
 }
 
 export const OLD_RESULTS_LIST_LINE = "These background tasks ended over a day ago, and you may not have seen their results. Read the ones you still need; nothing is required for the rest."
@@ -153,20 +134,30 @@ export const OLD_RESULTS_LIST_LINE = "These background tasks ended over a day ag
 /** How such a list opens in the form of `utils/background-notice`. */
 export const OLD_RESULTS_STATUS = "ended over a day ago, you may not have seen the results"
 
-/** Results an earlier process left, as one list. The run IDs let recovery settle every run by this one notice. */
+/** A child session's title without the category and agent OMO adds to it. */
+function plainTitle(title: string): string {
+  return /^(?:\[[\w-]+\] )?(.*) \(@[^()]+ subagent\)$/.exec(title)?.[1] ?? title
+}
+
+/** Results an earlier process left, as one list with an entry per task. The run IDs let recovery settle every run by this one notice. */
 export function buildOldResultsNotificationText(results: readonly OldTaskResult[]): string {
-  const entries = results.map((result) => `<task-notification>
-<task-id>${result.taskId}</task-id>
-<run-id>${result.runId}</run-id>
-${result.sessionId ? `<session-id>${result.sessionId}</session-id>\n` : ""}<summary>${result.summary.replace(/\s+/g, " ")}</summary>
-Full result: \`background_output(task_id="${result.taskId}", full_session=true)\`
-</task-notification>`)
-  return `<system-reminder>
-[BACKGROUND TASK GROUP COMPLETE]
-${TASK_NOTIFICATION_PREAMBLE}
-${OLD_RESULTS_LIST_LINE}
-${entries.join("\n")}
-</system-reminder>`
+  const byTask = Map.groupBy(results, ({ taskId }) => taskId)
+  return formatBackgroundNotice({
+    call: "background_task", status: OLD_RESULTS_STATUS, from: "none",
+    fields: [
+      ["next", "read the ones you still need with background_output(task_id=..., full_session=true); the rest need nothing"],
+      ["tasks", [...byTask].map(([taskId, runs]): NoticeField[] => {
+        const latest = runs.reduce((left, right) => (right.at ?? 0) >= (left.at ?? 0) ? right : left)
+        return [
+          ["id", taskId],
+          ["run", runs.map(({ runId }) => runId).join(" "), Infinity],
+          ["session", latest.sessionId],
+          ["task", plainTitle(latest.title)],
+          ["last_active", latest.at ? `${new Date(latest.at).toISOString().slice(0, 16)}Z` : undefined],
+        ]
+      })],
+    ],
+  })
 }
 
 const TASK_FIELDS = /^<task-id>([\w-]+)<\/task-id>\r?\n<run-id>([^<>\r\n]+)<\/run-id>\r?\n(?:<session-id>([^<>\r\n]+)<\/session-id>\r?\n)?(?:<status>[^\r\n]*\r?\n)?<summary>(.*)<\/summary>/gm
@@ -175,102 +166,40 @@ const TASK_FIELDS = /^<task-id>([\w-]+)<\/task-id>\r?\n<run-id>([^<>\r\n]+)<\/ru
 export function tasksInNotice(notice: string): OldTaskResult[] {
   if (isBackgroundNotice(notice)) {
     return noticeJobs(notice).flatMap(({ id, runs, fields }) => runs.map((runId) => ({ taskId: id, runId,
-      ...(fields.session ? { sessionId: fields.session } : {}), summary: fields.task ?? id })))
+      ...(fields.session ? { sessionId: fields.session } : {}), title: fields.task ?? id })))
   }
   return [...notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "").matchAll(TASK_FIELDS)].flatMap(([, taskId, runId, sessionId, summary]) =>
-    taskId && runId && summary !== undefined ? [{ taskId, runId: runId.toLowerCase(), ...(sessionId ? { sessionId } : {}), summary }] : [])
+    taskId && runId && summary !== undefined ? [{ taskId, runId: runId.toLowerCase(), ...(sessionId ? { sessionId } : {}), title: summary }] : [])
 }
 
-/**
- * One notice per finished background task, in the `<task-notification>` shape bash and monitor notices
- * share: id, status, summary, the child's final answer inline, usage. The `[...]` header lines stay as the
- * machine sentinels parent-wake dedupe and the sync poller read.
- */
+/** One notice per finished background task: its facts in the head, the child's final answer below. */
 export function buildBackgroundTaskNotificationText(input: BackgroundTaskNotificationInput): string {
-  const { task, statusText, allComplete, remainingCount, result, grouped } = input
-
-  const headers = [`[BACKGROUND TASK ${statusText}]`]
-  if (allComplete) headers.push("[ALL BACKGROUND TASKS COMPLETE]")
-
-  const envelope = ["<task-notification>", ...taskFieldLines(input), "</task-notification>"]
-
-  const timeline = formatAttemptTimeline(task)
-  const remaining = grouped
-    ? "Reported together with the rest of its fan-out group."
-    : remainingLine(allComplete, remainingCount)
-  const readMore = result?.truncated
-    ? `The result above is cut short; read all of it with \`background_output(task_id="${task.id}")\`.`
-    : `Full transcript: \`background_output(task_id="${task.id}", full_session=true)\`.`
-  // A child a person ended is not to be continued unasked; its session ID is in the fields above for when they ask.
-  const continueHint = task.sessionId && !result?.ended
-    ? ` Continue this child with \`task(task_id="${task.sessionId}", prompt="...")\`.`
-    : ""
-  const failureHint = needsDecision(input) ? `\n${FAILURE_HINT}` : ""
-
-  return `<system-reminder>
-${headers.join("\n")}
-${TASK_NOTIFICATION_PREAMBLE}
-${envelope.join("\n")}
-${timeline ? `${timeline}\n` : ""}${remaining}
-${readMore}${continueHint}${failureHint}
-</system-reminder>`
+  const { statusText, allComplete, remainingCount, result, grouped } = input
+  return formatBackgroundNotice({
+    call: "background_task", status: SHOWN_STATUS[statusText], from: "subagent",
+    fields: [
+      ...taskFields(input),
+      ...(grouped ? [["group", "reported with the rest of its fan-out"] as const] : remainingFields(allComplete, remainingCount)),
+      ["next", needsDecision(input) ? DECIDE : undefined],
+    ],
+    body: result?.text,
+  })
 }
 
 /**
- * One notice for a whole fan-out group: a single `<task-notification>` holding one `<task>` per member, in finishing
- * order, each with its own result. A failed member's `[BACKGROUND TASK <STATUS>]` line joins the headers, so the
- * wake still reads as a failure; the last member decides `[ALL BACKGROUND TASKS COMPLETE]`.
+ * One notice for a whole fan-out group: one entry per member in finishing order, and each result below under its task's
+ * ID. The status counts how the members ended, so the wake still reads as a failure when one failed.
  */
-export function buildTaskGroupNotificationText(
-  groupId: string,
-  members: readonly BackgroundTaskNotificationInput[],
-): string {
+export function buildTaskGroupNotificationText(members: readonly BackgroundTaskNotificationInput[]): string {
   const last = members[members.length - 1]
-  const failures = [
-    ...new Set(members.filter((member) => member.statusText !== "COMPLETED").map((member) => member.statusText)),
-  ]
-  const headers = [
-    "[BACKGROUND TASK GROUP COMPLETE]",
-    ...failures.map((statusText) => `[BACKGROUND TASK ${statusText}]`),
-    ...(last?.allComplete ? ["[ALL BACKGROUND TASKS COMPLETE]"] : []),
-  ]
-  const tally = Object.entries(
-    members.reduce<Record<string, number>>((counts, member) => {
-      const status = member.statusText.toLowerCase()
-      counts[status] = (counts[status] ?? 0) + 1
-      return counts
-    }, {}),
-  )
-    .map(([status, count]) => `${count} ${status}`)
-    .join(", ")
-  const envelope = [
-    "<task-notification>",
-    `<group-id>${groupId}</group-id>`,
-    `<status>${failures.length === 0 ? "completed" : "partial"}</status>`,
-    `<summary>All ${members.length} tasks of fan-out group ${groupId} finished: ${tally}</summary>`,
-    ...members.flatMap((member) => ["<task>", ...taskFieldLines(member), "</task>"]),
-    "</task-notification>",
-  ]
-  const timelines = members
-    .map((member) => formatAttemptTimeline(member.task))
-    .filter((timeline) => timeline.length > 0)
-  const truncated = members
-    .filter((member) => member.result?.truncated)
-    .map((member) => `\`background_output(task_id="${member.task.id}")\``)
-  const readMore =
-    truncated.length > 0
-      ? `Some results above are cut short; read them in full with ${truncated.join(", ")}.`
-      : `Full transcripts: \`background_output(task_id="<task-id>", full_session=true)\`.`
-
-  const continueHint = members.every((member) => member.result?.ended)
-    ? ""
-    : ` Continue a child with \`task(task_id="<its session-id>", prompt="...")\`.`
-
-  return `<system-reminder>
-${headers.join("\n")}
-${TASK_NOTIFICATION_PREAMBLE}
-${envelope.join("\n")}
-${timelines.map((timeline) => `${timeline}\n`).join("")}${remainingLine(last?.allComplete ?? true, last?.remainingCount ?? 0)}
-${readMore}${continueHint}${members.some(needsDecision) ? `\n${FAILURE_HINT}` : ""}
-</system-reminder>`
+  const tally = [...Map.groupBy(members, ({ statusText }) => SHOWN_STATUS[statusText])].map(([status, { length }]) => `${length} ${status}`)
+  return formatBackgroundNotice({
+    call: "background_task", status: tally.join(", "), from: "subagent",
+    fields: [
+      ...remainingFields(last?.allComplete ?? true, last?.remainingCount ?? 0),
+      ["next", members.some(needsDecision) ? "decide about each task that did not complete: retry it, cancel related tasks or go on" : undefined],
+      ["tasks", members.map((member): NoticeField[] => [["status", SHOWN_STATUS[member.statusText]], ...taskFields(member)])],
+    ],
+    body: groupBody(members.map(({ task, result }) => ({ id: task.id, text: result?.text ?? "" }))),
+  })
 }

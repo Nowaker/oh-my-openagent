@@ -173,7 +173,7 @@ describe("BackgroundManager parent wake active turn events", () => {
     expect(promptAsyncCalls).toHaveLength(0)
     const pendingWake = getPendingParentWakes(manager).get("parent-1")
     expect(pendingWake).toBeDefined()
-    expect(JSON.stringify(pendingWake?.notifications)).toContain("ALL BACKGROUND TASKS COMPLETE")
+    expect(JSON.stringify(pendingWake?.notifications)).toContain("all_done: true")
   })
 
   test("#when background task fails during active parent turn #then parent wake stays queued without prompt injection", async () => {

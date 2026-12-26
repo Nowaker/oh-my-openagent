@@ -97,27 +97,30 @@ describe("a notice whose turn went on under a newer message", () => {
     const short = (id: string) => formatBackgroundNotice({ call: "background_reminder", status: "still running", fields: [["id", id]], from: "none" })
     const pointer = (notice: string) => identifyRunWakePart(PARENT, notice, KEYED_FALLBACK_POINTER)
     const [a, b] = [short("bg_a"), short("bg_b")]
-    const batch = presentRunWakeParts([a, b].map((notice) => ({ notice, part: pointer(notice) })), false)
-    const stateOf = (notice: string, without = "nothing") => storedRunNotice(pointer(notice), [user("msg_notice", 0, batch.map((part, index) => ({ ...part, id: `prt_${index}`,
-      text: part.ignored ? part.text : part.text.split("\n").filter((line) => !line.includes(without)).join("\n") }))), answer("msg_a", "msg_notice", 10)], undefined, notice)
+    const batch = (...notices: string[]) => presentRunWakeParts(notices.map((notice) => ({ notice, part: pointer(notice) })), false)
+    const stateOf = (notice: string, ...listed: string[]) => storedRunNotice(pointer(notice), [user("msg_notice", 0,
+      [...batch(a, b).filter(({ ignored }) => ignored), ...batch(...listed).filter(({ ignored }) => !ignored)].map((part, index) => ({ ...part, id: `prt_${index}` }))),
+      answer("msg_a", "msg_notice", 10)], undefined, notice)
 
-    expect([a, b].map((notice) => stateOf(notice))).toEqual(["consumed", "consumed"])
-    expect([a, b].map((notice) => stateOf(notice, '"bg_a"'))).toEqual(["conflicting", "consumed"])
+    expect([a, b].map((notice) => stateOf(notice, a, b))).toEqual(["consumed", "consumed"])
+    expect([a, b].map((notice) => stateOf(notice, b))).toEqual(["conflicting", "consumed"])
   })
 
   test("a hidden reminder that names no run counts as read only while the list names its own task", () => {
     const legacy = (task: string) => `<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<task-id>${task}</task-id>\n<summary>Read</summary>\n</system-reminder>`
     const [a, b, other] = [legacy("bg_a"), legacy("bg_b"), "<system-reminder>\n[MONITOR]\nThe build is through.\n</system-reminder>"] as const
     const pointer = (notice: string) => identifyRunWakePart(PARENT, notice, KEYED_FALLBACK_POINTER)
-    const batch = presentRunWakeParts([a, b, other].map((notice) => ({ notice, part: pointer(notice) })), false)
-    const stateOf = (notice: string, without?: string, told: string | undefined = notice) => storedRunNotice(pointer(notice),
-      [user("msg_notice", 0, batch.map((part, index) => ({ ...part, id: `prt_${index}`, text: part.ignored || !without ? part.text
-        : part.text.split("\n").filter((line) => !line.includes(without)).join("\n") }))), answer("msg_a", "msg_notice", 10)], undefined, told)
+    const batch = (...notices: string[]) => presentRunWakeParts(notices.map((notice) => ({ notice, part: pointer(notice) })), false)
+    const all = [a, b, other]
+    const rows = (...listed: string[]) => [user("msg_notice", 0,
+      [...batch(...all).filter(({ ignored }) => ignored), ...batch(...listed).filter(({ ignored }) => !ignored)].map((part, index) => ({ ...part, id: `prt_${index}` }))),
+      answer("msg_a", "msg_notice", 10)]
+    const stateOf = (notice: string, ...listed: string[]) => storedRunNotice(pointer(notice), rows(...listed), undefined, notice)
 
-    expect([a, b, other].map((notice) => stateOf(notice))).toEqual(["consumed", "consumed", "consumed"])
-    expect([a, b, other].map((notice) => stateOf(notice, '"bg_a"'))).toEqual(["conflicting", "consumed", "consumed"])
-    expect([a, b, other].map((notice) => stateOf(notice, "For results without"))).toEqual(["consumed", "consumed", "conflicting"])
-    expect(storedRunNotice(pointer(a), [user("msg_notice", 0, batch.map((part, index) => ({ ...part, id: `prt_${index}` })))])).toBe("conflicting")
+    expect(all.map((notice) => stateOf(notice, ...all))).toEqual(["consumed", "consumed", "consumed"])
+    expect(all.map((notice) => stateOf(notice, b, other))).toEqual(["conflicting", "consumed", "consumed"])
+    expect(all.map((notice) => stateOf(notice, a, b))).toEqual(["consumed", "consumed", "conflicting"])
+    expect(storedRunNotice(pointer(a), rows(...all))).toBe("conflicting")
   })
 
   test("a list in the short form shows the reminders whose runs, tasks or missing name it has", () => {
