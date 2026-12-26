@@ -45,7 +45,12 @@ export function createExpectedRecoveryPromptConfig(
   currentPromptConfig: CompactionAgentConfigCheckpoint,
 ): RecoveryPromptConfig {
   const model = checkpoint.model ?? currentPromptConfig.model
-  const tools = checkpoint.tools ?? currentPromptConfig.tools
+  const tools = checkpoint.tools ? { ...checkpoint.tools } : currentPromptConfig.tools
+  if (tools && checkpoint.tools) {
+    for (const [name, allowed] of Object.entries(currentPromptConfig.tools ?? {})) {
+      if (!allowed) tools[name] = false
+    }
+  }
 
   return {
     agent: checkpoint.agent,

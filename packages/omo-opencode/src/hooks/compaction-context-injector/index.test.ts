@@ -19,7 +19,8 @@ afterAll(() => {
 })
 
 import { createCompactionContextInjector } from "./index"
-import { setCompactionAgentConfigCheckpoint } from "../../shared/compaction-agent-config-checkpoint"
+import { getCompactionAgentConfigCheckpoint, setCompactionAgentConfigCheckpoint } from "../../shared/compaction-agent-config-checkpoint"
+import { getSessionTools, setSessionTools } from "../../shared/session-tools-store"
 
 type PromptAsyncInput = {
   path: { id: string }
@@ -61,6 +62,37 @@ function createMockContext(
 
 describe("createCompactionContextInjector", () => {
   describe("agent checkpoint recovery", () => {
+    it("does not recover an older allow after both capture reads fail, even when history is readable again", async () => {
+      const sessionID = "ses_failed_capture"
+      const model = { providerID: "openai", modelID: "gpt-5" }
+      const previous = { agent: "plan", model, tools: { bash: true } }
+      setCompactionAgentConfigCheckpoint(sessionID, previous)
+      setSessionTools(sessionID, { bash: false })
+      let readable = false
+      const current = { info: { agent: "plan", model, tools: { bash: false } } }
+      const messages = mock(async ({ query }: { query?: { limit?: number } }) => {
+        if (!readable) return { error: query?.limit ? "page unavailable" : "history unavailable" }
+        return { data: query?.limit === 1 ? [{ info: { agent: "compaction" } }] : [current] }
+      })
+      const promptAsync = mock(async (_input: PromptAsyncInput) => ({}))
+      const injector = createCompactionContextInjector({ ctx: { directory: "/tmp/test", client: { session: { messages, promptAsync } } } })
+
+      await expect(injector.capture(sessionID)).rejects.toThrow("Reading full session history failed")
+      expect(getCompactionAgentConfigCheckpoint(sessionID)).toEqual(previous)
+      readable = true
+      expect(await injector.restore(sessionID)).toBe(false)
+      expect(promptAsync).not.toHaveBeenCalled()
+      expect(getSessionTools(sessionID)).toEqual({ bash: false })
+      expect(messages.mock.calls).toEqual([
+        [{ path: { id: sessionID }, query: { limit: 50 } }], [{ path: { id: sessionID } }],
+      ])
+
+      await injector.capture(sessionID)
+      await injector.restore(sessionID)
+      expect(promptAsync).toHaveBeenCalledTimes(1)
+      expect(promptAsync.mock.calls[0]?.[0].body.tools).toEqual({ bash: false })
+    })
+
     it("sends nothing after a background compaction, and still recovers after an ordinary one", async () => {
       //#given
       const model = { providerID: "openai", modelID: "gpt-5" }

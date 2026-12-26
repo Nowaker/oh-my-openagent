@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { StoredMessage } from "../hook-message-injector"
-import { getCompactionAgentConfigCheckpoint } from "../../shared/compaction-agent-config-checkpoint"
+import { getUsableCompactionAgentConfigCheckpoint } from "../../shared/compaction-agent-config-checkpoint"
 import { hasCompactionPartInStorage, isCompactionAgent, isCompactionMessage } from "../../shared/compaction-marker"
 
 export { isCompactionAgent } from "../../shared/compaction-marker"
@@ -102,7 +102,7 @@ function mergeStoredMessages(messages: Array<StoredMessage | null>, sessionID?: 
     }
   }
 
-  const checkpoint = sessionID ? getCompactionAgentConfigCheckpoint(sessionID) : undefined
+  const checkpoint = sessionID ? getUsableCompactionAgentConfigCheckpoint(sessionID) : undefined
 
   if (!merged.agent && checkpoint?.agent) {
     merged.agent = checkpoint.agent
