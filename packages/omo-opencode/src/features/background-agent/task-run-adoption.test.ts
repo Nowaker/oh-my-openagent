@@ -267,6 +267,77 @@ test.each(["status", "parent", "history"] as const)("one failed %s read at start
   expect(seen).toEqual({ adopted: ["ses_flaky"], notices: [] })
 }))
 
+test("runs no pass can act on yet do not make recovery read the parent", () => inScratchData(async () => {
+  using _retries = heldRetries()
+  const store = new TaskRunStore()
+  const live = new TaskWorkerOwnership(async () => "owned")
+  const liveOwner = await live.open()
+  try {
+    const waiting = [
+      run("ses_live", { owner: liveOwner, ownerProcess: undefined }),
+      run("ses_elsewhere", { owner: { ...deadOwner.owner, hostname: "another-machine" } }),
+      run("ses_paused"),
+    ]
+    for (const record of waiting) store.write(record)
+    const seen: Seen = { adopted: [], notices: [], read: [] }
+    const recovering = recovery({ ses_paused: { type: "idle", paused: { at: 1 } }, ses_live: { type: "idle" }, ses_elsewhere: { type: "idle" } }, seen)
+    recovering.start({ id: "bg_own", runId: crypto.randomUUID(), parentSessionId: parent, parentMessageId: "msg_parent", sessionId: "ses_own",
+      agent: "explore", description: "Own", prompt: "Read", status: "running" }, newOwner)
+    await recovering.recover(parent)
+    await recovering.recover(parent)
+    recovering.close()
+
+    expect(seen).toEqual({ adopted: [], notices: [], read: [] })
+    for (const record of waiting) expect(store.read(parent, record.runId)).toEqual(record)
+  } finally {
+    live.close()
+  }
+}))
+
+test("a run whose owner goes away while the parent is read is reported by the next pass", () => inScratchData(async () => {
+  using retries = heldRetries()
+  const leaving = new TaskWorkerOwnership(async () => "owned")
+  const stopped = run("ses_stopped"), left = run("ses_left", { owner: await leaving.open(), ownerProcess: undefined })
+  for (const record of [stopped, left]) new TaskRunStore().write(record)
+  const reports: string[] = []
+  let reads = 0
+  const recovering = new TaskRunRecovery({
+    client: unsafeTestValue({ session: {
+      status: async () => ({ data: {} }),
+      get: async () => ({ data: { id: parent, time: {} } }),
+      messages: async () => {
+        if (reads++ === 0) leaving.close()
+        return { data: [] }
+      },
+    } }),
+    directory, ownerIdentity: async () => newOwner, hasPendingWake: () => false,
+    queue: async (_sessionID, notice) => { reports.push(notice) },
+  })
+  await recovering.recover(parent)
+  expect(reports.some((notice) => notice.includes(stopped.taskId))).toBe(true)
+  expect(retries.pending.length).toBeGreaterThan(0)
+  retries.pending.shift()?.()
+  await recovering["checking"].get(parent)
+  recovering.close()
+
+  expect(reports.some((notice) => notice.includes(left.taskId))).toBe(true)
+  expect(new TaskRunStore().read(parent, left.runId)?.terminal?.notification).toContain("INTERRUPTED")
+}))
+
+test("a run whose child starts a turn while the parent is read is not reported interrupted", () => inScratchData(async () => {
+  using _retries = heldRetries()
+  const record = run("ses_resumed")
+  new TaskRunStore().write(record)
+  const read: string[] = []
+  const seen: Seen = { adopted: [], notices: [], read }
+  const recovering = recovery({ get ses_resumed() { return { type: read.length > 0 ? "busy" : "idle" } } }, seen)
+  await recovering.recover(parent)
+  recovering.close()
+
+  expect(seen).toEqual({ adopted: [], notices: [], read: [parent] })
+  expect(new TaskRunStore().read(parent, record.runId)).toEqual(record)
+}))
+
 /** A lone recovery whose child is busy, for a test that changes the run's owner between its passes. */
 async function startAndRetry(record: TaskRunRecord, between: () => void | Promise<void>) {
   using retries = heldRetries()

@@ -262,40 +262,53 @@ export class TaskRunRecovery {
       this.retry(parentSessionId, startup)
       return
     }
-    const revision = unchanged?.beforeRead(parentSessionId)
-    // Also taken before the read: a result stored and settled while it runs is missing from this history, not undelivered.
-    const owedBefore = new Set(records.filter((record) => this.isOwed(record)).map(({ runId }) => runId))
-    const undelivered = (record: TaskRunRecord) => !owedBefore.has(record.runId) && !this.isOwed(record)
     // A step that failed, or that waits for something other than the history, is tried again by the next pass.
     let unfinished = parent === "unknown"
+    /** Whose run it is now; undefined while this pass can do nothing for it, whatever the history says. */
+    const ownerNow = async (record: TaskRunRecord): Promise<"this process" | "stopped" | "working" | undefined> => {
+      if (this.local.has(record.runId)) {
+        if (!record.terminal) return undefined
+        if (!hasPendingWake || this.recovered.has(record.runId)) return "this process"
+        this.retry(parentSessionId, startup)
+        return undefined
+      }
+      const previous = await this.previousOwner(record)
+      // Only an owner start adopts; recovery that parent activity starts waits for the child to stop, as before.
+      if (previous === "stopped" || (previous === "working" && startup && this.deps.adopt)) return previous
+      // An owner that is only going away looks live too, and a startup pass has no parent activity to look again.
+      if (!startup || previous !== "working") this.retry(parentSessionId, startup)
+      unfinished = true
+      return undefined
+    }
+    // Runs left alone must not decide how far back the parent is read: one waited 75 hours for its paused child, and
+    // every prompt read the parent back to its start.
+    const actionable: TaskRunRecord[] = []
+    for (const record of records) {
+      if (this.closed) return
+      if (await ownerNow(record)) actionable.push(record)
+    }
+    if (this.closed || actionable.length === 0) return
+    const revision = unchanged?.beforeRead(parentSessionId)
+    // Also taken before the read: a result stored and settled while it runs is missing from this history, not undelivered.
+    const owedBefore = new Set(actionable.filter((record) => this.isOwed(record)).map(({ runId }) => runId))
+    const undelivered = (record: TaskRunRecord) => !owedBefore.has(record.runId) && !this.isOwed(record)
     let retryAt = Infinity
     const oldResults: OldResult[] = []
     const history = await readParentWakeSessionMessages(this.deps.client, { sessionID: parentSessionId,
-      directory: this.deps.directory, scanOlder: true, since: historyFloorFromRunStarts(records.map((record) => record.startedAt)) })
+      directory: this.deps.directory, scanOlder: true, since: historyFloorFromRunStarts(actionable.map((record) => record.startedAt)) })
     if (this.closed) return
     if (!history) {
       this.retry(parentSessionId, startup)
       return
     }
-    for (const record of records) {
+    for (const record of actionable) {
       if (this.closed) return
-      const local = this.local.has(record.runId)
-      if (local && !record.terminal) continue
-      if (hasPendingWake && local && !this.recovered.has(record.runId)) {
-        this.retry(parentSessionId, startup)
-        continue
-      }
-      const previous = local ? undefined : await this.previousOwner(record)
-      // Only an owner start adopts; recovery that parent activity starts waits for the child to stop, as before.
-      if (previous === "live" || previous === "unknown" || (previous === "working" && (!startup || !this.deps.adopt))) {
-        // An owner that is only going away looks live too, and a startup pass has no parent activity to look again.
-        if (!startup || previous !== "working") this.retry(parentSessionId, startup)
-        unfinished = true
-        continue
-      }
+      // Asked again, because a child may have started a turn, or another process taken the run, during the read.
+      const owner = await ownerNow(record)
+      if (!owner) continue
       if (this.closed) return
       const terminal = record.terminal ?? { notification: interruptedNotice(record), shouldReply: true }
-      if (previous === "working") {
+      if (owner === "working") {
         unfinished = true
         const claimedRun = await this.store.claim(record, await this.deps.ownerIdentity())
         if (this.closed) return
@@ -310,7 +323,7 @@ export class TaskRunRecovery {
         if (!claimed) continue
         this.store.write({ ...claimed, terminal: claimed.terminal ?? terminal })
         this.recovered.add(record.runId)
-      } else if (!local) {
+      } else if (owner === "stopped") {
         const claimed = await this.store.claim(record, { ...await this.deps.ownerIdentity(), terminal })
         if (this.closed) return
         if (!claimed) {
