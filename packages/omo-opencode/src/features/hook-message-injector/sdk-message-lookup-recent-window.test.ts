@@ -1,17 +1,18 @@
 import { expect, test } from "bun:test"
 import {
   findNearestMessageWithFieldsFromSDK,
-  NEAREST_MESSAGE_RECENT_WINDOW,
   type SDKMessage,
 } from "./sdk-message-lookup"
+import { SESSION_MESSAGE_PAGE_SIZE } from "../../shared/recent-session-messages"
 
-type MessagesInput = { readonly path: { readonly id: string }; readonly query?: { readonly limit?: number } }
+type MessagesInput = { readonly path: { readonly id: string }; readonly query?: { readonly limit?: number; readonly before?: string } }
 
 function message(index: number, info: SDKMessage["info"]): SDKMessage {
-  return { id: `msg_${String(index).padStart(6, "0")}`, info: { ...info, time: { created: index } }, parts: [] }
+  const id = `msg_${String(index).padStart(6, "0")}`
+  return { id, info: { ...info, id, time: { created: index } }, parts: [] }
 }
 
-function fakeClient(history: readonly SDKMessage[]) {
+function fakeClient(history: readonly SDKMessage[], advertisesCursor = true) {
   const calls: MessagesInput[] = []
   return {
     calls,
@@ -20,7 +21,12 @@ function fakeClient(history: readonly SDKMessage[]) {
         messages: async (input: MessagesInput) => {
           calls.push(input)
           const limit = input.query?.limit
-          return { data: limit === undefined ? history : history.slice(-limit) }
+          if (input.query?.before?.startsWith("msg_")) return { error: { status: 400 } }
+          const end = input.query?.before ? Number(input.query.before.substring(7)) : history.length
+          const start = Math.max(0, end - (limit ?? end))
+          return { data: history.slice(start, end), response: { headers: new Headers(
+            advertisesCursor && start > 0 ? { "x-next-cursor": `cursor-${start}` } : {},
+          ) } }
         },
       },
     },
@@ -41,14 +47,14 @@ test("answers from the newest window without fetching the whole session", async 
 
   // then
   expect(result?.agent).toBe("atlas")
-  expect(calls).toEqual([{ path: { id: "ses_long" }, query: { limit: NEAREST_MESSAGE_RECENT_WINDOW } }])
+  expect(calls).toEqual([{ path: { id: "ses_long" }, query: { limit: SESSION_MESSAGE_PAGE_SIZE } }])
 })
 
-test("falls back to the whole session when the window has no agent-and-model message", async () => {
+test("pages backward when the newest window has no agent-and-model message", async () => {
   // given
   const history = [
     message(0, complete("atlas")),
-    ...Array.from({ length: NEAREST_MESSAGE_RECENT_WINDOW }, (_, index) => message(index + 1, {})),
+    ...Array.from({ length: SESSION_MESSAGE_PAGE_SIZE }, (_, index) => message(index + 1, {})),
   ]
   const { calls, client } = fakeClient(history)
 
@@ -57,20 +63,23 @@ test("falls back to the whole session when the window has no agent-and-model mes
 
   // then
   expect(result?.agent).toBe("atlas")
-  expect(calls.map((call) => call.query?.limit)).toEqual([NEAREST_MESSAGE_RECENT_WINDOW, undefined])
+  expect(calls.map((call) => call.query)).toEqual([
+    { limit: SESSION_MESSAGE_PAGE_SIZE }, { limit: SESSION_MESSAGE_PAGE_SIZE, before: "cursor-1" },
+  ])
 })
 
 test("keeps preferring an older complete message over a newer partial one", async () => {
   // given
   const history = [
     message(0, complete("atlas")),
-    ...Array.from({ length: NEAREST_MESSAGE_RECENT_WINDOW }, (_, index) => message(index + 1, { agent: "partial" })),
+    ...Array.from({ length: SESSION_MESSAGE_PAGE_SIZE }, (_, index) => message(index + 1, { agent: "partial" })),
   ]
-  const { client } = fakeClient(history)
+  const { client, calls } = fakeClient(history, false)
 
   // when
   const result = await findNearestMessageWithFieldsFromSDK(client, "ses_partial")
 
   // then
   expect(result?.agent).toBe("atlas")
+  expect(calls.map(({ query }) => query)).toEqual([{ limit: SESSION_MESSAGE_PAGE_SIZE }, undefined])
 })
