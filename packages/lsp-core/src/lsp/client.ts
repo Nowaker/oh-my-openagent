@@ -41,6 +41,8 @@ export interface LspDiagnosticsResult {
    * do that for a clean file, so it is no error, but it is no proof of a clean file either.
    */
   readonly unanswered?: true
+  /** Why the file's types were not checked, or not all of them. */
+  readonly notChecked?: string
 }
 
 export interface LspClientOptions extends LspClientTimeoutOptions {

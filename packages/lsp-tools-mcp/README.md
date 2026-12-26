@@ -69,10 +69,19 @@ The shared daemon runtime itself is configured only through `OMO_LSP_DAEMON_DIR`
 
 `OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND` (optional) names one executable that decides whether there is memory for a new process. The daemon reads it when it starts, so a changed value applies from its next start.
 
-- It is asked before a language server starts and before a directory's `bun check`, with the workspace root and then the command about to start as arguments, for example `<executable> /project /project/node_modules/.bin/tsc --lsp --stdio`.
+- It is asked before a language server starts and before `bun check`, for a directory or for single files, with the workspace root and then the command about to start as arguments, for example `<executable> /project /project/node_modules/.bin/tsc --lsp --stdio`.
 - Exit code 75 with a reason on stdout refuses the start: diagnostics answer `Not confirmed clean: <reason>`, other tools fail with the reason. Any other exit code, no reason, more than 4 KB of output, no answer within 10 seconds, or a missing executable allows it. One that is too slow or too talkative is ended together with everything it started.
 - When a directory's files need several servers and only some may start, the files of the others are listed as `Not checked: <n> files, <reason>`. They count neither as clean nor as files with errors.
 - A server that is already running keeps answering and is not asked about.
+
+In a Bun project, diagnostics on a single `.ts`, `.tsx`, `.mts` or `.cts` file come from `bun check` and start no language server:
+
+- One run at a time per daemon. Calls that arrive during a run go into the next one together, project by project.
+- A run is ended after 12 seconds, a call answered after 20 at the latest, and a run nobody waits for any more is ended at once.
+- `No diagnostics found` needs a run that shows the file was checked. Everything else answers `Not confirmed clean: <reason>`: a refused start, a time limit, a syntax error in an imported file or an error in the project's configuration.
+- After a refusal or a time limit the answer names the command to run instead, `bun check --no-script <file>`. `OMO_LSP_DAEMON_CHECK_COMMAND_PREFIX` (optional) is put in front of it, for example a command that waits until the machine has room. The daemon reads it when it starts.
+
+A language server that ran out of memory is not started again for the same project within the hour.
 
 Examples:
 

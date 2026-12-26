@@ -22,7 +22,7 @@ export const LSP_MCP_TOOLS: LspMcpTool[] = [
     aliases: ["lsp_diagnostics"],
     title: "LSP Diagnostics",
     description:
-      "Get errors, warnings, and hints for a source file or directory. In a Bun project, a TypeScript directory is typechecked with `bun check`, plus `bun lint` when the installed Bun has it.",
+      "Get errors, warnings, and hints for a source file or directory. In a Bun project, TypeScript files and directories are typechecked with `bun check`; a directory also gets `bun lint` when the installed Bun has it.",
     inputSchema: objectSchema(
       {
         filePath: { type: "string", description: "File or directory path to check." },
