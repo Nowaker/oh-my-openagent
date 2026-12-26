@@ -321,6 +321,21 @@ describe("findNearestMessageWithFields JSON backend ordering", () => {
 })
 
 describe("findFirstMessageWithAgentFromSDK", () => {
+  it("stops at the first proven oldest page with a non-compaction agent", async () => {
+    const rows = Array.from({ length: 600 }, (_, index) => ({
+      info: { id: `msg_${index}`, time: { created: index }, agent: index === 1 ? "plan" : "build" },
+      parts: index === 0 ? [{ type: "compaction" }] : [],
+    }))
+    const messages = vi.fn(async ({ query }: { query?: { limit?: number; order?: string } }) => ({
+      data: query?.order === "asc" ? rows.slice(0, query.limit) : rows,
+      response: { headers: new Headers({
+        "x-next-cursor": "cursor-oldest", link: '<http://localhost/messages?after=cursor-oldest>; rel="next"',
+      }) },
+    }))
+    expect(await findFirstMessageWithAgentFromSDK({ session: { messages } }, "ses_123")).toBe("plan")
+    expect(messages.mock.calls).toEqual([[{ path: { id: "ses_123" }, query: { limit: 50, order: "asc" } }]])
+  })
+
   it("returns agent from first message", async () => {
     const mockClient = createMockClient([{ info: { agent: "first-agent" } }, { info: { agent: "second-agent" } }])
 
