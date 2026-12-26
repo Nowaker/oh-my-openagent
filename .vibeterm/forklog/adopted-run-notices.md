@@ -7,6 +7,7 @@ By [`ses_d62dc5dbcffe4NT1yWubfKxJjy`](https://portal.vibeterm.hania-arch.ts.nowa
 - A turn that goes on after its run was ended that way, after another pause for example, is tracked as the subagent's next run, so its answer still reaches the parent, once. The step it was ended at counts as going on once it finishes, not when it is only stored again. The ended task is kept for that for up to 24 hours instead of ten minutes; it is lost when the opencode ends.
 - A stored prompt that has not started after the same wait changes nothing here: the run before it settles as it always did, also when that run was cut off, and an answer to the prompt is a result of its own.
 - At start an opencode takes over the runs of the one it replaced. That one may still answer while it shuts down, or hold the lock of a run, so the startup pass tries those again too, 5 s apart and at most `RUN_ADOPTION_RETRIES` times. It gave up after one look before, and the parent then heard nothing until its own next activity. An owner that lives on keeps its runs.
+- Two smaller reads from `dev-nowaker` met this line in the merge of `6f5bd29114` and left out what it decides from; git and the types saw nothing. The parent's history now keeps `providerExecuted` of a tool call, without which an answer that used a provider's own tool counted as a step the turn goes on from. The idle check of the todo reminder reads back to the last turn behind a compaction, without which some 50 unanswered messages after one hid that a person had ended that turn.
 
 Open, not part of this branch:
 

@@ -10,6 +10,7 @@ import type { OpencodeClient } from "./opencode-client"
 import { ParentWakeNotifier } from "./parent-wake-notifier"
 import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import { readParentWakeSessionMessages } from "./parent-wake-session-inspector"
+import { isOpenToolCall } from "./session-stopped-on-error"
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 import { TaskRunRecovery } from "./task-run-recovery"
 import type { BackgroundTask } from "./types"
@@ -266,6 +267,18 @@ describe("the parent history reader", () => {
     } finally {
       notifier.shutdown()
     }
+  })
+
+  test("#given tool calls whose results go back to the model and ones that do not #when a page is read #then the rows kept still tell them apart", async () => {
+    const row = { info: { id: "msg_a", role: "assistant", finish: "stop", time: { created: 1, completed: 2 } }, parts: [
+      { id: "prt_own", type: "tool", state: { status: "completed", output: "ok" } },
+      { id: "prt_provider", type: "tool", metadata: { providerExecuted: true, item: "x".repeat(2_000) }, state: { status: "completed", output: "ok" } },
+      { id: "prt_cut", type: "tool", state: { status: "error", error: "aborted", metadata: { interrupted: true } } }] }
+    const read = await readParentWakeSessionMessages({ session: { messages: async () => ({ data: [row], response: { headers: new Headers() } }) } }, input())
+
+    expect(row.parts.map(isOpenToolCall)).toEqual([true, false, false])
+    expect(read?.messages[0]?.parts?.map(isOpenToolCall)).toEqual([true, false, false])
+    expect(JSON.stringify(read?.messages).length).toBeLessThan(1_000)
   })
 
   test("#given large tool output, attachments and prompts #when a page is read #then the rows kept hold none of them", async () => {

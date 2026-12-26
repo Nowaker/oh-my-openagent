@@ -238,6 +238,7 @@ function normalizeHistoryPart({ time, metadata, synthetic, state, url: _url, sou
   return { ...part,
     ...(time != null && { time }), ...(synthetic != null && { synthetic }),
     ...(metadata != null && part.type !== "tool" && part.type !== "reasoning" && { metadata }),
+    ...(part.type === "tool" && metadata?.providerExecuted === true && { metadata: { providerExecuted: true } }),
     ...(tool && { state: {
       ...(tool.status !== undefined && { status: tool.status }), ...(tool.error !== undefined && { error: tool.error }),
       ...(tool.time !== undefined && { time: tool.time }), ...(tool.metadata?.interrupted === true && { metadata: { interrupted: true } }),

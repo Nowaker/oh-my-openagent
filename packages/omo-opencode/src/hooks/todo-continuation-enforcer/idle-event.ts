@@ -7,6 +7,7 @@ import { log } from "../../shared/logger"
 import { readRecentSessionMessages } from "../../shared/recent-session-messages"
 import { latestAssistantTurnBlocksInternalPrompt } from "@oh-my-opencode/utils/prompt-async-gate/pending-tool-turn"
 
+import { lastTurnMessage } from "../shared/last-turn-messages"
 import { isLastAssistantMessageAborted } from "./abort-detection"
 import { acknowledgeCompactionGuard, isCompactionGuardActive } from "./compaction-guard"
 import {
@@ -26,10 +27,12 @@ import { getIncompleteCount } from "./todo"
 import type { MessageWithInfo, ResolvedMessageInfo, Todo, TransferCountdownOwnerWork } from "./types"
 import { captureContinuationPermit, continuationBridge } from "../../features/run-continuation-state/host-authority"
 
-// The checks below read backwards. The abort, open-question and pending-turn checks stop at the newest assistant
-// message at the latest (the open-question check at the newest one with parts), the agent check at the newest message that names an agent or model.
+// The checks below read backwards. The open-question and pending-turn checks stop at the newest assistant message at the
+// latest (the open-question check at the newest one with parts), the abort check at the last turn, which it looks for
+// behind a compaction, the agent check at the newest message that names an agent or model.
 export function settlesIdleDecision(messages: MessageWithInfo[]): boolean {
-  return messages.some(({ info, parts }) => info?.role === "assistant" && Array.isArray(parts)) && findLatestMessageInfo(messages).resolvedInfo !== undefined
+  return messages.some(({ info, parts }) => info?.role === "assistant" && Array.isArray(parts)) && lastTurnMessage(messages) !== undefined &&
+    findLatestMessageInfo(messages).resolvedInfo !== undefined
 }
 
 export async function handleSessionIdle(args: {
