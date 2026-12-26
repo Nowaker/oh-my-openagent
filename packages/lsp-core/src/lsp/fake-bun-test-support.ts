@@ -17,6 +17,7 @@ export function removeFakeBunFixtures(): void {
 export interface FakeBunBehavior {
   readonly commands: readonly ("check" | "lint" | "format")[]
   readonly checkStdout?: string
+  readonly checkStderr?: string
   readonly checkExitCode?: number
   readonly lintStdout?: string
   readonly lintExitCode?: number
@@ -82,7 +83,7 @@ function writeFakeBunScript(scriptPath: string, logPath: string, behavior: FakeB
       "const [command] = args;",
       "if (!behavior.commands.includes(command)) process.exit(1);",
       'if (args.includes("--help")) process.exit(0);',
-      'if (command === "check") { process.stdout.write(behavior.checkStdout ?? ""); process.exit(behavior.checkExitCode ?? 0); }',
+      'if (command === "check") { process.stdout.write(behavior.checkStdout ?? ""); process.stderr.write(behavior.checkStderr ?? ""); process.exit(behavior.checkExitCode ?? 0); }',
       'if (command === "lint") { process.stdout.write(behavior.lintStdout ?? "[]"); process.exit(behavior.lintExitCode ?? 0); }',
       'if (command === "format" && behavior.formatWrites && args.includes("--write")) writeFileSync(args[args.length - 1], "const a = 1;\\n");',
       "process.exit(0);",

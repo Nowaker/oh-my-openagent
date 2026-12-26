@@ -1,4 +1,4 @@
-import { parseBunCheckOutput, parseBunLintJson, type FileDiagnostic } from "../lsp/bun-command-output.js"
+import { parseBunCheckReport, parseBunLintJson, type FileDiagnostic } from "../lsp/bun-command-output.js"
 import { type BunProjectChecksOptions, resolveBunProjectCommand, runBunCommand } from "../lsp/bun-project-checks.js"
 import { awaitWithSignal } from "../lsp/client-startup.js"
 import { DEFAULT_MAX_DIAGNOSTICS } from "../lsp/constants.js"
@@ -6,8 +6,7 @@ import { LspStartRefusedError } from "../lsp/errors.js"
 import { filterDiagnosticsBySeverity, formatDiagnostic } from "../lsp/formatters.js"
 import { type MemoryCheck, memoryCheckFromEnvironment } from "../lsp/memory-check.js"
 import type { SeverityFilter } from "../lsp/types.js"
-
-const TYPESCRIPT_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts"])
+import { TYPED_EXTENSIONS } from "../lsp/unconfirmed.js"
 
 export interface BunDirectoryDiagnosticsOptions extends BunProjectChecksOptions {
   /** Asked before `bun check` starts; defaults to the command the environment names, if any. */
@@ -27,7 +26,7 @@ export async function runBunDirectoryDiagnostics(
   signal: AbortSignal | undefined,
   options: BunDirectoryDiagnosticsOptions = {},
 ): Promise<BunDirectoryDiagnostics | undefined> {
-  if (!TYPESCRIPT_EXTENSIONS.has(extension)) return undefined
+  if (!TYPED_EXTENSIONS.has(extension)) return undefined
   const checkBun = await resolveBunProjectCommand("check", absDir, options)
   if (checkBun === undefined) return undefined
 
@@ -39,7 +38,7 @@ export async function runBunDirectoryDiagnostics(
   let typecheck: FileDiagnostic[]
   try {
     const run = await runBunCommand(checkBun, checkArgs, absDir, signal)
-    typecheck = parseBunCheckOutput(run.stdout, absDir)
+    typecheck = [...parseBunCheckReport(run.stdout, absDir).diagnostics]
     const failedWithoutDiagnostics = run.exitCode === 1 && typecheck.length === 0
     if ((run.exitCode !== 0 && run.exitCode !== 1) || failedWithoutDiagnostics) return undefined
   } catch (error) {

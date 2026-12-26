@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { parseBunCheckOutput, parseBunLintJson } from "./bun-command-output.js"
+import { parseBunCheckReport, parseBunLintJson } from "./bun-command-output.js"
 import {
   __resetBunCommandProbeCacheForTests,
   bunHasCommand,
@@ -141,7 +141,7 @@ describe("resolveBunProjectCommand", () => {
 describe("bun command output", () => {
   it("#given tsc-style bun check output #when parsed #then diagnostics carry file, 0-based position, code and continuation lines", () => {
     const cwd = createProject({})
-    const parsed = parseBunCheckOutput(
+    const { diagnostics: parsed } = parseBunCheckReport(
       "src/x.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.\n  The expected type comes from here.\n",
       cwd,
     )
