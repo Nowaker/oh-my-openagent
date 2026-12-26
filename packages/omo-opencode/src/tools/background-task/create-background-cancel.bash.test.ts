@@ -15,7 +15,7 @@ const backgroundManager = unsafeTestValue<BackgroundManager>({
 })
 const context = unsafeTestValue({ sessionID: "ses_parent" })
 
-type Command = Pick<BashBackgroundStarted, "id" | "sessionID" | "cancelToolReceipt"> & {
+type Command = Pick<BashBackgroundStarted, "id" | "sessionID" | "cancelToolReceipt" | "tool"> & {
   readonly stopError?: string
 }
 
@@ -26,7 +26,7 @@ async function withCommands(...commands: Command[]) {
     return true
   })
   const bash = new BashBackgroundManager({ cancelJob })
-  for (const { id, sessionID, cancelToolReceipt } of commands) {
+  for (const { id, sessionID, cancelToolReceipt, tool } of commands) {
     await bash.handleEvent({
       type: BASH_BACKGROUND_STARTED_EVENT,
       properties: {
@@ -35,6 +35,7 @@ async function withCommands(...commands: Command[]) {
         callID: "call_1",
         id,
         command: "npm run dev",
+        tool,
         outputPath: `/tmp/${id}`,
         reason: "requested",
         timeoutMs: null,
@@ -106,5 +107,18 @@ describe("background_cancel with a background bash command id", () => {
       [{ jobID: "bash_refused", toolResultForSessionID: "ses_parent" }],
     ])
     expect(bash.list("ses_parent").map(({ id }) => id)).toEqual(["bash_refused"])
+  })
+
+  test("#given a tool call that moved to the background #then its id stops it, and all=true leaves it running", async () => {
+    const { cancel, cancelJob } = await withCommands(
+      { id: "job_1", sessionID: "ses_parent", cancelToolReceipt: 1, tool: "webfetch" },
+      { id: "bash_1", sessionID: "ses_parent", cancelToolReceipt: 1 },
+    )
+
+    expect(await cancel.execute({ all: true }, context)).toContain("Stopped 1 background command(s): `bash_1`")
+    expect(cancelJob.mock.calls).toEqual([[{ jobID: "bash_1", toolResultForSessionID: "ses_parent" }]])
+
+    expect(await cancel.execute({ taskId: "job_1" }, context)).toContain("Tool: webfetch")
+    expect(cancelJob.mock.calls[1]).toEqual([{ jobID: "job_1", toolResultForSessionID: "ses_parent" }])
   })
 })

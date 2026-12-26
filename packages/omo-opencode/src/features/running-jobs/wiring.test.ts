@@ -56,6 +56,16 @@ describe("createRunningJobsLedger", () => {
             startedAt: startedAt.getTime(),
             timeoutMs: null,
           },
+          // Recorded, so that nothing ends the process with it, but its host reports it when it is lost.
+          {
+            id: "job_1",
+            sessionID: "ses_p",
+            command: "https://example.com",
+            tool: "webfetch",
+            outputPath: "",
+            startedAt: startedAt.getTime(),
+            timeoutMs: 60_000,
+          },
         ],
       },
       argv: [],
@@ -70,6 +80,7 @@ describe("createRunningJobsLedger", () => {
       ["task", "bg_1"],
       ["monitor", "mon_1"],
       ["bash", "bash_1"],
+      ["bash", "job_1"],
     ])
 
     // when

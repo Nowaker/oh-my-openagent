@@ -21,16 +21,20 @@ Description: ${record.label}
 Events delivered: ${record.eventsDelivered}${record.outputFile ? `\nOutput file: ${record.outputFile}` : ""}`
 }
 
-/** Stops one background bash command; undefined when the id is not a bash command of this session. */
+/** Stops one background bash command, or a call that moved there; undefined when the id is neither in this session. */
 async function cancelBashCommand(
   bashManager: BashBackgroundManager | undefined,
   id: string,
   sessionID: string,
 ): Promise<string | undefined> {
-  if (!bashManager || !id.startsWith("bash_")) return undefined
+  if (!bashManager || !/^(bash|job)_/.test(id)) return undefined
   const record = bashManager.get(id)
   if (record && record.sessionID !== sessionID) return undefined
   if (!(await bashManager.stop(id, sessionID))) return `[ERROR] OpenCode did not confirm stopping ${id}.`
+  if (id.startsWith("job_"))
+    return `Background call told to stop. It may have done part of its work: check before repeating it.
+
+Call ID: ${id}${record ? `\nTool: ${record.tool}\nAsked: ${record.command}` : ""}`
   return `Background command stopped
 
 Command ID: ${id}${record ? `\nCommand: ${record.command}\nOutput file: ${record.outputPath}` : ""}`
@@ -48,7 +52,7 @@ export function createBackgroundCancel(
       taskId: tool.schema
         .string()
         .optional()
-        .describe("Task, monitor or background bash command ID to stop (required if all=false)"),
+        .describe("Task, monitor, background bash command or moved tool call ID to stop (required if all=false)"),
       all: tool.schema
         .boolean()
         .optional()

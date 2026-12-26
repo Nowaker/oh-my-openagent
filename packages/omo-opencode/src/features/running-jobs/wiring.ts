@@ -49,6 +49,7 @@ type BashSource = {
     id: string
     sessionID: string
     command: string
+    tool?: string
     outputPath: string
     startedAt: number
     timeoutMs: number | null
@@ -108,6 +109,7 @@ export function createRunningJobsLedger(input: {
       description: record.command.slice(0, 80),
       startedAt: new Date(record.startedAt).toISOString(),
       command: record.command,
+      ...(record.tool !== undefined ? { tool: record.tool } : {}),
       outputPath: record.outputPath,
       ...(record.timeoutMs !== null ? { timeoutMs: record.timeoutMs } : {}),
     }))
@@ -128,6 +130,7 @@ export function createRunningJobsLedger(input: {
       const handoffs: Promise<void>[] = []
       for (const job of jobs) {
         for (const receipt of job.receipts ?? []) input.backgroundManager.restoreParentWakeReceipt?.(sessionID, receipt)
+        if (job.tool !== undefined) continue
         const keyed = new Set(job.receipts?.map(({ notice }) => notice))
         const notifications = job.notifications?.filter(
           (notice) => !keyed.has(notice) && terminalRunIDs(notice).length === 0 && recoveryPointerRunID(notice) === undefined,
