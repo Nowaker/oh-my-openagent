@@ -127,6 +127,8 @@ export interface BackgroundTask {
   unansweredPromptID?: string
   /** The `at` of the child's pause the parent was told about; cleared when it was told the child runs again. */
   pausedAt?: number
+  /** Since when the child's step keeps failing, over all tries in a row, and whether the parent was told. */
+  failedStepWait?: { readonly since: number; told: boolean }
 }
 
 export interface BackgroundTaskSnapshot {

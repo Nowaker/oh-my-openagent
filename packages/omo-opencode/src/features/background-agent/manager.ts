@@ -46,6 +46,7 @@ import {
   ensureCurrentAttempt,
   finalizeAttempt,
   findAttemptBySession,
+  forgetFailedStepWait,
   getCurrentAttempt,
   startAttempt,
 } from "./attempt-lifecycle"
@@ -61,7 +62,7 @@ import { ConcurrencyManager } from "./concurrency"
 import { DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
-import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
+import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, FAILED_STEP_QUIET_MS, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -1823,6 +1824,7 @@ The fallback retry session is now created and can be inspected directly.
     task.currentAttemptID = undefined
     // A new run waits on its own errors and prompts, not on the counts the previous run ended with.
     resetTurnWaits(task)
+    forgetFailedStepWait(task)
     ensureCurrentAttempt(task)
   }
 
@@ -3392,6 +3394,22 @@ The task was re-queued on a fallback model after a retryable failure.
   }
 
   /**
+   * Ends the wait once a step of the child has ended whole since it began. A step whose stream broke carries a `retry`
+   * part. "unreadable" when the history does not say.
+   */
+  private async endFailedStepWait(task: BackgroundTask, sessionID: string): Promise<"unreadable" | undefined> {
+    const wait = task.failedStepWait
+    if (!wait) return
+    const messages = await this.readChildMessages(sessionID, 5)
+    if (messages === "unreadable") return messages
+    if (task.failedStepWait !== wait || !messages.some(({ info, parts }) =>
+      info?.role === "assistant" && !!info.finish && !info.error && (info.time?.completed ?? 0) > wait.since &&
+      !parts?.some((part) => part.type === "retry"))) return
+    task.failedStepWait = undefined
+    if (wait.told) await this.queueChildPauseNotice(task, childResumedNotice(task, wait.since), false)
+  }
+
+  /**
    * Validates that a session has actual assistant/tool output before marking complete.
    * Prevents premature completion when session.idle fires before agent responds. A fork child's session starts with
    * its parent's copied output and a resumed child's holds its earlier run, so `outputSince` (`taskOutputSince`)
@@ -4489,6 +4507,19 @@ The task was re-queued on a fallback model after a retryable failure.
               await this.failCrashedTask(task, pause.reason ?? fallback)
               continue
             }
+            if (pause.failedStep) {
+              // Another try failed, unless a step ended whole since: then this is a failure of its own. The next poll asks
+              // again when the history cannot be read.
+              const read = task.pausedAt === pause.at ? undefined : await this.endFailedStepWait(task, sessionID)
+              if (read === "unreadable" || !isCurrent()) continue
+              task.pausedAt = pause.at
+              const wait = (task.failedStepWait ??= { since: pause.at, told: false })
+              if (!wait.told && Date.now() - wait.since >= FAILED_STEP_QUIET_MS) {
+                wait.told = true
+                await this.queueChildPauseNotice(task, childPausedNotice(task, { ...pause, at: wait.since }), task.wake !== "none")
+              }
+              continue
+            }
             const announced = task.pausedAt === pause.at
             if (!announced || this.pausedTurnUnread.has(task)) {
               const park = !announced && pause.action === "park" ? await readStoredPark(this.client, task, pause) : undefined
@@ -4507,6 +4538,7 @@ The task was re-queued on a fallback model after a retryable failure.
                 continue
               }
               if (announced) continue
+              task.failedStepWait = undefined
               task.pausedAt = pause.at
               await this.queueChildPauseNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady: answered !== undefined }), task.wake !== "none")
             }
@@ -4516,9 +4548,12 @@ The task was re-queued on a fallback model after a retryable failure.
             const { pausedAt } = task
             task.pausedAt = undefined
             task.progress = { ...(task.progress ?? { toolCalls: 0 }), lastUpdate: new Date() }
-            await this.queueChildPauseNotice(task, childResumedNotice(task, pausedAt), false)
+            if (!task.failedStepWait) await this.queueChildPauseNotice(task, childResumedNotice(task, pausedAt), false)
             if (!isCurrent()) continue
           }
+          // A try that is under way may fail again: only a finished step ends the wait.
+          if (!pause) await this.endFailedStepWait(task, sessionID)
+          if (!isCurrent()) continue
           // Handle retry before checking running state
           if (sessionStatus?.type === "retry") {
             const retryMessage =

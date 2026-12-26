@@ -92,6 +92,13 @@ function projectTaskFromCurrentAttempt(task: BackgroundTask): BackgroundTask {
   return task
 }
 
+/** A new run or attempt starts without its predecessor's wait, which its parent may never have heard of. */
+export function forgetFailedStepWait(task: BackgroundTask): void {
+  if (!task.failedStepWait) return
+  task.failedStepWait = undefined
+  task.pausedAt = undefined
+}
+
 export function startAttempt(task: BackgroundTask, model: DelegatedModelConfig | undefined): BackgroundTaskAttempt {
   const attempt: BackgroundTaskAttempt = {
     attemptId: `att_${crypto.randomUUID().slice(0, 8)}`,
@@ -108,6 +115,7 @@ export function startAttempt(task: BackgroundTask, model: DelegatedModelConfig |
   task.startedAt = undefined
   task.completedAt = undefined
   task.error = undefined
+  forgetFailedStepWait(task)
   task.model = model
 
   return attempt
