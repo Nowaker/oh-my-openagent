@@ -85,7 +85,7 @@ In a Bun project, diagnostics on a single `.ts`, `.tsx`, `.mts` or `.cts` file c
 - One run at a time per daemon. Calls that arrive during a run go into the next one together, project by project.
 - It is always Bun's own type checker (`--no-script`), and it checks the file even where the configuration sets `noCheck` or, for a declaration file, `skipLibCheck`.
 - A run is ended after 12 seconds and a call answered after 20 at the latest. Whatever runs for a call, the memory check included, ends with its last caller or with the daemon.
-- `No diagnostics found` needs three things: output in which every line is known and fits the exit code, a second run without imports whose count shows that this file was checked, and a file that is still the same afterwards. One that was edited meanwhile is checked once more.
+- `No diagnostics found` needs three things: a first run without imports whose count shows that this file is checked, a full run in whose output every line is known and fits the exit code, and a file that is still the same afterwards. One that was edited meanwhile is checked once more.
 - Everything else answers `Not confirmed clean: <reason>`: a refused start, a time limit, a syntax error in an imported file, an error in the project's configuration, or `@ts-nocheck` in the file.
 - After a refusal or a time limit the answer names the command to run instead, `bun check --no-script <file>`. `OMO_LSP_DAEMON_CHECK_COMMAND_PREFIX` (optional) is put in front of it, for example a command that waits until the machine has room. The daemon reads it when it starts.
 

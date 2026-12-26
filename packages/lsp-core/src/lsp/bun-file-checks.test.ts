@@ -128,12 +128,12 @@ describe("BunFileChecks", () => {
     const [wrong, ...clean] = await Promise.all(rest)
     expect(wrong?.items.map(({ code }) => code)).toEqual(["TS2322"])
     expect(clean).toEqual([{ items: [] }, { items: [] }, { items: [] }])
-    // Each run is followed by one that proves which of its files were checked.
+    // Before each run comes one that proves which of its files are checked.
     expect(runs.map(({ files }) => files)).toEqual([
       ["first.ts"],
       ["first.ts"],
       ["wrong.ts", "b.ts"],
-      ["b.ts"],
+      ["wrong.ts", "b.ts"],
       ["a.ts"],
       ["a.ts"],
     ])
@@ -150,8 +150,10 @@ describe("BunFileChecks", () => {
   it("#given files stopped by a syntax error in one of them #when they run again #then the others stay together", async () => {
     const { result, runs } = await checkedTogether("clean.ts", ["syntax.ts", "wrong.ts"])
     expect(result).toEqual({ items: [] })
-    expect(runs.slice(2, 4)).toEqual([
+    expect(runs.slice(2)).toEqual([
       ["clean.ts", "syntax.ts", "wrong.ts"],
+      ["clean.ts", "syntax.ts", "wrong.ts"],
+      ["clean.ts", "wrong.ts"],
       ["clean.ts", "wrong.ts"],
     ])
   })
@@ -187,7 +189,8 @@ describe("BunFileChecks", () => {
     const root = project()
     const { checks, started } = heldChecks()
     const result = checks.check(join(root, "clean.ts"), BUN)
-    ;(await started(1)).finish(run)
+    ;(await started(1)).finish()
+    ;(await started(2)).finish(run)
     expect((await result)?.notChecked).toStartWith("bun check gave an answer that is not known: ")
   })
 
@@ -199,25 +202,40 @@ describe("BunFileChecks", () => {
     const root = project()
     const file = join(root, "a.ts")
     const { checks, runs, started } = heldChecks()
+    const wrong = answer(1, [typeError(file)], "Found 1 error in 1 file, checked 1 file [1ms]\n")
     const edited = checks.check(file, BUN)
-    const run = await started(1)
+    ;(await started(1)).finish()
+    const run = await started(2)
     writeFileSync(file, "const once = 1")
-    run.finish(answer(1, [typeError(file)], "Found 1 error in 1 file, checked 1 file [1ms]\n"))
-    ;(await started(2)).finish()
+    run.finish(wrong)
     ;(await started(3)).finish()
+    ;(await started(4)).finish()
     expect(await edited).toEqual({ items: [] })
 
     const twice = checks.check(file, BUN)
-    ;(await started(4)).finish()
     const proof = await started(5)
     writeFileSync(file, "const twice = 1")
     proof.finish()
-    const second = await started(6)
+    ;(await started(6)).finish()
+    ;(await started(7)).finish()
+    const last = await started(8)
     rmSync(file)
-    second.finish(answer(1, [typeError(file)], "Found 1 error in 1 file, checked 1 file [1ms]\n"))
+    last.finish(wrong)
     expect((await twice)?.notChecked).toStartWith("it was edited during two checks. Run `")
     expect((await twice)?.items).toEqual([])
-    expect(runs).toHaveLength(6)
+    expect(runs).toHaveLength(8)
+  })
+
+  it("#given a file that is checked at all #when its answer comes #then it is that of the last run, which follows its imports", async () => {
+    const root = project()
+    const file = join(root, "a.ts")
+    const { checks, runs, started } = heldChecks()
+    const result = checks.check(file, BUN)
+    ;(await started(1)).finish()
+    // What the file imports has changed since the first run.
+    ;(await started(2)).finish(answer(1, [typeError(file)], "Found 1 error in 1 file, checked 4 files [1ms]\n"))
+    expect((await result)?.items).toHaveLength(1)
+    expect(runs.map(({ args }) => args.includes("--noResolve"))).toEqual([true, false])
   })
 
   it("#given a run that takes too long #when its time is over #then it is ended, its callers are told what to run, and the next run starts", async () => {
@@ -260,21 +278,22 @@ describe("BunFileChecks", () => {
     const root = project()
     const { checks, runs, started } = heldChecks()
     const first = checks.check(join(root, "wrong.ts"), BUN)
-    const run = await started(1)
+    await started(1)
     const callers = [new AbortController(), new AbortController()]
     const answers = callers.map(({ signal }, index) =>
       checks.check(join(root, ["a.ts", "b.ts"][index] ?? ""), BUN, signal).catch((error: unknown) => error),
     )
-    run.finish()
+    runs[0]?.finish()
+    ;(await started(2)).finish()
     await first
-    await started(2)
+    await started(3)
 
     callers[0]?.abort(new Error("first left"))
     expect(await answers[0]).toEqual(new Error("first left"))
-    expect(runs[1]?.killed).toBe(false)
+    expect(runs[2]?.killed).toBe(false)
     callers[1]?.abort(new Error("second left"))
     expect(await answers[1]).toEqual(new Error("second left"))
-    expect(runs[1]?.killed).toBe(true)
+    expect(runs[2]?.killed).toBe(true)
   })
 
   it.each(["look for `check`", "memory check"])(

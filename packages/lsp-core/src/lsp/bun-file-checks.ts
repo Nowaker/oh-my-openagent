@@ -188,13 +188,10 @@ export class BunFileChecks {
     const files = [...before].flatMap(([filePath, content]) => (content === undefined ? [] : [filePath]))
     const bunCheck = async (args: string[]) => readBunCheckRun(await this.run(bunPath, args, root, signal), root)
 
+    // The proof first: the answer is then that of the last run, which has seen the imports as they are now.
+    const proven = files.length > 0 && provesEach(await bunCheck(checkArguments(files, ["--noResolve"])), files)
     const run = files.length === 0 ? undefined : await bunCheck(checkArguments(files))
     const results = new Map(files.flatMap((file) => (run === undefined ? [] : [[file, resultForFile(run, file)]])))
-    const toProve = files.filter((file) => {
-      const result = results.get(file)
-      return result?.items.length === 0 && result.notChecked === undefined
-    })
-    const proven = toProve.length > 0 && provesEach(await bunCheck(checkArguments(toProve, ["--noResolve"])), toProve)
 
     // Without the files whose own errors stopped this run, the next one may check the others together.
     const stoppedByOwn = [...results.values()].some(
