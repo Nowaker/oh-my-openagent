@@ -27,7 +27,7 @@ export async function runBunDirectoryDiagnostics(
   options: BunDirectoryDiagnosticsOptions = {},
 ): Promise<BunDirectoryDiagnostics | undefined> {
   if (!TYPED_EXTENSIONS.has(extension)) return undefined
-  const checkBun = await resolveBunProjectCommand("check", absDir, options)
+  const checkBun = await resolveBunProjectCommand("check", absDir, options, signal)
   if (checkBun === undefined) return undefined
 
   const checkArgs = ["check", "--no-pretty", "."]
@@ -49,7 +49,7 @@ export async function runBunDirectoryDiagnostics(
   const header = [`Directory: ${absDir}`, "Typecheck: bun check (files in this directory and everything they import)"]
   const projectCommands = ["bun check"]
   const collected = [...typecheck]
-  const lintBun = await resolveBunProjectCommand("lint", absDir, options)
+  const lintBun = await resolveBunProjectCommand("lint", absDir, options, signal)
   if (lintBun !== undefined) {
     const lint = await runBunLint(lintBun, absDir, signal)
     header.push(lint.status)
