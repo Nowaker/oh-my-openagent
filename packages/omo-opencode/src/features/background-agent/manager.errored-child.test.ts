@@ -9,7 +9,7 @@ import { DEFAULT_STALE_TIMEOUT_MS } from "./constants"
 import { hideBackgroundCompactions } from "../../shared/background-compaction"
 import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import { MIN_SESSION_GONE_POLLS } from "./session-existence"
-import { MIN_ERRORED_IDLE_POLLS, UNANSWERED_PROMPT_IDLE_POLLS } from "./session-stopped-on-error"
+import { MIN_ERRORED_IDLE_POLLS, OPEN_TODOS_IDLE_POLLS, UNANSWERED_PROMPT_IDLE_POLLS } from "./session-stopped-on-error"
 import type { BackgroundTask } from "./types"
 
 const OUTCOME_UNKNOWN =
@@ -62,7 +62,7 @@ function setUp(input: {
   storedPause?: unknown
   messages: Message[]
   resumed: boolean
-  todos?: unknown[]
+  todos?: unknown[] | (() => Promise<unknown>)
   /** When the run started; without it, at its first message. A second read of the clock could date it after its own messages. */
   started?: number
 }) {
@@ -80,7 +80,7 @@ function setUp(input: {
       reads.push(limit)
       return { data: limit ? input.messages.slice(-limit) : input.messages }
     },
-    todo: async () => ({ data: input.todos ?? [] }),
+    todo: async () => (typeof input.todos === "function" ? input.todos() : { data: input.todos ?? [] }),
     prompt: async () => { calls.push("prompt"); return {} },
     promptAsync: async () => { calls.push("promptAsync"); return {} },
     create: async () => { calls.push("create"); return { data: { id: "ses_new" } } },
@@ -1255,6 +1255,123 @@ describe("a background child whose run ended on an error", () => {
 
       // then
       expect(polled).toBe(status)
+    })
+
+    describe("#given an answered turn with an open todo that no reminder takes up", () => {
+      const OPEN = { id: "2", content: "Check the docs", status: "pending", priority: "high" }
+      const answeredWithOpenTodo = (sessionID: string, readTodos?: () => Promise<unknown>) => {
+        const started = Date.now() - 60_000
+        const status: Record<string, unknown> = { type: "idle" }
+        const [prompt, last] = childHistory(started, "partial", undefined)
+        const messages = [prompt!, { ...last!, info: { ...last!.info, finish: "stop" } }]
+        const child = setUp({
+          sessionID, status, resumed: false, messages,
+          todos: readTodos ?? [{ id: "1", content: "Measure", status: "completed", priority: "high" }, OPEN],
+        })
+        const later = (id: string, role: string, text: string, info: object = {}): Message => ({
+          info: { id, role, time: { created: started + 40, completed: started + 50 }, ...info }, parts: [{ type: "text", text }],
+        })
+        return { ...child, status, messages, later }
+      }
+
+      test("#when the wait is over #then the task completes once as of that answer, names the todo, and leaves the child alone", async () => {
+        const child = answeredWithOpenTodo("ses_todo_left")
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS - 1)
+        expect(child.task.status).toBe("running")
+        await poll(child.manager, 1)
+        // Written after the child was looked at last, so it is not part of what is reported.
+        child.messages.push(child.later("msg_9", "assistant", "Something newer", { finish: "stop" }))
+        await child.firstNotice()
+        await child.manager.shutdown()
+        expect(child.task.status).toBe("completed")
+        expect(child.releases()).toBe(1)
+        expect(child.calls).toEqual([])
+        expect(child.notices).toHaveLength(1)
+        expect(child.notices[0]).toContain("Partial words")
+        expect(child.notices[0]).not.toContain("Something newer")
+        expect(child.notices[0]).toContain('"Check the docs"')
+        expect(child.notices[0]).not.toContain('"Measure"')
+      })
+
+      test("#when the child is prompted right after that answer was settled on #then its new answer is a run of its own", async () => {
+        const sessionID = "ses_todo_prompted_after"
+        const child = answeredWithOpenTodo(sessionID)
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS)
+        await child.firstNotice()
+        // Created before the task was completed, but after the answer it was completed on.
+        const prompt = child.later("msg_3", "user", "Now check the docs")
+        const answer = child.later("msg_4", "assistant", "The docs are fine", { parentID: "msg_3", finish: "stop" })
+        child.messages.push(prompt, answer)
+        const confirm = child.manager["confirmDirectChildTurn"].bind(child.manager)
+        let confirmed: Promise<void> = Promise.resolve()
+        child.manager["confirmDirectChildTurn"] = (...args) => (confirmed = confirm(...args))
+        for (const message of [prompt, answer]) child.manager.handleEvent(updated(sessionID, message))
+        await awaitWithinTestBudget(confirmed, "the new run")
+        const status = child.task.status
+        await child.manager.shutdown()
+        expect(status).toBe("running")
+        expect(child.task.openTodosNote).toBeUndefined()
+      })
+
+      test.each([
+        ["a prompt is stored", (child: ReturnType<typeof answeredWithOpenTodo>) => { child.messages.push(child.later("msg_3", "user", "One more thing")) }],
+        ["the child turns busy", (child: ReturnType<typeof answeredWithOpenTodo>) => { child.status.type = "busy" }],
+        ["the child is paused", (child: ReturnType<typeof answeredWithOpenTodo>) => { child.status.paused = PARK }],
+        ["a goal is set", (child: ReturnType<typeof answeredWithOpenTodo>) => { Reflect.set(child.manager, "hasActiveGoal", () => true) }],
+      ] as const)("#when %s during the last poll's todo read #then the task goes on and the child is not aborted", async (_name, change) => {
+        let reads = 0
+        const child: ReturnType<typeof answeredWithOpenTodo> = answeredWithOpenTodo("ses_todo_race", async () => {
+          if (++reads === OPEN_TODOS_IDLE_POLLS) change(child)
+          return { data: [OPEN] }
+        })
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS)
+        const seen = { reads, status: child.task.status, calls: [...child.calls], notices: child.notices.length }
+        await child.manager.shutdown()
+        expect(seen).toEqual({ reads: OPEN_TODOS_IDLE_POLLS, status: "running", calls: [], notices: 0 })
+      })
+
+      test.each([
+        ["the child works", (child: ReturnType<typeof answeredWithOpenTodo>) => { child.status.type = "busy"; return () => { child.status.type = "idle" } }],
+        ["a subagent of its own runs", (child: ReturnType<typeof answeredWithOpenTodo>) => {
+          Reflect.set(child.manager, "hasActiveChildTasks", () => true)
+          return () => { Reflect.deleteProperty(child.manager, "hasActiveChildTasks") }
+        }],
+        ["its history cannot be read", (child: ReturnType<typeof answeredWithOpenTodo>) => {
+          Reflect.set(child.manager, "readChildHistory", async () => "unreadable")
+          return () => { Reflect.deleteProperty(child.manager, "readChildHistory") }
+        }],
+        ["it gives another answer between two polls", (child: ReturnType<typeof answeredWithOpenTodo>) => {
+          child.messages.push(child.later("msg_3", "assistant", "More", { parentID: "msg_1", finish: "stop" }))
+          return () => {}
+        }],
+      ] as const)("#when %s for a poll #then the wait starts over", async (_name, interrupt) => {
+        const child = answeredWithOpenTodo("ses_todo_starts_over")
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS - 1)
+        const resume = interrupt(child)
+        await poll(child.manager, 1)
+        resume()
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS - 2)
+        const waiting = child.task.status
+        await poll(child.manager, 2)
+        await child.firstNotice()
+        await child.manager.shutdown()
+        expect(waiting).toBe("running")
+        expect(child.task.status).toBe("completed")
+      })
+
+      test.each([
+        ["throws", async () => { throw new Error("database is locked") }],
+        ["answers with an error", async () => ({ error: { name: "UnknownError" } })],
+      ] as const)("#when the read of the todos %s #then they do not count as done, and the notice says that they could not be read", async (_name, readTodos) => {
+        const child = answeredWithOpenTodo("ses_todo_unreadable", readTodos)
+        await poll(child.manager, 1)
+        const status = child.task.status
+        await poll(child.manager, OPEN_TODOS_IDLE_POLLS - 1)
+        await child.firstNotice()
+        await child.manager.shutdown()
+        expect(status).toBe("running")
+        expect(child.notices[0]).toContain("could not be read")
+      })
     })
 
     test("#given a step that ended with stop but made a tool call #when session.idle and the next poll see it #then the child is held until its answer", async () => {

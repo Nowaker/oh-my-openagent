@@ -2,7 +2,7 @@ import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundTaskConfig, TmuxConfig } from "../../config/schema"
 import type { ModelFallbackControllerAccessor } from "../../hooks/model-fallback"
-import { dispatchInternalPrompt, type InternalPromptDispatchArgs, type PromptAsyncGateResult } from "../../hooks/shared/prompt-async-gate"
+import { dispatchInternalPrompt, hasPendingInternalPrompt, type InternalPromptDispatchArgs, type PromptAsyncGateResult } from "../../hooks/shared/prompt-async-gate"
 import { isSessionActive as isOpenCodeSessionActive } from "../../hooks/shared/session-idle-settle"
 import { resolveDispatchClient } from "../../shared/live-server-route"
 import {
@@ -50,7 +50,7 @@ import {
   startAttempt,
 } from "./attempt-lifecycle"
 import { readTaskNotificationResult } from "./task-notification-result"
-import { buildBackgroundTaskNotificationText, type BackgroundTaskNotificationInput } from "./background-task-notification-template"
+import { buildBackgroundTaskNotificationText, openTodosNote, type BackgroundTaskNotificationInput } from "./background-task-notification-template"
 import { TaskGroupCollector } from "./task-group-collector"
 import { writeBackgroundTaskMarker } from "./background-task-marker"
 import {
@@ -99,10 +99,12 @@ import {
   isCompaction,
   isOpenToolCall,
   isUnfinishedStep,
+  lastAnswer,
   type LastTurn,
   messagesOfRun,
   MIN_ERRORED_IDLE_POLLS,
   readLastTurn,
+  OPEN_TODOS_IDLE_POLLS,
   UNANSWERED_PROMPT_IDLE_POLLS,
 } from "./session-stopped-on-error"
 import { handleSessionIdleBackgroundEvent } from "./session-idle-event-handler"
@@ -129,7 +131,7 @@ import {
 import { TaskHistory } from "./task-history"
 import { TaskRecovery } from "./task-recovery"
 import { TaskRunRecovery } from "./task-run-recovery"
-import { openedSession } from "../running-jobs/ledger"
+import { mayHaveRecordedJobs, openedSession } from "../running-jobs/ledger"
 import type { TaskRunRecord } from "../running-jobs/task-run-store"
 import { TaskRecoveryError } from "./task-recovery-store"
 import { checkAndInterruptStaleTasks, pruneStaleTasksAndNotifications, type SessionStatusMap } from "./task-poller"
@@ -439,9 +441,9 @@ export class BackgroundManager {
    */
   private readonly pausedTurnUnread = new WeakSet<BackgroundTask>()
   private readonly silentChildren: ReturnType<typeof createSilentChildWatch>
-  /** Whether a session has a running subagent, command or monitor of its own, or a notice still on its way to it. */
-  private readonly hasOwnWork: (sessionID: string) => boolean
   private readonly hasActiveGoal: (sessionID: string) => boolean
+  /** Whether a session has a subagent, a result on its way, a command or a monitor of its own, which will prompt it again. */
+  private readonly hasOwnWork: (sessionID: string) => boolean
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -1850,6 +1852,7 @@ The fallback retry session is now created and can be inspected directly.
     task.runOutputSince = run.startedAt?.getTime() ?? Date.now()
     task.earlierMessages = undefined
     task.answeredPrompts = undefined
+    task.openTodosNote = undefined
     this.wholeHistories.delete(task)
     task.completedAt = undefined
     task.error = undefined
@@ -2329,32 +2332,55 @@ The fallback retry session is now created and can be inspected directly.
   }
 
   private async checkSessionTodos(sessionID: string): Promise<boolean> {
+    const openTodos = await this.readOpenTodos(sessionID)
+    // Unreadable ones count as open: the poll reads them again.
+    return openTodos === "unreadable" || openTodos.length > 0
+  }
+
+  /** What a session's todos that are neither completed nor cancelled say. */
+  private async readOpenTodos(sessionID: string): Promise<readonly string[] | "unreadable"> {
     const observedIncompleteTodos = this.observedIncompleteTodosBySession.get(sessionID)
-    if (observedIncompleteTodos === false) {
-      return false
+    if (observedIncompleteTodos === false || typeof this.client.session.todo !== "function") {
+      return []
     }
 
     try {
       const response = await this.client.session.todo({
         path: { id: sessionID },
       })
+      if (isRecord(response) && response.error) throw response.error
       const todos = normalizeSDKResponse(response, [] as Todo[], { preferResponseOnMissingData: true })
       if (!todos || todos.length === 0) {
         this.observedIncompleteTodosBySession.set(sessionID, false)
-        return false
+        return []
       }
 
       const incomplete = todos.filter((t) => t.status !== "completed" && t.status !== "cancelled")
-      const hasIncompleteTodos = incomplete.length > 0
-      this.observedIncompleteTodosBySession.set(sessionID, hasIncompleteTodos)
-      return hasIncompleteTodos
+      this.observedIncompleteTodosBySession.set(sessionID, incomplete.length > 0)
+      return incomplete.map((t) => t.content)
     } catch (error) {
       log("[background-agent] Failed to check session todos:", {
         sessionID,
         error,
       })
-      return false
+      return "unreadable"
     }
+  }
+
+  /** Whether something this process knows of is to prompt the child again. */
+  private willBePrompted(sessionID: string): boolean {
+    return this.hasOwnWork(sessionID) || this.hasActiveGoal(sessionID) || hasPendingInternalPrompt(sessionID)
+  }
+
+  /** Reads anew whether the child is idle, unpaused and still at this answer. False when that cannot be told. */
+  private async stillStandsAt(task: BackgroundTask, sessionID: string, answerID: string): Promise<boolean> {
+    const statuses = await this.readSessionStatuses()
+    if (!statuses) return false
+    const status = statuses[sessionID]
+    if (readChildPause(status) || (status && status.type !== "idle")) return false
+    // Last, because a prompt is stored before the child turns busy.
+    const history = await this.readChildHistory(sessionID)
+    return history !== "unreadable" && lastAnswer(history.messages, { apart: this.directPrompts.get(task) })?.id === answerID
   }
 
   private markSessionOutputObserved(sessionID: string): void {
@@ -3919,11 +3945,15 @@ The task was re-queued on a fallback model after a retryable failure.
   /**
    * Safely complete a task with race condition protection.
    * Returns true if task was successfully completed, false if already completed by another path.
+   *
+   * `openTodos` completes it on an answer that left todos open, as of when that answer ended: its result is what the child
+   * had written by then, and a prompt from then on is a run of its own. The child itself is left alone, neither aborted
+   * nor closed, because something may have set it going again since it was last looked at.
    */
   private async tryCompleteTask(
     task: BackgroundTask,
     source: string,
-    options: { readonly promptWaiting?: boolean } = {},
+    options: { readonly promptWaiting?: boolean; readonly openTodos?: { readonly answeredAt: Date; readonly note: string } } = {},
   ): Promise<boolean> {
     if (task.sessionId && this.resumeHandoffs.has(task.sessionId)) return false
     if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) return false
@@ -3950,6 +3980,12 @@ The task was re-queued on a fallback model after a retryable failure.
       } else {
         task.status = "completed"
         task.completedAt = new Date()
+      }
+      if (options.openTodos) {
+        task.completedAt = options.openTodos.answeredAt
+        task.openTodosNote = options.openTodos.note
+        const attempt = getCurrentAttempt(task)
+        if (attempt) attempt.completedAt = task.completedAt
       }
       this.taskHistory.record(task.parentSessionId, {
         id: task.id,
@@ -3984,7 +4020,7 @@ The task was re-queued on a fallback model after a retryable failure.
       }
 
       const sessionID = notice.task.sessionId
-      if (sessionID) {
+      if (sessionID && !options.openTodos) {
         subagentSessions.delete(sessionID)
         clearSessionAgent(sessionID)
         clearDelegatedChildSessionBootstrap(sessionID)
@@ -4113,6 +4149,7 @@ The task was re-queued on a fallback model after a retryable failure.
         description: task.description,
         status: task.status,
         error: task.error,
+        openTodosNote: task.openTodosNote,
         attempts: task.attempts?.filter((attempt) => !attempt.runId || attempt.runId === task.runId),
       },
       duration,
@@ -4568,6 +4605,9 @@ The task was re-queued on a fallback model after a retryable failure.
           task.runId === runId && task.currentAttemptID === attemptID && this.taskRecovery.owns(sessionID)
         if (!isCurrent()) continue
         let observed: Pick<SilentChildObservation, "status" | "mayGoOn"> | undefined
+        // Any poll that does not count towards this wait ends it.
+        const { openTodosWait } = task
+        task.openTodosWait = undefined
 
         try {
           // Without statuses nothing below can be decided: a pause, a resume or an idle child all look alike.
@@ -4751,10 +4791,22 @@ The task was re-queued on a fallback model after a retryable failure.
           }
 
           // Nothing takes up the todos of a turn a person ended: the todo reminder leaves it alone too.
-          const hasIncompleteTodos = !turn?.ended && (await this.checkSessionTodos(sessionID))
+          const openTodos = turn?.ended ? [] : await this.readOpenTodos(sessionID)
           if (!isCurrent()) continue
-          if (hasIncompleteTodos) {
+          if (openTodos === "unreadable" || openTodos.length > 0) {
             log("[background-agent] Task has incomplete todos via polling, waiting:", task.id)
+            // A team member is prompted by its team.
+            const answer = task.teamRunId === undefined ? lastAnswer(history.messages, { apart: this.directPrompts.get(task) }) : undefined
+            if (!answer || this.willBePrompted(sessionID)) continue
+            const polls = openTodosWait?.answerID === answer.id ? openTodosWait.polls + 1 : 1
+            // Another instance's jobs are on disk, so they are looked up only once the wait would end; they start it over.
+            if (polls >= OPEN_TODOS_IDLE_POLLS && mayHaveRecordedJobs(sessionID)) continue
+            task.openTodosWait = { answerID: answer.id, polls }
+            if (polls < OPEN_TODOS_IDLE_POLLS || !(await this.stillStandsAt(task, sessionID, answer.id))) continue
+            if (!isCurrent() || this.willBePrompted(sessionID)) continue
+            await this.tryCompleteTask(task, "an answer whose open todos nothing took up", {
+              openTodos: { answeredAt: answer.endedAt, note: openTodosNote(openTodos) },
+            })
             continue
           }
 

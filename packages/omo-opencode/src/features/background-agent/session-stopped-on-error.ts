@@ -156,6 +156,11 @@ export const MIN_ERRORED_IDLE_POLLS = 10
 // 3s poll interval covers several such retries; past that, nothing is running it.
 export const UNANSWERED_PROMPT_IDLE_POLLS = 100
 
+// An answered turn that left todos open. The todo reminder takes them up within seconds, or after its compaction guard of
+// one minute, and may never come, because its host can refuse it. ~2 min at the 3s poll interval covers both waits; past
+// that, nothing sets the child going again.
+export const OPEN_TODOS_IDLE_POLLS = 40
+
 function describeSessionError(error: unknown): string {
   if (!isRecord(error)) {
     return String(error)
@@ -251,6 +256,18 @@ export function readLastTurn(
     : { kind: "errored", error: describeSessionError(error) }
   if (prompts.length > 0) return { kind: "waiting", behind: turn, prompts }
   return isUnfinishedStep(last) ? { kind: "unfinished", ...(last.info?.id !== undefined && { id: last.info.id }) } : turn
+}
+
+/** The message whose answer is the child's last turn, and when it ended; undefined unless that turn is answered and nothing waits. */
+export function lastAnswer(
+  messages: readonly SessionMessage[],
+  options: { readonly apart?: { has(messageID: string): boolean } },
+): { readonly id: string; readonly endedAt: Date } | undefined {
+  const turn = readLastTurn(messages, { ignoreAborts: true, ...options })
+  if (turn?.kind !== "answered" || turn.ended) return undefined
+  const info = messages.findLast((message) => message.info?.role === "assistant" && !isCompaction(message))?.info
+  const endedAt = info?.time?.completed ?? info?.time?.created
+  return info?.id === undefined || endedAt === undefined ? undefined : { id: info.id, endedAt: new Date(endedAt) }
 }
 
 /**

@@ -57,6 +57,20 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+/**
+ * Whether any plugin instance or process that still runs has recorded unfinished jobs of this session. True as well for
+ * a record that cannot be judged: an unreadable one, or one written on another host.
+ */
+export function mayHaveRecordedJobs(sessionID: string, root = runningJobsRoot()): boolean {
+  if (!SAFE_SESSION_ID.test(sessionID)) return true
+  try {
+    const { owner, jobs } = RunningJobsRecordSchema.parse(JSON.parse(readFileSync(join(root, `${sessionID}.json`), "utf8")))
+    return jobs.length > 0 && (owner.hostname !== osHostname() || pidAlive(owner.pid))
+  } catch (error) {
+    return !isMissing(error)
+  }
+}
+
 export interface RunningJobsLedgerDeps {
   /** Each source lists the unfinished jobs of one kind, across every session this process serves. */
   readonly sources: ReadonlyArray<() => RunningJob[]>

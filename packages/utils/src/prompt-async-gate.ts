@@ -324,6 +324,15 @@ export function releaseAllPromptAsyncReservationsForTesting(): void {
   resetPromptGateTimingForTesting()
 }
 
+/** Whether an internal prompt for this session is being sent, was just sent, or waits in this process's queue. */
+export function hasPendingInternalPrompt(sessionID: string): boolean {
+  return (
+    getActiveReservation(sessionID) !== undefined ||
+    getQueuedPromptBlocker(sessionID) !== undefined ||
+    isPromptQueueDraining(sessionID)
+  )
+}
+
 export function isInternalPromptDispatchAccepted(result: InternalPromptDispatchResult): boolean {
   return result.status === "dispatched" || result.status === "queued"
 }
