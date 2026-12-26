@@ -24,7 +24,7 @@ type SessionMessage = {
 type ResolverContext = {
   client: {
     session: {
-      messages: (input: { path: { id: string } }) => Promise<unknown>
+      messages: (input: { path: { id: string }; query?: { limit?: number } }) => Promise<unknown>
     }
   }
   directory: string
@@ -91,7 +91,7 @@ export async function resolveLatestSessionPromptConfig(
   sessionID: string,
 ): Promise<CompactionAgentConfigCheckpoint> {
   try {
-    const response = await ctx.client.session.messages({ path: { id: sessionID } })
+    const response = await ctx.client.session.messages({ path: { id: sessionID }, query: { limit: 1 } })
     const messages = normalizeSDKResponse(response, [] as SessionMessage[], {
       preferResponseOnMissingData: true,
     })
