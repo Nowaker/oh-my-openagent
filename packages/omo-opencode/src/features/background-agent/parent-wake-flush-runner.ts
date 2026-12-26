@@ -358,7 +358,10 @@ export class ParentWakeFlushRunner {
 
   /** The pending wake's history read also settles this parent's dispatched run receipts, so its floor covers both. */
   private historyFloor(sessionID: string, wake: PendingParentWake): number | undefined {
-    return runNoticesHistoryFloor(sessionID, [...wake.notifications, ...this.deps.dispatchedTracker.runWakeNotices(sessionID)])
+    const { dispatchedTracker } = this.deps
+    // A notice still to be sent can be stored already, by an earlier process, so without a record it needs the whole history.
+    return runNoticesHistoryFloor(sessionID, [...wake.notifications, ...dispatchedTracker.runWakeNotices(sessionID)], undefined,
+      (notice) => wake.notifications.includes(notice) ? undefined : dispatchedTracker.ownDispatchQueuedAt(sessionID, notice))
   }
 
   private async sendParentWakePrompt(
@@ -409,7 +412,7 @@ export class ParentWakeFlushRunner {
         hasRecordedPromptAfterDispatch: (wake) =>
           this.deps.sessionInspector.hasRecordedPromptMessageAfterDispatchedWake(sessionID, wake),
         trackDispatchedWake: (wake, dispatchedAt) => {
-          if (this.deps.isOpen()) this.deps.dispatchedTracker.trackWake(sessionID, wake, dispatchedAt)
+          if (this.deps.isOpen()) this.deps.dispatchedTracker.trackWake(sessionID, wake, dispatchedAt, true)
         },
         trackInFlightParts: (parts, dispatchedAt, noReply) => this.deps.dispatchedTracker.markInFlightReceipts(sessionID,
           parts.map((part) => {

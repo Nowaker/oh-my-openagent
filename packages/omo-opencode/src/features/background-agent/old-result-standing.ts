@@ -1,6 +1,6 @@
 import { stripInternalInitiatorMarkers } from "../../shared/internal-initiator-marker"
 import { OLD_RESULTS_LIST_LINE } from "./background-task-notification-template"
-import { identifyRunWakePart, terminalRunIDs } from "./parent-wake-run-notice"
+import { identifyRunWakePart, isTextAsSent, terminalRunIDs } from "./parent-wake-run-notice"
 import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
 
 /**
@@ -38,14 +38,17 @@ function wasRead(messages: readonly ParentWakeSessionMessage[], notice: number, 
   })
 }
 
-export function oldResultStanding(sessionID: string, runID: string, { messages, complete }: ParentWakeHistory): OldResultStanding {
+/** `sent` is the notice as it was sent: a stored text whose quoted tag was moved no longer hashes to its own key. */
+export function oldResultStanding(sessionID: string, runID: string, { messages, complete }: ParentWakeHistory, sent: string): OldResultStanding {
   if (!complete) return "unknown"
   const compactions = completedCompactions(messages)
+  const original = identifyRunWakePart(sessionID, sent)
   const visibleFrom = compactions.at(-1)?.keptFrom ?? 0
   const notices = messages.flatMap((row, index) => role(row) !== "user" ? [] : (row.parts ?? []).flatMap((part) => {
     if (part.type !== "text" || !part.text || part.ignored) return []
     const text = stripInternalInitiatorMarkers(part.text)
-    return terminalRunIDs(text).includes(runID) && identifyRunWakePart(sessionID, text).key === part.metadata?.omoParentWake ? [{ index, text }] : []
+    const key = part.metadata?.omoParentWake
+    return terminalRunIDs(text).includes(runID) && (key === identifyRunWakePart(sessionID, text).key || (key === original.key && isTextAsSent(text, original.text))) ? [{ index, text }] : []
   }))
   if (notices.some(({ index }) => index >= visibleFrom)) return "visible"
   if (notices.some(({ index }) => wasRead(messages, index, compactions))) return "read"

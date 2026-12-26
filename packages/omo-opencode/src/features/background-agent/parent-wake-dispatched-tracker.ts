@@ -4,7 +4,7 @@ import { buildOldResultsNotificationText, tasksInNotice, type OldTaskResult } fr
 import { oldResultStanding } from "./old-result-standing"
 import { cloneParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { unrefTimerHandle } from "./parent-wake-timer-handle"
-import { isRunRecoveryPointer, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
+import { identifyRunWakePart, isRunRecoveryPointer, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
 
@@ -13,7 +13,7 @@ import type { ParentWakeHistory } from "./parent-wake-session-message"
  * parent's history every 5 s for a receipt held unchanged for days (2026-12-18). The parent's idle flush still checks
  * receipts at once, and a new receipt or any change restarts the checks at the window.
  */
-const RECEIPT_CHECK_MAX_MS = 30_000
+const RECEIPT_CHECK_MAX_MS = 10 * 60_000
 
 type ParentWakeDispatchedTrackerOptions = {
   readonly failureRequeueWindowMs: number
@@ -25,6 +25,7 @@ export class ParentWakeDispatchedTracker {
   private dispatchedParentWakes: Map<string, PendingParentWake> = new Map()
   private dispatchedParentWakeTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
   private readonly runWakes = new Map<string, Set<PendingParentWake>>()
+  private readonly ownDispatches = new WeakSet<PendingParentWake>()
   private readonly runWakeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly receiptCheckDelays = new Map<string, number>()
   // Sessions whose wake has left the pending queue but is still mid-dispatch
@@ -80,6 +81,17 @@ export class ParentWakeDispatchedTracker {
 
   runWakeNotices(sessionID: string): string[] {
     return [...this.runWakes.get(sessionID) ?? []].flatMap((wake) => wake.notifications)
+  }
+
+  /**
+   * When this process queued a notice that it dispatched itself, before which its dispatch cannot be stored. Undefined for
+   * a restored receipt and for a reminder: the notice they follow up on was stored earlier.
+   */
+  ownDispatchQueuedAt(sessionID: string, notice: string): number | undefined {
+    const wakes = [...this.runWakes.get(sessionID) ?? []].filter((wake) => wake.notifications.includes(notice))
+    const times = wakes.map((wake) => this.ownDispatches.has(wake) && !wake.displacedNotices && !wake.retainedReplyReceipts &&
+      wake.dispatchedRunPrompt?.key === identifyRunWakePart(sessionID, notice).key ? wake.queuedAt : undefined)
+    return times.length > 0 && times.every((time) => time !== undefined) ? Math.min(...times) : undefined
   }
 
   hasRecentRunReplyDispatch(sessionID: string): boolean {
@@ -257,12 +269,13 @@ export class ParentWakeDispatchedTracker {
     }
   }
 
-  trackWake(sessionID: string, wake: PendingParentWake, dispatchedAt: number): void {
+  trackWake(sessionID: string, wake: PendingParentWake, dispatchedAt: number, own = false): void {
     const dispatchedWake = cloneParentWake(wake)
     dispatchedWake.dispatchedAt = dispatchedAt
     if (dispatchedWake.dispatchedRunPrompt) {
       const receipts = this.runWakes.get(sessionID) ?? new Set<PendingParentWake>()
       receipts.add(dispatchedWake)
+      if (own) this.ownDispatches.add(dispatchedWake)
       this.runWakes.set(sessionID, receipts)
       // A new receipt is checked within the window again, not after a back-off the older ones earned.
       if (this.receiptCheckDelays.delete(sessionID)) {
@@ -329,7 +342,7 @@ function settleOldReceipt(sessionID: string, wake: PendingParentWake, history: P
   for (const { runID, notice } of runs) {
     if (store.read(sessionID, runID)) continue
     const task = tasksInNotice(notice).find(({ runId }) => runId === runID)
-    const standing = oldResultStanding(sessionID, runID, history)
+    const standing = oldResultStanding(sessionID, runID, history, notice)
     if (standing === "unseen" && !task) return false
     if (standing === "unseen" && task) {
       lost.set(runID, { ...task, summary: `${task.summary}, first reported ${new Date(wake.dispatchedAt ?? 0).toISOString()}` })

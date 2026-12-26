@@ -22,6 +22,8 @@ import type { BackgroundTask } from "./types"
 
 const RETRY_MS = 5_000
 const MAX_RECOVERY_RETRIES = 24
+/** Held runs are looked at again after a minute, then after twice as long each time, up to this. */
+const MAX_HELD_RETRY_MS = 10 * 60_000
 /** A child whose last message cannot be read in this many passes is treated as finished long ago. */
 const MAX_CHILD_READS = 5
 const STATUS = z.record(z.string(), z.object({ type: z.string(), paused: z.unknown().optional() }))
@@ -105,6 +107,10 @@ export class TaskRunRecovery {
     if (!task.runId || !this.local.has(task.runId)) return
     const record = this.store.read(task.parentSessionId, task.runId)
     if (record && !record.terminal) this.store.write({ ...record, terminal })
+    // A new result does not wait out the back-off of older ones.
+    clearTimeout(this.timers.get(task.parentSessionId))
+    this.timers.delete(task.parentSessionId)
+    this.retries.delete(task.parentSessionId)
     this.schedule(task.parentSessionId)
   }
 
@@ -194,11 +200,11 @@ export class TaskRunRecovery {
     if (attempts >= MAX_RECOVERY_RETRIES && ![...this.holds.values()].some((hold) => hold.sessionID === parentSessionId)) return
     try {
       using ownerWork = this.deps.reserveOwnerWork?.()
-      this.retries.set(parentSessionId, Math.min(attempts + 1, MAX_RECOVERY_RETRIES))
+      this.retries.set(parentSessionId, attempts + 1)
       const timer = setTimeout(() => {
         this.timers.delete(parentSessionId)
         void this.recover(parentSessionId, false, true).catch((error: unknown) => this.logDeferredRecovery(parentSessionId, error))
-      }, attempts < MAX_RECOVERY_RETRIES ? RETRY_MS : 60_000)
+      }, attempts < MAX_RECOVERY_RETRIES ? RETRY_MS : Math.min(60_000 * 2 ** (attempts - MAX_RECOVERY_RETRIES), MAX_HELD_RETRY_MS))
       timer.unref?.()
       this.timers.set(parentSessionId, timer)
     } catch (error) {
@@ -326,7 +332,7 @@ export class TaskRunRecovery {
       const ordinary = reconcileRunNotice(input)
       if (old && ordinary.kind !== "held") {
         // Storing a message makes a pending undo final, so an old result waits until the undo is taken back or made.
-        const standing = ordinary.kind === "settled" ? oldResultStanding(parentSessionId, record.runId, history) : undefined
+        const standing = ordinary.kind === "settled" ? oldResultStanding(parentSessionId, record.runId, history, notice) : undefined
         if (parent === "undo-pending" || standing === "unknown") {
           this.hold(record, notice, standing === "unknown" ? "receipt-history-incomplete" : "parent-undo-pending")
           if (standing === "unknown") unfinished = true

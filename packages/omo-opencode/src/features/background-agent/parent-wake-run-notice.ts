@@ -63,6 +63,16 @@ export function runWakePromptPart(identity: RunWakePart, noReply: boolean) {
   return { ...(noReply ? withInternalNoReplyMarker(part) : part), metadata: { omoParentWake: identity.key } }
 }
 
+/**
+ * Whether a stored text is the one that was sent. Vibeterm's plugin moves a metadata tag that a notice quotes to a line
+ * of its own before OpenCode stores the message, which changes the whitespace before the tag and nothing else. Use it
+ * only beside a matching key, the hash of the text sent.
+ */
+export function isTextAsSent(stored: string, sent: string): boolean {
+  const joined = (text: string) => text.replace(/\s*\[vibeterm_metadata\]/g, "[vibeterm_metadata]")
+  return joined(stored) === joined(sent)
+}
+
 export function storedRunNotice(identity: RunWakePart, messages: readonly ParentWakeSessionMessage[], evidence?: {
   unansweredMessageID?: string
   displacedToolReply?: boolean
@@ -108,12 +118,12 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
     const messageID = message.info?.id ?? message.id
     for (const part of message.parts ?? []) {
       const text = part.text
-      const matchesPayload = role === "user" && typeof text === "string" && isSyntheticOrInternalTextPart(part) &&
-        stripInternalInitiatorMarkers(text) === identity.text
+      const payload = role === "user" && typeof text === "string" && isSyntheticOrInternalTextPart(part)
+        ? stripInternalInitiatorMarkers(text) : undefined
       if (part.metadata?.omoParentWake === identity.key) {
-        if (!matchesPayload || !messageID || !part.id || admitted.size > 0) return "conflicting"
+        if (payload === undefined || !isTextAsSent(payload, identity.text) || !messageID || !part.id || admitted.size > 0) return "conflicting"
         admitted.set(messageID, { noReply: hasInternalNoReplyMarker(text) })
-      } else if (matchesPayload && part.metadata?.omoParentWake === undefined) {
+      } else if (payload === identity.text && part.metadata?.omoParentWake === undefined) {
         unidentified = true
       }
     }

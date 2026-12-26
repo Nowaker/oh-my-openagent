@@ -1,0 +1,355 @@
+/// <reference types="bun-types" />
+import { afterEach, describe, expect, jest, test } from "bun:test"
+import { randomUUID } from "node:crypto"
+import { tmpdir } from "node:os"
+import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { releaseAllPromptAsyncReservationsForTesting } from "../../hooks/shared/prompt-async-gate"
+import { TaskRunStore } from "../running-jobs/task-run-store"
+import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
+import type { OpencodeClient } from "./opencode-client"
+import { ParentWakeNotifier } from "./parent-wake-notifier"
+import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
+import { readParentWakeSessionMessages } from "./parent-wake-session-inspector"
+import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
+import { TaskRunRecovery } from "./task-run-recovery"
+import type { BackgroundTask } from "./types"
+
+type NotifierClient = ConstructorParameters<typeof ParentWakeNotifier>[0]["client"]
+type Prompt = Parameters<NonNullable<NotifierClient["session"]["promptAsync"]>>[0]
+
+const PAGE = 512
+const HOUR = 3_600_000
+const owner = { id: randomUUID(), hostname: "127.0.0.1", port: 1 }
+const id = (index: number) => `msg_${String(index).padStart(6, "0")}`
+
+afterEach(() => {
+  jest.useRealTimers()
+  releaseAllPromptAsyncReservationsForTesting()
+})
+
+/** A parent of one row per 10 s that ends now, paged newest first the way OpenCode serves it. */
+function longParent(rows: number, options: { readonly failPage?: number } = {}) {
+  const base = Date.now() - rows * 10_000
+  const timeOf = (index: number) => base + index * 10_000
+  const history: ParentWakeSessionMessage[] = Array.from({ length: rows }, (_, index) => index % 2 === 0
+    ? { info: { id: id(index), role: "user", time: { created: timeOf(index) } }, parts: [{ id: `prt_${index}`, type: "text", text: "go on" }] }
+    : { info: { id: id(index), role: "assistant", parentID: id(index - 1), finish: "stop", time: { created: timeOf(index), completed: timeOf(index) + 500 } },
+      parts: [{ id: `prt_${index}`, type: "text", text: "done" }] })
+  const served = { pages: 0 }
+  const failing = { page: options.failPage }
+  const messages = async ({ query }: { query: { limit?: number; before?: string } }) => {
+    const limit = query.limit ?? PAGE
+    if (limit === PAGE) served.pages++
+    if (limit === PAGE && failing.page === served.pages) return { error: { name: "UnknownError" } }
+    const end = query.before === undefined ? history.length : history.findIndex((row) => row.info?.id === query.before)
+    const start = Math.max(0, end - limit)
+    return { data: structuredClone(history.slice(start, end)), response: { headers: new Headers(start > 0 ? { "x-next-cursor": history[start]?.info?.id ?? "" } : {}) } }
+  }
+  /** Stores a notice at a row and lets the row after it answer it. */
+  const deliver = (parent: string, notice: string, at: number, text = (value: string) => value, answered = true) => {
+    const part = runWakePromptPart(identifyRunWakePart(parent, notice), false)
+    history[at] = { info: { id: id(at), role: "user", time: { created: timeOf(at) } }, parts: [{ ...part, text: text(part.text), id: `prt_n${at}` }] }
+    if (!answered) history[at + 1] = { info: { id: id(at + 1), role: "assistant", parentID: id(at - 2), finish: "stop",
+      time: { created: timeOf(at) - 5_000, completed: timeOf(at) - 4_000 } }, parts: [{ id: `prt_e${at}`, type: "text", text: "earlier" }] }
+  }
+  return { history, served, failing, messages, timeOf, deliver }
+}
+
+function runTask(parentSessionId: string, description = "Read"): BackgroundTask & { runId: string } {
+  const runId = randomUUID()
+  return { id: `bg_${runId}`, runId, parentSessionId, parentMessageId: "msg_parent", agent: "explore", description, prompt: "Read", status: "completed" }
+}
+
+const noticeFor = (task: BackgroundTask) =>
+  buildBackgroundTaskNotificationText({ task, duration: "1s", statusText: "COMPLETED", allComplete: true, remainingCount: 0 })
+
+/** What Vibeterm did to a stored notice that quotes its metadata tag in the middle of a sentence. */
+const quotedTagSplit = (text: string) => text.replaceAll(" `[vibeterm_metadata]", " `\n\n[vibeterm_metadata]")
+
+function recoveryFor(parent: string, fixture: ReturnType<typeof longParent>) {
+  const queued: { readonly runs: readonly string[]; readonly reply: boolean }[] = []
+  const recovery = new TaskRunRecovery({
+    client: unsafeTestValue<OpencodeClient>({ session: { messages: fixture.messages, status: async () => ({ data: {} }),
+      get: async () => ({ data: { id: parent, time: {}, metadata: {} } }) } }),
+    directory: tmpdir(), ownerIdentity: async () => ({ owner }), hasPendingWake: () => false, owesRun: () => false,
+    queue: async (_sessionID, notice, reply) => { queued.push({ runs: terminalRunIDs(notice), reply }) },
+  })
+  return { recovery, queued }
+}
+
+/** A run this process finished, whose record is still stored. */
+function finishedRun(recovery: TaskRunRecovery, task: BackgroundTask & { runId: string }, startedAt: number): string {
+  const notice = noticeFor(task)
+  recovery.start({ ...task, startedAt: new Date(startedAt) }, { owner })
+  recovery.terminal({ ...task }, { notification: notice, shouldReply: true })
+  return notice
+}
+
+function notifierFor(fixture: ReturnType<typeof longParent>, onPrompt?: (request: Prompt) => void) {
+  const prompts: Prompt[] = []
+  const client: NotifierClient = { session: { messages: fixture.messages, status: async () => ({ data: {} }),
+    promptAsync: async (request) => { prompts.push(request); onPrompt?.(request); return { data: {} } } } }
+  const notifier = new ParentWakeNotifier(
+    { client, directory: tmpdir(), enqueueNotificationForParent: async (_sessionID, operation) => { await operation() } },
+    { pendingRetryMs: 1_000, acceptedMessageSkewMs: 100, toolCallDeferMaxMs: 5_000, failureRequeueWindowMs: 5_000,
+      userMessageInProgressWindowMs: 0, parentSessionActivityInProgressWindowMs: 1_000 })
+  return { notifier, prompts }
+}
+
+describe("a finished run's record", () => {
+  test("#given an old delivered notice whose stored text gained blank lines #when recovery runs #then its record is cleared and nothing is sent", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(6_000)
+    const { recovery, queued } = recoveryFor(parent, fixture)
+    const task = runTask(parent, "Review the text that quotes a `[vibeterm_metadata]` block")
+    const notice = finishedRun(recovery, task, fixture.timeOf(1_000))
+    fixture.deliver(parent, notice, 1_200, quotedTagSplit)
+    expect(fixture.history[1_200]?.parts?.[0]?.text).toContain("\n\n[vibeterm_metadata]")
+    try {
+      await recovery.recover(parent)
+
+      expect(new TaskRunStore().list(parent)).toEqual([])
+      expect(queued).toEqual([])
+      fixture.served.pages = 0
+      await recovery.recover(parent)
+      expect(fixture.served.pages).toBe(0)
+    } finally {
+      recovery.close()
+      new TaskRunStore().remove(parent, task.runId)
+    }
+  })
+
+  test("#given an old record whose notice was never stored #when recovery runs #then the record stays and the notice is still owed", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(6_000)
+    const { recovery } = recoveryFor(parent, fixture)
+    const task = runTask(parent)
+    const notice = finishedRun(recovery, task, fixture.timeOf(1_000))
+    recovery.close()
+    const { notifier, prompts } = notifierFor(fixture)
+    try {
+      expect(new TaskRunStore().list(parent).map(({ runId }) => runId)).toEqual([task.runId])
+      notifier.queuePendingParentWake(parent, notice, {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+      expect(prompts.map(({ body }) => body.parts[0]?.metadata?.omoParentWake)).toEqual([identifyRunWakePart(parent, notice).key])
+    } finally {
+      notifier.shutdown()
+      new TaskRunStore().remove(parent, task.runId)
+    }
+  })
+
+  test("#given a stored notice that differs from the one sent #when it is compared #then only a moved metadata tag is accepted", () => {
+    const parent = `ses_${randomUUID()}`
+    const notice = noticeFor(runTask(parent, "foo bar: a `[vibeterm_metadata]` block"))
+    const identity = identifyRunWakePart(parent, notice)
+    const part = { ...runWakePromptPart(identity, false), id: "prt_a" }
+    const stored = (text: string) => storedRunNotice(identity, [{ info: { id: "msg_a", role: "user", time: { created: 1 } }, parts: [{ ...part, text }] }])
+
+    expect(stored(part.text)).toBe("reply")
+    expect(stored(quotedTagSplit(part.text))).toBe("reply")
+    for (const changed of [part.text.replace("foo bar", "foobar"), part.text.replace("foo bar", "foo  bar"), part.text.replace("COMPLETED", "CANCELLED")]) {
+      expect(changed).not.toBe(part.text)
+      expect(stored(changed)).toBe("conflicting")
+    }
+  })
+
+  test("#given two stored copies of one notice on different pages #when recovery runs #then the duplicate is seen and the record stays", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(3_000)
+    const { recovery, queued } = recoveryFor(parent, fixture)
+    const task = runTask(parent)
+    const notice = finishedRun(recovery, task, fixture.timeOf(1_000))
+    fixture.deliver(parent, notice, 1_200)
+    fixture.deliver(parent, notice, 2_900)
+    try {
+      await recovery.recover(parent)
+
+      expect(new TaskRunStore().list(parent)).toHaveLength(1)
+      expect(queued).toEqual([])
+    } finally {
+      recovery.close()
+      new TaskRunStore().remove(parent, task.runId)
+    }
+  })
+
+  test("#given two finished runs, one delivered and one not #when recovery runs #then only the delivered one is cleared", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(3_000)
+    const { recovery, queued } = recoveryFor(parent, fixture)
+    const delivered = runTask(parent, "quotes a `[vibeterm_metadata]` block"), open = runTask(parent)
+    fixture.deliver(parent, finishedRun(recovery, delivered, fixture.timeOf(1_000)), 1_200, quotedTagSplit)
+    finishedRun(recovery, open, fixture.timeOf(1_100))
+    try {
+      await recovery.recover(parent)
+
+      expect(new TaskRunStore().list(parent).map(({ runId }) => runId)).toEqual([open.runId])
+      expect(queued.flatMap(({ runs }) => runs)).not.toContain(delivered.runId)
+    } finally {
+      recovery.close()
+      for (const task of [delivered, open]) new TaskRunStore().remove(parent, task.runId)
+    }
+  })
+})
+
+describe("a delivery whose run record is gone", () => {
+  test("#given its notice near the end of a long parent #when its receipt is checked #then only the newest page is read", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(6_000)
+    const notice = noticeFor(runTask(parent))
+    const { notifier, prompts } = notifierFor(fixture, () => fixture.deliver(parent, notice, fixture.history.length - 2, undefined, false))
+    try {
+      notifier.queuePendingParentWake(parent, notice, {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+      expect(prompts).toHaveLength(1)
+      expect(notifier.hasRunReceipts(parent)).toBe(true)
+
+      fixture.served.pages = 0
+      await notifier.flushPendingParentWake(parent)
+      expect(fixture.served.pages).toBe(1)
+      expect(prompts).toHaveLength(1)
+      expect(notifier.hasRunReceipts(parent)).toBe(true)
+    } finally {
+      notifier.shutdown()
+    }
+  })
+
+  test("#given a dispatch that never reached the parent #when its receipt is checked #then the search stops at the time it was queued", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(6_000)
+    const notice = noticeFor(runTask(parent))
+    const { notifier } = notifierFor(fixture)
+    try {
+      notifier.queuePendingParentWake(parent, notice, {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+      expect(notifier.hasRunReceipts(parent)).toBe(true)
+
+      fixture.served.pages = 0
+      await notifier.flushPendingParentWake(parent)
+      expect(fixture.served.pages).toBe(1)
+      expect(notifier.hasRunReceipts(parent)).toBe(true)
+    } finally {
+      notifier.shutdown()
+    }
+  })
+
+  test("#given only a reminder's receipt was restored and the result was stored long before it #when it is checked #then the result is found, not listed as lost", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(12_000)
+    const task = runTask(parent)
+    const notice = noticeFor(task)
+    fixture.deliver(parent, notice, 1_000)
+    const pointer = identifyRunWakePart(parent, notice, recoveryPointerText(task.runId))
+    fixture.history[2_500] = { info: { id: id(2_500), role: "user", time: { created: fixture.timeOf(2_500) } },
+      parts: [{ ...runWakePromptPart(pointer, false), id: "prt_pointer" }] }
+    const { notifier, prompts } = notifierFor(fixture)
+    try {
+      notifier.restoreReceipt(parent, { notice, part: pointer, shouldReply: true, dispatchedAt: fixture.timeOf(2_500) })
+      await notifier.flushPendingParentWake(parent)
+
+      expect(notifier.hasRunReceipts(parent)).toBe(false)
+      expect(notifier.listUndeliveredWakes()).toEqual([])
+      expect(prompts).toEqual([])
+    } finally {
+      notifier.shutdown()
+    }
+  })
+
+  test("#given the stored notice is edited or removed after a check #when the next check runs #then it sees the change", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(3_000)
+    const notice = noticeFor(runTask(parent))
+    const key = identifyRunWakePart(parent, notice)
+    fixture.deliver(parent, notice, 2_000)
+    const read = async () => storedRunNotice(key, (await readParentWakeSessionMessages({ session: { messages: fixture.messages } },
+      { sessionID: parent, directory: tmpdir(), scanOlder: true }))?.messages ?? [])
+    expect(await read()).toBe("consumed")
+
+    const part = fixture.history[2_000]?.parts?.[0]
+    if (!part?.text) throw new Error("fixture notice missing")
+    fixture.history[2_000] = { ...fixture.history[2_000], parts: [{ ...part, text: part.text.replace("COMPLETED", "CANCELLED") }] }
+    expect(await read()).toBe("conflicting")
+    fixture.history.splice(2_000, 1)
+    expect(await read()).toBe("absent")
+  })
+})
+
+describe("the parent history reader", () => {
+  const input = () => ({ sessionID: `ses_${randomUUID()}`, directory: tmpdir(), scanOlder: true })
+
+  test("#given a page that fails half way #when the parent is read #then the history counts as incomplete and nothing is sent", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(3_000, { failPage: 3 })
+    const notice = noticeFor(runTask(parent))
+    const { notifier, prompts } = notifierFor(fixture)
+    try {
+      notifier.queuePendingParentWake(parent, notice, {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+      expect(prompts).toEqual([])
+      expect(notifier.listUndeliveredWakes().map(({ notifications }) => notifications)).toEqual([[notice]])
+
+      fixture.failing.page = undefined
+      await notifier.flushPendingParentWake(parent)
+      expect(prompts).toHaveLength(1)
+    } finally {
+      notifier.shutdown()
+    }
+  })
+
+  test("#given a parent of more than 64 pages and a result without a record #when it is flushed #then the whole parent is read and the result is sent", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(PAGE * 65 + 10)
+    const { notifier, prompts } = notifierFor(fixture)
+    try {
+      notifier.queuePendingParentWake(parent, noticeFor(runTask(parent)), {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+      expect(fixture.served.pages).toBeGreaterThanOrEqual(66)
+      expect(prompts).toHaveLength(1)
+    } finally {
+      notifier.shutdown()
+    }
+  })
+
+  test("#given large tool output, attachments and prompts #when a page is read #then the rows kept hold none of them", async () => {
+    const heavy = "x".repeat(20_000)
+    const row = { info: { id: "msg_a", role: "assistant", system: heavy, summary: { diffs: [{ patch: heavy }] }, time: { created: 1, completed: 2 } }, parts: [
+      { id: "prt_a", type: "tool", tool: "question", metadata: { provider: heavy }, state: { status: "error", error: "The user dismissed this question", input: { heavy }, output: heavy,
+        metadata: { interrupted: true, output: heavy }, time: { start: 1, end: 2 } } },
+      { id: "prt_b", type: "file", url: heavy, mime: "image/png" },
+      { id: "prt_c", type: "reasoning", text: "thought", metadata: { signature: heavy } },
+      { id: "prt_d", type: "text", text: "answer", metadata: { omoParentWake: "key" } }] }
+    const read = await readParentWakeSessionMessages({ session: { messages: async () => ({ data: [row], response: { headers: new Headers() } }) } }, input())
+
+    expect(JSON.stringify(read?.messages).length).toBeLessThan(1_000)
+    expect(read?.messages[0]?.parts).toEqual([
+      { id: "prt_a", type: "tool", tool: "question", state: { status: "error", error: "The user dismissed this question", metadata: { interrupted: true }, time: { start: 1, end: 2 } } },
+      { id: "prt_b", type: "file", mime: "image/png" },
+      { id: "prt_c", type: "reasoning", text: "thought" },
+      { id: "prt_d", type: "text", text: "answer", metadata: { omoParentWake: "key" } }] as never)
+  })
+})
+
+describe("checks that find nothing new", () => {
+  test("#given a receipt nothing answers #when an hour passes #then the parent is read a few times, not every 30 seconds", async () => {
+    jest.useFakeTimers()
+    const drain = () => new Promise<void>((resolve) => setImmediate(resolve))
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(1_000)
+    const notice = noticeFor(runTask(parent))
+    const { notifier, prompts } = notifierFor(fixture, () => fixture.deliver(parent, notice, fixture.history.length - 2, undefined, false))
+    try {
+      notifier.queuePendingParentWake(parent, notice, {}, true, 60_000)
+      await notifier.flushPendingParentWake(parent)
+      fixture.served.pages = 0
+      for (let elapsed = 0; elapsed < HOUR; elapsed += 1_000) {
+        jest.advanceTimersByTime(1_000)
+        await drain()
+      }
+      expect(fixture.served.pages).toBeGreaterThan(0)
+      expect(fixture.served.pages).toBeLessThan(20)
+      expect(prompts).toHaveLength(1)
+      expect(notifier.hasRunReceipts(parent)).toBe(true)
+    } finally {
+      notifier.shutdown()
+    }
+  })
+})

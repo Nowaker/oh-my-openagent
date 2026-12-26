@@ -120,7 +120,8 @@ export class ParentWakeNotifier {
     if (this.closed || !this.hasRunReceipts(sessionID)) return Promise.resolve()
     const current = this.receiptChecks.get(sessionID)
     if (current) return current
-    const since = runNoticesHistoryFloor(sessionID, this.dispatchedTracker.runWakeNotices(sessionID))
+    const notices = this.dispatchedTracker.runWakeNotices(sessionID)
+    const since = runNoticesHistoryFloor(sessionID, notices, undefined, (notice) => this.dispatchedTracker.ownDispatchQueuedAt(sessionID, notice))
     const before = this.dispatchedTracker.receiptState(sessionID)
     let retried = false
     const revision = this.unchangedHistory?.beforeRead(sessionID)
