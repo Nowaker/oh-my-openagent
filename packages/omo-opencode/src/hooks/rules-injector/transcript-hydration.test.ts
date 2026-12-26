@@ -53,6 +53,22 @@ describe("createTranscriptHydrationStore", () => {
     expect(result.size).toBe(0)
   })
 
+  it("#given a long transcript #when hydrating #then requests only the existing 200-message window", async () => {
+    const data = [
+      { output: ruleMarker("too-old.md") },
+      { output: ruleMarker("boundary.md") },
+      ...Array.from({ length: 198 }, () => ({ output: "" })),
+      { output: ruleMarker("latest.md") },
+    ]
+    const messages = mock(async ({ query }: { query?: { limit: number } }) => ({
+      data: query ? data.slice(-query.limit) : data,
+    }))
+    const store = createTranscriptHydrationStore({ client: { session: { messages } } })
+
+    expect(await store.hydrateSession("session-1")).toEqual(new Set(["latest.md", "boundary.md"]))
+    expect(messages.mock.calls).toEqual([[{ path: { id: "session-1" }, query: { limit: 200 } }]])
+  })
+
   it("#given hydrateSession called twice #when second call runs #then session.messages fetched only once", async () => {
     // given
     let callCount = 0
