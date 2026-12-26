@@ -29,12 +29,16 @@ type AgentConfig = Parameters<NonNullable<PluginInstance["config"]>>[0]["agent"]
 type AgentPin = { readonly model: string; readonly variant: string }
 export type PrepareAutoSwitch = (input: unknown, output: { decision?: "allow" | "deny" }) => Promise<void>
 
+// The family, whatever its version: prepare() accepts only the version each agent is registered with.
+const OPUS = /^claude-opus-\d+(?:-\d{1,2})?$/
+const SOL = /^gpt-\d+(?:\.\d+)?-sol$/
+
 function isOpusHigh(route: Route): boolean {
-  return route.providerID === "anthropic" && route.modelID === "claude-opus-5-5" && route.variant === "high"
+  return route.providerID === "anthropic" && OPUS.test(route.modelID) && route.variant === "high"
 }
 
 function isSol(route: Route): boolean {
-  return route.providerID === "openai" && route.modelID === "gpt-6.2-sol"
+  return route.providerID === "openai" && SOL.test(route.modelID)
 }
 
 const REVERSE_SOL_VARIANTS: ReadonlySet<string> = new Set(["medium", "high", "xhigh", "max"])
