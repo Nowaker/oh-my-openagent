@@ -241,6 +241,7 @@ export class MonitorOutputInjector {
           this.requeueBatch(pending.record, batch)
           return
         }
+        this.deps.onDelivered?.(pending.record, batch)
       } finally {
         inFlight.delete(output)
         if (inFlight.size === 0 && this.inFlightOutputs.get(monitorId) === inFlight) this.inFlightOutputs.delete(monitorId)

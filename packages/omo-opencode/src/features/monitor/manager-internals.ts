@@ -11,6 +11,7 @@ import type {
 import { MonitorBatcher, type SchedulerDeps, type TimerHandle } from "./batcher"
 import { createMonitorPipeline } from "./pipeline"
 import { spawnMonitoredProcess, type MonitoredProcess } from "./process"
+import type { MonitorJob } from "./monitor-job"
 import { MonitorRingBuffer } from "./ring-buffer"
 import type { MonitorRateLimiter } from "./rate-limiter"
 import type { MonitorId, MonitorRecord, OutputBatch } from "./types"
@@ -37,6 +38,8 @@ export interface InternalMonitorState {
   /** Events the rate limit dropped since the last delivered batch. */
   suppressedEvents: number
   stopped: boolean
+  /** What is kept about it for a later process. */
+  job: MonitorJob
 }
 
 export interface MonitorManagerDeps {
@@ -45,6 +48,7 @@ export interface MonitorManagerDeps {
   createInjector?: (
     record: MonitorRecord,
     scheduleFlush: (monitorId: string, delayMs: number, operation: () => Promise<void>) => void,
+    onDelivered: (record: MonitorRecord, batch: OutputBatch) => void,
   ) => MonitorInjector
   scheduler?: SchedulerDeps
   registerManagerForCleanup?: typeof registerManagerForCleanup
@@ -52,6 +56,8 @@ export interface MonitorManagerDeps {
   log?: typeof log
   /** Directory monitor output files go under (default: the OS temp dir). */
   outputRoot?: string
+  /** Directory the records of monitors go under (default: opencode's data directory). */
+  jobsRoot?: string
 }
 
 export interface MonitorManagerOptions {

@@ -70,14 +70,23 @@ function spawnDetachedProcess(
 }
 
 export function spawnMonitoredProcess(
-  opts: { command: string; cwd?: string; env?: Record<string, string>; maxRuntimeMs: number },
+  opts: {
+    command: string
+    /** Follows a command that already runs, instead of starting it. */
+    attach?: readonly string[]
+    cwd?: string
+    env?: Record<string, string>
+    maxRuntimeMs: number
+    /** Right before its runtime limit ends it. */
+    onExpired?: () => void
+  },
   deps: SpawnDeps,
 ): MonitoredProcess {
   if (opts.command.trim() === "") {
     throw new Error("Cannot spawn an empty monitor command")
   }
   // A monitor command is shell code (pipes, loops, `&&`), so it runs through a shell, the one bash runs.
-  const argv = openCodeShellArgv(deps.shell ?? openCodeShellTypeResolver.resolveShellPath(), opts.command)
+  const argv = opts.attach ?? openCodeShellArgv(deps.shell ?? openCodeShellTypeResolver.resolveShellPath(), opts.command)
 
   let subprocess: SpawnedMonitorProcess
   let actualExited = false
@@ -134,6 +143,7 @@ export function spawnMonitoredProcess(
   if (Number.isFinite(opts.maxRuntimeMs) && opts.maxRuntimeMs > 0) {
     watchdogTimer = deps.setTimer(() => {
       clearWatchdog()
+      opts.onExpired?.()
       kill("SIGTERM")
       settlePublicExit({ code: null, signal: MONITOR_EXPIRED_SIGNAL })
     }, opts.maxRuntimeMs)

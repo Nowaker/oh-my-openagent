@@ -16,6 +16,7 @@ import {
   MONITOR_OUTPUT_POST_DISPATCH_HOLD_MS,
   MONITOR_OUTPUT_USER_MESSAGE_IN_PROGRESS_WINDOW_MS,
 } from "./manager-internals"
+import type { MonitorJob } from "./monitor-job"
 import { MonitorOutputInjector } from "./output-injector"
 import { createMonitorPipeline } from "./pipeline"
 import { spawnMonitoredProcess, type MonitoredProcess } from "./process"
@@ -36,6 +37,7 @@ interface MonitorStateFactoryInput {
   now: () => number
   onOutputFinished: () => void
   outputFile?: MonitorOutputFile
+  job: MonitorJob
 }
 
 export function createMonitorState(input: MonitorStateFactoryInput): InternalMonitorState {
@@ -53,6 +55,7 @@ export function createMonitorState(input: MonitorStateFactoryInput): InternalMon
       ring,
       batcher,
       ...(outputFile ? { sink: outputFile } : {}),
+      stdoutStart: input.job.info()?.lines.bytes ?? 0,
     },
     {
       stdout: monitoredProcess.stdout,
@@ -76,6 +79,7 @@ export function createMonitorState(input: MonitorStateFactoryInput): InternalMon
     rateLimiter,
     suppressedEvents: 0,
     stopped: false,
+    job: input.job,
   }
 
   pipeline.onBatch((batch) => {
@@ -98,6 +102,7 @@ export function createMonitorState(input: MonitorStateFactoryInput): InternalMon
     state.suppressedEvents = 0
     state.record.eventsDelivered += batch.lines.length
     state.record.counters = state.ring.getCounters()
+    state.job.queued(batch.batchSeq)
     state.injector.queueBatch(state.record, outputBatch)
   })
 
@@ -127,6 +132,11 @@ export function observeProcessExit(
       throw error
     } finally {
       state.finishOutput()
+      // Its end is on record until the session has it, which it does not when a shutdown cut this off.
+      void Promise.all([state.injector.whenDrained(monitorId), state.process.reaped]).then(
+        () => { if (state.job.told) state.job.settle() },
+        (error) => logger("[monitor] An ended monitor stays on record", { monitorId, error }),
+      )
       onTerminal(state.record.parentSessionId)
     }
   }
@@ -159,12 +169,11 @@ export function observeProcessExit(
 
 export function spawnMonitorProcess(
   deps: MonitorManagerDeps | undefined,
-  command: string,
-  maxRuntimeMs: number,
+  command: Pick<Parameters<typeof spawnMonitoredProcess>[0], "command" | "attach" | "env" | "maxRuntimeMs" | "onExpired">,
 ): MonitoredProcess {
   const spawn = deps?.spawnMonitoredProcess ?? spawnMonitoredProcess
   return spawn(
-    { command, maxRuntimeMs },
+    command,
     {
       setTimer(fn, ms) {
         const timer = setTimeout(fn, ms)
@@ -182,10 +191,11 @@ export function createMonitorInjector(
   options: MonitorManagerOptions,
   record: MonitorRecord,
   scheduleFlush: (monitorId: string, delayMs: number, operation: () => Promise<void>) => void,
+  onDelivered: (record: MonitorRecord, batch: OutputBatch) => void,
 ): MonitorInjector {
   const { deps, pluginContext, busyParentWakeDelayMs, reserveOwnerWork, onBackgroundItemsChanged } = options
   if (deps?.createInjector) {
-    return deps.createInjector(record, scheduleFlush)
+    return deps.createInjector(record, scheduleFlush, onDelivered)
   }
 
   return new MonitorOutputInjector({
@@ -199,5 +209,6 @@ export function createMonitorInjector(
     ...(reserveOwnerWork ? { reserveOwnerWork } : {}),
     ...(onBackgroundItemsChanged ? { onEndOffered: onBackgroundItemsChanged } : {}),
     scheduleFlush,
+    onDelivered,
   })
 }

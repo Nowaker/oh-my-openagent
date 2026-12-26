@@ -13,6 +13,8 @@ export interface MonitorBatcherOptions {
   batchMaxBytes: number
   flushIntervalMs: number
   scheduler?: SchedulerDeps
+  /** The last batch an earlier process made. */
+  startAfter?: number
 }
 
 function createRealScheduler(): SchedulerDeps {
@@ -38,13 +40,14 @@ export class MonitorBatcher {
   private readonly scheduler: SchedulerDeps
   private readonly lines: OutputLine[] = []
   private batchCallback: ((batch: OutputBatch) => void) | undefined
-  private batchSeq = 0
+  private batchSeq: number
   private pendingBytes = 0
   private firstPendingAt: number | undefined
   private timer: TimerHandle | undefined
   private destroyed = false
 
   constructor(opts: MonitorBatcherOptions) {
+    this.batchSeq = opts.startAfter ?? 0
     this.batchMaxLines = opts.batchMaxLines
     this.batchMaxBytes = opts.batchMaxBytes
     this.flushIntervalMs = opts.flushIntervalMs

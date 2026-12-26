@@ -18,6 +18,8 @@ export type MonitorOutputInjectorDeps = {
   readonly userMessageInProgressWindowMs: number
   readonly postDispatchHoldMs: number
   readonly reserveOwnerWork?: ReserveOwnerWork
+  /** The session has this batch, or never can. */
+  readonly onDelivered?: (record: MonitorRecord, batch: OutputBatch) => void
   /** Undefined keeps the unbounded legacy deferral. */
   readonly maxActiveDeferMs?: number
   readonly dispatchInternalPrompt?: (

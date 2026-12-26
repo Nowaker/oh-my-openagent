@@ -40,6 +40,7 @@ function createHarness(options: {
   let parentActive = true
   const deps: MonitorManagerDeps = {
     outputRoot,
+    jobsRoot: join(outputRoot, "jobs"),
     spawnMonitoredProcess() {
       spawns++
       if (options.spawnError) throw options.spawnError
