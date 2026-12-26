@@ -35,6 +35,7 @@ export class LspClientTransport {
   protected connection: JsonRpcConnection | null = null
   protected readonly stderrBuffer: string[] = []
   protected processExited = false
+  private outOfMemory = false
   protected readonly diagnosticsStore = new Map<string, Diagnostic[]>()
   protected readonly requestTimeoutMs: number
   protected readonly initializeTimeoutMs: number
@@ -148,6 +149,9 @@ export class LspClientTransport {
       }
     })
 
+    this.connection.onNotification("window/logMessage", (params) => {
+      if (typeof params === "object" && params !== null && "message" in params) this.noteOutOfMemory(params.message)
+    })
     this.connection.onNotification("$/progress", (params) => this.recordProgress(params))
 
     this.connection.onRequest("workspace/configuration", (params) => {
@@ -179,6 +183,7 @@ export class LspClientTransport {
     if (!this.proc) return
     this.proc.stderr.setEncoding("utf-8")
     this.proc.stderr.on("data", (chunk: string) => {
+      this.noteOutOfMemory(chunk)
       this.stderrBuffer.push(chunk)
       if (this.stderrBuffer.length > 100) {
         this.stderrBuffer.shift()
@@ -270,13 +275,15 @@ export class LspClientTransport {
   }
 
   /**
-   * Whether the server ended because it reached its JavaScript heap limit. Settled once `stop()` is.
-   * typescript-language-server names only the signal its tsserver died of, which for that is SIGABRT.
+   * Whether the server said that it reached its JavaScript heap limit, which it does not survive. Settled once
+   * `stop()` is. typescript-language-server passes on in a log message what its tsserver wrote to stderr.
    */
   ranOutOfMemory(): boolean {
-    return /JavaScript heap out of memory|tsserver process has exited \(.*signal: SIGABRT\)/.test(
-      this.stderrBuffer.join(""),
-    )
+    return this.outOfMemory
+  }
+
+  private noteOutOfMemory(output: unknown): void {
+    if (typeof output === "string" && output.includes("JavaScript heap out of memory")) this.outOfMemory = true
   }
 
   isAlive(): boolean {

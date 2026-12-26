@@ -63,15 +63,25 @@ describe("LspManager after a server ran out of memory", () => {
 })
 
 describe("LspClient.ranOutOfMemory", () => {
+  const HEAP = "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"
+  const EXITED = "Error: tsserver process has exited (exit code: null, signal: SIGABRT). Stopping the server."
+  const logged = (message: string) => {
+    const body = JSON.stringify({ jsonrpc: "2.0", method: "window/logMessage", params: { type: 1, message } })
+    return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+  }
+
   it.each([
-    ["Error: tsserver process has exited (exit code: null, signal: SIGABRT). Stopping the server.", true],
-    ["FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory", true],
-    ["Error: tsserver process has exited (exit code: null, signal: SIGTERM). Stopping the server.", false],
-  ])("#given a server whose last words are %p #when it was stopped #then the answer is %p", async (words, expected) => {
-    const script = `process.stderr.write(${JSON.stringify(`${words}\n`)}, () => process.exit(1))`
-    const client = new LspClient(process.cwd(), { ...SERVER, command: [process.execPath, "-e", script] })
-    await client.start()
-    await client.stop()
-    expect(client.ranOutOfMemory()).toBe(expected)
-  })
+    ["its own heap message", "", HEAP, true],
+    ["its tsserver's heap message in a log message", logged(`[lspserver] [tsclient] ${HEAP}`), EXITED, true],
+    ["only the signal its tsserver ended with", logged("Using Typescript version 5"), EXITED, false],
+  ])(
+    "#given a server that leaves %s #when it was stopped #then only a heap message counts",
+    async (_name, stdout, stderr, expected) => {
+      const script = `process.stdout.write(${JSON.stringify(stdout)}, () => process.stderr.write(${JSON.stringify(stderr)}, () => process.exit(1)))`
+      const client = new LspClient(process.cwd(), { ...SERVER, command: [process.execPath, "-e", script] })
+      await client.start()
+      await client.stop()
+      expect(client.ranOutOfMemory()).toBe(expected)
+    },
+  )
 })

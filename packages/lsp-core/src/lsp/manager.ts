@@ -172,7 +172,7 @@ export class LspManager {
     signal: AbortSignal | undefined,
   ): Promise<void> {
     if (this.memoryCheck === undefined) return
-    const reason = await awaitWithSignal(this.memoryCheck(root, server.command), signal)
+    const reason = await awaitWithSignal(this.memoryCheck(root, server.command, signal), signal)
     if (reason !== undefined) throw new LspStartRefusedError(reason)
   }
 

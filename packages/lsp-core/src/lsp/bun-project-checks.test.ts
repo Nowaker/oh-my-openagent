@@ -7,6 +7,7 @@ import {
   __resetBunCommandProbeCacheForTests,
   bunHasCommand,
   findBunProjectRoot,
+  probeBunCommand,
   projectShadowsBunCommand,
   resolveBunProjectCommand,
 } from "./bun-project-checks.js"
@@ -110,6 +111,21 @@ describe("bunHasCommand", () => {
     expect(await bunHasCommand(bun.path, "lint", 500)).toBe(false)
     expect(performance.now() - started).toBeLessThan(5_000)
     writeFileSync(release, "")
+  }, 30_000)
+
+  it("#given a caller that leaves during a probe #when it leaves #then the probe ends, and the next one answers and is remembered", async () => {
+    const release = join(createProject({}), "release")
+    const bun = createFakeBun({ commands: ["check"], hangHelpUntil: release, wrapperForks: true })
+    const caller = new AbortController()
+    const left = probeBunCommand(bun.path, "check", { signal: caller.signal })
+    caller.abort()
+    expect(await left).toBeUndefined()
+
+    writeFileSync(release, "")
+    const { signal } = new AbortController()
+    expect(await probeBunCommand(bun.path, "check", { signal })).toBe(true)
+    expect(await probeBunCommand(bun.path, "check", { signal })).toBe(true)
+    expect(bun.calls()).toHaveLength(1)
   }, 30_000)
 
   it("#given the bun binary is replaced in place #when probed again #then the new binary is probed", async () => {

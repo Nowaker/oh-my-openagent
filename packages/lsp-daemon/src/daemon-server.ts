@@ -43,7 +43,7 @@ export async function startDaemonServer(
 
 	const lease = await acquireStartupLease(paths, (token) => pingDaemon(paths, token));
 
-	const connections = new Set<Socket>();
+	const connections = new Map<Socket, Map<string, AbortController>>();
 	// #15470: the processes holding a lease (daemon-lease.ts). The daemon ends when the last one's connection closes,
 	// whatever language servers still run; one that never saw a lease falls back to the idle exit below.
 	const leases = new Set<Socket>();
@@ -56,8 +56,8 @@ export async function startDaemonServer(
 
 	let routeOwner = lease.owner;
 	const server = createServer((socket) => {
-		connections.add(socket);
 		const activeRequests = new Map<string, AbortController>();
+		connections.set(socket, activeRequests);
 		touch();
 		const decoder = createLineDecoder((message) => {
 			touch();
@@ -71,8 +71,7 @@ export async function startDaemonServer(
 		socket.on("data", (chunk) => decoder.push(chunk));
 		socket.on("error", () => socket.destroy());
 		socket.on("close", () => {
-			for (const controller of activeRequests.values()) controller.abort();
-			activeRequests.clear();
+			cancelAll(activeRequests);
 			connections.delete(socket);
 			touch();
 			if (leases.delete(socket) && leases.size === 0) endWithLastLease();
@@ -102,7 +101,11 @@ export async function startDaemonServer(
 		if (closed) return;
 		closed = true;
 		clearInterval(idleTimer);
-		for (const socket of connections) socket.destroy();
+		for (const [socket, activeRequests] of connections) {
+			// Here and not when the socket closes, which can come too late: what a request started ends with it.
+			cancelAll(activeRequests);
+			socket.destroy();
+		}
 		connections.clear();
 		await closeServer(server);
 		removeDaemonMetadataForOwner(paths, owner);
@@ -135,6 +138,11 @@ export async function startDaemonServer(
 
 	installSignalHandlers(close);
 	return { server, close };
+}
+
+function cancelAll(activeRequests: Map<string, AbortController>): void {
+	for (const controller of activeRequests.values()) controller.abort();
+	activeRequests.clear();
 }
 
 async function respond(
