@@ -12,6 +12,7 @@ Accepted limits:
 
 - A task that shows no end keeps its slot until somebody cancels it; that is what the notice is for.
 - After a restart of the tab a silence that was already reported may be reported again: what was told is kept in memory only.
+- When an internal reminder starts a subagent in the moment its answer with open todos is settled, that work goes on, but its new answer is not reported.
 - A subagent with open todos whose last prompt was never started, or that stopped in the middle of its turn or without any text, still waits without a limit.
 - A request that fails and recovers between two polls is not seen as a retry, so the stages around it can restart the clock.
 - An open tool call is looked for in the ten newest messages. With more prompts than that queued behind the running turn it is missed, and a tool that the engine's `stage` does not show either may be reported as silence.
