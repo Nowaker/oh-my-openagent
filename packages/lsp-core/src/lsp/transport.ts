@@ -17,6 +17,8 @@ export interface LspClientTimeoutOptions {
   timerProvider?: TimerProvider
 }
 
+const OUT_OF_MEMORY_MESSAGE = "JavaScript heap out of memory"
+
 type WorkspaceApplyEditHandler = (params: unknown) => Promise<WorkspaceApplyEditResponse>
 
 class LspClientNotStartedError extends Error {
@@ -36,6 +38,8 @@ export class LspClientTransport {
   protected readonly stderrBuffer: string[] = []
   protected processExited = false
   private outOfMemory = false
+  /** The end of what each output said last, for a message that arrives in two pieces. */
+  private readonly lastWords = { stderr: "", log: "" }
   protected readonly diagnosticsStore = new Map<string, Diagnostic[]>()
   protected readonly requestTimeoutMs: number
   protected readonly initializeTimeoutMs: number
@@ -150,7 +154,8 @@ export class LspClientTransport {
     })
 
     this.connection.onNotification("window/logMessage", (params) => {
-      if (typeof params === "object" && params !== null && "message" in params) this.noteOutOfMemory(params.message)
+      if (typeof params === "object" && params !== null && "message" in params)
+        this.noteOutOfMemory("log", params.message)
     })
     this.connection.onNotification("$/progress", (params) => this.recordProgress(params))
 
@@ -183,7 +188,7 @@ export class LspClientTransport {
     if (!this.proc) return
     this.proc.stderr.setEncoding("utf-8")
     this.proc.stderr.on("data", (chunk: string) => {
-      this.noteOutOfMemory(chunk)
+      this.noteOutOfMemory("stderr", chunk)
       this.stderrBuffer.push(chunk)
       if (this.stderrBuffer.length > 100) {
         this.stderrBuffer.shift()
@@ -282,8 +287,12 @@ export class LspClientTransport {
     return this.outOfMemory
   }
 
-  private noteOutOfMemory(output: unknown): void {
-    if (typeof output === "string" && output.includes("JavaScript heap out of memory")) this.outOfMemory = true
+  private noteOutOfMemory(source: "stderr" | "log", output: unknown): void {
+    if (typeof output !== "string") return
+    // typescript-language-server puts its own names in front of every piece it passes on.
+    const said = this.lastWords[source] + output.replace(/^(?:\[[\w-]+\] )+/, "")
+    if (said.includes(OUT_OF_MEMORY_MESSAGE)) this.outOfMemory = true
+    this.lastWords[source] = said.slice(-OUT_OF_MEMORY_MESSAGE.length)
   }
 
   isAlive(): boolean {
