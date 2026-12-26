@@ -1,5 +1,5 @@
 import { resolveRegisteredAgentName, updateSessionAgent } from "../../features/claude-code-session-state"
-import { getCompactionAgentConfigCheckpoint } from "../../shared/compaction-agent-config-checkpoint"
+import { getUsableCompactionAgentConfigCheckpoint } from "../../shared/compaction-agent-config-checkpoint"
 import {
   createInternalAgentContinuationTextPart,
   withInternalNoReplyMarker,
@@ -33,7 +33,7 @@ export function createRecoveryLogic(
       return false
     }
 
-    const checkpoint = getCompactionAgentConfigCheckpoint(sessionID)
+    const checkpoint = getUsableCompactionAgentConfigCheckpoint(sessionID)
     if (!checkpoint?.agent) {
       return false
     }
@@ -44,7 +44,13 @@ export function createRecoveryLogic(
       return false
     }
 
-    const currentPromptConfig = await resolveSessionPromptConfig(ctx, sessionID)
+    let currentPromptConfig: Awaited<ReturnType<typeof resolveSessionPromptConfig>>
+    try {
+      currentPromptConfig = await resolveSessionPromptConfig(ctx, sessionID)
+    } catch (error) {
+      if (!(error instanceof Error)) throw error
+      return false
+    }
     const validatedCheckpointModel = validateCheckpointModel(checkpoint.model, currentPromptConfig.model)
     const { model: checkpointModel, ...checkpointWithoutModel } = checkpoint
     const checkpointWithAgent = {

@@ -2,6 +2,7 @@ import type { BackgroundManager } from "../../features/background-agent"
 import { isBackgroundCompacted } from "../../shared/background-compaction"
 import {
   clearCompactionAgentConfigCheckpoint,
+  invalidateCompactionAgentConfigCheckpoint,
   setCompactionAgentConfigCheckpoint,
 } from "../../shared/compaction-agent-config-checkpoint"
 import { resolveMessageEventSessionID } from "../../shared/event-session-id"
@@ -47,16 +48,14 @@ export function createCompactionContextInjector(options?: {
   }
 
   const capture = async (sessionID: string): Promise<void> => {
-    if (sessionID) {
-      clearCompactionAgentConfigCheckpoint(sessionID)
-    }
-
+    if (sessionID) invalidateCompactionAgentConfigCheckpoint(sessionID)
     if (!ctx || !sessionID) {
       return
     }
 
     const promptConfig = await resolveSessionPromptConfig(ctx, sessionID)
     if (!promptConfig.agent && !promptConfig.model && !promptConfig.tools) {
+      clearCompactionAgentConfigCheckpoint(sessionID)
       return
     }
 

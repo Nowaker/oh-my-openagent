@@ -4,7 +4,7 @@ export type CompactionAgentConfigCheckpoint = {
   tools?: Record<string, boolean>
 }
 
-const checkpoints = new Map<string, CompactionAgentConfigCheckpoint>()
+const checkpoints = new Map<string, { config: CompactionAgentConfigCheckpoint; usable: boolean }>()
 
 function cloneCheckpoint(checkpoint: CompactionAgentConfigCheckpoint): CompactionAgentConfigCheckpoint {
   return {
@@ -26,12 +26,22 @@ export function setCompactionAgentConfigCheckpoint(
   sessionID: string,
   checkpoint: CompactionAgentConfigCheckpoint,
 ): void {
-  checkpoints.set(sessionID, cloneCheckpoint(checkpoint))
+  checkpoints.set(sessionID, { config: cloneCheckpoint(checkpoint), usable: true })
 }
 
 export function getCompactionAgentConfigCheckpoint(sessionID: string): CompactionAgentConfigCheckpoint | undefined {
   const checkpoint = checkpoints.get(sessionID)
-  return checkpoint ? cloneCheckpoint(checkpoint) : undefined
+  return checkpoint ? cloneCheckpoint(checkpoint.config) : undefined
+}
+
+export function getUsableCompactionAgentConfigCheckpoint(sessionID: string): CompactionAgentConfigCheckpoint | undefined {
+  const checkpoint = checkpoints.get(sessionID)
+  return checkpoint?.usable ? cloneCheckpoint(checkpoint.config) : undefined
+}
+
+export function invalidateCompactionAgentConfigCheckpoint(sessionID: string): void {
+  const checkpoint = checkpoints.get(sessionID)
+  if (checkpoint) checkpoint.usable = false
 }
 
 export function clearCompactionAgentConfigCheckpoint(sessionID: string): void {

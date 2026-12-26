@@ -3,6 +3,7 @@ import type { CompactionAgentConfigCheckpoint } from "../../shared/compaction-ag
 import { log } from "../../shared/logger"
 import { normalizeSDKResponse } from "../../shared/normalize-sdk-response"
 import { normalizePromptTools } from "../../shared/prompt-tools"
+import { scanSessionMessagePages } from "../../shared/recent-session-messages"
 import { getSessionModel } from "../../shared/session-model-state"
 import { getSessionTools } from "../../shared/session-tools-store"
 import { isCompactionAgent } from "./session-id"
@@ -10,6 +11,7 @@ import { resolveValidatedModel } from "./validated-model"
 
 type SessionMessage = {
   info?: {
+    id?: string
     agent?: string
     model?: {
       providerID?: string
@@ -35,48 +37,29 @@ export async function resolveSessionPromptConfig(
   sessionID: string,
 ): Promise<CompactionAgentConfigCheckpoint> {
   const storedModel = getSessionModel(sessionID)
-  const promptConfig: CompactionAgentConfigCheckpoint = {
+  const initialConfig: CompactionAgentConfigCheckpoint = {
     agent: getSessionAgent(sessionID),
     tools: getSessionTools(sessionID),
   }
+  let promptConfig = { ...initialConfig }
 
   try {
-    const response = await ctx.client.session.messages({ path: { id: sessionID } })
-    const messages = normalizeSDKResponse(response, [] as SessionMessage[], {
-      preferResponseOnMissingData: true,
-    })
-
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const info = messages[index].info
-
-      if (!promptConfig.agent && info?.agent && !isCompactionAgent(info.agent)) {
-        promptConfig.agent = info.agent
-      }
-
-      if (!promptConfig.model) {
-        const model = resolveValidatedModel(info)
-        if (model) {
-          promptConfig.model = model
-        }
-      }
-
-      if (!promptConfig.tools) {
-        const tools = normalizePromptTools(info?.tools)
-        if (tools) {
-          promptConfig.tools = tools
-        }
-      }
-
-      if (promptConfig.agent && promptConfig.model && promptConfig.tools) {
-        break
-      }
-    }
+    await scanSessionMessagePages<SessionMessage>(
+      ctx.client,
+      { sessionID, caller: "resolveSessionPromptConfig" },
+      (recent, { firstPage }) => {
+        if (firstPage) promptConfig = { ...initialConfig }
+        fillPromptConfig(promptConfig, recent)
+        if (promptConfig.agent && promptConfig.model && promptConfig.tools) return "stop"
+      },
+    )
   } catch (error) {
     log("[compaction-context-injector] Failed to resolve prompt config from messages", {
       sessionID,
       directory: ctx.directory,
       error: String(error),
     })
+    throw error
   }
 
   if (!promptConfig.model && storedModel) {
@@ -84,6 +67,22 @@ export async function resolveSessionPromptConfig(
   }
 
   return promptConfig
+}
+
+function fillPromptConfig(config: CompactionAgentConfigCheckpoint, messages: SessionMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const info = messages[index].info
+    if (!config.agent && info?.agent && !isCompactionAgent(info.agent)) config.agent = info.agent
+    if (!config.model) {
+      const model = resolveValidatedModel(info)
+      if (model) config.model = model
+    }
+    if (!config.tools) {
+      const tools = normalizePromptTools(info?.tools)
+      if (tools) config.tools = tools
+    }
+    if (config.agent && config.model && config.tools) break
+  }
 }
 
 export async function resolveLatestSessionPromptConfig(
