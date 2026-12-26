@@ -16,8 +16,8 @@ export function createUnstableAgentBabysitter(args: {
       directory: ctx.directory,
       client: {
         session: {
-          messages: async ({ path }) => {
-            const result = await ctx.client.session.messages({ path })
+          messages: async (request) => {
+            const result = await ctx.client.session.messages(request)
             if (Array.isArray(result)) return result
             if (typeof result === "object" && result !== null) {
               return result
