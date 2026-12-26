@@ -6,34 +6,44 @@ export interface FileDiagnostic {
   readonly diagnostic: Diagnostic
 }
 
+export interface BunCheckReport {
+  readonly diagnostics: readonly FileDiagnostic[]
+  /** Errors that name no file, such as a type library that is not installed. */
+  readonly projectErrors: readonly string[]
+}
+
+const TSC_PROJECT_ERROR = /^error (TS\d+: .*)$/
 const TSC_LINE = /^(.+?)\((\d+),(\d+)\): (error|warning|message) (TS\d+): (.*)$/
 const TSC_SEVERITY: Record<string, number> = { error: 1, warning: 2, message: 3 }
 
-export function parseBunCheckOutput(stdout: string, cwd: string): FileDiagnostic[] {
+export function parseBunCheckReport(stdout: string, cwd: string): BunCheckReport {
   const results: Array<{ file: string; diagnostic: Diagnostic }> = []
+  const projectErrors: string[] = []
+  let previous: Diagnostic | undefined
   for (const line of stdout.split(/\r?\n/)) {
     const match = TSC_LINE.exec(line)
     if (match) {
       const [, path, lineNumber, column, severity, code, message] = match
       const start = { line: Number(lineNumber) - 1, character: Number(column) - 1 }
-      results.push({
-        file: resolve(cwd, path ?? ""),
-        diagnostic: {
-          range: { start, end: start },
-          severity: TSC_SEVERITY[severity ?? "error"] ?? 1,
-          code: code ?? "",
-          source: "bun check",
-          message: message ?? "",
-        },
-      })
+      previous = {
+        range: { start, end: start },
+        severity: TSC_SEVERITY[severity ?? "error"] ?? 1,
+        code: code ?? "",
+        source: "bun check",
+        message: message ?? "",
+      }
+      results.push({ file: resolve(cwd, path ?? ""), diagnostic: previous })
       continue
     }
-    const previous = results[results.length - 1]
-    if (previous !== undefined && /^\s+\S/.test(line)) {
-      previous.diagnostic.message = `${previous.diagnostic.message}\n${line.trim()}`
+    const projectError = TSC_PROJECT_ERROR.exec(line)
+    if (projectError) {
+      projectErrors.push(projectError[1] ?? "")
+      previous = undefined
+    } else if (previous !== undefined && /^\s+\S/.test(line)) {
+      previous.message = `${previous.message}\n${line.trim()}`
     }
   }
-  return results
+  return { diagnostics: results, projectErrors }
 }
 
 interface EslintJsonMessage {

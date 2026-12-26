@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs"
+
+import { BunFileChecks, bunFileCheckTarget } from "../lsp/bun-file-checks.js"
+import type { LspDiagnosticsResult } from "../lsp/client.js"
 import {
   formatServerLookupError,
   isDirectoryPath,
@@ -14,15 +18,22 @@ import { inferExtensionFromDirectory } from "../lsp/infer-extension.js"
 import { UNCONFIRMED_DIAGNOSTICS_PREFIX } from "../lsp/unconfirmed.js"
 import { missingDependencyResult } from "../missing-dependency-result.js"
 import { type BunDirectoryDiagnosticsOptions, runBunDirectoryDiagnostics } from "./bun-directory-diagnostics.js"
-import { diagnosticsText } from "./diagnostics-text.js"
+import { type CheckedFile, diagnosticsText } from "./diagnostics-text.js"
 import { clientOptions, requireString, severityFilter } from "./parameters.js"
 import { text } from "./result.js"
 import type { LspDiagnosticsDetails, ToolExecutionResult } from "./types.js"
 
+/** One for the process: the runs of all its callers wait for each other. */
+let sharedFileChecks: BunFileChecks | undefined
+
+export interface BunDiagnosticsOptions extends BunDirectoryDiagnosticsOptions {
+  readonly fileChecks?: BunFileChecks
+}
+
 export async function executeLspDiagnostics(
   params: Record<string, unknown>,
   signal?: AbortSignal,
-  bunOptions: BunDirectoryDiagnosticsOptions = {},
+  bunOptions: BunDiagnosticsOptions = {},
 ): Promise<ToolExecutionResult> {
   const filePath = requireString(params, "filePath")
   const severity = severityFilter(params)
@@ -81,6 +92,17 @@ export async function executeLspDiagnostics(
       return text(output.output, details)
     }
 
+    const target = await bunFileCheckTarget(absPath, bunOptions)
+    if (target !== undefined) {
+      const checks = bunOptions.fileChecks ?? (sharedFileChecks ??= new BunFileChecks())
+      // A missing file would keep the others in its run from being confirmed.
+      const result = existsSync(absPath)
+        ? await checks.check(target, signal)
+        : { items: [], notChecked: `there is no file ${absPath}.` }
+      const answer = fileAnswer(result, { serverId: "bun check", filePath, absPath, severity })
+      return text(answer.text, { ...answer.details, projectCommands: ["bun check"] })
+    }
+
     const { result, serverId } = await withLspClient(
       filePath,
       async (client, _workspaceRoot, resolvedFilePath) => ({
@@ -105,19 +127,8 @@ export async function executeLspDiagnostics(
       return text(message, details, true)
     }
 
-    const diagnostics = filterDiagnosticsBySeverity(result.items, severity)
-    const total = diagnostics.length
-    const answer = diagnosticsText(result, { serverId, filePath: absPath, severity })
-    const details: LspDiagnosticsDetails = {
-      filePath,
-      severity,
-      mode: "file",
-      diagnostics: diagnostics.map((diagnostic) => ({ file: absPath, diagnostic })),
-      totalDiagnostics: total,
-      truncated: total > DEFAULT_MAX_DIAGNOSTICS,
-      ...(answer.startsWith(UNCONFIRMED_DIAGNOSTICS_PREFIX) ? { unconfirmed: true } : {}),
-    }
-    return text(answer, details)
+    const answer = fileAnswer(result, { serverId, filePath, absPath, severity })
+    return text(answer.text, answer.details)
   } catch (error) {
     const missingDependency = missingDependencyResult(error, fileFailureDetails(filePath, severity))
     if (missingDependency) return missingDependency
@@ -125,6 +136,26 @@ export async function executeLspDiagnostics(
     if (!(error instanceof Error) || error instanceof LspInvalidPathError || signal?.aborted) throw error
     if (error.message.startsWith(UNCONFIRMED_DIAGNOSTICS_PREFIX)) throw error
     throw new Error(`${UNCONFIRMED_DIAGNOSTICS_PREFIX}${error.message}`, { cause: error })
+  }
+}
+
+function fileAnswer(
+  result: LspDiagnosticsResult,
+  { serverId, filePath, absPath, severity }: CheckedFile & { readonly absPath: string },
+): { readonly text: string; readonly details: LspDiagnosticsDetails } {
+  const diagnostics = filterDiagnosticsBySeverity(result.items, severity)
+  const answer = diagnosticsText(result, { serverId, filePath: absPath, severity })
+  return {
+    text: answer,
+    details: {
+      filePath,
+      severity,
+      mode: "file",
+      diagnostics: diagnostics.map((diagnostic) => ({ file: absPath, diagnostic })),
+      totalDiagnostics: diagnostics.length,
+      truncated: diagnostics.length > DEFAULT_MAX_DIAGNOSTICS,
+      ...(answer.startsWith(UNCONFIRMED_DIAGNOSTICS_PREFIX) ? { unconfirmed: true } : {}),
+    },
   }
 }
 

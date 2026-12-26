@@ -2,7 +2,7 @@
 export const UNCONFIRMED_DIAGNOSTICS_PREFIX = "Not confirmed clean: "
 
 const LINTER_SERVER_IDS = new Set(["eslint", "oxlint", "biome"])
-const TYPED_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts"])
+export const TYPED_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts"])
 
 /** Whether `serverId` serves this TypeScript extension without checking types, as it does when no TypeScript server is installed. */
 export function onlyLints(serverId: string, extension: string): boolean {

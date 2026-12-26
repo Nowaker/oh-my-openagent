@@ -15,9 +15,10 @@ export interface CheckedFile {
 export function diagnosticsText(result: LspDiagnosticsResult, { serverId, filePath, severity }: CheckedFile): string {
   if (result.unanswered) return unansweredText(serverId, filePath)
   const diagnostics = filterDiagnosticsBySeverity(result.items, severity)
-  const linted = onlyLints(serverId, effectiveExtension(filePath)) ? typesNotChecked(serverId) : undefined
+  const notChecked =
+    result.notChecked ?? (onlyLints(serverId, effectiveExtension(filePath)) ? typesNotChecked(serverId) : undefined)
   if (diagnostics.length === 0) {
-    return linted === undefined ? "No diagnostics found" : `${UNCONFIRMED_DIAGNOSTICS_PREFIX}${linted}`
+    return notChecked === undefined ? "No diagnostics found" : `${UNCONFIRMED_DIAGNOSTICS_PREFIX}${notChecked}`
   }
   const total = diagnostics.length
   return [
@@ -25,6 +26,6 @@ export function diagnosticsText(result: LspDiagnosticsResult, { serverId, filePa
       ? [`Found ${total} diagnostics (showing first ${DEFAULT_MAX_DIAGNOSTICS}):`]
       : []),
     ...diagnostics.slice(0, DEFAULT_MAX_DIAGNOSTICS).map(formatDiagnostic),
-    ...(linted === undefined ? [] : [linted]),
+    ...(notChecked === undefined ? [] : [notChecked]),
   ].join("\n")
 }
