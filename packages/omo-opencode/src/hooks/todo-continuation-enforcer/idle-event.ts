@@ -4,6 +4,7 @@ import { getSessionAgent, handedBackSyncSessions } from "../../features/claude-c
 import { normalizeSDKResponse } from "../../shared"
 import { getAgentConfigKey } from "../../shared/agent-display-names"
 import { log } from "../../shared/logger"
+import { includesAssistantMessage, readRecentSessionMessages } from "../../shared/recent-session-messages"
 import { latestAssistantTurnBlocksInternalPrompt } from "@oh-my-opencode/utils/prompt-async-gate/pending-tool-turn"
 
 import { isLastAssistantMessageAborted } from "./abort-detection"
@@ -18,12 +19,18 @@ import {
 } from "./constants"
 import { startCountdown } from "./countdown"
 import { hasUnansweredQuestion } from "./pending-question-detection"
-import { resolveLatestMessageInfo } from "./resolve-message-info"
+import { findLatestMessageInfo, resolveLatestMessageInfo } from "./resolve-message-info"
 import type { SessionStateStore } from "./session-state"
 import { shouldStopForStagnation } from "./stagnation-detection"
 import { getIncompleteCount } from "./todo"
 import type { MessageWithInfo, ResolvedMessageInfo, Todo, TransferCountdownOwnerWork } from "./types"
 import { captureContinuationPermit, continuationBridge } from "../../features/run-continuation-state/host-authority"
+
+// The checks below read backwards. The abort, open-question and pending-turn checks stop at the newest assistant
+// message at the latest, the agent check at the newest message that names an agent or model.
+export function settlesIdleDecision(messages: MessageWithInfo[]): boolean {
+  return includesAssistantMessage(messages) && findLatestMessageInfo(messages).resolvedInfo !== undefined
+}
 
 export async function handleSessionIdle(args: {
   ctx: PluginInput
@@ -112,11 +119,11 @@ export async function handleSessionIdle(args: {
 
   let prefetchedMessages: MessageWithInfo[] | undefined
   try {
-    const messagesResp = await ctx.client.session.messages({
-      path: { id: sessionID },
-      query: { directory: ctx.directory },
-    })
-    prefetchedMessages = normalizeSDKResponse(messagesResp, [] as MessageWithInfo[])
+    prefetchedMessages = await readRecentSessionMessages<MessageWithInfo>(
+      ctx.client,
+      { sessionID, directory: ctx.directory },
+      settlesIdleDecision,
+    )
     if (isLastAssistantMessageAborted(prefetchedMessages)) {
       log(`[${HOOK_NAME}] Skipped: last assistant message was aborted (API fallback)`, { sessionID })
       return
