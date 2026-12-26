@@ -26,6 +26,7 @@ Backend for the `monitor` tool: spawn long-running watcher processes, decode the
 | `output-injector-session-inspect.ts` | Session-message inspection: accepted-message detection, user-message-in-progress, blocking assistant turns |
 | `output-injector-types.ts` | Injector deps and session-message shapes |
 | `permission.ts` | `monitor` start gate: bash-equivalent permission ask when available, else fail closed to `monitor.allowed_commands` |
+| `monitor-job.ts`, `monitor-job-owner.ts` | The record a monitor's command outlives this process by, shared with Vibeterm's shell and collector: who reports it and how far its events were delivered. `leaveToNext` lets go of it at shutdown, `adoptSession` takes it up; a killed process needs neither. A line is announced at least once |
 | `types.ts` | Public contracts: `MonitorRecord`, `MonitorManager`, counters, tool arg shapes |
 
 ## KEY EXPORTS
@@ -42,7 +43,7 @@ Backend for the `monitor` tool: spawn long-running watcher processes, decode the
 | [`src/plugin/event.ts`](../../plugin/event.ts) | Forwards session events to `monitorManager.handleEvent` |
 | [`src/plugin/event-session-lifecycle.ts`](../../plugin/event-session-lifecycle.ts) | `stopSessionMonitors(sessionID)` on session teardown |
 | [`create-transform-hooks.ts`](../../plugin/hooks/create-transform-hooks.ts) | `monitor-status-injector` Transform hook when enabled |
-| [`background-agent/process-cleanup`](../background-agent/process-cleanup.ts) | Manager registers itself so orphaned watcher processes die on plugin shutdown |
+| [`background-agent/process-cleanup`](../background-agent/process-cleanup.ts) | Manager registers itself so orphaned watcher processes die on plugin shutdown, except those with a record |
 
 ## CONVENTIONS
 

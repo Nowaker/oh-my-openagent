@@ -82,6 +82,10 @@ export interface RunningJobsLedgerDeps {
    * "unknown" when that cannot be read.
    */
   readonly runsOn?: (id: string) => boolean | "unknown"
+  /** The same for a monitor. */
+  readonly monitorRunsOn?: (id: string) => boolean | "unknown"
+  /** This process now speaks for the session. */
+  readonly onClaim?: (sessionID: string) => void
   /** Resolves after deciding and scheduling recovery, without waiting for a parent prompt. */
   readonly recoverInterruptedTaskRuns?: (parentSessionId: string) => Promise<void>
   readonly reserveOwnerWork?: () => Disposable
@@ -94,10 +98,10 @@ export interface RunningJobsLedgerDeps {
 
 /**
  * Background tasks, monitors and background bash commands run inside the opencode process of the session that started
- * them, so they end with it, except a command marked `survivesRestart`. This ledger writes one file per session that has unfinished jobs, which is what lets
- * Vibeterm hold a restart of that session's tab, and what the next process of the session reads to tell it which jobs
- * were lost and how to resume them. The file stops changing once the process shuts down, so jobs the shutdown itself
- * ends stay recorded; a killed process leaves its last state.
+ * them, so they end with it, except a command or monitor marked `survivesRestart`. This ledger writes one file per
+ * session that has unfinished jobs, which is what lets Vibeterm hold a restart of that session's tab, and what the next
+ * process of the session reads to tell it which jobs were lost and how to resume them. The file stops changing once the
+ * process shuts down, so jobs the shutdown itself ends stay recorded; a killed process leaves its last state.
  */
 export class RunningJobsLedger {
   private readonly written = new Map<string, string>()
@@ -238,6 +242,7 @@ export class RunningJobsLedger {
   private claimLostJobs(sessionID: string): void | Promise<void> {
     if (this.claimed.has(sessionID)) return
     this.claimed.add(sessionID)
+    this.deps.onClaim?.(sessionID)
     let lost: RunningJob[]
     try {
       lost = this.takeLost(sessionID)
@@ -270,6 +275,7 @@ export class RunningJobsLedger {
     // Decided before the record goes, so that a failure loses nothing.
     const lost = parsed.data.jobs.flatMap((job): RunningJob[] => {
       if (job.kind === "task") return job.runId === undefined ? [job] : []
+      if (job.kind === "monitor") return job.survivesRestart || this.deps.monitorRunsOn?.(job.id) === true ? [] : [job]
       if (job.kind !== "bash") return [job]
       // Its mark can be missing: a process killed right after the start had no time to write it.
       const runsOn = job.survivesRestart || this.deps.runsOn?.(job.id)

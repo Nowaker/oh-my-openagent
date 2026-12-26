@@ -14,6 +14,8 @@ interface MonitorPipelineComponents {
   batcher: MonitorBatcher
   /** Receives every line of both streams, e.g. the monitor's output file. */
   sink?: { write(line: OutputLine): void; close(): void }
+  /** How much of stdout an earlier process already reported. */
+  stdoutStart?: number
 }
 
 interface MonitorPipelineDeps {
@@ -38,8 +40,9 @@ export function createMonitorPipeline(
   const readers = new Set<ByteStreamReader>()
   let stopped = false
   let nextSequence = 1
+  let stdoutBytes = components.stdoutStart ?? 0
 
-  function pushDecodedLine(stream: OutputStreamType, decodedLine: { text: string; truncated?: boolean }): void {
+  function pushDecodedLine(stream: OutputStreamType, decodedLine: { text: string; truncated?: boolean }, end?: number): void {
     if (stopped) {
       return
     }
@@ -54,24 +57,34 @@ export function createMonitorPipeline(
     if (decodedLine.truncated) {
       outputLine.truncated = true
     }
+    if (end !== undefined) outputLine.end = end
 
     components.sink?.write(outputLine)
-    // Only stdout lines are events; stderr is kept for the output file and the ring.
-    const matched = stream === "stdout" && components.filter.matches(outputLine.text)
+    // Only stdout lines are events; stderr is kept for the output file and the ring. So is what Vibeterm's shell remarks.
+    const matched = stream === "stdout" && !outputLine.text.startsWith("[vibeterm] ") && components.filter.matches(outputLine.text)
     components.ring.push(outputLine, matched)
     if (matched) {
       components.batcher.push(outputLine)
     }
   }
 
-  function consumeLineStreamResult(stream: OutputStreamType, result: LineStreamResult): void {
-    for (const decodedLine of result.lines) {
-      pushDecodedLine(stream, decodedLine)
-    }
+  function consumeLineStreamResult(stream: OutputStreamType, result: LineStreamResult, ends: readonly number[] = []): void {
+    // A line cut at its limit, or a binary chunk, has no newline of its own: those count up to the chunk's first one.
+    const exact = ends.length === result.lines.length
+    result.lines.forEach((decodedLine, index) => pushDecodedLine(stream, decodedLine, exact ? ends[index] : ends[0]))
+  }
+
+  /** Where each line that ends in this chunk ends in the whole of stdout. */
+  function lineEnds(chunk: Uint8Array): number[] {
+    const ends: number[] = []
+    for (let at = chunk.indexOf(0x0a); at >= 0; at = chunk.indexOf(0x0a, at + 1)) ends.push(stdoutBytes + at + 1)
+    stdoutBytes += chunk.length
+    return ends
   }
 
   function flushLineStream(stream: OutputStreamType): void {
-    consumeLineStreamResult(stream, components.lineStream[stream].flush())
+    const result = components.lineStream[stream].flush()
+    consumeLineStreamResult(stream, result, stream === "stdout" ? result.lines.map(() => stdoutBytes) : [])
   }
 
   function flushAllLineStreams(): void {
@@ -127,7 +140,8 @@ export function createMonitorPipeline(
           break
         }
 
-        consumeLineStreamResult(stream, lineStream.feed(result.value))
+        const ends = stream === "stdout" ? lineEnds(result.value) : []
+        consumeLineStreamResult(stream, lineStream.feed(result.value), ends)
       }
     } finally {
       readers.delete(reader)

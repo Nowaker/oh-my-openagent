@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { getDataDir } from "../../shared/data-path"
 import { log } from "../../shared/logger"
 import { recoveryPointerRunID, terminalRunIDs } from "../background-agent/parent-wake-run-notice"
+import { monitorJobsRoot } from "../monitor/monitor-job"
 import { formatLostJobNotice } from "./lost-notice"
 import { openedSession, RunningJobsLedger, type RunningJobsRecord } from "./ledger"
 import type { ParentWakeReceipt, RunningJob } from "./types"
@@ -51,7 +52,9 @@ type MonitorSource = {
     startedAt: Date
     timeoutMs?: number
     outputFile?: string
+    survivesRestart?: true
   }>
+  adoptSession?(sessionID: string): Promise<void>
 }
 type BashSource = {
   listAll(): ReadonlyArray<{
@@ -73,6 +76,7 @@ export function createRunningJobsLedger(input: {
   readonly argv?: readonly string[]
   readonly root?: string
   readonly shellJobsRoot?: string
+  readonly monitorJobsRoot?: string
   readonly pid?: number
   readonly isAlive?: (pid: number) => boolean
   readonly reserveOwnerWork?: () => Disposable
@@ -111,6 +115,7 @@ export function createRunningJobsLedger(input: {
       command: record.command,
       ...(record.timeoutMs !== undefined ? { timeoutMs: record.timeoutMs } : {}),
       ...(record.outputFile ? { outputPath: record.outputFile } : {}),
+      ...(record.survivesRestart ? { survivesRestart: true } : {}),
     }))
   const commands = (): RunningJob[] =>
     input.bashBackgroundManager.listAll().map((record) => ({
@@ -133,6 +138,8 @@ export function createRunningJobsLedger(input: {
     ...(input.isAlive ? { isAlive: input.isAlive } : {}),
     ...(input.reserveOwnerWork ? { reserveOwnerWork: input.reserveOwnerWork } : {}),
     ...(recoverInterruptedTaskRuns ? { recoverInterruptedTaskRuns } : {}),
+    ...(input.monitorManager?.adoptSession ? { onClaim: (sessionID: string) => void input.monitorManager?.adoptSession?.(sessionID) } : {}),
+    monitorRunsOn: (id) => canBeFollowed(input.monitorJobsRoot ?? monitorJobsRoot(), id),
     runsOn: (id) => input.bashBackgroundManager.heardOf?.(id) || canBeFollowed(input.shellJobsRoot ?? shellJobsRoot(), id),
     onLost: (sessionID, jobs) => {
       log("[running-jobs] Reporting jobs an earlier process left unfinished:", {

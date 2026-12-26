@@ -6,8 +6,9 @@
 const PROC_PIDTBSDINFO = 3
 /** sizeof(struct proc_bsdinfo) on 64-bit darwin; a short read means the flavor was rejected. */
 const PROC_BSDINFO_SIZE = 136
-/** Byte offset of `pbi_start_tvsec` inside struct proc_bsdinfo. */
+/** Byte offsets of `pbi_start_tvsec` and `pbi_start_tvusec` inside struct proc_bsdinfo. */
 const START_TVSEC_OFFSET = 120
+const START_TVUSEC_OFFSET = 128
 
 type ProcPidInfo = (pid: number, flavor: number, arg: bigint, buffer: Uint8Array, size: number) => number
 
@@ -34,11 +35,16 @@ function loadProcPidInfo(): Promise<ProcPidInfo | null> {
   return procPidInfoLookup
 }
 
-/**
- * Epoch seconds at which `pid` started, read without spawning a process, or `null` when darwin
- * cannot answer it (dead pid, pid owned by another uid, libproc unavailable).
- */
+/** Epoch seconds at which `pid` started; `null` as for `readDarwinProcessStart`. */
 export async function readDarwinProcessStartSeconds(pid: number): Promise<number | null> {
+  return (await readDarwinProcessStart(pid))?.seconds ?? null
+}
+
+/**
+ * When `pid` started, read without spawning a process, or `null` when darwin cannot answer it
+ * (dead pid, pid owned by another uid, libproc unavailable).
+ */
+export async function readDarwinProcessStart(pid: number): Promise<{ readonly seconds: number; readonly microseconds: number } | null> {
   if (process.platform !== "darwin") return null
   if (!Number.isSafeInteger(pid) || pid <= 0) return null
   const procPidInfo = await loadProcPidInfo()
@@ -52,8 +58,8 @@ export async function readDarwinProcessStartSeconds(pid: number): Promise<number
   }
   if (written !== PROC_BSDINFO_SIZE) return null
   const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength)
-  const startSeconds = Number(view.getBigUint64(START_TVSEC_OFFSET, true))
-  return startSeconds > 0 ? startSeconds : null
+  const seconds = Number(view.getBigUint64(START_TVSEC_OFFSET, true))
+  return seconds > 0 ? { seconds, microseconds: Number(view.getBigUint64(START_TVUSEC_OFFSET, true)) } : null
 }
 
 // Windows used to answer the same question by spawning `powershell.exe Get-Process` under a 2 s

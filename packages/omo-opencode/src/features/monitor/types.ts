@@ -19,6 +19,8 @@ export interface OutputLine {
   seq: number
   text: string
   truncated?: boolean
+  /** stdout: how many bytes of it there were up to the end of this line. */
+  end?: number
 }
 
 export interface OutputBatch {
@@ -47,6 +49,8 @@ export interface MonitorRecord {
   outputFile?: string
   /** Events (stdout lines) delivered to the parent so far. */
   eventsDelivered: number
+  /** Its command goes on when this process ends, and the session's next process reports its events. */
+  survivesRestart?: true
 }
 
 export interface MonitorManager {
@@ -58,6 +62,8 @@ export interface MonitorManager {
   get(id: MonitorId): MonitorRecord | undefined
   getOutput(id: MonitorId, opts: MonitorOutputQuery): MonitorOutputResult
   stopSessionMonitors(sessionId: string): Promise<void>
+  /** Takes up the session's monitors that an earlier process left running. */
+  adoptSession(sessionId: string): Promise<void>
   handleEvent(event: MonitorManagerEvent): void
   shutdown(): Promise<void>
 }

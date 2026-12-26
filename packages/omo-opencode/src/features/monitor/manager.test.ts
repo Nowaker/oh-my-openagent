@@ -122,6 +122,7 @@ function createManagerHarness(opts: { maxMonitorsPerSession?: number } = {}) {
         return () => `mon_test${nextId++}`
       })(),
       outputRoot,
+      jobsRoot: join(outputRoot, "jobs"),
       spawnMonitoredProcess(input) {
         spawnCalls.push(input.command)
         const killCalls: string[] = []

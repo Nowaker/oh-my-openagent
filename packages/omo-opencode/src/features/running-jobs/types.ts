@@ -24,7 +24,7 @@ export interface RunningJob {
   readonly command?: string
   readonly timeoutMs?: number
   readonly outputPath?: string
-  /** A bash command that runs on without this process: the session's next one follows it again, so it is not lost. */
+  /** A bash command or monitor that runs on without this process: the session's next one follows it again, so it is not lost. */
   readonly survivesRestart?: true
   /** Set by the process that tells its session: whether the bash command still runs could not be read. */
   readonly unchecked?: true
