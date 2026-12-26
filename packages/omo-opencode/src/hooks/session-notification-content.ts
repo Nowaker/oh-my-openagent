@@ -7,7 +7,7 @@ type ReadyNotificationContext = {
       get?: (input: { path: { id: string } }) => Promise<unknown>
       messages?: (input: {
         path: { id: string }
-        query: { directory?: string; limit: number; before?: string }
+        query?: { directory?: string; limit?: number; before?: string }
       }) => Promise<unknown>
     }
   }

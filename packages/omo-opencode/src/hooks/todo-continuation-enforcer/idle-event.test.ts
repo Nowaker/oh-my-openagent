@@ -320,7 +320,8 @@ describe("handleSessionIdle", () => {
           messages: async ({ query }: { query: { limit?: number; before?: string } }) => {
             requests.push({ limit: query.limit, before: query.before })
             const end = query.before === undefined ? rows.length : rows.findIndex(({ info }) => info.id === query.before)
-            return { data: rows.slice(Math.max(0, end - (query.limit ?? rows.length)), end) }
+            const start = Math.max(0, end - (query.limit ?? rows.length))
+            return { data: rows.slice(start, end), response: { headers: new Headers({ "x-next-cursor": id(start) }) } }
           },
           todo: async () => ({
             data: [{ id: "todo-1", content: "Finish init-deep", status: "pending", priority: "high" }],

@@ -1,6 +1,7 @@
 import { isCompactionMessage } from "../../shared/compaction-marker"
 import { log } from "../../shared/logger"
 import { normalizeSDKResponse } from "../../shared/normalize-sdk-response"
+import { readOldestSessionValue, scanSessionMessagePages } from "../../shared/recent-session-messages"
 import type { StoredMessage, ToolPermission } from "./types"
 
 export type OpencodeClient = {
@@ -15,6 +16,7 @@ export type OpencodeClient = {
 export interface SDKMessage {
   readonly id?: string
   readonly info?: {
+    readonly id?: string
     readonly agent?: string
     readonly model?: {
       readonly providerID?: string
@@ -89,7 +91,7 @@ export async function fetchSDKMessages(
   return null
 }
 
-function newestFirst(messages: readonly SDKMessage[]): { readonly stored: StoredMessage | null }[] {
+function newestFirst(messages: readonly SDKMessage[]) {
   return messages
     .map((message) => ({
       stored: convertSDKMessageToStoredMessage(message),
@@ -99,22 +101,14 @@ function newestFirst(messages: readonly SDKMessage[]): { readonly stored: Stored
     .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
 }
 
-function findNewestCompleteMessage(
-  sortedMessages: readonly { readonly stored: StoredMessage | null }[],
-): StoredMessage | null {
-  for (const message of sortedMessages) {
-    const stored = message.stored
-    if (stored?.agent && stored.model?.providerID && stored.model?.modelID) {
-      return stored
-    }
-  }
-  return null
+function findNewestCompleteMessage(sortedMessages: ReturnType<typeof newestFirst>) {
+  return sortedMessages.find(({ stored }) => stored?.agent && stored.model?.providerID && stored.model?.modelID)
 }
 
 export function findNearestMessageWithFieldsFromMessages(messages: readonly SDKMessage[]): StoredMessage | null {
   const sortedMessages = newestFirst(messages)
 
-  const complete = findNewestCompleteMessage(sortedMessages)
+  const complete = findNewestCompleteMessage(sortedMessages)?.stored
   if (complete) {
     return complete
   }
@@ -127,6 +121,36 @@ export function findNearestMessageWithFieldsFromMessages(messages: readonly SDKM
   }
 
   return null
+}
+
+export async function readNearestSDKContext(client: OpencodeClient, sessionID: string, caller: string) {
+  let complete: ReturnType<typeof newestFirst>[number] | undefined
+  let partial: typeof complete
+  let completeHistory: SDKMessage[] | undefined
+  const precedes = (left: NonNullable<typeof complete>, right: typeof complete): boolean =>
+    right === undefined || left.createdAt > right.createdAt ||
+    (left.createdAt === right.createdAt && left.id.localeCompare(right.id) >= 0)
+
+  await scanSessionMessagePages<SDKMessage>(client, { sessionID, caller }, (page, { atEnd, firstPage }) => {
+    if (firstPage) {
+      complete = undefined
+      partial = undefined
+      completeHistory = atEnd ? page : undefined
+    }
+    const sorted = newestFirst(page)
+    const full = findNewestCompleteMessage(sorted)
+    const useful = sorted.find(({ stored }) => stored?.agent || stored?.model)
+    if (full && precedes(full, complete)) complete = full
+    if (useful && precedes(useful, partial)) partial = useful
+    if (complete && complete.createdAt > (page[0]?.info?.time?.created ?? Number.NEGATIVE_INFINITY)) return "stop"
+  })
+
+  return { prevMessage: complete?.stored ?? partial?.stored ?? null, completeHistory }
+}
+
+export async function readFirstSDKAgent(client: OpencodeClient, sessionID: string, caller: string): Promise<string | null> {
+  return await readOldestSessionValue<SDKMessage, string>(client, { sessionID, caller },
+    (messages) => findFirstMessageWithAgentFromMessages(messages) ?? undefined) ?? null
 }
 
 export function findFirstMessageWithAgentFromMessages(messages: readonly SDKMessage[]): string | null {
@@ -159,7 +183,7 @@ export async function findNearestMessageWithFieldsFromSDK(
   // fallback must see every message to pick the same one it always did.
   const recent = await fetchSDKMessages(client, sessionID, { limit: NEAREST_MESSAGE_RECENT_WINDOW })
   if (recent) {
-    const complete = findNewestCompleteMessage(newestFirst(recent))
+    const complete = findNewestCompleteMessage(newestFirst(recent))?.stored
     if (complete) {
       return complete
     }

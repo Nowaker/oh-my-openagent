@@ -18,8 +18,7 @@ export async function resolveParentContext(
   }
 
   const messageDir = getMessageDir(ctx.sessionID)
-  const { prevMessage, firstMessageAgent } = await resolveMessageContext(ctx.sessionID, client, messageDir)
-
+  const { prevMessage, firstMessageAgent } = await resolveMessageContext(ctx.sessionID, client, messageDir, ctx.agent == null)
   const sessionAgent = getSessionAgent(ctx.sessionID)
   const parentAgent = ctx.agent ?? sessionAgent ?? firstMessageAgent ?? prevMessage?.agent
 
