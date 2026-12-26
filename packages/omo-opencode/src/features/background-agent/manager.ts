@@ -61,7 +61,7 @@ import { ConcurrencyManager } from "./concurrency"
 import { GIVEN_UP_RUN_KEPT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
-import { childPausedNotice, childResumedNotice, isFinalPause, notResumedError, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
+import { childPausedNotice, childResumedNotice, isFinalPause, isPassingPause, notResumedError, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -1860,6 +1860,7 @@ The fallback retry session is now created and can be inspected directly.
     task.currentAttemptID = undefined
     task.pausedAt = undefined
     task.unpausedFrom = undefined
+    task.passedPause = undefined
     // A new run waits on its own errors and prompts, not on the counts the previous run ended with.
     resetTurnWaits(task)
     ensureCurrentAttempt(task)
@@ -4582,6 +4583,11 @@ The task was re-queued on a fallback model after a retryable failure.
               await this.failCrashedTask(task, pause.reason ?? fallback)
               continue
             }
+            // Over in a moment, and nothing for the parent to act on. One left behind is announced like any other.
+            if (isPassingPause(pause)) {
+              task.passedPause = pause.at
+              continue
+            }
             const announced = task.pausedAt === pause.at
             if (!announced || this.pausedTurnUnread.has(task)) {
               const park = !announced && pause.action === "park" ? await readStoredPark(this.client, task, pause) : undefined
@@ -4602,6 +4608,7 @@ The task was re-queued on a fallback model after a retryable failure.
               if (announced) continue
               task.pausedAt = pause.at
               task.unpausedFrom = undefined
+              task.passedPause = undefined
               await this.queueChildStateNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady: answered !== undefined }), task.wake !== "none")
             }
             continue
@@ -4634,6 +4641,7 @@ The task was re-queued on a fallback model after a retryable failure.
           // Only skip completion when session status is actively running.
           // Unknown or terminal statuses (like "interrupted") fall through to completion.
           if (sessionStatus && isActiveSessionStatus(sessionStatus.type)) {
+            task.passedPause = undefined
             resetTurnWaits(task)
             observed = { status: sessionStatus }
             log("[background-agent] Session still running, relying on event-based progress:", {
@@ -4726,8 +4734,9 @@ The task was re-queued on a fallback model after a retryable failure.
           if (turn === "wait") continue
           // Nothing went on from the step the pause cut the turn off at. With a prompt behind it, the run settles as any other.
           const cutOff = lastTurn?.kind === "unfinished" ? history.messages.find(({ info }) => info?.id === lastTurn.id) : undefined
-          if (task.unpausedFrom !== undefined && cutOff) {
-            await this.interruptNotResumed(task, sessionID, task.unpausedFrom, history, cutOff, isCurrent)
+          const liftedPause = task.unpausedFrom ?? task.passedPause
+          if (liftedPause !== undefined && cutOff) {
+            await this.interruptNotResumed(task, sessionID, liftedPause, history, cutOff, isCurrent)
             continue
           }
           if (turn?.kind === "errored") {

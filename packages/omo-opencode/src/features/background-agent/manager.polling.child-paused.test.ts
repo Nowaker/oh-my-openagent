@@ -1159,6 +1159,53 @@ describe("a child whose pause ended, until it is seen running", () => {
     expect(heads(wakes)).toEqual([PAUSED, RESUMED])
   })
 
+  const refusedStep = (at: number) => paused(at, "vibeterm-cyber-escalation")
+
+  test("#given a passing pause between an announced one and the run #when the child runs #then its parent hears RESUMED once and nothing of the passing one", async () => {
+    const { manager, wakes, state } = await pausedChild("ses-passing-between", cutOff)
+    for (const status of [{ type: "idle" }, { type: "idle", paused: refusedStep(Date.now()) }, { type: "busy" }]) {
+      state.status = status
+      await poll(manager, 2)
+    }
+    await manager.shutdown()
+
+    expect(heads(wakes)).toEqual([PAUSED, RESUMED])
+  })
+
+  test("#given a child Vibeterm pauses to repeat a refused step #when it runs again #then its parent hears nothing, but it does of such a pause left behind", async () => {
+    const state = { status: { type: "idle", paused: refusedStep(Date.now()) } as Record<string, unknown> }
+    const { manager, wakes } = createManager(state, "ses-refused-step")
+    const task = createRunningTask("ses-refused-step")
+    manager["tasks"].set(task.id, task)
+    await poll(manager, 2)
+    state.status = { type: "busy" }
+    await poll(manager, 2)
+    const whilePassing = heads(wakes)
+    state.status = { type: "idle", paused: refusedStep(Date.now() - 10 * 60_000) }
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    expect(whilePassing).toEqual([])
+    expect(heads(wakes)).toEqual([PAUSED])
+  })
+
+  test("#given a passing pause that is lifted without anything running the child in the middle of its turn #when it stayed idle over the whole wait #then the task ends as interrupted, not as COMPLETED", async () => {
+    const at = Date.now()
+    const state = { status: { type: "idle", paused: refusedStep(at) } as Record<string, unknown>, messages: cutOff }
+    const { manager, wakes, told } = createManager(state, "ses-passing-nothing-runs")
+    const task = createRunningTask("ses-passing-nothing-runs", { startedAt: new Date(started), runOutputSince: started })
+    manager["tasks"].set(task.id, task)
+    await poll(manager)
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await told(1)
+    await manager.shutdown()
+
+    expect(task.status).toBe("interrupt")
+    expect(heads(wakes)).toEqual(["[BACKGROUND TASK INTERRUPTED]"])
+    expect(wakes[0]?.notification).toContain(new Date(at).toISOString())
+  })
+
   test("#given the child starts while the poll that would end it reads its history #when that poll goes on #then it is neither ended nor aborted", async () => {
     const { manager, wakes, aborted, state, task } = await pausedChild("ses-starts-late", cutOff)
     state.status = { type: "idle" }

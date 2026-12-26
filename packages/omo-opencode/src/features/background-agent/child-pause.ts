@@ -8,6 +8,11 @@ import type { BackgroundTask } from "./types"
 /** The `source.client` of a start Vibeterm queued for a working-session slot. */
 const START_QUEUE = "vibeterm.start-queue"
 
+/** The `source.client` of the pause Vibeterm takes to repeat a step that Claude's safety filter refused. */
+const REFUSED_STEP = "vibeterm-cyber-escalation"
+/** How long that pause can last: two minutes for a step in flight, and room for a slow machine. An older one is stuck. */
+const REFUSED_STEP_MS = 5 * 60_000
+
 /** A task's error when an outcome-unknown recovery pause ends it without a reason of its own. */
 export const OUTCOME_UNKNOWN_ERROR =
   "The child's last step may already have run, so it was not sent again and cannot be resubmitted. Relaunch it if the work is still needed."
@@ -25,6 +30,8 @@ export type ChildPause = {
   readonly holder?: PauseHolder
   readonly reason?: string
   readonly route?: string
+  /** Set by Vibeterm for as long as it takes to repeat a refused step, and lifted by it. */
+  readonly passing?: true
 }
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined)
@@ -67,7 +74,13 @@ export function readChildPause(status: unknown, parentSessionID?: string): Child
     ...(holder ? { holder } : {}),
     ...(reason ? { reason } : {}),
     ...(route ? { route } : {}),
+    ...(client === REFUSED_STEP && root === undefined ? { passing: true as const } : {}),
   }
+}
+
+/** Whether a pause ends by itself in a moment, so that the child's parent need not hear of it. */
+export function isPassingPause(pause: ChildPause, now = Date.now()): boolean {
+  return pause.passing === true && now - pause.at < REFUSED_STEP_MS
 }
 
 /** Whether nothing ends a pause: its input may already have run, or can no longer be sent as it was. */

@@ -129,6 +129,8 @@ export interface BackgroundTask {
   pausedAt?: number
   /** The `pausedAt` of a pause that is gone while the child has not been seen running since; the parent is not told yet. */
   unpausedFrom?: number
+  /** The `at` of a passing pause (`isPassingPause`) the child has not been seen running since; the parent is not told of it. */
+  passedPause?: number
 }
 
 export interface BackgroundTaskSnapshot {
