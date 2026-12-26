@@ -234,6 +234,10 @@ describe("a delivery whose run record is gone", () => {
 
 describe("a delivery over a day old that is no background result", () => {
   const LOST_JOB = "<system-reminder>\n[BACKGROUND JOBS LOST]\nOpenCode stopped while a monitor was running.\n</system-reminder>"
+  const hide = (fixture: ReturnType<typeof longParent>, visible: string) => {
+    const part = fixture.history[1_000]?.parts?.[0]
+    fixture.history[1_000] = { ...fixture.history[1_000], parts: [{ ...part, synthetic: true, ignored: true }, { id: "prt_visible", type: "text", text: visible }] }
+  }
   const compactAt = (fixture: ReturnType<typeof longParent>, at: number) => {
     fixture.history[at] = { info: { id: id(at), role: "user", time: { created: fixture.timeOf(at) } }, parts: [{ id: `prt_c${at}`, type: "compaction" }] }
     fixture.history[at + 1] = { info: { id: id(at + 1), role: "assistant", parentID: id(at), summary: true, finish: "stop",
@@ -243,6 +247,8 @@ describe("a delivery over a day old that is no background result", () => {
   test.each([
     { stored: "and is still visible", settled: true, change: () => {} },
     { stored: "and was read before a compaction cut it away", settled: true, change: (fixture: ReturnType<typeof longParent>) => compactAt(fixture, 1_100) },
+    { stored: "as a hidden part of a batch with a visible text", settled: true, change: (fixture: ReturnType<typeof longParent>) => hide(fixture, "Review these background results.") },
+    { stored: "as a hidden part without a visible text", settled: false, change: (fixture: ReturnType<typeof longParent>) => hide(fixture, "") },
     { stored: "and was cut away before anything read it", settled: false, change: (fixture: ReturnType<typeof longParent>) => compactAt(fixture, 1_001) },
     { stored: "but was edited since", settled: false, change: (fixture: ReturnType<typeof longParent>) => {
       const part = fixture.history[1_000]?.parts?.[0]
