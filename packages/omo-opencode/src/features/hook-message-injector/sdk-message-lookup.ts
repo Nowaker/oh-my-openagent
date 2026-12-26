@@ -1,6 +1,5 @@
 import { isCompactionMessage } from "../../shared/compaction-marker"
 import { log } from "../../shared/logger"
-import { normalizeSDKResponse } from "../../shared/normalize-sdk-response"
 import { readOldestSessionValue, scanSessionMessagePages } from "../../shared/recent-session-messages"
 import type { StoredMessage, ToolPermission } from "./types"
 
@@ -55,25 +54,6 @@ function convertSDKMessageToStoredMessage(msg: SDKMessage): StoredMessage | null
     model: providerID && modelID ? { providerID, modelID, ...(variant ? { variant } : {}) } : undefined,
     tools: info.tools,
   }
-}
-
-async function fetchSDKMessages(
-  client: OpencodeClient,
-  sessionID: string,
-): Promise<SDKMessage[] | null> {
-  try {
-    const response = await client.session.messages({ path: { id: sessionID } })
-    const emptyMessages: SDKMessage[] = []
-    const normalized = normalizeSDKResponse(response, emptyMessages, { preferResponseOnMissingData: true })
-    return Array.isArray(normalized) ? normalized : emptyMessages
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error)
-    log("[hook-message-injector] SDK message fetch failed", {
-      sessionID,
-      error: errorMessage,
-    })
-  }
-  return null
 }
 
 function newestFirst(messages: readonly SDKMessage[]) {
@@ -156,6 +136,10 @@ export async function findFirstMessageWithAgentFromSDK(
   client: OpencodeClient,
   sessionID: string,
 ): Promise<string | null> {
-  const messages = await fetchSDKMessages(client, sessionID)
-  return messages ? findFirstMessageWithAgentFromMessages(messages) : null
+  try {
+    return await readFirstSDKAgent(client, sessionID, "findFirstMessageWithAgentFromSDK")
+  } catch (error) {
+    log("[findFirstMessageWithAgentFromSDK] SDK message fetch failed", { sessionID, error: String(error) })
+    return null
+  }
 }
