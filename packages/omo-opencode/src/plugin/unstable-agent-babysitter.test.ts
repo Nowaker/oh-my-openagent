@@ -35,31 +35,41 @@ describe("createUnstableAgentBabysitter", () => {
     // given
     setMainSession("main-1")
     const promptAsyncCalls: unknown[] = []
+    const messageQueries: Array<{ limit?: number; before?: string } | undefined> = []
     const babysitter = createUnstableAgentBabysitter({
       ctx: unsafeTestValue({
         directory: process.cwd(),
         client: {
           session: {
-            messages: async ({ path }: { path: { id: string } }) => ({
-              data:
-                path.id === "main-1"
-                  ? [
-                      {
-                        info: {
-                          role: "assistant",
-                          finish: "end_turn",
-                          agent: "sisyphus",
-                          model: { providerID: "openai", modelID: "gpt-4" },
+            messages: async ({ path, query }: { path: { id: string }; query?: NonNullable<(typeof messageQueries)[number]> }) => {
+              messageQueries.push(query)
+              if (path.id === "main-1" && query?.limit !== undefined && query.before === undefined) {
+                return {
+                  data: Array.from({ length: query.limit }, (_, index) => ({ info: { id: `msg_${index}`, role: "system" } })),
+                  response: { headers: new Headers({ "x-next-cursor": "older" }) },
+                }
+              }
+              return {
+                data:
+                  path.id === "main-1"
+                    ? [
+                        {
+                          info: {
+                            role: "assistant",
+                            finish: "end_turn",
+                            agent: "sisyphus",
+                            model: { providerID: "openai", modelID: "gpt-4" },
+                          },
                         },
-                      },
-                    ]
-                  : [
-                      {
-                        info: { role: "assistant" },
-                        parts: [{ type: "thinking", thinking: "deep thought" }],
-                      },
-                    ],
-            }),
+                      ]
+                    : [
+                        {
+                          info: { role: "assistant" },
+                          parts: [{ type: "thinking", thinking: "deep thought" }],
+                        },
+                      ],
+              }
+            },
             status: async () => ({ data: { "main-1": { type: "idle" } } }),
             promptAsync: async (input: unknown) => {
               promptAsyncCalls.push(input)
@@ -84,5 +94,7 @@ describe("createUnstableAgentBabysitter", () => {
 
     // then
     expect(promptAsyncCalls).toHaveLength(1)
+    expect(messageQueries).toContainEqual({ limit: 50 })
+    expect(messageQueries).toContainEqual({ limit: 50, before: "older" })
   })
 })
