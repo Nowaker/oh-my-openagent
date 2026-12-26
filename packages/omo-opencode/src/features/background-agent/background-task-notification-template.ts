@@ -11,8 +11,8 @@ export interface BackgroundTaskNotificationTask {
   status: BackgroundTaskStatus
   error?: string
   attempts?: BackgroundTaskAttempt[]
-  /** The todos the child left open when it ended its turn, in its words. */
-  openTodos?: readonly string[]
+  /** What to say of todos the child left open when it ended its turn. */
+  openTodosNote?: string
 }
 
 /** The child's final answer, already cut to the notification cap. */
@@ -92,7 +92,11 @@ export interface BackgroundTaskNotificationInput {
 const MAX_NAMED_TODOS = 5
 const MAX_TODO_LENGTH = 200
 
-function openTodosNote(todos: readonly string[]): string {
+/** What a notice says of the todos a child left open, given in the child's words. */
+export function openTodosNote(todos: readonly string[] | "unreadable"): string {
+  if (todos === "unreadable") {
+    return "The child ended its turn, and nothing set it going again. The todo list could not be read, so some of it may still be open: check that its result is complete."
+  }
   const named = todos.slice(0, MAX_NAMED_TODOS).map((todo) => {
     const line = todo.replace(/\s+/g, " ").trim()
     return `"${line.length > MAX_TODO_LENGTH ? `${line.slice(0, MAX_TODO_LENGTH - 1)}…` : line}"`
@@ -116,7 +120,7 @@ function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
       ? [`<note>The child answered ${answeredPrompts} prompts in this run, and the result is only its answer to the last one. Read the others with background_output(task_id="${task.id}", full_session=true).</note>`]
       : []),
     ...(result?.ended ? [`<note>${endedEarlyNote(result.ended)}</note>`] : []),
-    ...(task.openTodos?.length ? [`<note>${openTodosNote(task.openTodos)}</note>`] : []),
+    ...(task.openTodosNote ? [`<note>${task.openTodosNote}</note>`] : []),
     `<usage>${formatUsage(duration, usage)}</usage>`,
   ]
 }

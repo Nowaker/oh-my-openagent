@@ -258,6 +258,18 @@ export function readLastTurn(
   return isUnfinishedStep(last) ? { kind: "unfinished", ...(last.info?.id !== undefined && { id: last.info.id }) } : turn
 }
 
+/** The message whose answer is the child's last turn, and when it ended; undefined unless that turn is answered and nothing waits. */
+export function lastAnswer(
+  messages: readonly SessionMessage[],
+  options: { readonly apart?: { has(messageID: string): boolean } },
+): { readonly id: string; readonly endedAt: Date } | undefined {
+  const turn = readLastTurn(messages, { ignoreAborts: true, ...options })
+  if (turn?.kind !== "answered" || turn.ended) return undefined
+  const info = messages.findLast((message) => message.info?.role === "assistant" && !isCompaction(message))?.info
+  const endedAt = info?.time?.completed ?? info?.time?.created
+  return info?.id === undefined || endedAt === undefined ? undefined : { id: info.id, endedAt: new Date(endedAt) }
+}
+
 /**
  * What a session held before a run was started in it, from its newest messages. By id, because the clock those messages
  * were dated by can be ahead of the one the run is dated by, which sorts the run's own messages before them.

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
-import { openedSession, RunningJobsLedger, sessionFromArgv } from "./ledger"
+import { mayHaveRecordedJobs, openedSession, RunningJobsLedger, sessionFromArgv } from "./ledger"
 import type { RunningJob } from "./types"
 
 const roots: string[] = []
@@ -41,6 +41,25 @@ function ledger(
     onLost: (sessionID, found) => { lost.push([sessionID, found]) },
   })
 }
+
+describe("mayHaveRecordedJobs", () => {
+  const record = (owner: object, jobs: readonly RunningJob[] = [task]) =>
+    JSON.stringify({ version: 1, sessionId: "ses_parent", owner, updatedAt: "2026-11-10T00:00:00.000Z", jobs })
+  const gone = Bun.spawnSync(["true"]).pid
+
+  test.each([
+    ["no record", undefined, false],
+    ["a job of a process that runs", record({ pid: process.pid, hostname: hostname() }), true],
+    ["a job of a process that is gone", record({ pid: gone, hostname: hostname() }), false],
+    ["a record without jobs", record({ pid: process.pid, hostname: hostname() }, []), false],
+    ["a job on another host", record({ pid: gone, hostname: "elsewhere" }), true],
+    ["a record that cannot be read", "{", true],
+  ])("#given %s #then it says %p", (_name, body, expected) => {
+    const root = scratch()
+    if (body !== undefined) writeFileSync(join(root, "ses_parent.json"), body as string)
+    expect(mayHaveRecordedJobs("ses_parent", root)).toBe(expected as boolean)
+  })
+})
 
 describe("RunningJobsLedger", () => {
   test("#given a session with an unfinished job #when flushed #then its file lists the job until the job ends", () => {
