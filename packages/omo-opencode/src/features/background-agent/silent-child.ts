@@ -1,4 +1,5 @@
 import type { BackgroundTaskConfig } from "../../config/schema"
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import { isRecord, log } from "../../shared"
 import { childNoticeHeader, readChildPause } from "./child-pause"
 import { DEFAULT_MESSAGE_STALENESS_TIMEOUT_MS, DEFAULT_STALE_TIMEOUT_MS, TASK_TTL_MS } from "./constants"
@@ -17,6 +18,7 @@ const READ_DEADLINE_MS = 5_000
 /** A child whose check failed is read again after this long. */
 const CHECK_INTERVAL_MS = 60_000
 const TITLE = "BACKGROUND TASK SILENT"
+const SILENT_STATUS = "running, but silent"
 
 type StageNode = { readonly name: string; readonly detail?: string; readonly since?: number }
 
@@ -290,7 +292,7 @@ export function createSilentChildWatch(deps: {
 
     /** Whether a queued notice speaks of a silence that has ended since. */
     isOutdated(notice: string): boolean {
-      if (!notice.startsWith(`<system-reminder>\n[${TITLE}]`)) return false
+      if (!notice.startsWith(`<system-reminder>\n[${TITLE}]`) && noticeField(notice, "status") !== SILENT_STATUS) return false
       for (const task of deps.tasks()) {
         const silence = silences.get(task)
         if (silence?.notice === notice) return !goesOn(task, silence)

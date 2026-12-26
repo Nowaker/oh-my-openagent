@@ -1,5 +1,5 @@
 import { createInternalAgentTextPart, withInternalNoReplyMarker } from "../../shared/internal-initiator-marker"
-import { listEntry, recoveryPointerRunID, runWakePromptPart, taskIDsIn, type RunWakePart } from "./parent-wake-run-notice"
+import { listEntry, recoveryPointerRunID, runWakePromptPart, tasksIn, type RunWakePart } from "./parent-wake-run-notice"
 
 type PendingPart = { readonly notice: string; readonly part: RunWakePart }
 type PromptPart = ReturnType<typeof createInternalAgentTextPart> & {
@@ -34,21 +34,18 @@ export function presentRunWakeParts(runParts: readonly PendingPart[], noReply: b
     // Keep the old wire receipt intact for history readers, but omit it from the TUI and model input.
     parts.push({ ...prompt, synthetic: true, ignored: true })
     listIndex ??= parts.length
+    const tasks = tasksIn(notice)
     if (isFallback) {
-      const taskIDs = taskIDsIn(notice)
-      for (const id of taskIDs) entries.set(`task:${id}`, { kind: "task", id })
-      if (taskIDs.length === 0) entries.set("unidentified", { kind: "unidentified" })
+      for (const { id } of tasks) entries.set(`task:${id}`, { kind: "task", id })
+      if (tasks.length === 0) entries.set("unidentified", { kind: "unidentified" })
       continue
     }
-    const metadata = notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "")
     for (const runID of runIDs) {
       if (!runID) continue
       const key = `run:${runID}`
       const entry = entries.get(key)
       const taskIDs = entry?.kind === "run" ? entry.taskIDs : new Set<string>()
-      for (const [, taskID, id] of metadata.matchAll(/^<task-id>([\w-]+)<\/task-id>\r?\n<run-id>([^<>\r\n]+)<\/run-id>\r?$/gm)) {
-        if (taskID && id?.toLowerCase() === runID) taskIDs.add(taskID)
-      }
+      for (const task of tasks) if (task.runs.includes(runID)) taskIDs.add(task.id)
       entries.set(key, { kind: "run", id: runID, taskIDs })
     }
   }

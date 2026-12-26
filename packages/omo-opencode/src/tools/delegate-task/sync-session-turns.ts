@@ -1,4 +1,5 @@
 import type { SessionMessage } from "./executor-types"
+import { noticeField, noticeMark } from "@oh-my-opencode/utils/background-notice"
 import { isTerminalNoReplyUserMessage } from "../../shared"
 import { extractErrorMessage } from "../../features/background-agent/error-classifier"
 import { endedEarly, isCompaction, isUnfinishedStep, readLastTurn } from "../../features/background-agent/session-stopped-on-error"
@@ -18,7 +19,8 @@ function getTextParts(message: SessionMessage): string {
 }
 
 function isInternalAllCompleteWake(message: SessionMessage): boolean {
-  return isTerminalNoReplyUserMessage(message) && getTextParts(message).includes(ALL_BACKGROUND_TASKS_COMPLETE_MARKER)
+  return isTerminalNoReplyUserMessage(message) && (getTextParts(message).includes(ALL_BACKGROUND_TASKS_COMPLETE_MARKER) ||
+    (message.parts ?? []).some((part) => noticeField(noticeMark(part)?.head ?? "", "all_done") !== undefined))
 }
 
 function getLastSessionTurns(messages: readonly SessionMessage[]): LastSessionTurns {

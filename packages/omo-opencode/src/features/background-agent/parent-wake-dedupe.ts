@@ -1,3 +1,4 @@
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import { resolveRegisteredAgentName } from "../claude-code-session-state"
 import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { RunWakePart } from "./parent-wake-run-notice"
@@ -125,10 +126,15 @@ function parentWakeNotificationsAreCovered(latestWake: PendingParentWake, dispat
 export function isFailureParentWake(wake: Pick<PendingParentWake, "shouldReply" | "notifications" | "silentNotices">): boolean {
   return (
     wake.notifications.some((notification) =>
-      noticeWantsReply(wake, notification) &&
-      getSystemReminderHeaderLines(notification).some(isBackgroundTaskFailureHeader),
+      noticeWantsReply(wake, notification) && isFailureNotice(notification),
     )
   )
+}
+
+function isFailureNotice(notification: string): boolean {
+  const status = noticeField(notification, "call") === "background_task" ? noticeField(notification, "status") : undefined
+  return status === undefined ? getSystemReminderHeaderLines(notification).some(isBackgroundTaskFailureHeader)
+    : /\b(?:failed|cancelled|interrupted)\b/.test(status)
 }
 
 function isBackgroundTaskFailureHeader(line: string): boolean {

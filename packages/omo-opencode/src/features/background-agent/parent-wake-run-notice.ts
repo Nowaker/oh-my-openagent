@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto"
+import { isBackgroundNotice, isDeliveredNotice, noticeField, noticeJobs, noticeMark, noticeOfPart, noticeWire, type NoticeMark } from "@oh-my-opencode/utils/background-notice"
 import { isPlainRecord } from "@oh-my-opencode/utils/record-type-guard"
 import {
   createInternalAgentTextPart,
-  hasInternalNoReplyMarker,
+  isNoReplyTextPart,
   isSyntheticOrInternalTextPart,
   stripInternalInitiatorMarkers,
   withInternalNoReplyMarker,
@@ -15,6 +16,8 @@ type MessagePart = NonNullable<ParentWakeSessionMessage["parts"]>[number]
 export type RunWakePart = {
   readonly key: string
   readonly text: string
+  /** What the part's metadata says of a notice in the form of `utils/background-notice`. */
+  readonly mark?: NoticeMark
 }
 
 export type RunWakeAdmission = "absent" | "conflicting" | "unidentified" | "no-reply" | "reply" | "failed-reply" | "consumed"
@@ -28,7 +31,23 @@ const RECOVERY_POINTER = new RegExp(
   "i",
 )
 
+/** The `call:` of a notice about a task's result. */
+const TASK_CALL = "background_task"
+
+/** The whole notice a stored part holds, in either form, to compare with one in the wake queue or the task store. */
+export function storedNotice(part: { readonly text?: string; readonly metadata?: unknown }): string {
+  return noticeOfPart(part) ?? stripInternalInitiatorMarkers(part.text ?? "")
+}
+
+/** What a notice looks like to the model and the person, and so in the history. */
+export function shownNotice(notice: string): string {
+  return noticeWire(notice)?.text ?? stripInternalInitiatorMarkers(notice)
+}
+
 export function terminalRunIDs(notification: string): readonly string[] {
+  if (isBackgroundNotice(notification)) {
+    return noticeField(notification, "call") === TASK_CALL ? [...new Set(noticeJobs(notification).flatMap(({ runs }) => runs))] : []
+  }
   if (!TERMINAL_NOTICE.test(notification)) return []
   const metadata = notification.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "")
   return [...new Set([...metadata.matchAll(TERMINAL_RUN_ID)].flatMap(([, id]) => id ? [id.toLowerCase()] : []))]
@@ -57,16 +76,24 @@ A background task notice above still needs your attention.
 export function identifyRunWakePart(sessionID: string, notice: string, replyPointer?: string, retry = 0): RunWakePart {
   const fields = [sessionID, notice, replyPointer ?? null]
   const key = createHash("sha256").update(JSON.stringify(retry ? [...fields, retry] : fields)).digest("hex")
-  return { key, text: stripInternalInitiatorMarkers(replyPointer ?? notice) }
+  const mark = noticeWire(replyPointer ?? notice)?.mark
+  return { key, text: shownNotice(replyPointer ?? notice), ...(mark && { mark }) }
 }
 
 export function runWakePromptPart(identity: RunWakePart, noReply: boolean) {
+  if (identity.mark) {
+    return { type: "text" as const, text: identity.text, metadata: { omoParentWake: identity.key,
+      backgroundNotice: { ...identity.mark, ...(noReply && { noReply: true as const }) } } }
+  }
   const part = createInternalAgentTextPart(identity.text)
   return { ...(noReply ? withInternalNoReplyMarker(part) : part), metadata: { omoParentWake: identity.key } }
 }
 
-export function taskIDsIn(notice: string): string[] {
-  return [...notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "").matchAll(/^<task-id>([\w-]+)<\/task-id>\r?$/gm)].flatMap(([, id]) => id ? [id] : [])
+/** The tasks a notice names, in either form, each with the runs of it the notice reports. */
+export function tasksIn(notice: string): readonly { readonly id: string; readonly runs: readonly string[] }[] {
+  if (isBackgroundNotice(notice)) return noticeJobs(notice)
+  return [...notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "").matchAll(/^<task-id>([\w-]+)<\/task-id>\r?(?:\n<run-id>([^<>\r\n]+)<\/run-id>\r?)?$/gm)]
+    .flatMap(([, id, run]) => id ? [{ id, runs: run ? [run.toLowerCase()] : [] }] : [])
 }
 
 /** How the visible list of a batch of reminders names one. Stored lists are found by it again: a change loses the older ones. */
@@ -86,7 +113,7 @@ export function isShownToModel(part: MessagePart, parts: readonly MessagePart[],
   const byRun = runIDs.flatMap((id) => id ? [listEntry.run(id)] : [])
   // Without its notice, nothing tells which entry stands for a reminder that names no run.
   if (byRun.length < runIDs.length && notice === undefined) return false
-  const byTask = taskIDsIn(notice ?? "").map(listEntry.task)
+  const byTask = tasksIn(notice ?? "").map(({ id }) => listEntry.task(id))
   const entries = byRun.length === runIDs.length ? byRun : byTask.length > 0 ? byTask : [listEntry.unnamed]
   return parts.some((other) => {
     if (other === part || other.type !== "text" || other.ignored) return false
@@ -154,7 +181,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
         ? stripInternalInitiatorMarkers(text) : undefined
       if (part.metadata?.omoParentWake === identity.key) {
         if (text === undefined || payload === undefined || !isTextAsSent(payload, identity.text) || !isShownToModel(part, message.parts ?? [], notice) || !messageID || !part.id || admitted.size > 0) return "conflicting"
-        admitted.set(messageID, { noReply: hasInternalNoReplyMarker(text) })
+        admitted.set(messageID, { noReply: isNoReplyTextPart(part) })
       } else if (payload === identity.text && part.metadata?.omoParentWake === undefined) {
         unidentified = true
       }
@@ -256,7 +283,7 @@ function toolReplyWasDisplaced(messages: readonly ParentWakeSessionMessage[], ad
 }
 
 function isIndependentInput(parts: ParentWakeSessionMessage["parts"]): boolean {
-  if (!parts?.length || parts.some((part) => part.metadata?.omoParentWake !== undefined ||
+  if (!parts?.length || parts.some((part) => part.metadata?.omoParentWake !== undefined || noticeMark(part) !== undefined ||
     (typeof part.text === "string" && isRunWakeNotice(part.text)))) return false
   const visible = parts.filter((part) => part.type === "text" && part.text?.trim() &&
     (part.ignored == null || part.ignored === false) && !isSyntheticOrInternalTextPart(part))
@@ -291,6 +318,7 @@ function inboxProvenance(part: { readonly text?: unknown; readonly metadata?: un
  * that sent it. Several notices delivered as one have a call of their own.
  */
 export function isVibetermNotice(part: { readonly text?: unknown; readonly metadata?: unknown }): boolean {
+  if (typeof part.text === "string" && isDeliveredNotice({ text: part.text, metadata: part.metadata })) return true
   const block = inboxProvenance(part)?.block
   if (block === undefined) return false
   return /^call: vibeterm_coalesced_notices$/m.test(block) || (/^job_ids?:/m.test(block) && !/^from_session:/m.test(block))

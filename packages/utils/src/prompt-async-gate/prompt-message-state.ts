@@ -1,5 +1,5 @@
 import {
-  hasInternalInitiatorMarker,
+  isInternalTextPart,
   isSyntheticOrInternalUserMessage,
   isTerminalNoReplyUserMessage,
   type InternalInitiatorMessageLike,
@@ -76,6 +76,9 @@ function toInternalInitiatorTextPartLike(part: unknown): InternalInitiatorTextPa
   if (typeof part.synthetic === "boolean") {
     result.synthetic = part.synthetic
   }
+  if (part.metadata !== undefined) {
+    result.metadata = part.metadata
+  }
   return result
 }
 
@@ -113,9 +116,7 @@ export function messageHasInternalInitiatorMarker(message: unknown): boolean {
   if (initiatorMessage === undefined) {
     return false
   }
-  return (initiatorMessage.parts ?? []).some(
-    (part) => part.type === "text" && typeof part.text === "string" && hasInternalInitiatorMarker(part.text),
-  )
+  return (initiatorMessage.parts ?? []).some(isInternalTextPart)
 }
 
 const QUESTION_TOOL_NAMES = new Set(["question", "ask_user_question", "askuserquestion"])

@@ -18,6 +18,17 @@ import {
 } from "./internal-initiator-marker"
 
 describe("internal-initiator-marker", () => {
+  describe("a background notice marked in its metadata", () => {
+    const notice = (noReply?: true) => ({ type: "text", text: `output\n${OMO_INTERNAL_NOREPLY_MARKER}`, metadata: { backgroundNotice: { head: "h", ...(noReply && { noReply }) } } })
+
+    test("#given no marker in its text #when classified #then it is internal, and its output cannot say that it wants no reply", () => {
+      expect(isRealUserTextPart(notice())).toBe(false)
+      expect(isSyntheticOrInternalUserMessage({ role: "user", parts: [notice()] })).toBe(true)
+      expect(isTerminalNoReplyUserMessage({ role: "user", parts: [notice()] })).toBe(false)
+      expect(isTerminalNoReplyUserMessage({ role: "user", parts: [notice(true)] })).toBe(true)
+    })
+  })
+
   describe("createInternalAgentTextPart", () => {
     test("#given clean text #when creating an internal agent text part #then appends exactly one marker", () => {
       // given
