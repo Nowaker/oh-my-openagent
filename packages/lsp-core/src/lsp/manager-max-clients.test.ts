@@ -21,6 +21,10 @@ class FakeLspClient {
 
   async initialize(): Promise<void> {}
 
+  ranOutOfMemory(): boolean {
+    return false
+  }
+
   isAlive(): boolean {
     return this.alive
   }

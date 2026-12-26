@@ -108,6 +108,10 @@ class StubLspClient {
 
   async initialize(): Promise<void> {}
 
+  ranOutOfMemory(): boolean {
+    return false
+  }
+
   isAlive(): boolean {
     return true
   }

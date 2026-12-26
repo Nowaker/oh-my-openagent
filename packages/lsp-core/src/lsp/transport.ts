@@ -269,6 +269,16 @@ export class LspClientTransport {
     return new LspProcessExitedError(this.server.id, this.root, this.proc?.exitCode ?? null, stderrTail || undefined)
   }
 
+  /**
+   * Whether the server ended because it reached its JavaScript heap limit. Settled once `stop()` is.
+   * typescript-language-server names only the signal its tsserver died of, which for that is SIGABRT.
+   */
+  ranOutOfMemory(): boolean {
+    return /JavaScript heap out of memory|tsserver process has exited \(.*signal: SIGABRT\)/.test(
+      this.stderrBuffer.join(""),
+    )
+  }
+
   isAlive(): boolean {
     return this.proc !== null && !this.processExited && this.proc.exitCode === null
   }

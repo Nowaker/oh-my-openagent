@@ -10,7 +10,7 @@ Harness-neutral LSP engine (`@oh-my-opencode/lsp-core`). Manages language server
 
 | File | Role |
 |------|------|
-| `src/lsp/manager.ts` | `LspManager`: ref-counted client pool, init timeout, idle reaper, abort signals |
+| `src/lsp/manager.ts` | `LspManager`: ref-counted client pool, init timeout, idle reaper, abort signals; a server that ran out of memory is not started again for the same project within the hour |
 | `src/lsp/memory-check.ts` | `memoryCheckFromEnvironment()`: the optional `OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND`, asked before a server or `bun check` starts; only exit 75 with a reason refuses |
 | `src/lsp/client-startup.ts` | `ClientStartups`: starts pooled clients and tracks their waiters; holds the startup lifecycle contract (a waiter's abort detaches it, the last waiter's leaving stops the startup) |
 | `src/lsp/client.ts` | `LspClient`: `openFile`, `definition`, `references`, `symbols`, `diagnostics`, `rename` |

@@ -28,6 +28,7 @@ class GatedClient extends LspClient {
   readonly stopped = gate()
   stopCount = 0
   private alive = true
+  private outOfMemory = false
 
   constructor(root: string, holdStart: boolean, holdStop: boolean, server: ResolvedServer = SERVER) {
     super(root, server)
@@ -49,6 +50,15 @@ class GatedClient extends LspClient {
 
   override isAlive(): boolean {
     return this.alive
+  }
+
+  override ranOutOfMemory(): boolean {
+    return this.outOfMemory
+  }
+
+  die(cause: "crash" | "out of memory"): void {
+    this.alive = false
+    this.outOfMemory = cause === "out of memory"
   }
 
   running(): boolean {
