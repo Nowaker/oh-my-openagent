@@ -300,4 +300,50 @@ describe("handleSessionIdle", () => {
       store.cancelCountdown(sessionID)
     }
   })
+
+  it("#given an aborted answer further back than one page #when the session goes idle with open todos #then it is found page by page and no continuation starts", async () => {
+    // given
+    const sessionID = "ses_long_history"
+    const { store, trackCalls, state } = createStateStore()
+    const id = (index: number) => `msg_${String(index).padStart(5, "0")}`
+    const rows = Array.from({ length: 5_000 }, (_, index) =>
+      index < 4_880
+        ? { info: { id: id(index), role: "assistant", agent: "sisyphus", finish: "stop", time: { completed: 1 } }, parts: [{ type: "text", text: "done" }] }
+        : index === 4_880
+          ? { info: { id: id(index), role: "assistant", agent: "sisyphus", error: { name: "MessageAbortedError" }, time: { completed: 1 } }, parts: [] }
+          : { info: { id: id(index), role: "user" }, parts: [{ type: "text", text: "notice\n<!-- OMO_INTERNAL_INITIATOR -->", synthetic: true }] },
+    )
+    const requests: Array<{ limit?: number; before?: string }> = []
+    const ctx = {
+      client: {
+        session: {
+          messages: async ({ query }: { query: { limit?: number; before?: string } }) => {
+            requests.push({ limit: query.limit, before: query.before })
+            const end = query.before === undefined ? rows.length : rows.findIndex(({ info }) => info.id === query.before)
+            return { data: rows.slice(Math.max(0, end - (query.limit ?? rows.length)), end) }
+          },
+          todo: async () => ({
+            data: [{ id: "todo-1", content: "Finish init-deep", status: "pending", priority: "high" }],
+          }),
+        },
+      },
+      directory: "/tmp/test",
+    }
+
+    try {
+      // when
+      await handleSessionIdle({ ctx: ctx as never, sessionID, sessionStateStore: store })
+
+      // then
+      expect(requests).toEqual([
+        { limit: 50, before: undefined },
+        { limit: 50, before: id(4_950) },
+        { limit: 50, before: id(4_900) },
+      ])
+      expect(trackCalls).toEqual([])
+      expect(state.countdownStartedAt).toBeUndefined()
+    } finally {
+      store.cancelCountdown(sessionID)
+    }
+  })
 })

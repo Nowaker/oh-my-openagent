@@ -342,7 +342,7 @@ export class TaskRunRecovery {
       const ordinary = reconcileRunNotice(input)
       if (old && ordinary.kind !== "held") {
         // Storing a message makes a pending undo final, so an old result waits until the undo is taken back or made.
-        const standing = ordinary.kind === "settled" ? oldResultStanding(parentSessionId, record.runId, history) : undefined
+        const standing = ordinary.kind === "settled" ? oldResultStanding(parentSessionId, record.runId, history, notice) : undefined
         if (parent === "undo-pending" || standing === "unknown") {
           this.hold(record, notice, standing === "unknown" ? "receipt-history-incomplete" : "parent-undo-pending")
           if (standing === "unknown") unfinished = true

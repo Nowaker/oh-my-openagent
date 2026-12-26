@@ -329,7 +329,7 @@ function settleOldReceipt(sessionID: string, wake: PendingParentWake, history: P
   for (const { runID, notice } of runs) {
     if (store.read(sessionID, runID)) continue
     const task = tasksInNotice(notice).find(({ runId }) => runId === runID)
-    const standing = oldResultStanding(sessionID, runID, history)
+    const standing = oldResultStanding(sessionID, runID, history, notice)
     if (standing === "unseen" && !task) return false
     if (standing === "unseen" && task) {
       lost.set(runID, { ...task, summary: `${task.summary}, first reported ${new Date(wake.dispatchedAt ?? 0).toISOString()}` })

@@ -143,6 +143,7 @@ export class ParentWakeSessionInspector {
 /**
  * Reads the parent's history newest page first. With `scanOlder` it follows older pages until the history ends, or,
  * given `since`, until a page's oldest row was created before it: the snapshot is then complete for every row since.
+ * Of each page only what a wake decision reads is kept.
  */
 export async function readParentWakeSessionMessages(
   client: PromptDispatchClient,
@@ -225,9 +226,20 @@ function isParentWakeHistoryRow(row: unknown): row is WireHistoryRow {
   )
 }
 
-function normalizeHistoryRow(row: WireHistoryRow): ParentWakeSessionMessage {
-  if (!row.parts) return { ...row, parts: undefined }
-  return { ...row, parts: row.parts.map(({ time, metadata, synthetic, ...part }) => ({ ...part,
-    ...(time != null && { time }), ...(metadata != null && { metadata }), ...(synthetic != null && { synthetic }),
-  })) }
+/** Keeps what wake decisions read. Tool input and output, attachments, diffs and signatures are nearly all of a long session. */
+function normalizeHistoryRow({ info, parts, ...row }: WireHistoryRow): ParentWakeSessionMessage {
+  const { system: _system, tools: _tools, summary, ...kept } = info as Record<string, unknown> ?? {}
+  return { ...row, ...(info && { info: { ...kept, ...(typeof summary === "boolean" && { summary }) } }), parts: parts?.map(normalizeHistoryPart) }
+}
+
+function normalizeHistoryPart({ time, metadata, synthetic, state, url: _url, source: _source, ...part }: NonNullable<WireHistoryRow["parts"]>[number] &
+  { readonly url?: unknown; readonly source?: unknown }): HistoryPart {
+  const tool = state as (typeof state & { readonly metadata?: { readonly interrupted?: unknown } }) | undefined
+  return { ...part,
+    ...(time != null && { time }), ...(synthetic != null && { synthetic }),
+    ...(metadata != null && part.type !== "tool" && part.type !== "reasoning" && { metadata }),
+    ...(tool && { state: {
+      ...(tool.status !== undefined && { status: tool.status }), ...(tool.error !== undefined && { error: tool.error }),
+      ...(tool.time !== undefined && { time: tool.time }), ...(tool.metadata?.interrupted === true && { metadata: { interrupted: true } }),
+    } }) }
 }
