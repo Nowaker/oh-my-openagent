@@ -87,7 +87,7 @@ describe("LspManager when a start is refused for memory", () => {
     await manager.getClient("/own", OWN_COMMAND)
     manager.releaseClient("/own", OWN_COMMAND)
     clock.advanceBy(RECENTLY_USED_MS)
-    clients[0]?.die()
+    clients[0]?.die("crash")
     room.servers = 0
 
     expect((await settle(start("/b"))).error).toBeInstanceOf(LspStartRefusedError)
@@ -316,7 +316,7 @@ describe("LspManager when several starts need memory at once", () => {
     const second = start("/c")
     caller.abort()
     expect(String((await first).error)).toContain("Abort")
-    clients[0]?.die()
+    clients[0]?.die("crash")
 
     await second
     expect(roots()).toEqual(["/c"])

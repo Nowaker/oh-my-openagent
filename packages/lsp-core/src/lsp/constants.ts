@@ -15,6 +15,8 @@ export const STOP_SIGKILL_GRACE_MS = 1_000
 export const CLIENT_RESPAWN_RETRY_LIMIT = 2
 /** How long a spent respawn budget blocks admission before a fresh attempt window opens. */
 export const CLIENT_RESPAWN_COOLDOWN_MS = 60_000
+/** How long a server that ran out of memory is not started again for the same project, where it would fill up again. */
+export const OUT_OF_MEMORY_PAUSE_MS = 60 * 60_000
 /** A server used this recently is not ended for another project, or two sessions would keep ending each other's. */
 export const RECENTLY_USED_MS = 2 * 60_000
 /**
