@@ -70,6 +70,10 @@ function findNewestCompleteMessage(sortedMessages: ReturnType<typeof newestFirst
   return sortedMessages.find(({ stored }) => stored?.agent && stored.model?.providerID && stored.model?.modelID)
 }
 
+export function findNewestUsefulSDKMessage(messages: readonly SDKMessage[]) {
+  return newestFirst(messages).find(({ stored }) => stored?.agent || stored?.model)
+}
+
 export async function readNearestSDKContext(client: OpencodeClient, sessionID: string, caller: string) {
   let complete: ReturnType<typeof newestFirst>[number] | undefined
   let partial: typeof complete

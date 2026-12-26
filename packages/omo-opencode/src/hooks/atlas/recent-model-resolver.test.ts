@@ -4,6 +4,37 @@ import { resolveRecentPromptContextForSession } from "./recent-model-resolver"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 
 describe("resolveRecentPromptContextForSession", () => {
+  test.each([true, false])("finds the newest model and its tools with or without a server cursor (%s)", async (hasCursor) => {
+    const rows = Array.from({ length: 600 }, (_, index) => ({ info: {
+      id: `msg_${index}`, time: { created: index },
+      ...(index === 540 && { providerID: "openai", modelID: "gpt-5", tools: { bash: false } }),
+    } }))
+    const messages = mock(async ({ query }: { query?: { limit?: number; before?: string } }) => {
+      if (query?.before && query.before !== "older") return { error: { status: 400 } }
+      const end = query?.before ? 550 : rows.length
+      return { data: rows.slice(Math.max(0, end - (query?.limit ?? rows.length)), end), response: { headers: new Headers(
+        hasCursor ? { "x-next-cursor": query?.before ? "older-still" : "older" } : {},
+      ) } }
+    })
+    const ctx = unsafeTestValue<PluginInput>({ client: { session: { messages } } })
+    expect(await resolveRecentPromptContextForSession(ctx, "ses_123"))
+      .toEqual({ model: { providerID: "openai", modelID: "gpt-5" }, tools: { bash: false } })
+    expect(messages.mock.calls.map(([input]) => input.query)).toEqual([{ limit: 50 }, hasCursor ? { limit: 50, before: "older" } : undefined])
+  })
+
+  test("does not rescan SQLite history when the first scan proves there is no model", async () => {
+    const messages = mock(async () => ({ data: [{ info: { agent: "plan", tools: { bash: false } } }] }))
+    const ctx = unsafeTestValue<PluginInput>({ client: { session: { messages } } })
+    const result = await resolveRecentPromptContextForSession(ctx, "ses_123", {
+      isSqliteBackend: () => true,
+      getMessageDir: () => null,
+      findNearestMessageWithFields: () => null,
+      findNearestMessageWithFieldsFromSDK: async () => { throw new Error("unexpected second scan") },
+    })
+    expect(result).toEqual({ tools: { bash: false } })
+    expect(messages).toHaveBeenCalledTimes(1)
+  })
+
   test("uses message time.created rather than SDK array order for recent prompt context", async () => {
     // given
     const ctx = unsafeTestValue<PluginInput>({

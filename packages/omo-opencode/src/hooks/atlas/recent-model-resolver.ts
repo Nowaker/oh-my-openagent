@@ -1,11 +1,38 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { findNearestMessageWithFields, findNearestMessageWithFieldsFromSDK } from "../../features/hook-message-injector"
-import { getMessageDir, isSqliteBackend, normalizePromptTools, normalizeSDKResponse } from "../../shared"
+import { findNewestUsefulSDKMessage } from "../../features/hook-message-injector/sdk-message-lookup"
+import { getMessageDir, isSqliteBackend, normalizePromptTools } from "../../shared"
+import { scanSessionMessagePages } from "../../shared/recent-session-messages"
 import type { ModelInfo } from "./types"
 
 type PromptContext = {
   model?: ModelInfo
   tools?: Record<string, boolean>
+}
+
+type ModelMessage = {
+  id?: string
+  info?: {
+    id?: string
+    model?: ModelInfo
+    modelID?: string
+    providerID?: string
+    variant?: string
+    tools?: Record<string, boolean | "allow" | "deny" | "ask">
+    time?: { created?: number }
+  }
+}
+
+const createdAt = (message: ModelMessage | undefined): number => message?.info?.time?.created ?? Number.NEGATIVE_INFINITY
+
+function newestFirst(left: ModelMessage, right: ModelMessage): number {
+  if (createdAt(left) !== createdAt(right)) return createdAt(right) - createdAt(left)
+  return (right.id ?? "").localeCompare(left.id ?? "")
+}
+
+function resolveMessageModel(info: ModelMessage["info"]): ModelInfo | undefined {
+  if (info?.model?.providerID && info.model.modelID) return info.model
+  if (info?.providerID && info.modelID) return { providerID: info.providerID, modelID: info.modelID, variant: info.variant }
 }
 
 type RecentPromptContextDeps = {
@@ -28,55 +55,40 @@ export async function resolveRecentPromptContextForSession(
   deps: RecentPromptContextDeps = defaultDeps,
 ): Promise<PromptContext> {
   try {
-    const messagesResp = await ctx.client.session.messages({ path: { id: sessionID } })
-    const messages = normalizeSDKResponse(
-      messagesResp,
-      [] as Array<{
-        id?: string
-        info?: {
-          model?: ModelInfo
-          modelID?: string
-          providerID?: string
-          variant?: string
-          tools?: Record<string, boolean | "allow" | "deny" | "ask">
-          time?: { created?: number }
-        }
-      }>,
-    ).sort((left, right) => {
-      const leftTime = left.info?.time?.created ?? Number.NEGATIVE_INFINITY
-      const rightTime = right.info?.time?.created ?? Number.NEGATIVE_INFINITY
-      if (leftTime !== rightTime) return rightTime - leftTime
-      const leftId = typeof left.id === "string" ? left.id : ""
-      const rightId = typeof right.id === "string" ? right.id : ""
-      return rightId.localeCompare(leftId)
-    })
-
-    for (const message of messages) {
-      const info = message.info
-      const model = info?.model
-      const tools = normalizePromptTools(info?.tools)
-      if (model?.providerID && model?.modelID) {
-        return {
-          model: {
-            providerID: model.providerID,
-            modelID: model.modelID,
-            ...(model.variant ? { variant: model.variant } : {}),
-          },
-          tools,
+    let newest: ModelMessage | undefined
+    let newestUseful: ReturnType<typeof findNewestUsefulSDKMessage>
+    const sqlite = deps.isSqliteBackend()
+    const outcome = await scanSessionMessagePages<ModelMessage>(ctx.client, { sessionID, caller: "resolveRecentPromptContextForSession" }, (page, { firstPage }) => {
+      if (firstPage) {
+        newest = undefined
+        newestUseful = undefined
+      }
+      let pageNewest: ModelMessage | undefined
+      for (const message of page) {
+        if (resolveMessageModel(message.info) && (!pageNewest || newestFirst(message, pageNewest) < 0)) pageNewest = message
+      }
+      if (pageNewest && (!newest || newestFirst(pageNewest, newest) <= 0)) newest = pageNewest
+      if (newest && createdAt(newest) > createdAt(page[0])) return "stop"
+      if (!newest && sqlite) {
+        const useful = findNewestUsefulSDKMessage(page)
+        if (useful && (!newestUseful || useful.createdAt > newestUseful.createdAt ||
+          (useful.createdAt === newestUseful.createdAt && useful.id.localeCompare(newestUseful.id) >= 0))) {
+          newestUseful = useful
         }
       }
-
-      if (info?.providerID && info?.modelID) {
-        return {
-          model: {
-            providerID: info.providerID,
-            modelID: info.modelID,
-            ...(info.variant ? { variant: info.variant } : {}),
-          },
-          tools,
-        }
+    })
+    const rowModel = resolveMessageModel(newest?.info)
+    if (rowModel) {
+      return {
+        model: {
+          providerID: rowModel.providerID,
+          modelID: rowModel.modelID,
+          ...(rowModel.variant ? { variant: rowModel.variant } : {}),
+        },
+        tools: normalizePromptTools(newest?.info?.tools),
       }
     }
+    if (sqlite && outcome === "end") return { tools: normalizePromptTools(newestUseful?.stored?.tools) }
   } catch (error) {
     if (!(error instanceof Error)) {
       throw error
