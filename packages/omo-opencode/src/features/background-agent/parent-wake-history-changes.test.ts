@@ -75,7 +75,7 @@ function heldParent() {
     { pendingRetryMs: 1_000, acceptedMessageSkewMs: 100, toolCallDeferMaxMs: 5_000, failureRequeueWindowMs: 5_000,
       userMessageInProgressWindowMs: 0, parentSessionActivityInProgressWindowMs: 1_000 },
   )
-  const restore = () => notifier.restoreReceipt(sessionID, { notice, part, shouldReply: true, dispatchedAt: now - 600_000 })
+  const restore = () => notifier.restoreReceipt(sessionID, { notice, part, shouldReply: true, dispatchedAt: now - (ROWS - NOTICE_AT) * 1_000 })
   const reasons = () => notifier.listUndeliveredWakes().map((wake) => wake.holdReason)
   const answer = () => history.push({ info: { id: "msg_answer", role: "assistant", parentID: id(NOTICE_AT), finish: "stop",
     time: { created: Date.now(), completed: Date.now() } }, parts: [{ id: "prt_answer", type: "text", text: "Handled" }] })
@@ -91,8 +91,8 @@ describe("receipt checks on a parent whose history has not changed", () => {
       parent.restore()
       await advance(10 * MINUTE)
 
-      // Three pages a read: the one that finds the hold, the one that confirms it, and an early fallback. Without the check: 66.
-      expect(parent.pages.count).toBe(draw === 1 ? 9 : 6)
+      // Two pages a read, back to the sending: the one that finds the hold, the one that confirms it, and an early fallback. Without the check: 44.
+      expect(parent.pages.count).toBe(draw === 1 ? 6 : 4)
       expect(parent.reasons()).toEqual(["admitted-awaiting-consumption"])
     } finally {
       random.mockRestore()

@@ -359,7 +359,11 @@ export class ParentWakeFlushRunner {
 
   /** The pending wake's history read also settles this parent's dispatched run receipts, so its floor covers both. */
   private historyFloor(sessionID: string, wake: PendingParentWake): number | undefined {
-    return runNoticesHistoryFloor(sessionID, [...wake.notifications, ...this.deps.dispatchedTracker.runWakeNotices(sessionID)])
+    const { dispatchedTracker } = this.deps
+    return runNoticesHistoryFloor(sessionID, [
+      ...wake.notifications.map((notice) => ({ notice, sentAt: dispatchedTracker.firstSentAt(sessionID, notice, wake.retainedReplyReceipts) })),
+      ...dispatchedTracker.runWakeNotices(sessionID),
+    ])
   }
 
   private async sendParentWakePrompt(

@@ -4,7 +4,8 @@ import { buildOldResultsNotificationText, tasksInNotice, type OldTaskResult } fr
 import { oldNoticeStanding, oldResultStanding } from "./old-result-standing"
 import { cloneParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { unrefTimerHandle } from "./parent-wake-timer-handle"
-import { isRunRecoveryPointer, recoveryPointerRunID, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
+import type { HeldNotice } from "./parent-wake-history-floor"
+import { identifyRunWakePart, isRunRecoveryPointer, recoveryPointerRunID, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
 
@@ -78,8 +79,19 @@ export class ParentWakeDispatchedTracker {
     return [...this.runWakes.get(sessionID) ?? []].some((wake) => wake.oldReceipt)
   }
 
-  runWakeNotices(sessionID: string): string[] {
-    return [...this.runWakes.get(sessionID) ?? []].flatMap((wake) => wake.notifications)
+  /** The notices whose receipts are held. An old one looks for its result itself, which may be older than its receipt. */
+  runWakeNotices(sessionID: string): HeldNotice[] {
+    return [...this.runWakes.get(sessionID) ?? []].flatMap(({ notifications, oldReceipt, dispatchedAt }) =>
+      notifications.map((notice) => ({ notice, ...(!oldReceipt && dispatchedAt !== undefined && { sentAt: dispatchedAt }) })))
+  }
+
+  /** When the notice itself, not a reminder of it, was first sent, by the receipts held here or kept with its wake. */
+  firstSentAt(sessionID: string, notice: string, retained: readonly ParentWakeReceipt[] = []): number | undefined {
+    const { key } = identifyRunWakePart(sessionID, notice)
+    const held = [...this.runWakes.get(sessionID) ?? []].flatMap(({ dispatchedRunPrompt, oldReceipt, dispatchedAt }) =>
+      !oldReceipt && dispatchedRunPrompt?.key === key && dispatchedAt !== undefined ? [dispatchedAt] : [])
+    const times = [...held, ...retained.filter(({ part }) => part.key === key).map(({ dispatchedAt }) => dispatchedAt)]
+    return times.length > 0 ? Math.min(...times) : undefined
   }
 
   hasRecentRunReplyDispatch(sessionID: string): boolean {
