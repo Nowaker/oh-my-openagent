@@ -33,7 +33,7 @@ function createPluginContext(client: object): PluginInput {
 type Wake = { readonly notification: string; readonly shouldReply: boolean }
 
 function createManager(
-  state: { status: Record<string, unknown>; statuses?: () => unknown; storedPause?: () => unknown; session?: () => unknown; messages?: unknown[] | (() => unknown[]); todos?: () => unknown[]; goal?: boolean },
+  state: { status: Record<string, unknown>; statuses?: () => unknown; storedPause?: () => unknown; session?: () => unknown; messages?: unknown[] | (() => unknown[]); todos?: () => unknown[]; goal?: string },
   sessionID: string,
   config?: object,
 ) {
@@ -56,7 +56,7 @@ function createManager(
     pluginContext: createPluginContext(client),
     config: config as never,
     enableParentSessionNotifications: true,
-    hasActiveGoal: () => state.goal === true,
+    activeGoal: () => state.goal,
   })
   const wakes: Wake[] = []
   const waiting: Array<{ readonly count: number; readonly resolve: () => void }> = []
@@ -327,9 +327,7 @@ describe("BackgroundManager polling a child session that is paused", () => {
   })
 
   test.each([
-    ["with an open todo", { todos: () => [{ id: "todo_1", content: "Finish", status: "in_progress", priority: "high" }] }],
     ["whose todos cannot be read", { todos: () => { throw new Error("database is locked") } }],
-    ["with an active goal", { goal: true }],
     ["whose prompt still waits", { messages: [{ info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "Review the diff" }] }] }],
   ])("#given an idle child without a result for hours %s #when polled #then its parent is not told", async (_name, over) => {
     // given
@@ -346,6 +344,46 @@ describe("BackgroundManager polling a child session that is paused", () => {
     // then
     expect(status).toBe("running")
     expect(wakes).toEqual([])
+  })
+
+  const OPEN_TODO = { id: "todo_1", content: "Finish the review", status: "in_progress", priority: "high" }
+  const stoppedAfter = (finish: string) => [
+    { info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "Review the diff" }] },
+    { info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish, time: { created: 2, completed: 3 } }, parts: [{ type: "text", text: "Read one file" }] },
+  ]
+  test.each([
+    ["an open todo and no result", { todos: () => [OPEN_TODO] }, 'todo "Finish the review"'],
+    ["an open todo after a turn that stopped in the middle", { todos: () => [OPEN_TODO], messages: stoppedAfter("tool-calls") }, 'todo "Finish the review"'],
+    ["an open todo and an active goal after an answer", { todos: () => [OPEN_TODO], goal: "Ship the review", messages: stoppedAfter("stop") }, 'todo "Finish the review"; goal "Ship the review"'],
+    ["an active goal", { goal: "Ship the review" }, 'goal "Ship the review"'],
+  ])("#given a child idle for hours with %s #when polled #then its parent is told what is still open, after twice the limit", async (_name, over, open) => {
+    // given
+    const idleFor = async (ms: number) => {
+      const since = new Date(Date.now() - ms)
+      const { manager, wakes } = createManager({ status: { type: "idle" }, ...over }, "ses-idle-open", { taskTtlMs: 3_600_000 })
+      const task = createRunningTask("ses-idle-open", {
+        startedAt: since,
+        progress: { toolCalls: 1, lastUpdate: since },
+        // The wait for a step that nothing followed is over; the silence counts only from then on.
+        unansweredPromptID: "step:msg_2",
+        unansweredPromptIdlePolls: UNANSWERED_PROMPT_IDLE_POLLS,
+      })
+      manager["tasks"].set(task.id, task)
+      await poll(manager, 3)
+      const { status } = task
+      await manager.shutdown()
+      return { status, notices: wakes.map((wake) => wake.notification) }
+    }
+
+    // when
+    const early = await idleFor(1.5 * 3_600_000)
+    const late = await idleFor(2.5 * 3_600_000)
+
+    // then
+    expect(early).toEqual({ status: "running", notices: [] })
+    expect(late.status).toBe("running")
+    expect(late.notices).toHaveLength(1)
+    expect(late.notices[0]).toContain(`Still open: ${open}`)
   })
 
   test("#given an idle child without a result for hours #when its history cannot be read #then its parent is told only after it could be", async () => {

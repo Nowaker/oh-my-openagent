@@ -33,7 +33,7 @@ const monitorShutdown = mock(async () => {
 let createMonitorManagerOptions: Parameters<typeof createMonitorManager>[0] | undefined
 
 let hasRunningCommand: ((sessionID: string) => boolean) | undefined
-let hasActiveGoal: ((sessionID: string) => boolean) | undefined
+let activeGoal: ((sessionID: string) => string | undefined) | undefined
 
 class MockBackgroundManager {
   private readonly onShutdown?: () => void | Promise<void>
@@ -41,11 +41,11 @@ class MockBackgroundManager {
   constructor(config: {
     readonly onShutdown?: () => void | Promise<void>
     readonly hasRunningCommand?: (sessionID: string) => boolean
-    readonly hasActiveGoal?: (sessionID: string) => boolean
+    readonly activeGoal?: (sessionID: string) => string | undefined
   }) {
     this.onShutdown = config.onShutdown
     hasRunningCommand = config.hasRunningCommand
-    hasActiveGoal = config.hasActiveGoal
+    activeGoal = config.activeGoal
   }
 
   async shutdown(): Promise<void> {
@@ -265,11 +265,11 @@ describe("createManagers monitor", () => {
           backgroundNotificationHookEnabled: false,
           deps: createDeps(),
         })
-        return ["ses_active", "ses_paused", "ses_stopped", "ses_none"].map((sessionID) => hasActiveGoal?.(sessionID))
+        return ["ses_active", "ses_paused", "ses_stopped", "ses_none"].map((sessionID) => activeGoal?.(sessionID))
       }
-      expect(asked({ goal: { enabled: true } })).toEqual([true, false, false, false])
-      expect(asked({ goal: { enabled: true }, disabled_hooks: ["goal"] })).toEqual([false, false, false, false])
-      expect(asked({ goal: { enabled: false } })).toEqual([false, false, false, false])
+      expect(asked({ goal: { enabled: true } })).toEqual(["Finish the review", undefined, undefined, undefined])
+      expect(asked({ goal: { enabled: true }, disabled_hooks: ["goal"] })).toEqual([undefined, undefined, undefined, undefined])
+      expect(asked({ goal: { enabled: false } })).toEqual([undefined, undefined, undefined, undefined])
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

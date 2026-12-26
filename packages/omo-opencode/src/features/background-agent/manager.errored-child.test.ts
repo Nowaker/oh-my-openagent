@@ -1317,7 +1317,7 @@ describe("a background child whose run ended on an error", () => {
         ["a prompt is stored", (child: ReturnType<typeof answeredWithOpenTodo>) => { child.messages.push(child.later("msg_3", "user", "One more thing")) }],
         ["the child turns busy", (child: ReturnType<typeof answeredWithOpenTodo>) => { child.status.type = "busy" }],
         ["the child is paused", (child: ReturnType<typeof answeredWithOpenTodo>) => { child.status.paused = PARK }],
-        ["a goal is set", (child: ReturnType<typeof answeredWithOpenTodo>) => { Reflect.set(child.manager, "hasActiveGoal", () => true) }],
+        ["a goal is set", (child: ReturnType<typeof answeredWithOpenTodo>) => { Reflect.set(child.manager, "activeGoal", () => "Finish the docs") }],
       ] as const)("#when %s during the last poll's todo read #then the task goes on and the child is not aborted", async (_name, change) => {
         let reads = 0
         const child: ReturnType<typeof answeredWithOpenTodo> = answeredWithOpenTodo("ses_todo_race", async () => {

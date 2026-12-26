@@ -186,9 +186,9 @@ export function createManagers(args: {
     hasRunningCommand: (sessionID) =>
       bashBackgroundManager.list(sessionID).length > 0 ||
       monitorManager?.listRunning().some((monitor) => monitor.parentSessionId === sessionID) === true,
-    hasActiveGoal: (sessionID) => {
+    activeGoal: (sessionID) => {
       const goal = goals?.getGoal(sessionID)
-      return goal?.status === "active" && goal.stoppedAt === undefined
+      return goal?.status === "active" && goal.stoppedAt === undefined ? goal.objective : undefined
     },
     onSubagentSessionCreated: async (event: SubagentSessionCreatedEvent) => {
       log("[create-managers] onSubagentSessionCreated callback received", {

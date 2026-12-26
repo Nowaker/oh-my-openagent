@@ -19,6 +19,8 @@ type World = {
   hangs?: string
   /** What the status read before the notice finds, when it is not what the poll saw. */
   statusNow?: unknown
+  /** What an idle child still has open when that is read for the notice. */
+  openWork?: string
 }
 
 const toolStep = (status: string) => ({
@@ -82,6 +84,7 @@ function watchChild(over: Partial<BackgroundTask> = {}, config: object = {}, has
     directory: "/work",
     tasks: () => [task],
     hasOwnWork,
+    readOpenWork: async () => world.openWork,
     readStatuses: async () => {
       const status = world.statusNow ?? polled
       return status === "unreadable"
@@ -95,10 +98,10 @@ function watchChild(over: Partial<BackgroundTask> = {}, config: object = {}, has
   })
   let now = START
   /** What a poll sees of a task in its present run and attempt. */
-  const observe = (status: unknown, of = task, mayGoOn = false) => {
+  const observe = (status: unknown, of = task, idle: { mayGoOn?: boolean; openWork?: boolean } = {}) => {
     const { runId, currentAttemptID } = of
     const isCurrent = () => of.status === "running" && of.runId === runId && of.currentAttemptID === currentAttemptID
-    watch.observe({ task: of, sessionID: of.sessionId ?? "", status, mayGoOn, isCurrent })
+    watch.observe({ task: of, sessionID: of.sessionId ?? "", status, ...idle, isCurrent })
   }
   /** Polls after another minute. */
   const poll = (status: unknown) => {
@@ -284,12 +287,48 @@ describe("an idle child that has not finished", () => {
     for (let minute = 1; minute <= 300; minute++) {
       child.sleep(1)
       setSystemTime(child.now())
-      child.observe(IDLE, child.task, true)
+      child.observe(IDLE, child.task, { mayGoOn: true })
     }
     await child.pass(30, IDLE)
     expect(child.notices).toEqual([])
     await child.pass(5, IDLE)
     expect(child.notices).toHaveLength(1)
+  })
+
+  describe("with todos or a goal still open", () => {
+    /** Polls once a minute, each time until the child is checked. */
+    const pass = async (child: ReturnType<typeof watchChild>, minutes: number) => {
+      for (let minute = 0; minute < minutes; minute++) {
+        child.sleep(1)
+        setSystemTime(child.now())
+        child.observe(IDLE, child.task, { openWork: true })
+        await child.watch.checks.get(child.task)
+      }
+    }
+
+    test("its parent is told once, after twice taskTtlMs, and what is still open", async () => {
+      const child = watchChild({}, { taskTtlMs: 60 * MINUTE })
+      child.world.statusNow = IDLE
+      child.world.openWork = 'todo "Finish the review"; goal "Ship it"'
+      await pass(child, 120)
+      expect(child.notices).toEqual([])
+      await pass(child, 200)
+      expect(child.notices).toHaveLength(1)
+      expect(child.notices[0]).toContain('Still open: todo "Finish the review"; goal "Ship it"')
+      expect(child.notices[0]).toContain("takes a slot")
+    })
+
+    test("nothing is told when nothing is open any more at that moment, and 0 turns it off", async () => {
+      const closed = watchChild()
+      closed.world.statusNow = IDLE
+      await pass(closed, 100)
+      expect(closed.notices).toEqual([])
+      const off = watchChild({}, { taskTtlMs: 0 })
+      off.world.statusNow = IDLE
+      off.world.openWork = 'todo "Finish the review"'
+      await pass(off, 200)
+      expect(off.notices).toEqual([])
+    })
   })
 
   test("nothing is told while work of its own runs, and the silence starts when that ends", async () => {
@@ -460,7 +499,7 @@ describe("a notice that still waits for the parent", () => {
     ["was paused", ({ task }) => (task.pausedAt = Date.now())],
     ["entered a new stage", ({ poll }) => poll(busy(["session.turn", "llm.request"], Date.now()))],
     ["became idle", ({ poll }) => poll({ type: "idle" })],
-    ["became idle with open todos", ({ observe, task }) => observe({ type: "idle" }, task, true)],
+    ["became idle with open todos", ({ observe, task }) => observe({ type: "idle" }, task, { openWork: true })],
   ])("is outdated once the child %s", async (_name, change) => {
     const child = watchChild()
     await child.pass(31, busy(WAITING))

@@ -90,19 +90,26 @@ export interface BackgroundTaskNotificationInput {
 }
 
 const MAX_NAMED_TODOS = 5
-const MAX_TODO_LENGTH = 200
+const MAX_QUOTED_LENGTH = 200
 
-/** What a notice says of the todos a child left open, given in the child's words. */
+/** Text of a child's own, quoted on one line and cut to a readable length. */
+export function quoteLine(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim()
+  return `"${line.length > MAX_QUOTED_LENGTH ? `${line.slice(0, MAX_QUOTED_LENGTH - 1)}…` : line}"`
+}
+
+/** The first todos in the child's words, and how many more there are. */
+export function nameTodos(todos: readonly string[]): string {
+  const more = todos.length > MAX_NAMED_TODOS ? ` and ${todos.length - MAX_NAMED_TODOS} more` : ""
+  return `${todos.slice(0, MAX_NAMED_TODOS).map(quoteLine).join(", ")}${more}`
+}
+
+/** What a notice says of the todos a child left open. */
 export function openTodosNote(todos: readonly string[] | "unreadable"): string {
   if (todos === "unreadable") {
     return "The child ended its turn, and nothing set it going again. The todo list could not be read, so some of it may still be open: check that its result is complete."
   }
-  const named = todos.slice(0, MAX_NAMED_TODOS).map((todo) => {
-    const line = todo.replace(/\s+/g, " ").trim()
-    return `"${line.length > MAX_TODO_LENGTH ? `${line.slice(0, MAX_TODO_LENGTH - 1)}…` : line}"`
-  })
-  const more = todos.length > MAX_NAMED_TODOS ? ` and ${todos.length - MAX_NAMED_TODOS} more` : ""
-  return `The child ended its turn with ${todos.length} open todo${todos.length === 1 ? "" : "s"}, and nothing set it going again: ${named.join(", ")}${more}. It may have finished without ticking them off, or something is missing: compare them with its result.`
+  return `The child ended its turn with ${todos.length} open todo${todos.length === 1 ? "" : "s"}, and nothing set it going again: ${nameTodos(todos)}. It may have finished without ticking them off, or something is missing: compare them with its result.`
 }
 
 function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {

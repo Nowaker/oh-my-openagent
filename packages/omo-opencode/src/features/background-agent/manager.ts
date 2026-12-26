@@ -50,7 +50,7 @@ import {
   startAttempt,
 } from "./attempt-lifecycle"
 import { readTaskNotificationResult } from "./task-notification-result"
-import { buildBackgroundTaskNotificationText, openTodosNote, type BackgroundTaskNotificationInput } from "./background-task-notification-template"
+import { buildBackgroundTaskNotificationText, nameTodos, openTodosNote, quoteLine, type BackgroundTaskNotificationInput } from "./background-task-notification-template"
 import { TaskGroupCollector } from "./task-group-collector"
 import { writeBackgroundTaskMarker } from "./background-task-marker"
 import {
@@ -382,8 +382,8 @@ export interface BackgroundManagerConfig {
   log?: typeof log
   /** Whether a session has a monitor or a background command of its own running; this manager knows only its tasks. */
   readonly hasRunningCommand?: (sessionID: string) => boolean
-  /** Whether a session has a goal that will prompt it again. */
-  readonly hasActiveGoal?: (sessionID: string) => boolean
+  /** The objective of a session's goal, while it is active and the user has not stopped it. */
+  readonly activeGoal?: (sessionID: string) => string | undefined
   readonly reserveOwnerWork?: () => Disposable
 }
 
@@ -441,7 +441,7 @@ export class BackgroundManager {
    */
   private readonly pausedTurnUnread = new WeakSet<BackgroundTask>()
   private readonly silentChildren: ReturnType<typeof createSilentChildWatch>
-  private readonly hasActiveGoal: (sessionID: string) => boolean
+  private readonly activeGoal: (sessionID: string) => string | undefined
   /** Whether a session has a subagent, a result on its way, a command or a monitor of its own, which will prompt it again. */
   private readonly hasOwnWork: (sessionID: string) => boolean
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
@@ -506,7 +506,7 @@ export class BackgroundManager {
     this.directory = pluginContext.directory
     this.concurrencyManager = new ConcurrencyManager(options.config)
     this.config = options.config
-    this.hasActiveGoal = options.hasActiveGoal ?? (() => false)
+    this.activeGoal = options.activeGoal ?? (() => undefined)
     this.hasOwnWork = (sessionID) =>
       this.hasActiveChildTasks(sessionID) ||
       this.hasPendingParentWake(sessionID) ||
@@ -518,6 +518,7 @@ export class BackgroundManager {
       tasks: () => this.tasks.values(),
       hasOwnWork: this.hasOwnWork,
       readStatuses: (signal) => this.readSessionStatuses(signal),
+      readOpenWork: (sessionID, signal) => this.readOpenWork(sessionID, signal),
       prepareNotice: (task, signal) => this.prepareChildStateNotice(task, task.wake !== "none", signal),
     })
     this.tmuxEnabled = options?.tmuxConfig?.enabled ?? false
@@ -2331,6 +2332,19 @@ The fallback retry session is now created and can be inspected directly.
     return await dispatchInternalPrompt({ ...args, queueBehavior: "defer", reserveDispatch: this.reserveOwnerWork })
   }
 
+  /** The open todos and the active goal of a session in one line; undefined when there are none. Throws when unreadable. */
+  private async readOpenWork(sessionID: string, signal: AbortSignal): Promise<string | undefined> {
+    const response = await this.client.session.todo({ path: { id: sessionID }, signal })
+    if (isRecord(response) && response.error) throw new Error("the todos could not be read")
+    const todos = normalizeSDKResponse(response, [] as Todo[]).filter((t) => t.status !== "completed" && t.status !== "cancelled")
+    const goal = this.activeGoal(sessionID)
+    const open = [
+      ...(todos.length > 0 ? [`${todos.length === 1 ? "todo" : "todos"} ${nameTodos(todos.map((t) => t.content))}`] : []),
+      ...(goal !== undefined ? [`goal ${quoteLine(goal)}`] : []),
+    ]
+    return open.length > 0 ? open.join("; ") : undefined
+  }
+
   private async checkSessionTodos(sessionID: string): Promise<boolean> {
     const openTodos = await this.readOpenTodos(sessionID)
     // Unreadable ones count as open: the poll reads them again.
@@ -2369,7 +2383,7 @@ The fallback retry session is now created and can be inspected directly.
 
   /** Whether something this process knows of is to prompt the child again. */
   private willBePrompted(sessionID: string): boolean {
-    return this.hasOwnWork(sessionID) || this.hasActiveGoal(sessionID) || hasPendingInternalPrompt(sessionID)
+    return this.hasOwnWork(sessionID) || this.activeGoal(sessionID) !== undefined || hasPendingInternalPrompt(sessionID)
   }
 
   /** Reads anew whether the child is idle, unpaused and still at this answer. False when that cannot be told. */
@@ -4604,7 +4618,7 @@ The task was re-queued on a fallback model after a retryable failure.
         const isCurrent = () => !this.resumeHandoffs.has(sessionID) && task.status === "running" && task.sessionId === sessionID &&
           task.runId === runId && task.currentAttemptID === attemptID && this.taskRecovery.owns(sessionID)
         if (!isCurrent()) continue
-        let observed: Pick<SilentChildObservation, "status" | "mayGoOn"> | undefined
+        let observed: Pick<SilentChildObservation, "status" | "mayGoOn" | "openWork"> | undefined
         // Any poll that does not count towards this wait ends it.
         const { openTodosWait } = task
         task.openTodosWait = undefined
@@ -4761,9 +4775,10 @@ The task was re-queued on a fallback model after a retryable failure.
               continue
             }
             log("[background-agent] Polling idle/gone but no valid output yet, waiting:", task.id)
-            // Without a result, and nothing is left that would prompt it again. Only a todo list that was read says so.
-            if (settled !== "wait" && !(await this.checkSessionTodos(sessionID)) &&
-              this.observedIncompleteTodosBySession.get(sessionID) === false && !this.hasActiveGoal(sessionID)) observed = { status: { type: "idle" } }
+            if (settled === "wait") continue
+            const openWork = (await this.checkSessionTodos(sessionID)) || this.activeGoal(sessionID) !== undefined
+            // Only a todo list that was read says that nothing is open.
+            if (openWork || this.observedIncompleteTodosBySession.get(sessionID) === false) observed = { status: { type: "idle" }, openWork }
             continue
           }
 
@@ -4795,6 +4810,8 @@ The task was re-queued on a fallback model after a retryable failure.
           if (!isCurrent()) continue
           if (openTodos === "unreadable" || openTodos.length > 0) {
             log("[background-agent] Task has incomplete todos via polling, waiting:", task.id)
+            // Whatever holds it for longer than the wait below is told, not ended.
+            observed = { status: { type: "idle" }, openWork: true }
             // A team member is prompted by its team.
             const answer = task.teamRunId === undefined ? lastAnswer(history.messages, { apart: this.directPrompts.get(task) }) : undefined
             if (!answer || this.willBePrompted(sessionID)) continue

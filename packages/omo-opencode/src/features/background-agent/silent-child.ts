@@ -25,8 +25,10 @@ export type SilentChildObservation = {
   readonly task: BackgroundTask
   readonly sessionID: string
   readonly status: unknown
-  /** Set for an idle child with a result, or with a waiting turn, open todos or a goal that may prompt it again. */
+  /** Set for an idle child with a result, or whose turn may still go on, or of which that is not known. */
   readonly mayGoOn?: boolean
+  /** Set for an idle child whose turn is over while todos or a goal are still open. */
+  readonly openWork?: boolean
   /** Whether the task still is in the run, session and attempt the poll read, in this process. */
   readonly isCurrent: () => boolean
 }
@@ -103,12 +105,19 @@ function isIdle(status: unknown): boolean {
   return isRecord(status) && status.type === "idle"
 }
 
-export function childSilentNotice(task: BackgroundTask, since: number, status: unknown, lastError?: string): string {
+export function childSilentNotice(
+  task: BackgroundTask,
+  since: number,
+  status: unknown,
+  { lastError, openWork }: { readonly lastError?: string; readonly openWork?: string } = {},
+): string {
   const minutes = Math.max(1, Math.round((Date.now() - since) / 60_000))
   const cancel = `\`background_cancel(taskId="${task.id}")\``
   const [doing, advice] = isIdle(status)
     ? [
-        "nothing; it is idle without a result, and no subagent, command or monitor of its own is running",
+        openWork === undefined
+          ? "nothing; it is idle without a result, and no subagent, command or monitor of its own is running"
+          : `nothing; it is idle although it has not finished, and nothing has set it going again\n- Still open: ${openWork}`,
         `The task still counts as running and takes a slot; nothing was stopped. You decide: leave it, or read what it has with \`background_output(task_id="${task.id}", full_session=true, from_end=true, message_limit=5)\` and end it with ${cancel}, which frees the slot.`,
       ]
     : [
@@ -148,6 +157,8 @@ export function createSilentChildWatch(deps: {
   hasOwnWork: (sessionID: string) => boolean
   /** The statuses of all sessions now, where an idle one may be missing; undefined when they cannot be read. */
   readStatuses: (signal: AbortSignal) => Promise<SessionStatusMap | undefined>
+  /** What an idle child still has open, its todos and goal, in one line; undefined when nothing is. */
+  readOpenWork: (sessionID: string, signal: AbortSignal) => Promise<string | undefined>
   /** Reads what a notice to the parent needs, and returns what queues it. */
   prepareNotice: (task: BackgroundTask, signal: AbortSignal) => Promise<(notice: string) => void>
 }) {
@@ -172,9 +183,10 @@ export function createSilentChildWatch(deps: {
     }
   }
 
-  const limitOf = (idle: boolean, silence: Silence): number =>
+  // Open work may still be taken up by whatever keeps the child at it, so it gets twice the time.
+  const limitOf = (idle: boolean, openWork: boolean, silence: Silence): number =>
     idle
-      ? (deps.config?.taskTtlMs ?? TASK_TTL_MS)
+      ? (deps.config?.taskTtlMs ?? TASK_TTL_MS) * (openWork ? 2 : 1)
       : silence.lastUpdate === undefined
         ? (deps.config?.messageStalenessTimeoutMs ?? DEFAULT_MESSAGE_STALENESS_TIMEOUT_MS)
         : (deps.config?.staleTimeoutMs ?? DEFAULT_STALE_TIMEOUT_MS)
@@ -188,10 +200,18 @@ export function createSilentChildWatch(deps: {
     task.progress?.lastUpdate.getTime() === silence.lastUpdate
 
   /** Takes one status into the child's silence, and returns the silence once it is over the limit and untold. */
-  const track = ({ task, sessionID, status, mayGoOn, isCurrent }: SilentChildObservation): Silence | undefined => {
+  const track = ({
+    task,
+    sessionID,
+    status,
+    mayGoOn,
+    openWork = false,
+    isCurrent,
+  }: SilentChildObservation): Silence | undefined => {
     const now = Date.now()
     const lastUpdate = task.progress?.lastUpdate.getTime()
-    const { idle, stage, atWork } = readWork(status)
+    const { idle, atWork, ...work } = readWork(status)
+    const stage = idle && openWork ? "idle with open work" : work.stage
 
     let silence = silences.get(task)
     const slept = silence !== undefined && Math.abs(now - silence.seenAt) > POLL_GAP_MS
@@ -215,7 +235,7 @@ export function createSilentChildWatch(deps: {
       silences.set(task, { isCurrent, stage, lastUpdate, since: now, seenAt: now })
       return undefined
     }
-    const limit = limitOf(idle, silence)
+    const limit = limitOf(idle, openWork, silence)
     return limit === 0 || silence.notice !== undefined || now - silence.since <= limit ? undefined : silence
   }
 
@@ -246,6 +266,8 @@ export function createSilentChildWatch(deps: {
       silence.lastUpdate = stored.activity.getTime()
       silence.since = Math.max(silence.since, silence.lastUpdate)
     }
+    const openWork = seen.openWork ? await bounded((signal) => deps.readOpenWork(sessionID, signal)) : undefined
+    if (seen.openWork && openWork === undefined) return
     const queue = await bounded((signal) => deps.prepareNotice(task, signal))
 
     // The status is older than the reads by now.
@@ -253,7 +275,7 @@ export function createSilentChildWatch(deps: {
     if (!statuses || !goesOn(task, silence)) return
     const status = statuses[sessionID] ?? { type: "idle" }
     if (readChildPause(status) || readWork(status).idle !== idle || track({ ...seen, status }) !== silence) return
-    silence.notice = childSilentNotice(task, silence.since, status, silence.lastError)
+    silence.notice = childSilentNotice(task, silence.since, status, { lastError: silence.lastError, openWork })
     log("[background-agent] A child has been silent for its whole limit; telling its parent:", {
       taskId: task.id,
       sessionID,
