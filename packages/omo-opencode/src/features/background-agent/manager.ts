@@ -461,8 +461,8 @@ export class BackgroundManager {
   private readonly abortingSessions = new Map<string, number>()
   private readonly launchingTasks = new Set<BackgroundTask>()
   private readonly resumeHandoffs = new Map<string, Promise<void>>()
-  /** Children being cancelled, by session: their abort, which has not been answered yet. */
-  private readonly cancelAborts = new Map<string, Promise<boolean>>()
+  /** Runs being cancelled, by session, until their abort is answered; `settled` tells whether it cancelled the run. */
+  private readonly cancelHolds = new Map<string, { readonly isSameRun: () => boolean; readonly settled: Promise<boolean> }>()
   /** Prompts whose answer would be a run of its own once the current run has ended, by message ID. */
   private readonly directPrompts = new WeakMap<BackgroundTask, Map<string, DirectPrompt>>()
   /** The answer to one of `directPrompts` now being confirmed as the child's next run. */
@@ -588,7 +588,14 @@ export class BackgroundManager {
    * continuation taking the run over, or a cancel. A cancel whose abort fails leaves the run to the next poll.
    */
   private runHold(sessionID: string): Promise<unknown> | undefined {
-    return this.resumeHandoffs.get(sessionID) ?? this.cancelAborts.get(sessionID)
+    return this.resumeHandoffs.get(sessionID) ?? this.cancelHolds.get(sessionID)?.settled
+  }
+
+  /** Whether the task still is in the run, session and attempt it is in now. */
+  private sameRun(task: BackgroundTask): () => boolean {
+    const { sessionId, runId, currentAttemptID } = task
+    return () => this.tasks.get(task.id) === task && task.sessionId === sessionId && task.runId === runId &&
+      task.currentAttemptID === currentAttemptID
   }
 
   private async abortSessionWithLogging(sessionID: string, reason: string): Promise<boolean> {
@@ -1297,7 +1304,7 @@ The fallback retry session is now created and can be inspected directly.
     const launchGeneration = this.taskRecovery.generation(sessionID)
     const current = () => !this.shutdownTriggered && this.tasks.get(task.id) === task && task.status === "running" &&
       task.sessionId === sessionID && task.runId === runId && task.currentAttemptID === attemptID
-    const ready = () => this.afterResumeHandoff(sessionID, current)
+    const ready = () => this.afterRunHold(sessionID, current)
 
     log("[background-agent] Launching task:", { taskId: task.id, sessionID, agent: input.agent })
     registerDelegatedChildSessionBootstrap({
@@ -2059,9 +2066,9 @@ The fallback retry session is now created and can be inspected directly.
     return existingTask
   }
 
-  private afterResumeHandoff(sessionId: string, current: () => boolean): boolean | Promise<boolean> {
-    const pending = this.resumeHandoffs.get(sessionId)
-    return pending ? pending.then(() => this.afterResumeHandoff(sessionId, current)) : current()
+  private afterRunHold(sessionId: string, current: () => boolean): boolean | Promise<boolean> {
+    const pending = this.runHold(sessionId)
+    return pending ? pending.then(() => this.afterRunHold(sessionId, current)) : current()
   }
 
   private reserveRefusedRun(task: BackgroundTask, input: ResumeInput, identity: Pick<BackgroundTask, "runId" | "currentAttemptID">) {
@@ -2203,7 +2210,7 @@ The fallback retry session is now created and can be inspected directly.
     const isCurrent = () => !this.shutdownTriggered && this.tasks.get(existingTask.id) === existingTask &&
       existingTask.runId === runId && existingTask.currentAttemptID === attempt.attemptId && existingTask.status === "running" &&
       existingTask.sessionId === sessionID && this.taskRecovery.owns(sessionID, resumeGeneration)
-    const ready = () => this.afterResumeHandoff(sessionID, isCurrent)
+    const ready = () => this.afterRunHold(sessionID, isCurrent)
 
     if (existingTask.model) {
       applySessionPromptParams(sessionID, existingTask.model)
@@ -3162,6 +3169,7 @@ The fallback retry session is now created and can be inspected directly.
     errorMessage: string | undefined
   }): Promise<void> {
     const { task, errorInfo, errorMessage, errorName } = args
+    const isSameRun = this.sameRun(task)
 
     if (!task.fallbackChain && task.sessionId) {
       const sessionFallbackChain = this.modelFallbackControllerAccessor?.getSessionFallbackChain(task.sessionId)
@@ -3175,6 +3183,8 @@ The fallback retry session is now created and can be inspected directly.
         taskId: task.id,
         errorMessage: errorInfo.message?.slice(0, 100),
       })
+      while (task.sessionId && this.runHold(task.sessionId)) await this.runHold(task.sessionId)
+      if (this.shutdownTriggered || !isSameRun() || task.status !== "running") return
       await this.interruptTaskFromAsyncPromptFailure(
         task,
         `Agent "${task.agent}" not found. Make sure the agent is registered in your opencode.json or provided by a plugin.`,
@@ -3222,13 +3232,16 @@ The fallback retry session is now created and can be inspected directly.
     errorName: string | undefined,
     errorMessage: string | undefined,
   ): Promise<void> {
-    const { sessionId, runId, currentAttemptID } = task
-    const isCurrent = () => this.tasks.get(task.id) === task && task.status === "running" &&
-      (sessionId === undefined || !this.runHold(sessionId)) &&
-      task.sessionId === sessionId && task.runId === runId && task.currentAttemptID === currentAttemptID
+    const { sessionId } = task
+    const isSameRun = this.sameRun(task)
+    const isCurrent = () => !this.shutdownTriggered && isSameRun() && task.status === "running"
+    // The child's history may not show this error, so nothing else would find it again: a hold only puts it off.
+    while (sessionId && this.runHold(sessionId)) await this.runHold(sessionId)
+    if (!isCurrent()) return
     if (await this.tryFallbackRetry(task, errorInfo, "session.error")) {
       return
     }
+    while (sessionId && this.runHold(sessionId)) await this.runHold(sessionId)
     if (!isCurrent()) return
 
     const errorMsg = errorMessage ?? "Session error"
@@ -3246,6 +3259,7 @@ The fallback retry session is now created and can be inspected directly.
 
     if (sessionId) {
       const sessionStillAlive = await this.verifySessionExists(sessionId)
+      while (this.runHold(sessionId)) await this.runHold(sessionId)
       if (!isCurrent()) return
       if (sessionStillAlive && !isTerminalSessionError(errorInfo)) {
         this.logger("[background-agent] session.error received but session still alive, treating as transient:", {
@@ -3753,10 +3767,10 @@ The task was re-queued on a fallback model after a retryable failure.
     const task = this.tasks.get(taskId)
     if (task?.sessionId && this.resumeHandoffs.has(task.sessionId)) return false
     if (task && !this.taskRecovery.owns(task.sessionId)) return false
-    const cancelUnderWay = task?.sessionId ? this.cancelAborts.get(task.sessionId) : undefined
-    if (task && cancelUnderWay) {
-      await cancelUnderWay
-      if (task.status !== "cancelled") return false
+    // A second cancel of the same run shares the first one's outcome, which also decided about the abort and the notice.
+    const underWay = task?.sessionId ? this.cancelHolds.get(task.sessionId) : undefined
+    if (task && underWay?.isSameRun()) {
+      if (!(await underWay.settled)) return false
       options?.onCancelled?.()
       return true
     }
@@ -3788,13 +3802,22 @@ The task was re-queued on a fallback model after a retryable failure.
 
     const wasRunning = task.status === "running"
     if (wasRunning && abortSession && task.sessionId) {
-      const { runId, sessionId } = task
+      const { sessionId } = task
+      const isSameRun = this.sameRun(task)
       // Held until its answer: the abort ends the child's turn, which would otherwise pass for a finished run.
-      const aborting = this.abortSessionWithLogging(sessionId, `task cancellation (${source})`)
-      this.cancelAborts.set(sessionId, aborting)
-      const aborted = await aborting
-      this.cancelAborts.delete(sessionId)
-      if (!aborted || task.runId !== runId || task.sessionId !== sessionId) return false
+      const { promise: settled, resolve: settle } = Promise.withResolvers<boolean>()
+      const hold = { isSameRun, settled }
+      this.cancelHolds.set(sessionId, hold)
+      let cancelled = false
+      try {
+        const aborted = await this.abortSessionWithLogging(sessionId, `task cancellation (${source})`)
+        cancelled = aborted && !this.shutdownTriggered && isSameRun() && task.status === "running"
+      } finally {
+        if (this.cancelHolds.get(sessionId) === hold) this.cancelHolds.delete(sessionId)
+        // Whoever waits goes on after this call has recorded the cancel: nothing below awaits before that.
+        settle(cancelled)
+      }
+      if (!cancelled) return false
 
       clearDelegatedChildSessionBootstrap(task.sessionId)
       SessionCategoryRegistry.remove(task.sessionId)

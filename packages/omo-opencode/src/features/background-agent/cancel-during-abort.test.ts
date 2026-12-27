@@ -16,31 +16,54 @@ afterEach(async () => {
   for (const manager of managers.splice(0)) await manager.shutdown()
 })
 
-/** A child with a finished answer, gone from the status list as soon as its first abort has begun, which `abort` answers. */
+/** One event-loop turn drains the prompt gate's microtasks without a timed sleep. */
+const settlePrompts = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+/**
+ * A busy child with a finished answer, gone from the status list as soon as its first abort has begun, which `abort`
+ * answers. `statusGate` holds back reads of the status list once a test has set it.
+ */
 function cancelRig() {
   const abort = Promise.withResolvers<unknown>()
-  const child = { running: true }
+  const child: { busy: boolean; aborts: number; statusGate?: Promise<void> } = { busy: true, aborts: 0 }
+  const childPrompts: string[] = []
+  const parentPrompts: string[] = []
+  const parentPrompted = Promise.withResolvers<void>()
   const client = {
     session: {
-      status: async () => ({ data: child.running ? { "ses-child": { type: "busy" } } : {} }),
+      status: async () => {
+        await child.statusGate
+        return { data: child.busy ? { "ses-child": { type: "busy" } } : {} }
+      },
       get: async () => ({ data: { id: "ses-child", directory: tmpdir() } }),
       prompt: async () => ({}),
-      promptAsync: async () => ({}),
+      promptAsync: async ({ path, body }: { path: { id: string }; body: { parts: Array<{ text?: string }> } }) => {
+        const text = body.parts.map((part) => part.text ?? "").join("\n")
+        if (path.id !== "ses-parent") childPrompts.push(text)
+        else {
+          parentPrompts.push(text)
+          parentPrompted.resolve()
+        }
+        return {}
+      },
       abort: () => {
-        const first = child.running
-        child.running = false
-        return first ? abort.promise : Promise.resolve({ data: true })
+        child.busy = false
+        child.aborts += 1
+        return child.aborts === 1 ? abort.promise : Promise.resolve({ data: true })
       },
       todo: async () => ({ data: [] }),
-      messages: async () => ({
-        data: [
-          { info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "look" }] },
-          {
-            info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 2, completed: 3 } },
-            parts: [{ type: "text", text: "half an answer" }],
-          },
-        ],
-      }),
+      messages: async ({ path }: { path: { id: string } }) => {
+        if (path.id === "ses-parent") return { data: [] }
+        return {
+          data: [
+            { info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "look" }] },
+            {
+              info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", time: { created: 2, completed: 3 } },
+              parts: [{ type: "text", text: "half an answer" }],
+            },
+          ],
+        }
+      },
     },
   }
   const directory = tmpdir()
@@ -78,7 +101,17 @@ function cancelRig() {
   const poll = async (times: number) => {
     for (let index = 0; index < times; index++) await manager["pollRunningTasks"]()
   }
-  return { manager, task, notices, abort, poll }
+  return { manager, task, notices, abort, poll, child, childPrompts, parentPrompts, parentPrompted: parentPrompted.promise }
+}
+
+function handleTerminalError(manager: BackgroundManager, task: BackgroundTask): Promise<void> {
+  return manager["handleSessionErrorEvent"]({
+    event: { type: "session.error", properties: { sessionID: task.sessionId } },
+    task,
+    errorInfo: { name: "ProviderAuthError", message: TERMINAL_ERROR },
+    errorName: "ProviderAuthError",
+    errorMessage: TERMINAL_ERROR,
+  })
 }
 
 describe("BackgroundManager.cancelTask while the abort is under way", () => {
@@ -118,16 +151,12 @@ describe("BackgroundManager.cancelTask while the abort is under way", () => {
     const { manager, task, notices, abort } = cancelRig()
 
     const cancelling = manager.cancelTask(task.id)
-    await manager["handleSessionErrorEvent"]({
-      event: { type: "session.error", properties: { sessionID: task.sessionId } },
-      task,
-      errorInfo: { name: "ProviderAuthError", message: TERMINAL_ERROR },
-      errorName: "ProviderAuthError",
-      errorMessage: TERMINAL_ERROR,
-    })
+    const handling = handleTerminalError(manager, task)
+    await settlePrompts()
     abort.resolve({ data: true })
 
     expect(await cancelling).toBe(true)
+    await handling
     expect(task.status).toBe("cancelled")
     expect(notices).toEqual(["cancelled"])
   })
@@ -145,7 +174,7 @@ describe("BackgroundManager.cancelTask while the abort is under way", () => {
   })
 
   test("#given an abort that fails #when the poll comes by again #then the finished child completes with its result", async () => {
-    const { manager, task, notices, abort, poll } = cancelRig()
+    const { manager, task, notices, abort, poll, parentPrompts, parentPrompted } = cancelRig()
 
     const cancelling = manager.cancelTask(task.id)
     await poll(1)
@@ -156,11 +185,92 @@ describe("BackgroundManager.cancelTask while the abort is under way", () => {
     expect(notices).toEqual([])
     await poll(1)
     expect(task.status).toBe("completed")
-    expect(notices).toEqual(["completed"])
+    await parentPrompted
+    await settlePrompts()
+    expect(parentPrompts).toHaveLength(1)
+    expect(parentPrompts[0]).toContain("BACKGROUND TASK COMPLETED")
+    expect(parentPrompts[0]).toContain("half an answer")
+  })
+
+  test("#given a terminal error during a cancel whose abort then fails #when the child's history shows only an older answer #then the parent is told about the error", async () => {
+    const { manager, task, abort, poll, parentPrompts, parentPrompted } = cancelRig()
+
+    const cancelling = manager.cancelTask(task.id)
+    const handling = handleTerminalError(manager, task)
+    await settlePrompts()
+    expect(task.status).toBe("running")
+    abort.resolve({ error: { message: "session still active" } })
+
+    expect(await cancelling).toBe(false)
+    await handling
+    await poll(1)
+    expect(task.status).toBe("error")
+    await parentPrompted
+    await settlePrompts()
+    expect(parentPrompts).toHaveLength(1)
+    expect(parentPrompts[0]).toContain("BACKGROUND TASK ERROR")
+    expect(parentPrompts[0]).toContain(TERMINAL_ERROR)
+  })
+
+  test("#given a prompt about to be sent to the child #when a cancel begins first #then it is never sent", async () => {
+    const { manager, task, abort, child, childPrompts } = cancelRig()
+    task.status = "completed"
+    task.completedAt = new Date()
+    child.busy = false
+    const status = Promise.withResolvers<void>()
+    child.statusGate = status.promise
+    await manager.resume({ sessionId: "ses-child", prompt: "go on", parentSessionId: "ses-parent", parentMessageId: "msg-2" })
+    expect(task.status).toBe("running")
+
+    const cancelling = manager.cancelTask(task.id, { skipNotification: true })
+    status.resolve()
+    await settlePrompts()
+    expect(childPrompts).toEqual([])
+    abort.resolve({ data: true })
+
+    expect(await cancelling).toBe(true)
+    await settlePrompts()
+    expect(childPrompts).toEqual([])
+    expect(task.status).toBe("cancelled")
+  })
+
+  test("#given a prompt held back by a cancel #when its abort fails #then the prompt is sent", async () => {
+    const { manager, task, abort, child, childPrompts } = cancelRig()
+    task.status = "completed"
+    task.completedAt = new Date()
+    child.busy = false
+    const status = Promise.withResolvers<void>()
+    child.statusGate = status.promise
+    await manager.resume({ sessionId: "ses-child", prompt: "go on", parentSessionId: "ses-parent", parentMessageId: "msg-2" })
+
+    const cancelling = manager.cancelTask(task.id)
+    status.resolve()
+    await settlePrompts()
+    abort.resolve({ error: { message: "session still active" } })
+
+    expect(await cancelling).toBe(false)
+    await settlePrompts()
+    expect(childPrompts).toHaveLength(1)
+    expect(childPrompts[0]).toContain("go on")
+    expect(task.status).toBe("running")
+  })
+
+  test("#given a cancel whose abort is not answered yet #when the manager shuts down #then no cancel is reported", async () => {
+    const { manager, task, notices, abort } = cancelRig()
+    const reported: string[] = []
+
+    const cancelling = manager.cancelTask(task.id, { onCancelled: () => reported.push(task.status) })
+    const closing = manager.shutdown()
+    abort.resolve({ data: true })
+
+    expect(await cancelling).toBe(false)
+    await closing
+    expect(reported).toEqual([])
+    expect(notices).toEqual([])
   })
 
   test("#given an abort that hangs until its limit #when the poll comes by several times #then the task stays running until the limit and completes after it", async () => {
-    const { manager, task, notices, poll } = cancelRig()
+    const { manager, task, notices, poll, parentPrompts, parentPrompted } = cancelRig()
     const limits: Array<() => void> = []
     const realSetTimeout = globalThis.setTimeout
     const timers = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) => {
@@ -179,7 +289,9 @@ describe("BackgroundManager.cancelTask while the abort is under way", () => {
       expect(await cancelling).toBe(false)
       await poll(1)
       expect(task.status).toBe("completed")
-      expect(notices).toEqual(["completed"])
+      await parentPrompted
+      expect(parentPrompts).toHaveLength(1)
+      expect(parentPrompts[0]).toContain("BACKGROUND TASK COMPLETED")
     } finally {
       timers.mockRestore()
     }
