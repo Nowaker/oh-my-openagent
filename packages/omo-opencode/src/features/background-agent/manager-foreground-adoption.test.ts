@@ -226,12 +226,13 @@ describe("BackgroundManager.adoptForegroundSession", () => {
       try {
         if (child !== "new") manager["scheduleTaskRemoval"](finished.id)
         const adopting = manager.adoptForegroundSession(input)
-        const failed = expect(adopting).rejects.toThrow("did not answer in 5000 ms")
+        // Not `expect(adopting).rejects`: Bun blocks in it until the promise settles, and the clock would never move.
+        const failed = adopting.catch((error: unknown) => error)
         await asked.promise
         // A finished task is not removed during the wait, and is again once the takeover has failed.
         expect(manager["completionTimers"].has(finished.id)).toBe(false)
         jest.advanceTimersByTime(5_000)
-        await failed
+        expect(await failed).toMatchObject({ message: expect.stringContaining("did not answer in 5000 ms") })
         expect(manager["completionTimers"].has(finished.id)).toBe(child !== "new")
         jest.useRealTimers()
 
