@@ -52,6 +52,10 @@ type ParentWakePromptDispatchInput = {
   readonly reconcileDispatched?: (history: ParentWakeHistory) => void
   readonly hasTrackedRunNotice?: (notice: string, key?: string) => boolean
   readonly readHistory?: () => Promise<ParentWakeHistory | undefined>
+  /** Reads as far back as a reminder of these notices could be stored; undefined when that has to wait. */
+  readonly readForReminders?: (notices: ReadonlySet<string>) => Promise<ParentWakeHistory | undefined>
+  /** What is sent now may have to be shown again by another read, which then need not wait. */
+  readonly allowNextLook?: () => void
   readonly reportNoticeHold?: (notice: string, reason: string) => void
   /** Everything in the wake was checked against `history` and is held; `retryAt` is when time alone changes that. */
   readonly reportAllHeld?: (check: { readonly history: ParentWakeHistory; readonly held: readonly string[]; readonly retryAt?: number }) => void
@@ -85,12 +89,29 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     const hasRunNotice = wake.notifications.some(isRunWakeNotice) || (wake.keyedNotices?.length ?? 0) > 0
     const isKeyed = (notice: string) => isRunWakeNotice(notice) || wake.keyedNotices?.includes(notice) === true ||
       (hasRunNotice && !wake.admittedNotifications?.includes(notice))
-    const history = hasRunNotice ? await (input.readHistory?.() ?? readParentWakeSessionMessages(input.client, { ...input, scanOlder: true })) : undefined
+    let history = hasRunNotice ? await (input.readHistory?.() ?? readParentWakeSessionMessages(input.client, { ...input, scanOlder: true })) : undefined
     if (hasRunNotice && !history) {
       hold("history-unavailable")
       return
     }
     if (history) input.reconcileDispatched?.(history)
+    const decide = (read: ParentWakeHistory) => wake.notifications.filter(isKeyed).map((notice) => ({ notice, decision: reconcileRunNotice({
+      sessionID: input.sessionID, notice, history: read,
+      wantsReply: wantsReply(notice), noReply: input.forceNoReply === true || !wantsReply(notice), tracked: input.hasTrackedRunNotice?.(notice) === true,
+      recoverDisplaced: wake.displacedNotices?.includes(notice), isTrackedPart: (key) => input.hasTrackedRunNotice?.(notice, key) === true,
+      fallbackPointer: KEYED_FALLBACK_POINTER }) }))
+    let decisions = history ? decide(history) : []
+    // A result goes out first; the reminder is looked for by the next flush.
+    const reminders = decisions.flatMap(({ notice, decision }) => decision.kind === "held" && decision.reminderUnproven ? [notice] : [])
+    if (reminders.length > 0 && !decisions.some(({ decision }) => decision.kind === "send")) {
+      const farther = await input.readForReminders?.(new Set(reminders))
+      if (farther) {
+        history = farther
+        decisions = decide(farther)
+        // The gate can still refuse it, and the next try has to show the same again.
+        if (decisions.some(({ decision }) => decision.kind === "send")) input.allowNextLook?.()
+      }
+    }
     const legacy = wake.notifications.filter((notice) => !isKeyed(notice) && input.hasTrackedRunNotice?.(notice) !== true)
     const runParts: Array<{ readonly notice: string; readonly part: RunWakePart }> = []
     const settled: string[] = []
@@ -98,12 +119,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     let holdReason = "admitted-awaiting-consumption"
     const retryAts: number[] = []
     let heldWithoutRetry = false
-    for (const notice of wake.notifications) {
-      if (!history || !isKeyed(notice)) continue
-      const decision = reconcileRunNotice({ sessionID: input.sessionID, notice, history,
-        wantsReply: wantsReply(notice), noReply: input.forceNoReply === true || !wantsReply(notice), tracked: input.hasTrackedRunNotice?.(notice) === true,
-        recoverDisplaced: wake.displacedNotices?.includes(notice), isTrackedPart: (key) => input.hasTrackedRunNotice?.(notice, key) === true,
-        fallbackPointer: KEYED_FALLBACK_POINTER })
+    for (const { notice, decision } of decisions) {
       switch (decision.kind) {
         case "settled": settled.push(notice); break
         case "send": runParts.push({ notice, part: decision.part }); break
@@ -138,7 +154,8 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       // Every held notice waits out a failed-reply back-off: check again when the earliest one ends, not every few seconds.
       keepHeld(!heldWithoutRetry && retryAts.length > 0 ? Math.max(0, Math.min(...retryAts) - Date.now()) : undefined)
       if (history && held.length > 0) {
-        input.reportAllHeld?.({ history, held, ...(retryAts.length > 0 ? { retryAt: Math.min(...retryAts) } : {}) })
+        const { notices } = history
+        input.reportAllHeld?.({ history, held: held.filter((notice) => notices?.has(notice) !== false), ...(retryAts.length > 0 ? { retryAt: Math.min(...retryAts) } : {}) })
       }
       return
     }

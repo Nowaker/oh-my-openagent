@@ -29,6 +29,7 @@ type Messages = readonly ParentWakeSessionMessage[]
  * meanwhile, unless the turn that had it ends. A failed look counts.
  *
  * A result that was not sent yet never waits for a far look, and one that fails takes nothing from what was read before.
+ * What is enough for a result is not enough for a reminder of it, which takes a look of its own that did not fail.
  */
 export class ParentReceiptHistory {
   private readonly farLooks = new Map<string, Map<string, FarLook>>()
@@ -48,12 +49,24 @@ export class ParentReceiptHistory {
     return this.read(sessionID, { restoredOld: false, wake, enough })
   }
 
-  /** A look found that this wake is owed a reminder: the read that sends it may go as far back at once. */
-  allowLook(sessionID: string, wake: PendingParentWake): void {
+  /**
+   * For reminders that a read for the wake says are owed, back to where one could have been stored: the start of the
+   * run, or of the history without its record. Undefined while an earlier look that failed makes them wait.
+   */
+  async readForReminders(sessionID: string, wake: PendingParentWake, notices: ReadonlySet<string>): Promise<ParentWakeHistory | undefined> {
     const looks = this.farLooks.get(sessionID)
-    for (const { part } of wake.retainedReplyReceipts ?? []) {
-      const last = looks?.get(part.key)
-      if (last) looks?.set(part.key, { ...last, againAt: 0 })
+    const isDue = (notice: string) => Date.now() >= (looks?.get(reminderLook(sessionID, notice))?.againAt ?? 0)
+    return [...notices].some(isDue) ? this.read(sessionID, { restoredOld: false, wake, reminders: notices }) : undefined
+  }
+
+  /** This wake is owed a reminder, at once or from a time on: the reads that send it need not wait any longer than that. */
+  allowLook(sessionID: string, wake: PendingParentWake, from = 0): void {
+    const looks = this.farLooks.get(sessionID)
+    const keys = [...(wake.retainedReplyReceipts ?? []).map(({ part }) => part.key),
+      ...wake.notifications.flatMap((notice) => [identifyRunWakePart(sessionID, notice).key, reminderLook(sessionID, notice)])]
+    for (const key of keys) {
+      const last = looks?.get(key)
+      if (last) looks?.set(key, { ...last, againAt: Math.min(last.againAt, from) })
     }
   }
 
@@ -61,21 +74,22 @@ export class ParentReceiptHistory {
     this.farLooks.delete(sessionID)
   }
 
-  private async read(sessionID: string, { restoredOld, wake, enough }: { readonly restoredOld: boolean; readonly wake?: PendingParentWake;
-    readonly enough?: (messages: Messages) => boolean }): Promise<ParentWakeHistory | undefined> {
+  private async read(sessionID: string, { restoredOld, wake, enough, reminders }: { readonly restoredOld: boolean; readonly wake?: PendingParentWake;
+    readonly enough?: (messages: Messages) => boolean; readonly reminders?: ReadonlySet<string> }): Promise<ParentWakeHistory | undefined> {
     const { dispatchedTracker, sessionInspector } = this.deps
     const held = dispatchedTracker.heldReceipts(sessionID)
     const retained: readonly ParentWakeReceipt[] = wake?.retainedReplyReceipts ?? []
     const looks = this.farLooks.get(sessionID) ?? new Map<string, FarLook>()
-    const known = new Set([...[...held].map(({ dispatchedRunPrompt }) => dispatchedRunPrompt?.key), ...retained.map(({ part }) => part.key)])
-    for (const key of looks.keys()) if (!known.has(key)) looks.delete(key)
+    const notices = new Set(wake?.notifications)
+    // What nobody asked for in a day after it was due is over. A read knows only its own parts, not all that still wait.
+    for (const [key, { againAt }] of looks) if (Date.now() - againAt > FAR_LOOK_MAX_WAIT_MS && againAt > 0) looks.delete(key)
     const isDue = (key: string) => Date.now() >= (looks.get(key)?.againAt ?? 0)
     const isOld = (sentAt = Infinity) => Date.now() - sentAt > OLD_RESULT_AGE_MS
     const sentAtOf = (notice: string) => dispatchedTracker.firstSentAt(sessionID, notice, retained)
 
     const near: HeldNotice[] = []
     const ofWake = new Set(retained.map(({ part }) => part.key))
-    for (const notice of wake?.notifications ?? []) {
+    for (const notice of notices) {
       const sentAt = sentAtOf(notice)
       if (sentAt !== undefined) ofWake.add(identifyRunWakePart(sessionID, notice).key)
       if (!isOld(sentAt)) near.push({ notice, sentAt })
@@ -106,15 +120,22 @@ export class ParentReceiptHistory {
     }
     if (!wake && near.length === 0 && farther.length === 0) return { messages: [], complete: true, receipts }
 
+    // As far as a reminder can be stored: `sentAt` limits where its notice is, but a clock set back since puts it before.
+    const reminderSince = new Map([...notices].map((notice) => [notice, runNoticesHistoryFloor(sessionID, [{ notice }])]))
+    const showsReminder = (notice: string, messages: Messages) => {
+      const since = reminderSince.get(notice)
+      return since !== undefined && createdBefore(messages[0], since)
+    }
+    const mayLook = !wake || reminders !== undefined || [...notices].every((notice) => sentAtOf(notice) !== undefined)
     /** What to look farther back for now. Asked again on every page: a result queued meanwhile ends a wake's look. */
     const wanted = (messages: Messages): string[] => {
-      if (wake?.notifications.some((notice) => sentAtOf(notice) === undefined)) return []
+      if (!mayLook || wake?.notifications.some((notice) => !notices.has(notice))) return []
       const found = storedParts(messages)
-      return [...wake ? ofWake : sent].filter((key) => {
+      return [...[...wake ? ofWake : sent].filter((key) => {
         const { messageID, turnEnd } = looks.get(key) ?? {}
         const end = messageID === undefined ? undefined : turnEndAfter(messages, messageID)
         return !found.has(key) && (isDue(key) || (end !== undefined && end !== turnEnd))
-      })
+      }), ...[...reminders ?? []].filter((notice) => !showsReminder(notice, messages)).map((notice) => reminderLook(sessionID, notice)).filter(isDue)]
     }
     const restoredSince = restored.length > 0 ? runNoticesHistoryFloor(sessionID, restored) : undefined
     const showsRestored = (messages: Messages) => restoredSince !== undefined && createdBefore(messages[0], restoredSince)
@@ -143,8 +164,16 @@ export class ParentReceiptHistory {
     for (const { key, receipt } of farther) {
       if (found.has(key) || history.fromStart || (receipt.oldReceipt && looked.has(key) && showsRestored(messages))) receipts.add(receipt)
     }
-    return { ...history, receipts, ...(!history.fromStart && { unproven: new Set([...sent].filter((key) => !found.has(key))) }) }
+    return { ...history, receipts, ...(wake && { notices }), ...(!history.fromStart && {
+      unproven: new Set([...sent].filter((key) => !found.has(key))),
+      reminderUnproven: new Set([...notices].filter((notice) => !showsReminder(notice, messages))),
+    }) }
   }
+}
+
+/** The key of the far look for a notice's reminders, apart from the one for the notice. */
+function reminderLook(sessionID: string, notice: string): string {
+  return `reminder ${identifyRunWakePart(sessionID, notice).key}`
 }
 
 /** The sent parts in these messages, each with its message. */
