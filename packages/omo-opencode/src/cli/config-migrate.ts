@@ -1,5 +1,6 @@
 import { posix } from "node:path"
 
+import { LEFT_IN_PLACE_PREFIX, NOT_IMPORTED_PREFIX } from "../config-migration"
 import { runOpenCodeStartupMigration } from "../startup-migration"
 
 export type ConfigMigrateOptions = {
@@ -39,7 +40,11 @@ function printText(report: readonly MigrationReport[], output: (line: string) =>
     if (entry.transform !== undefined) output(`transform: ${JSON.stringify(entry.transform, null, 2)}`)
     if (entry.movePlan.length > 0) output(`move-plan: ${JSON.stringify(entry.movePlan, null, 2)}`)
     for (const diagnostic of entry.diagnostics)
-      output(diagnostic.startsWith("not imported: ") ? diagnostic : `conflict: ${diagnostic}`)
+      output(
+        diagnostic.startsWith(NOT_IMPORTED_PREFIX) || diagnostic.startsWith(LEFT_IN_PLACE_PREFIX)
+          ? diagnostic
+          : `conflict: ${diagnostic}`,
+      )
   }
 }
 
@@ -73,7 +78,8 @@ export function runConfigMigrate(options: ConfigMigrateOptions = {}): number {
     if (result.journalResumed) output("Recovered pending migration journal.")
     if (result.resumedTargetBackupPath !== undefined) output(`backup: ${result.resumedTargetBackupPath}`)
     printText(report, output)
-    if (report.every((entry) => entry.status === "skipped")) output("Nothing to migrate.")
+    if (report.every((entry) => entry.status === "skipped" && entry.diagnostics.length === 0))
+      output("Nothing to migrate.")
   }
   return result.error === undefined ? 0 : 1
 }

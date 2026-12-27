@@ -8,6 +8,7 @@ export type LoadedLegacyConfigSource = {
 export type ConfigMigrationTransformResult = {
   readonly diagnostics: readonly string[]
   readonly document: Record<string, unknown>
+  readonly sourcesLeftInPlace?: readonly string[]
 }
 
 export type OpenCodeTransformScope =

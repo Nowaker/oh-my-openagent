@@ -119,7 +119,7 @@ describe("legacy config migration plans", () => {
       expect(projectResult.status).toBe("migrated")
       const userDocument = parse(readFileSync(join(homeDir, ".omo", "omo.jsonc"), "utf-8")) as Record<string, unknown>
       expect(userDocument._migrations).toEqual([CONFIG_JSONC_MIGRATION_ID, OPENCODE_CONFIG_MIGRATION_ID])
-      expect(userDocument["[opencode]"]).toBeUndefined()
+      expect(userDocument["[opencode]"]).toEqual({ agents: { oracle: { model: "reverted-old-model" } } })
       expect(userDocument.legacy_migrations).toMatchObject({
         [canonicalRootPath]: ["model-version:reverted-old-model->new-model"],
         [canonicalConfigJsoncPath]: ["legacy-config-jsonc"],

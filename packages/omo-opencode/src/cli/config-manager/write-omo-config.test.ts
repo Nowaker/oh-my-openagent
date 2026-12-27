@@ -91,7 +91,7 @@ describe("writeOmoConfig", () => {
     writeFileSync(
       join(legacyDirectory, "oh-my-openagent.json"),
       JSON.stringify({
-        agents: { oracle: { model: "anthropic/legacy" } },
+        lsp: { typescript: { command: ["anthropic/legacy"] } },
         disabled_hooks: ["comment-checker"],
       }),
     )
@@ -102,7 +102,7 @@ describe("writeOmoConfig", () => {
     expect(result.success).toBe(true)
     const reported = lines.filter((line) => line.includes("not imported"))
     expect(reported).toHaveLength(1)
-    expect(reported[0]).toContain("agents")
+    expect(reported[0]).toContain("lsp")
     expect(reported[0]).toContain("migration-backup")
     expect(reported[0]).not.toContain("anthropic/legacy")
     const path = join(homeDirectory, ".omo", "omo.jsonc")

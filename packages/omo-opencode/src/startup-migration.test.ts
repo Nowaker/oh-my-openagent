@@ -169,7 +169,10 @@ describe("runOpenCodeStartupMigration", () => {
       rootSourcePath,
       JSON.stringify({
         agents: { oracle: { model: "anthropic/legacy" } },
-        categories: { deep: { model: "anthropic/legacy" } },
+        categories: { writing: { model: "anthropic/legacy" } },
+        lsp: { typescript: { command: ["typescript-language-server"] } },
+        made_up_key: "a value",
+        monitor: { enabled: true },
         disabled_hooks: ["comment-checker"],
         git_master: { commit_footer: true, include_co_authored_by: false },
       }),
@@ -181,18 +184,61 @@ describe("runOpenCodeStartupMigration", () => {
 
     // then
     expect(result.error).toBeUndefined()
-    expect(parseFile(fileSystem, targetPath)["[opencode]"]).toMatchObject({
+    expect(parseFile(fileSystem, targetPath)["[opencode]"]).toEqual({
+      agents: { oracle: { model: "anthropic/legacy" } },
+      categories: { writing: { model: "anthropic/legacy" } },
+      monitor: { enabled: true },
       disabled_hooks: ["comment-checker"],
       git_master: { commit_footer: true, include_co_authored_by: false },
     })
-    expect(result.notImportedKeys).toEqual(["agents", "categories"])
+    expect(result.notImportedKeys).toEqual(["lsp", "made_up_key"])
+    expect(result.sourcesLeftInPlace).toEqual([])
     expect(result.legacyBackupPaths).toEqual([legacyBackupPath])
     expect(fileSystem.existsSync(legacyBackupPath)).toBe(true)
     const notImported = result.results.flatMap((entry) =>
       entry.diagnostics.filter((diagnostic) => diagnostic.startsWith("not imported: ")),
     )
-    expect(notImported).toEqual(["not imported: agents", "not imported: categories"])
+    expect(notImported).toEqual(["not imported: lsp", "not imported: made_up_key"])
     for (const diagnostic of notImported) expect(diagnostic).toMatch(/^not imported: [a-z_]+$/)
+  })
+
+  test("#given a legacy source with nothing to import #when startup migration runs twice #then the file stays, nothing is written, and each run says so", () => {
+    // given
+    const fileSystem = createFileSystem()
+    const content = JSON.stringify({ made_up_key: "a value" })
+    fileSystem.files.set(rootSourcePath, content)
+
+    for (let start = 1; start <= 2; start++) {
+      // when
+      const result = run(fileSystem)
+
+      // then
+      expect(result.error).toBeUndefined()
+      expect(result.migratedFrom).toEqual([])
+      expect(result.notImportedKeys).toEqual(["made_up_key"])
+      expect(result.sourcesLeftInPlace).toEqual([rootSourcePath])
+      expect(fileSystem.files.get(rootSourcePath)).toBe(content)
+      expect(fileSystem.existsSync(targetPath)).toBe(false)
+      expect([...fileSystem.files.keys()].filter((path) => path.includes("migration-backup"))).toEqual([])
+    }
+  })
+
+  test("#given a usable user file beside an unusable one #when startup migration runs #then only the usable one is moved", () => {
+    // given
+    const fileSystem = createFileSystem()
+    const unusablePath = `${homeDir}/.config/opencode/oh-my-opencode.json`
+    fileSystem.files.set(rootSourcePath, JSON.stringify({ disabled_hooks: ["comment-checker"] }))
+    fileSystem.files.set(unusablePath, JSON.stringify({ made_up_key: "a value" }))
+
+    // when
+    const result = run(fileSystem)
+
+    // then
+    expect(result.migratedFrom).toEqual([rootSourcePath])
+    expect(result.sourcesLeftInPlace).toEqual([unusablePath])
+    expect(fileSystem.existsSync(rootSourcePath)).toBe(false)
+    expect(fileSystem.existsSync(unusablePath)).toBe(true)
+    expect(parseFile(fileSystem, targetPath)["[opencode]"]).toEqual({ disabled_hooks: ["comment-checker"] })
   })
 
   test("#given a journal recorded the target write #when recovery crosses filesystems #then it copies the backup before evaluating migration sources", () => {

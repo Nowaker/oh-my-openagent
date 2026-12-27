@@ -44,12 +44,12 @@ export function writeOmoConfig(installConfig: InstallConfig, options: WriteOmoCo
     if (migration.error !== undefined) {
       return { success: false, configPath: targetPath, error: migration.error }
     }
-    if (migration.notImportedKeys.length > 0)
-      output(
-        `Legacy configuration keys not imported: ${migration.notImportedKeys.join(
-          ", ",
-        )}. Backup: ${migration.legacyBackupPaths.join(", ")}`,
-      )
+    if (migration.notImportedKeys.length > 0) {
+      const backups = migration.legacyBackupPaths.length === 0 ? "" : ` Backup: ${migration.legacyBackupPaths.join(", ")}`
+      output(`Legacy configuration keys not imported: ${migration.notImportedKeys.join(", ")}.${backups}`)
+    }
+    if (migration.sourcesLeftInPlace.length > 0)
+      output(`Legacy configuration left in place, nothing in it could be imported: ${migration.sourcesLeftInPlace.join(", ")}`)
     return { success: true, configPath: writtenPath }
   } catch (error) {
     return {

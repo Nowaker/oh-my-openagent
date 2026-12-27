@@ -33,6 +33,7 @@ import {
   type MigrationProcess,
   type MigrationRunResult,
   type MigrationSourceDescriptor,
+  type MigrationTransformResult,
   type RunMigrationsOptions,
 } from "./types"
 
@@ -120,17 +121,19 @@ function ensureBackupDirectories(moves: readonly MigrationBackupMove[], fileSyst
   for (const move of moves) fileSystem.mkdirSync(directoryPath(move.to), { recursive: true })
 }
 
-function transformResult(value: ReturnType<MigrationPlan["transform"]>): {
-  readonly diagnostics: readonly string[]
-  readonly document: Readonly<Record<string, unknown>>
-} {
+function transformResult(value: ReturnType<MigrationPlan["transform"]>): MigrationTransformResult {
   if (
     isPlainObject(value) &&
     isPlainObject(value.document) &&
     Array.isArray(value.diagnostics) &&
     value.diagnostics.every((diagnostic) => typeof diagnostic === "string")
   ) {
-    return { diagnostics: value.diagnostics, document: value.document }
+    const left = value.sourcesLeftInPlace
+    return {
+      diagnostics: value.diagnostics,
+      document: value.document,
+      ...(Array.isArray(left) ? { sourcesLeftInPlace: left } : {}),
+    }
   }
   if (!isPlainObject(value)) throw new MigrationTransactionError("Migration transform must return a plain object")
   return { diagnostics: [], document: value }
@@ -169,6 +172,11 @@ function executePlan(input: {
 
   const loaded = replaceTarget ? [{ path: plan.targetPath, value: target }] : loadSources(existingSources, fileSystem)
   const transformed = transformResult(plan.transform(loaded))
+  const leftInPlace = new Set(transformed.sourcesLeftInPlace)
+  const movedSources = existingSources.filter((source) => !leftInPlace.has(source.path))
+  if (leftInPlace.size > 0 && movedSources.length === 0) {
+    return { diagnostics: transformed.diagnostics, journalResumed, status: "skipped" }
+  }
   const prepared = replaceTarget
     ? prepareTargetReplacement({
         document: transformed.document,
@@ -178,7 +186,7 @@ function executePlan(input: {
       })
     : prepareTargetWrite({ additions: transformed.document, migrationId: plan.id, target, targetPath: plan.targetPath })
   const diagnostics = [...transformed.diagnostics, ...prepared.diagnostics]
-  const moves = backupMoves(existingSources, plan.id, fileSystem, protectedPaths)
+  const moves = backupMoves(movedSources, plan.id, fileSystem, protectedPaths)
   const preview = { backupMoves: moves, targetPath: plan.targetPath, transform: transformed.document }
   if (input.dryRun) return { diagnostics, journalResumed, preview, status: "planned" }
 

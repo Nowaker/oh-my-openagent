@@ -25,3 +25,4 @@ Discovers legacy config files (oh-my-opencode/oh-my-openagent JSON[C], `~/.omo/c
 
 - Never write config files directly from here; hand plans to the engine (`runMigration`).
 - Never delete legacy sources; migration copies forward and leaves timestamped backups.
+- Never drop a legacy key without a `not imported:` diagnostic, or move a file nothing was imported from (`sourcesLeftInPlace`).

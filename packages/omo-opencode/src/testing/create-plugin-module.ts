@@ -145,6 +145,7 @@ function startupToastBody(input: {
   readonly legacyBackupPaths: readonly string[]
   readonly migratedFrom: readonly string[]
   readonly notImportedKeys: readonly string[]
+  readonly sourcesLeftInPlace: readonly string[]
   readonly skippedConflictCount: number
   readonly targetBackupPaths: readonly string[]
 }): Record<string, unknown> | undefined {
@@ -158,6 +159,10 @@ function startupToastBody(input: {
       : ` Kept ${input.skippedConflictCount} existing value${input.skippedConflictCount === 1 ? "" : "s"}.`
   const notImported =
     input.notImportedKeys.length === 0 ? "" : ` Keys not imported: ${input.notImportedKeys.join(", ")}.`
+  const leftInPlace =
+    input.sourcesLeftInPlace.length === 0
+      ? ""
+      : ` Nothing in ${input.sourcesLeftInPlace.join(", ")} could be imported, so it stays there, but OMO does not read it. Move what you need to ~/.omo/omo.jsonc.`
   const diagnostics = input.diagnostics.length === 0 ? "" : ` ${input.diagnostics.join(" ")}`
   const backupPaths = [...new Set([...input.targetBackupPaths, ...input.legacyBackupPaths])]
   const backups = backupPaths.length === 0 ? "" : ` Previous config saved as ${backupPaths.join(", ")}.`
@@ -171,14 +176,14 @@ function startupToastBody(input: {
   if (summary.length > 0 || backups.length > 0)
     return {
       title: "Configuration migrated",
-      message: `${summary}${conflicts}${notImported}${backups}${diagnostics}`.trim(),
+      message: `${summary}${conflicts}${notImported}${backups}${leftInPlace}${diagnostics}`.trim(),
       variant: "success",
     }
-  if (notImported.length > 0)
+  if (leftInPlace.length > 0)
     return {
-      title: "Configuration migrated",
-      message: `${notImported}${backups}${diagnostics}`.trim(),
-      variant: "success",
+      title: "Configuration not migrated",
+      message: `${notImported}${leftInPlace}${diagnostics}`.trim(),
+      variant: "warning",
     }
   if (diagnostics.length > 0)
     return { title: "Configuration diagnostics", message: input.diagnostics.join(" "), variant: "warning" }
@@ -241,6 +246,7 @@ export function createPluginModule(overrides: Partial<PluginModuleDeps> = {}): P
       legacyBackupPaths: startupMigration.legacyBackupPaths,
       migratedFrom: startupMigration.migratedFrom,
       notImportedKeys: startupMigration.notImportedKeys,
+      sourcesLeftInPlace: startupMigration.sourcesLeftInPlace,
       skippedConflictCount: startupMigration.skippedConflictCount,
       targetBackupPaths: startupMigration.targetBackupPaths,
     })
