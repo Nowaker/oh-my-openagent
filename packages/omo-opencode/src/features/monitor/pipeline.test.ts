@@ -173,9 +173,9 @@ describe("createMonitorPipeline", () => {
       // then
       const allLines = harness.ring.query({ stream: "all" }).lines
       expect(allLines).toEqual([
-        { stream: "stdout", seq: 1, text: "out-1" },
+        { stream: "stdout", seq: 1, text: "out-1", end: 6 },
         { stream: "stderr", seq: 2, text: "err-1" },
-        { stream: "stdout", seq: 3, text: "out-2" },
+        { stream: "stdout", seq: 3, text: "out-2", end: 12 },
       ])
       expect(harness.pipeline.counters().lastSequence).toBe(3)
     })
@@ -223,7 +223,7 @@ describe("createMonitorPipeline", () => {
 
       // then
       expect(harness.batches).toHaveLength(1)
-      expect(harness.batches[0]?.lines).toEqual([{ stream: "stdout", seq: 1, text: "ERROR final" }])
+      expect(harness.batches[0]?.lines).toEqual([{ stream: "stdout", seq: 1, text: "ERROR final", end: 11 }])
     })
   })
 

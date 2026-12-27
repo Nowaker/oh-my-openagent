@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { MonitorBatcher } from "./batcher"
 import { DEFAULT_MONITOR_CONFIG } from "./manager-internals"
+import { MonitorJob } from "./monitor-job"
 import { createMonitorState } from "./monitor-state-factory"
 import { MonitorRingBuffer } from "./ring-buffer"
 import type { MonitorRecord, OutputBatch } from "./types"
@@ -67,6 +68,7 @@ describe("createMonitorState rate limit", () => {
       logger: () => {},
       now: () => now,
       onOutputFinished: () => {},
+      job: new MonitorJob("mon_fast", "/without/a/record"),
     })
 
     // when: 15 one-line batches at once, then one more after the refill interval
