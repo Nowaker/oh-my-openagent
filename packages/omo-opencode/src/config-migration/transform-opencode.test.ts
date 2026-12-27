@@ -6,7 +6,7 @@ import { join, posix } from "node:path"
 import { OmoConfigSchema } from "@oh-my-opencode/omo-config-core"
 
 import { OhMyOpenCodeConfigSchema } from "../config/schema/oh-my-opencode-config"
-import { IMPORTABLE_OPENCODE_KEYS, OMITTED_LEGACY_OPENCODE_KEYS, transformOpenCodeSources } from "./transform-opencode"
+import { IMPORTABLE_OPENCODE_KEYS, transformOpenCodeSources } from "./transform-opencode"
 import {
   CONFIG_JSONC_MIGRATION_ID,
   OPENCODE_CONFIG_MIGRATION_ID,
@@ -21,14 +21,14 @@ function loaded(source: DiscoveredLegacyConfigSource, value: unknown): LoadedLeg
 }
 
 describe("OpenCode config migration transform", () => {
-  test("#given the importable key set #when compared to the current [opencode] view schema #then it matches the schema keys minus the deliberately omitted ones", () => {
+  test("#given the importable key set #when compared to the current [opencode] view schema #then it matches the schema keys", () => {
     // given: the migration contract - a key imports iff the current view schema still accepts it
     const schemaKeys = Object.keys(OhMyOpenCodeConfigSchema.shape).filter(
       (key) => key !== "$schema" && key !== "_migrations",
     )
 
     // when
-    const expected = [...new Set([...schemaKeys, "models"])].filter((key) => !OMITTED_LEGACY_OPENCODE_KEYS.has(key))
+    const expected = [...new Set([...schemaKeys, "models"])]
 
     // then
     expect([...IMPORTABLE_OPENCODE_KEYS].sort()).toEqual([...expected].sort())
@@ -130,20 +130,24 @@ describe("OpenCode config migration transform", () => {
       expect(userDocument).toEqual({
         $schema: "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json",
         "[opencode]": {
+          agents: { oracle: { model: "old-model" } },
           background_task: { enabled: true },
+          categories: { deep: { model: "old-model" } },
         },
         "[codex]": { telemetry: { enabled: false } },
         "[native]": { agents: { oracle: { model: "senpi-model" } } },
+        profiles: {
+          focused: { "[opencode]": { categories: { deep: { model: "focused-model" } } } },
+          kimi: { "[opencode]": { agents: { oracle: { model: "kimi-model" } } } },
+        },
       })
-      expect(projectDocument.document).toEqual({
-        $schema: "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json",
-      })
+      expect(projectDocument.document["[opencode]"]).toEqual({ agents: { oracle: { model: "project-model" } } })
     } finally {
       rmSync(fixtureRoot, { force: true, recursive: true })
     }
   })
 
-  test("#given an identical profile subtree and a sidecar recording a reverted migration #when transformed #then agent-only profile data is omitted", () => {
+  test("#given an identical profile subtree and a sidecar recording a reverted migration #when transformed #then the profile holds only what differs and models stay as written", () => {
     // given
     const root: DiscoveredLegacyConfigSource = {
       baseRoot: "/home/alice/.config/opencode",
@@ -178,8 +182,12 @@ describe("OpenCode config migration transform", () => {
     })
 
     // then
-    expect(result.document["[opencode]"]).toBeUndefined()
-    expect(result.document.profiles).toBeUndefined()
+    expect(result.document["[opencode]"]).toEqual({
+      agents: { atlas: { model: "same" }, oracle: { model: "reverted-old-model" } },
+    })
+    expect(result.document.profiles).toEqual({
+      kimi: { "[opencode]": { agents: { atlas: { model: "different" } } } },
+    })
     expect(result.document.legacy_migrations).toEqual({
       [root.path]: ["model-version:reverted-old-model->new-model"],
     })
@@ -214,12 +222,17 @@ describe("OpenCode config migration transform", () => {
     })
 
     expect(result.document["[opencode]"]).toEqual({
+      agents: {
+        oracle: { model: "anthropic/claude-opus-4-4" },
+        sisyphus: { model: "anthropic/claude-opus-4-4" },
+      },
+      categories: { deep: { model: "anthropic/claude-opus-4-4" } },
       disabled_agents: ["OmO"],
       disabled_hooks: ["anthropic-auto-compact", "empty-message-sanitizer"],
       experimental: { hashline_edit: { enabled: true } },
       sisyphus_agent: { model: "provider/sisyphus" },
     })
-    expect(result.diagnostics).toEqual(["not imported: agents", "not imported: categories", "not imported: lsp"])
+    expect(result.diagnostics).toEqual(["not imported: lsp"])
     expect(result.document.legacy_migrations).toBeUndefined()
   })
 
@@ -237,8 +250,8 @@ describe("OpenCode config migration transform", () => {
       scope: { kind: "user" },
       sources: [
         loaded(root, {
-          agents: { oracle: { model: "anthropic/legacy" } },
-          categories: { deep: { model: "anthropic/legacy" } },
+          lsp: { typescript: { command: ["typescript-language-server", "--stdio"] } },
+          made_up_key: "a value",
           disabled_hooks: ["comment-checker"],
           git_master: { commit_footer: true, include_co_authored_by: false },
         }),
@@ -251,12 +264,12 @@ describe("OpenCode config migration transform", () => {
       disabled_hooks: ["comment-checker"],
       git_master: { commit_footer: true, include_co_authored_by: false },
     })
-    expect(result.diagnostics).toEqual(["not imported: agents", "not imported: categories"])
+    expect(result.diagnostics).toEqual(["not imported: lsp", "not imported: made_up_key"])
+    expect(result.sourcesLeftInPlace).toBeUndefined()
     for (const diagnostic of result.diagnostics) expect(diagnostic).toMatch(/^not imported: [a-z_]+$/)
   })
 
-  test("#given a legacy OpenCode source with agents, categories, and model/provider fields #when transformed #then agents and categories are omitted while model/provider fields remain", () => {
-    // given
+  test("#given legacy files that hold nothing the current config takes #when transformed #then they and their sidecars stay, named, and an empty file does not", () => {
     const root: DiscoveredLegacyConfigSource = {
       baseRoot: "/home/alice/.config/opencode",
       configPath: "/home/alice/.config/opencode/oh-my-openagent.jsonc",
@@ -264,82 +277,33 @@ describe("OpenCode config migration transform", () => {
       path: "/home/alice/.config/opencode/oh-my-openagent.jsonc",
       precedence: 0,
     }
-
-    // when
-    const result = transformOpenCodeSources({
-      discovered: [root],
-      scope: { kind: "user" },
-      sources: [
-        loaded(root, {
-          agents: {
-            oracle: { model: "anthropic/claude-opus-4-4" },
-            OmO: { model: "anthropic/claude-opus-4-4" },
-          },
-          categories: { deep: { model: "anthropic/claude-opus-4-4" } },
-          disabled_providers: ["github-copilot", "openrouter"],
-          model_fallback: true,
-          omo_agent: { model: "provider/sisyphus" },
-        }),
-      ],
-    })
-    const parsed = OmoConfigSchema.safeParse(result.document)
-
-    // then
-    expect(parsed.success).toBe(true)
-    expect(result.document["[opencode]"]).toEqual({
-      disabled_providers: ["github-copilot", "openrouter"],
-      model_fallback: true,
-      sisyphus_agent: { model: "provider/sisyphus" },
-    })
-    expect(result.document["[opencode]"]).not.toHaveProperty("agents")
-    expect(result.document["[opencode]"]).not.toHaveProperty("categories")
-    expect(result.document).not.toHaveProperty("agents")
-    expect(result.document).not.toHaveProperty("categories")
-    expect(result.document.profiles).toBeUndefined()
-  })
-
-  test("#given empty, malformed, and agents/categories-only legacy inputs #when transformed #then outputs parse through OmoConfigSchema without agents or categories", () => {
-    const root: DiscoveredLegacyConfigSource = {
-      baseRoot: "/home/alice/.config/opencode",
-      configPath: "/home/alice/.config/opencode/oh-my-openagent.jsonc",
-      kind: "user-config",
-      path: "/home/alice/.config/opencode/oh-my-openagent.jsonc",
-      precedence: 0,
+    const sidecar: DiscoveredLegacyConfigSource = {
+      ...root,
+      kind: "migration-sidecar",
+      path: `${root.path}.migrations.json`,
     }
-
-    const cases: ReadonlyArray<{ readonly label: string; readonly value: unknown }> = [
-      { label: "empty", value: {} },
-      { label: "malformed-agents", value: { agents: "not-a-record", categories: null } },
-      {
-        label: "agents-categories-only",
-        value: {
-          agents: { oracle: { model: "anthropic/claude-opus-4-4" } },
-          categories: { deep: { model: "openai/gpt-5.6-sol" } },
-        },
-      },
+    const cases: ReadonlyArray<{ readonly value: unknown; readonly notImported: readonly string[]; readonly stays: boolean }> = [
+      { value: {}, notImported: [], stays: false },
+      { value: { $schema: "https://legacy.example/schema.json" }, notImported: [], stays: false },
+      { value: { agents: "not-a-record", categories: null }, notImported: ["agents", "categories"], stays: true },
+      { value: { lsp: {}, made_up_key: 1 }, notImported: ["lsp", "made_up_key"], stays: true },
+      { value: ["not a config"], notImported: [], stays: true },
     ]
 
-    for (const { label, value } of cases) {
-      // given
-      const input = { ...root, path: `${root.path}.${label}` }
-
-      // when
+    for (const { value, notImported, stays } of cases) {
       const result = transformOpenCodeSources({
-        discovered: [input],
+        discovered: [root, sidecar],
         scope: { kind: "user" },
-        sources: [loaded(input, value)],
+        sources: [loaded(root, value), loaded(sidecar, { appliedMigrations: [] })],
       })
-      const parsed = OmoConfigSchema.safeParse(result.document)
 
-      // then
-      expect(parsed.success).toBe(true)
-      if (result.document["[opencode]"] !== undefined) {
-        expect(result.document["[opencode]"]).not.toHaveProperty("agents")
-        expect(result.document["[opencode]"]).not.toHaveProperty("categories")
-      }
-      expect(result.document).not.toHaveProperty("agents")
-      expect(result.document).not.toHaveProperty("categories")
-      expect(result.document.profiles).toBeUndefined()
+      expect(OmoConfigSchema.safeParse(result.document).success).toBe(true)
+      expect(result.document["[opencode]"]).toBeUndefined()
+      expect(result.sourcesLeftInPlace).toEqual(stays ? [root.path, sidecar.path] : undefined)
+      expect(result.diagnostics).toEqual([
+        ...notImported.map((key) => `not imported: ${key}`),
+        ...(stays ? [`left in place, nothing in it could be imported: ${root.path}`] : []),
+      ])
     }
   })
 })

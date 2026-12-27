@@ -1,3 +1,5 @@
+import { migrateAgentNames } from "@oh-my-opencode/utils/migration/agent-names"
+
 import { deepDifference } from "./deep-diff"
 import { legacyMigrationHistory } from "./legacy-history"
 import { isPlainRecord, mergeRecords, withoutLegacyMetadata } from "./record-values"
@@ -14,12 +16,8 @@ type LoadedConfig = {
   readonly value: Record<string, unknown>
 }
 
-/**
- * Legacy top-level keys deliberately left unimported: `agents` and `categories` overrides moved to
- * the shared base and `[native]` blocks with different shapes (#10139), so they have no
- * unambiguous current equivalent and are reported as not imported instead.
- */
-export const OMITTED_LEGACY_OPENCODE_KEYS: ReadonlySet<string> = new Set(["agents", "categories"])
+export const NOT_IMPORTED_PREFIX = "not imported: "
+export const LEFT_IN_PLACE_PREFIX = "left in place, nothing in it could be imported: "
 
 /**
  * Legacy top-level keys the current `[opencode]` view still accepts under the same name
@@ -30,10 +28,12 @@ export const OMITTED_LEGACY_OPENCODE_KEYS: ReadonlySet<string> = new Set(["agent
 export const IMPORTABLE_OPENCODE_KEYS: ReadonlySet<string> = new Set([
   "agent_definitions",
   "agent_order",
+  "agents",
   "auto_update",
   "babysitting",
   "background_task",
   "browser_automation_engine",
+  "categories",
   "claude_code",
   "comment_checker",
   "default_mode",
@@ -89,8 +89,10 @@ function transformLegacyKeys(value: Readonly<Record<string, unknown>>): Transfor
   const imported: Record<string, unknown> = {}
   const notImported = new Set<string>()
   for (const [key, entry] of Object.entries(config)) {
-    if (IMPORTABLE_OPENCODE_KEYS.has(key)) imported[key] = entry
-    else notImported.add(key)
+    if (!IMPORTABLE_OPENCODE_KEYS.has(key)) notImported.add(key)
+    else if (key !== "agents" && key !== "categories") imported[key] = entry
+    else if (!isPlainRecord(entry)) notImported.add(key)
+    else imported[key] = key === "agents" ? migrateAgentNames(entry).migrated : entry
   }
   return { imported, notImported: [...notImported].sort() }
 }
@@ -98,6 +100,10 @@ function transformLegacyKeys(value: Readonly<Record<string, unknown>>): Transfor
 type LoadedConfigWithDrops = {
   readonly configs: readonly LoadedConfig[]
   readonly notImported: readonly string[]
+  /** Config files that hold something, none of which could be imported. */
+  readonly unusable: readonly string[]
+  /** Those files and their sidecars. */
+  readonly leftInPlace: readonly string[]
 }
 
 function loadedConfigs(
@@ -107,14 +113,24 @@ function loadedConfigs(
   const metadataByPath = new Map(discovered.map((source) => [source.path, source]))
   const configs: LoadedConfig[] = []
   const notImported = new Set<string>()
+  const unusable = new Set<string>()
   for (const source of sources) {
     const metadata = metadataByPath.get(source.path)
-    if (metadata === undefined || !isPlainRecord(source.value) || metadata.kind === "migration-sidecar") continue
+    if (metadata === undefined || metadata.kind === "migration-sidecar") continue
+    if (!isPlainRecord(source.value)) {
+      unusable.add(metadata.configPath)
+      continue
+    }
     const transformed = transformLegacyKeys(source.value)
     configs.push({ metadata, value: transformed.imported })
     for (const key of transformed.notImported) notImported.add(key)
+    if (transformed.notImported.length > 0 && Object.keys(transformed.imported).length === 0)
+      unusable.add(metadata.configPath)
   }
-  return { configs, notImported: [...notImported].sort() }
+  const leftInPlace = sources
+    .map((source) => source.path)
+    .filter((path) => unusable.has(metadataByPath.get(path)?.configPath ?? ""))
+  return { configs, leftInPlace, notImported: [...notImported].sort(), unusable: [...unusable].sort() }
 }
 
 function mergedConfigs(configs: readonly LoadedConfig[]): Record<string, unknown> {
@@ -128,11 +144,15 @@ function documentWithHistory(
   profiles: Record<string, unknown>,
   discovered: readonly DiscoveredLegacyConfigSource[],
   sources: readonly LoadedLegacyConfigSource[],
-  notImported: readonly string[],
+  { leftInPlace, notImported, unusable }: Omit<LoadedConfigWithDrops, "configs">,
 ): ConfigMigrationTransformResult {
   const history = legacyMigrationHistory(discovered, sources)
   return {
-    diagnostics: notImported.map((key) => `not imported: ${key}`),
+    diagnostics: [
+      ...notImported.map((key) => `${NOT_IMPORTED_PREFIX}${key}`),
+      ...unusable.map((path) => `${LEFT_IN_PLACE_PREFIX}${path}`),
+    ],
+    ...(leftInPlace.length === 0 ? {} : { sourcesLeftInPlace: leftInPlace }),
     document: {
       $schema: OMO_SCHEMA_URL,
       ...(Object.keys(opencode).length === 0 ? {} : { "[opencode]": opencode }),
@@ -146,7 +166,7 @@ function transformUserSources(
   discovered: readonly DiscoveredLegacyConfigSource[],
   sources: readonly LoadedLegacyConfigSource[],
 ): ConfigMigrationTransformResult {
-  const { configs, notImported } = loadedConfigs(discovered, sources)
+  const { configs, ...drops } = loadedConfigs(discovered, sources)
   const rootConfigs = configs.filter((config) => config.metadata.kind === "user-config")
   const rootByDirectory = new Map<string, Record<string, unknown>>()
   for (const root of new Set(rootConfigs.map((config) => config.metadata.baseRoot))) {
@@ -171,7 +191,7 @@ function transformUserSources(
     profiles,
     discovered.filter((source) => source.projectRoot === undefined),
     sources,
-    notImported,
+    drops,
   )
 }
 
@@ -180,8 +200,8 @@ function transformProjectSources(
   projectRoot: string,
 ): ConfigMigrationTransformResult {
   const discovered = input.discovered.filter((source) => source.projectRoot === projectRoot)
-  const { configs, notImported } = loadedConfigs(discovered, input.sources)
-  return documentWithHistory(mergedConfigs(configs), {}, discovered, input.sources, notImported)
+  const { configs, ...drops } = loadedConfigs(discovered, input.sources)
+  return documentWithHistory(mergedConfigs(configs), {}, discovered, input.sources, drops)
 }
 
 export function transformOpenCodeSources(input: TransformOpenCodeSourcesInput): ConfigMigrationTransformResult {

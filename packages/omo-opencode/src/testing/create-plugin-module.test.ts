@@ -31,6 +31,7 @@ const mockRunOpenCodeStartupMigration = mock(() => ({
   skippedConflictCount: 0,
   legacyBackupPaths: [] as string[],
   notImportedKeys: [],
+  sourcesLeftInPlace: [] as string[],
   targetBackupPaths: [] as string[],
 }))
 const mockLoadPluginConfig = mock(() => ({}))
@@ -220,6 +221,7 @@ describe("createPluginModule()", () => {
       skippedConflictCount: 0,
       legacyBackupPaths: [] as string[],
       notImportedKeys: [],
+      sourcesLeftInPlace: [] as string[],
       targetBackupPaths: [] as string[],
     })
     mockDetectDuplicateOmoPlugin.mockReturnValue({
@@ -567,6 +569,7 @@ describe("createPluginModule()", () => {
         skippedConflictCount: 2,
         legacyBackupPaths: [] as string[],
         notImportedKeys: [],
+        sourcesLeftInPlace: [] as string[],
         targetBackupPaths: [] as string[],
       }))
       const showToast = mock(async () => ({}))
@@ -601,6 +604,7 @@ describe("createPluginModule()", () => {
         legacyBackupPaths: [legacyBackupPath],
         migratedFrom: ["/home/alice/.config/opencode/oh-my-openagent.json"],
         notImportedKeys: ["agents", "categories"],
+        sourcesLeftInPlace: [] as string[],
         reloadRequired: true,
         results: [],
         skippedConflictCount: 0,
@@ -626,6 +630,37 @@ describe("createPluginModule()", () => {
       expect(message.match(/not imported/g)?.length ?? 0).toBe(1)
     })
 
+    it("#then a legacy file with nothing to import is named in a warning toast", async () => {
+      // given
+      const legacyPath = "/home/alice/.config/opencode/oh-my-openagent.json"
+      const runOpenCodeStartupMigration = mock(() => ({
+        journalResumed: false,
+        legacyBackupPaths: [] as string[],
+        migratedFrom: [] as string[],
+        notImportedKeys: ["made_up_key"],
+        reloadRequired: false,
+        results: [],
+        skippedConflictCount: 0,
+        sourcesLeftInPlace: [legacyPath],
+        targetBackupPaths: [] as string[],
+      }))
+      const showToast = mock(async () => ({}))
+      const pluginModule = createTestPluginModule({ runOpenCodeStartupMigration })
+      mockLoadPluginConfig.mockReturnValue({})
+
+      // when
+      await pluginModule.server({
+        directory: "/tmp/project",
+        client: { tui: { showToast } },
+      } as Parameters<typeof pluginModule.server>[0])
+
+      // then
+      const toastBody = showToast.mock.calls[0]?.[0]?.body as { readonly message: string } | undefined
+      expect(toastBody).toMatchObject({ title: "Configuration not migrated", variant: "warning" })
+      expect(toastBody?.message).toContain(legacyPath)
+      expect(toastBody?.message).toContain("made_up_key")
+    })
+
     it("#then a failed migration's toast still names the backup it kept (#8187)", async () => {
       // given
       const runOpenCodeStartupMigration = mock(() => ({
@@ -637,6 +672,7 @@ describe("createPluginModule()", () => {
         skippedConflictCount: 0,
         legacyBackupPaths: [] as string[],
         notImportedKeys: [],
+        sourcesLeftInPlace: [] as string[],
         targetBackupPaths: ["/home/alice/.omo/omo.jsonc.bak.kept"],
       }))
       const showToast = mock(async () => ({}))
@@ -668,6 +704,7 @@ describe("createPluginModule()", () => {
         skippedConflictCount: 0,
         legacyBackupPaths: [] as string[],
         notImportedKeys: [],
+        sourcesLeftInPlace: [] as string[],
         targetBackupPaths: ["/home/alice/.omo/omo.jsonc.bak.2026-10-15T09-00-00-000Z"],
       }))
       const showToast = mock(async () => ({}))
@@ -698,6 +735,7 @@ describe("createPluginModule()", () => {
         skippedConflictCount: 0,
         legacyBackupPaths: [] as string[],
         notImportedKeys: [],
+        sourcesLeftInPlace: [] as string[],
         targetBackupPaths: [] as string[],
       }))
       const pluginModule = createTestPluginModule({ runOpenCodeStartupMigration })
@@ -724,6 +762,7 @@ describe("createPluginModule()", () => {
         skippedConflictCount: 0,
         legacyBackupPaths: [] as string[],
         notImportedKeys: [],
+        sourcesLeftInPlace: [] as string[],
         targetBackupPaths: [] as string[],
       }))
       const loadConfigChain = mock(() => ({ config: {}, messages: ["invalid config"], path: null, valid: false }))

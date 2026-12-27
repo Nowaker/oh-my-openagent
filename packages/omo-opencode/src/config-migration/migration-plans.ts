@@ -80,6 +80,7 @@ function openCodeInspection(
       return {
         diagnostics: [...result.diagnostics, ...next.diagnostics],
         document: mergeRecords(result.document, next.document),
+        sourcesLeftInPlace: [...(result.sourcesLeftInPlace ?? []), ...(next.sourcesLeftInPlace ?? [])],
       }
     },
     { diagnostics: [], document: {} },

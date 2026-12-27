@@ -31,6 +31,8 @@ export type LoadedMigrationSource = MigrationSourceDescriptor & {
 export type MigrationTransformResult = {
   readonly diagnostics: readonly string[]
   readonly document: Readonly<Record<string, unknown>>
+  /** Sources to leave where they are. When that is all of them, nothing is written, and the next run looks at them again. */
+  readonly sourcesLeftInPlace?: readonly string[]
 }
 
 export type MigrationTransform = (

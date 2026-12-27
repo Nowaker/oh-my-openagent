@@ -11,6 +11,8 @@ import {
 
 import {
   createLegacyConfigMigrationPlans,
+  LEFT_IN_PLACE_PREFIX,
+  NOT_IMPORTED_PREFIX,
   type ConfigMigrationDiscoveryFileSystem,
   type ConfigMigrationPathOperations,
 } from "./config-migration"
@@ -41,6 +43,8 @@ export type OpenCodeStartupMigrationResult = {
   readonly migratedFrom: readonly string[]
   /** Legacy top-level keys the transform could not map into the unified config (#10957). */
   readonly notImportedKeys: readonly string[]
+  /** Legacy files that stay where they are, because nothing in them could be imported. */
+  readonly sourcesLeftInPlace: readonly string[]
   readonly reloadRequired: boolean
   readonly results: readonly MigrationRunResult[]
   readonly skippedConflictCount: number
@@ -64,16 +68,14 @@ function uniqueSources(results: readonly MigrationRunResult[]): readonly string[
   ].sort()
 }
 
-const NOT_IMPORTED_PREFIX = "not imported: "
-
-function notImportedKeys(results: readonly MigrationRunResult[]): readonly string[] {
-  const keys = new Set(
+function reported(results: readonly MigrationRunResult[], prefix: string): readonly string[] {
+  const values = new Set(
     results
       .flatMap((result) => result.diagnostics)
-      .filter((diagnostic) => diagnostic.startsWith(NOT_IMPORTED_PREFIX))
-      .map((diagnostic) => diagnostic.slice(NOT_IMPORTED_PREFIX.length)),
+      .filter((diagnostic) => diagnostic.startsWith(prefix))
+      .map((diagnostic) => diagnostic.slice(prefix.length)),
   )
-  return [...keys].sort()
+  return [...values].sort()
 }
 
 function legacyBackupPaths(results: readonly MigrationRunResult[]): readonly string[] {
@@ -100,6 +102,7 @@ export function runOpenCodeStartupMigration(options: OpenCodeStartupMigrationOpt
       legacyBackupPaths: [],
       migratedFrom: [],
       notImportedKeys: [],
+      sourcesLeftInPlace: [],
       reloadRequired: false,
       results: [],
       skippedConflictCount: 0,
@@ -137,7 +140,8 @@ export function runOpenCodeStartupMigration(options: OpenCodeStartupMigrationOpt
       journalResumed: batch.journalResumed,
       legacyBackupPaths: legacyBackupPaths(batch.results),
       migratedFrom,
-      notImportedKeys: notImportedKeys(batch.results),
+      notImportedKeys: reported(batch.results, NOT_IMPORTED_PREFIX),
+      sourcesLeftInPlace: reported(batch.results, LEFT_IN_PLACE_PREFIX),
       reloadRequired: batch.journalResumed || migratedFrom.length > 0,
       results: batch.results,
       skippedConflictCount: skippedConflictCount(batch.results),
@@ -154,6 +158,7 @@ export function runOpenCodeStartupMigration(options: OpenCodeStartupMigrationOpt
       legacyBackupPaths: [],
       migratedFrom: [],
       notImportedKeys: [],
+      sourcesLeftInPlace: [],
       reloadRequired: false,
       results: [],
       skippedConflictCount: 0,
