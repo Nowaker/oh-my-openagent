@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { formatBackgroundNotice } from "@oh-my-opencode/utils/background-notice"
 import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
 import { KEYED_FALLBACK_POINTER, presentRunWakeParts } from "./parent-wake-recovery-batch"
 import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
@@ -90,6 +91,18 @@ describe("a notice whose turn went on under a newer message", () => {
     expect(stateOf(both)).toBe("consumed")
     expect(stateOf(hidden)).toBe("conflicting")
     expect(stateOf([...hidden, ...listOfOther])).toBe("conflicting")
+  })
+
+  test("a hidden reminder of a notice with a short head counts as read only while the list names its task", () => {
+    const short = (id: string) => formatBackgroundNotice({ call: "background_reminder", status: "still running", fields: [["id", id]], from: "none" })
+    const pointer = (notice: string) => identifyRunWakePart(PARENT, notice, KEYED_FALLBACK_POINTER)
+    const [a, b] = [short("bg_a"), short("bg_b")]
+    const batch = presentRunWakeParts([a, b].map((notice) => ({ notice, part: pointer(notice) })), false)
+    const stateOf = (notice: string, without = "nothing") => storedRunNotice(pointer(notice), [user("msg_notice", 0, batch.map((part, index) => ({ ...part, id: `prt_${index}`,
+      text: part.ignored ? part.text : part.text.split("\n").filter((line) => !line.includes(without)).join("\n") }))), answer("msg_a", "msg_notice", 10)], undefined, notice)
+
+    expect([a, b].map((notice) => stateOf(notice))).toEqual(["consumed", "consumed"])
+    expect([a, b].map((notice) => stateOf(notice, '"bg_a"'))).toEqual(["conflicting", "consumed"])
   })
 
   test("a hidden reminder that names no run counts as read only while the list names its own task", () => {
