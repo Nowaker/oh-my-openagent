@@ -408,6 +408,17 @@ export class TaskRunRecovery {
       this.retry(parentSessionId, startup)
     }
     await this.queueOldResults(parentSessionId, oldResults)
+    // A run left alone before the read may be free by now. Past the retry limit no timer looks again, so this does; the
+    // new pass then reads as far back as that run needs.
+    if (!(startup ? this.startupTimers : this.timers).has(parentSessionId)) {
+      for (const record of records) {
+        if (this.closed) return
+        if (actionable.includes(record) || !(await ownerNow(record))) continue
+        ;(startup ? this.startupRetries : this.retries).delete(parentSessionId)
+        this.retry(parentSessionId, startup)
+        break
+      }
+    }
     if (revision !== undefined && history.complete && !unfinished && state === this.passState(parentSessionId, this.records(parentSessionId, startup))) {
       unchanged?.checked(parentSessionId, revision, state, retryAt)
     }

@@ -315,6 +315,7 @@ test("a run whose owner goes away while the parent is read is reported by the ne
   })
   await recovering.recover(parent)
   expect(reports.some((notice) => notice.includes(stopped.taskId))).toBe(true)
+  expect(reports.some((notice) => notice.includes(left.taskId))).toBe(false)
   expect(retries.pending.length).toBeGreaterThan(0)
   retries.pending.shift()?.()
   await recovering["checking"].get(parent)
@@ -322,6 +323,40 @@ test("a run whose owner goes away while the parent is read is reported by the ne
 
   expect(reports.some((notice) => notice.includes(left.taskId))).toBe(true)
   expect(new TaskRunStore().read(parent, left.runId)?.terminal?.notification).toContain("INTERRUPTED")
+}))
+
+test("a run whose owner goes away while the parent is read is reported although the retries had run out", () => inScratchData(async () => {
+  using retries = heldRetries()
+  const leaving = new TaskWorkerOwnership(async () => "owned")
+  const store = new TaskRunStore()
+  const left = run("ses_left", { owner: await leaving.open(), ownerProcess: undefined }), stopped = run("ses_stopped")
+  store.write(left)
+  const reports: string[] = []
+  const recovering = new TaskRunRecovery({
+    client: unsafeTestValue({ session: {
+      status: async () => ({ data: {} }),
+      get: async () => ({ data: { id: parent, time: {} } }),
+      messages: async () => {
+        leaving.close()
+        return { data: [] }
+      },
+    } }),
+    directory, ownerIdentity: async () => newOwner, hasPendingWake: () => false,
+    queue: async (_sessionID, notice) => { reports.push(notice) },
+  })
+  await recovering.recover(parent)
+  await runRetries(recovering, retries)
+  expect(retries.pending).toEqual([])
+  store.write(stopped)
+  await recovering.recover(parent)
+  expect(reports.some((notice) => notice.includes(stopped.taskId))).toBe(true)
+  expect(reports.some((notice) => notice.includes(left.taskId))).toBe(false)
+
+  expect(retries.pending.length).toBeGreaterThan(0)
+  retries.pending.shift()?.()
+  await recovering["checking"].get(parent)
+  recovering.close()
+  expect(reports.some((notice) => notice.includes(left.taskId))).toBe(true)
 }))
 
 test("a run whose child starts a turn while the parent is read is not reported interrupted", () => inScratchData(async () => {
