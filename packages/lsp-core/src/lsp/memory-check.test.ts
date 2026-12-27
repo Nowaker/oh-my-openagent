@@ -54,25 +54,30 @@ describe.skipIf(process.platform === "win32")("the memory check command", () => 
     expect(await createMemoryCheck(missing)("/project", COMMAND)).toBeUndefined()
   })
 
-  it("#given a command that hangs with a child of its own #when its time is up #then the start is allowed and both are ended", async () => {
-    // given: both processes hold the pipe open, so its reader ends only once both are gone
-    const { path, directory } = script(`exec 3> "$(dirname "$0")/alive"\nsleep 600 &\necho up >&3\nwait\nexit 75`)
-    const pipe = join(directory, "alive")
-    expect(spawnSync("mkfifo", [pipe]).status).toBe(0)
-    const reader = spawn("cat", [pipe], { stdio: ["ignore", "pipe", "ignore"] })
-    const readerEnded = new Promise<void>((resolve) => reader.once("close", () => resolve()))
-    const bothRunning = new Promise<void>((resolve) => reader.stdout.once("data", () => resolve()))
-    const clock = new ControlledClock()
+  it.each(["its time is up", "its caller leaves"])(
+    "#given a command that hangs with a child of its own #when %s #then the start is allowed and both are ended",
+    async (end) => {
+      // given: both processes hold the pipe open, so its reader ends only once both are gone
+      const { path, directory } = script(`exec 3> "$(dirname "$0")/alive"\nsleep 600 &\necho up >&3\nwait\nexit 75`)
+      const pipe = join(directory, "alive")
+      expect(spawnSync("mkfifo", [pipe]).status).toBe(0)
+      const reader = spawn("cat", [pipe], { stdio: ["ignore", "pipe", "ignore"] })
+      const readerEnded = new Promise<void>((resolve) => reader.once("close", () => resolve()))
+      const bothRunning = new Promise<void>((resolve) => reader.stdout.once("data", () => resolve()))
+      const clock = new ControlledClock()
+      const caller = new AbortController()
 
-    // when
-    const answer = createMemoryCheck(path, clock)("/project", COMMAND)
-    await bothRunning
-    clock.advanceBy(MEMORY_CHECK_TIMEOUT_MS)
+      // when
+      const answer = createMemoryCheck(path, clock)("/project", COMMAND, caller.signal)
+      await bothRunning
+      if (end === "its time is up") clock.advanceBy(MEMORY_CHECK_TIMEOUT_MS)
+      else caller.abort()
 
-    // then
-    expect(await answer).toBeUndefined()
-    await readerEnded
-  })
+      // then
+      expect(await answer).toBeUndefined()
+      await readerEnded
+    },
+  )
 })
 
 describe("memoryCheckFromEnvironment", () => {
