@@ -17,3 +17,10 @@ export const CLIENT_RESPAWN_RETRY_LIMIT = 2
 export const CLIENT_RESPAWN_COOLDOWN_MS = 60_000
 /** How long a server that ran out of memory is not started again for the same project, where it would fill up again. */
 export const OUT_OF_MEMORY_PAUSE_MS = 60 * 60_000
+/** A server used this recently is not ended for another project, or two sessions would keep ending each other's. */
+export const RECENTLY_USED_MS = 2 * 60_000
+/**
+ * Until when a server may still be started where memory is checked, from the call on. The daemon gives a whole tool
+ * call 30 s, so 18 are left for the server to load and answer.
+ */
+export const START_DECISION_MS = 12_000

@@ -20,7 +20,6 @@ describe("LspManager after a server ran out of memory", () => {
 
     clock.advanceBy(OUT_OF_MEMORY_PAUSE_MS - 1)
     expect((await settle(manager.getClient("/root", SERVER))).error).toBeInstanceOf(LspStartRefusedError)
-    manager.warmupClient("/root", SERVER)
     expect(clients).toHaveLength(1)
 
     clock.advanceBy(1)

@@ -1,13 +1,14 @@
 export type TimerHandle = ReturnType<typeof setTimeout>
 
 export interface TimerProvider {
+  /** For spans of time only: the real one does not follow the wall clock when that is set. */
   readonly now: () => number
   readonly setTimeout: (callback: () => void, delayMs: number) => TimerHandle
   readonly clearTimeout: (handle: TimerHandle) => void
 }
 
 export const realTimerProvider: TimerProvider = {
-  now: () => Date.now(),
+  now: () => performance.now(),
   setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
   clearTimeout: (handle) => clearTimeout(handle),
 }

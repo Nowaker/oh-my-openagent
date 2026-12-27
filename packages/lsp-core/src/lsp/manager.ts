@@ -1,7 +1,7 @@
 import { reportBestEffortCleanupError } from "./cleanup-errors.js"
 import { LspClient } from "./client.js"
 import { type ClientIdentity, lspClientKey } from "./client-key.js"
-import { awaitWithSignal, ClientStartups, type ManagedClient } from "./client-startup.js"
+import { ClientStartups, type ManagedClient } from "./client-startup.js"
 import {
   CLIENT_RESPAWN_COOLDOWN_MS,
   CLIENT_RESPAWN_RETRY_LIMIT,
@@ -10,10 +10,14 @@ import {
   MAX_RESIDENT_CLIENTS,
   OUT_OF_MEMORY_PAUSE_MS,
   REAPER_INTERVAL_MS,
+  RECENTLY_USED_MS,
 } from "./constants.js"
 import { LspClientRespawnBudgetExceededError, LspStartRefusedError } from "./errors.js"
+import { groupMemoryMb } from "./group-memory.js"
 import { type MemoryCheck, memoryCheckFromEnvironment } from "./memory-check.js"
+import { reapingDone } from "./process.js"
 import { installProcessSignalCleanup } from "./process-signal-cleanup.js"
+import { StartAdmission, type StartGate } from "./start-admission.js"
 import { realTimerProvider, repeatEvery, type TimerProvider } from "./timer-provider.js"
 import type { ResolvedServer } from "./types.js"
 
@@ -42,16 +46,25 @@ export interface LspManagerOptions {
   now?: () => number
   /** Asked before a server starts; defaults to the command the environment names, if any. */
   memoryCheck?: MemoryCheck
-  /** Schedules the reaper. */
+  /** Schedules the reaper and limits how long a start waits for memory. */
   timers?: TimerProvider
+  /** Gets one line per server that is ended to make room for another; defaults to stderr, the daemon's log. */
+  log?: (line: string) => void
+  /** Reads the memory of process groups, for that line. */
+  memoryOf?: typeof groupMemoryMb
 }
 
-async function stopClientBestEffort(client: LspClient): Promise<void> {
+async function stopClientBestEffort(client: LspClient, killed = false): Promise<void> {
   try {
-    await client.stop()
+    await (killed ? client.goneAfterKill() : client.stop())
   } catch (error) {
     reportBestEffortCleanupError("client stop", error)
   }
+}
+
+/** Nobody uses it or waits for it, and it is not starting. */
+function isUnused(managed: ManagedClient): boolean {
+  return !managed.isInitializing && managed.refCount === 0 && managed.pendingWaiters === 0
 }
 
 export class LspManager {
@@ -71,6 +84,10 @@ export class LspManager {
   private readonly maxResidentClients: number
   private readonly clientFactory: (root: string, server: ResolvedServer) => LspClient
   private readonly now: () => number
+  private readonly timers: TimerProvider
+  private readonly log: (line: string) => void
+  private readonly memoryOf: typeof groupMemoryMb
+  private readonly gate: StartGate = { taken: undefined }
   private readonly startups: ClientStartups
 
   constructor(options: LspManagerOptions = {}) {
@@ -80,10 +97,13 @@ export class LspManager {
     this.maxResidentClients = options.maxResidentClients ?? MAX_RESIDENT_CLIENTS
     this.clientFactory = options.clientFactory ?? ((root, server) => new LspClient(root, server))
     this.now = options.now ?? (() => Date.now())
-    this.startups = new ClientStartups(this.now, (managed) => this.discard(managed))
+    this.timers = options.timers ?? realTimerProvider
+    this.log = options.log ?? ((line) => process.stderr.write(`[lsp] ${line}\n`))
+    this.memoryOf = options.memoryOf ?? groupMemoryMb
+    this.startups = new ClientStartups(this.now, (managed) => void this.discard(managed))
 
     const reaperIntervalMs = options.reaperIntervalMs ?? REAPER_INTERVAL_MS
-    this.stopReaper = repeatEvery(options.timers ?? realTimerProvider, reaperIntervalMs, () => this.reapStale())
+    this.stopReaper = repeatEvery(this.timers, reaperIntervalMs, () => this.reapStale())
     this.signalDisposer = installProcessSignalCleanup(() => this.stopAll())
   }
 
@@ -93,8 +113,8 @@ export class LspManager {
    * (production stops reach ~21s). The tombstone removes itself once the stop settles, which is
    * also when the server's last words are in.
    */
-  private tombstoneStop(key: string, client: LspClient): Promise<void> {
-    const stop = stopClientBestEffort(client).then(() => {
+  private tombstoneStop(key: string, client: LspClient, killed: boolean): Promise<void> {
+    const stop = stopClientBestEffort(client, killed).then(() => {
       if (client.ranOutOfMemory()) this.outOfMemoryAt.set(key, this.now())
     })
     this.pendingStops.set(key, stop)
@@ -156,24 +176,51 @@ export class LspManager {
   private reapStale(): void {
     const t = this.now()
     for (const managed of [...this.clients.values()]) {
-      const idle =
-        !managed.isInitializing &&
-        managed.refCount === 0 &&
-        managed.pendingWaiters === 0 &&
-        t - managed.lastUsedAt > this.idleTimeoutMs
+      const idle = isUnused(managed) && t - managed.lastUsedAt > this.idleTimeoutMs
       if (idle || this.startupExpired(managed, t)) this.discard(managed)
     }
+    if (this.memoryCheck !== undefined) void this.lookAtMemory()
   }
 
-  /** Throws the memory check's reason when it refuses this start. */
-  private async checkMemoryForStart(
-    root: string,
-    server: ResolvedServer,
-    signal: AbortSignal | undefined,
-  ): Promise<void> {
-    if (this.memoryCheck === undefined) return
-    const reason = await awaitWithSignal(this.memoryCheck(root, server.command, signal), signal)
-    if (reason !== undefined) throw new LspStartRefusedError(reason)
+  /** Here and not when a server is ended: that must not wait, and afterwards there is nothing left to read. */
+  private async lookAtMemory(): Promise<void> {
+    const servers = [...this.clients.values()].map((managed) => ({ managed, pid: managed.client.pid() }))
+    const memoryMb = await this.memoryOf(servers.flatMap(({ pid }) => pid ?? []))
+    for (const { managed, pid } of servers) managed.residentMb = pid === undefined ? undefined : memoryMb.get(pid)
+  }
+
+  /** Ends the idle servers of other workspace roots, so that `server` can have their memory, and returns their ends. */
+  private endIdleServersFor(root: string, server: ResolvedServer, isInTime: () => boolean): Promise<void>[] {
+    return [...this.clients.values()]
+      .filter((managed) => managed.root !== root && this.mayEndAtOnce(managed))
+      .map((managed) => this.endAtOnce(managed, `to make room for ${server.id} of ${root}`, isInTime))
+  }
+
+  /**
+   * Whether `managed` may be ended for memory: nobody has used it lately, and it leaves nothing half-written. It
+   * is a client of this manager, so it is nothing that another daemon or person started.
+   */
+  private mayEndAtOnce(managed: ManagedClient): boolean {
+    return (
+      this.clients.get(managed.key) === managed &&
+      isUnused(managed) &&
+      this.now() - managed.lastUsedAt >= RECENTLY_USED_MS &&
+      managed.leavesNothingHalfWritten &&
+      managed.client.canKillGroup()
+    )
+  }
+
+  /** It stays in the pool, and usable, unless the signal goes out. */
+  private async endAtOnce(managed: ManagedClient, why: string, isInTime: () => boolean): Promise<void> {
+    const { client, serverId, root, residentMb } = managed
+    const size = residentMb === undefined ? "memory unknown" : `${residentMb} MB when last looked at`
+    const what = `the idle server ${serverId} of ${root} (pid ${client.pid()}, ${size}) ${why}`
+    await reapingDone()
+    // No await from here to the discard, so nobody can be given a server that is about to end.
+    if (!isInTime()) return this.log(`kept ${what}: there is no time left`)
+    if (!this.mayEndAtOnce(managed) || !client.killGroup()) return this.log(`kept ${what}: it is in use again or gone`)
+    this.log(`sent SIGKILL to ${what}`)
+    await this.discard(managed, true)
   }
 
   /**
@@ -193,23 +240,39 @@ export class LspManager {
   private leastRecentlyUsedIdleClient(): ManagedClient | null {
     let candidate: ManagedClient | null = null
     for (const managed of this.clients.values()) {
-      if (managed.refCount > 0 || managed.pendingWaiters > 0 || managed.isInitializing) continue
+      if (!isUnused(managed)) continue
       if (candidate === null || managed.lastUsedAt < candidate.lastUsedAt) candidate = managed
     }
     return candidate
   }
 
   /** Drops `managed` from the pool and stops it as a tracked tombstone, once; nothing here awaits the stop. */
-  private discard(managed: ManagedClient): void {
-    if (this.clients.get(managed.key) !== managed) return
+  private discard(managed: ManagedClient, killed = false): Promise<void> | undefined {
+    if (this.clients.get(managed.key) !== managed) return undefined
     this.clients.delete(managed.key)
-    void this.tombstoneStop(managed.key, managed.client)
+    return this.tombstoneStop(managed.key, managed.client, killed)
+  }
+
+  async getClient(root: string, server: ResolvedServer, signal?: AbortSignal): Promise<LspClient> {
+    const { memoryCheck, timers, gate } = this
+    const endIdleServers = (isInTime: () => boolean) => this.endIdleServersFor(root, server, isInTime)
+    const { command } = server
+    const admission = new StartAdmission({ root, command, signal, memoryCheck, timers, gate, endIdleServers })
+    try {
+      return await this.acquire(root, server, admission, signal)
+    } finally {
+      admission.end()
+    }
   }
 
   /** Every await here happens before the acquisition counts or while it counts as a waiter (client-startup.ts). */
-  async getClient(root: string, server: ResolvedServer, signal?: AbortSignal): Promise<LspClient> {
+  private async acquire(
+    root: string,
+    server: ResolvedServer,
+    admission: StartAdmission,
+    signal: AbortSignal | undefined,
+  ): Promise<LspClient> {
     const key = lspClientKey(root, server)
-    let mayStart = this.memoryCheck === undefined
     for (;;) {
       if (this.disposed) {
         throw new Error("LspManager has been disposed")
@@ -217,7 +280,7 @@ export class LspManager {
       signal?.throwIfAborted()
       const pendingStop = this.pendingStops.get(key)
       if (pendingStop !== undefined) {
-        await awaitWithSignal(pendingStop, signal)
+        await admission.stopped(pendingStop)
         continue
       }
       let managed = this.clients.get(key)
@@ -227,17 +290,16 @@ export class LspManager {
       }
       if (managed === undefined) {
         this.ensureNotOutOfMemory(key, root, server.id)
-        if (!mayStart) {
-          await this.checkMemoryForStart(root, server, signal)
-          mayStart = true
-          // The pool may have changed meanwhile, so it is looked at again before anything starts.
+        if (!admission.mayStart()) {
+          await admission.step()
+          // The pool may have changed meanwhile, so it is looked at again before anything starts or is refused.
           continue
         }
         this.evictForAdmission()
         this.ensureRespawnAllowed(key, root, server.id)
-        managed = this.startClient(key, root, server, true)
-        mayStart = this.memoryCheck === undefined
+        managed = this.startClient(key, root, server)
       }
+      admission.leave()
 
       const { initPromise } = managed
       if (initPromise !== null) {
@@ -262,9 +324,15 @@ export class LspManager {
     }
   }
 
-  private startClient(key: string, root: string, server: ResolvedServer, heldByWaiters: boolean): ManagedClient {
+  private startClient(key: string, root: string, server: ResolvedServer): ManagedClient {
     const client = this.clientFactory(root, server)
-    const managed = this.startups.begin({ key, root, serverId: server.id, client, heldByWaiters })
+    const managed = this.startups.begin({
+      key,
+      root,
+      serverId: server.id,
+      leavesNothingHalfWritten: server.leavesNothingHalfWritten === true,
+      client,
+    })
     this.clients.set(key, managed)
     return managed
   }
@@ -284,22 +352,6 @@ export class LspManager {
     if (!managed) return
     if (client && managed.client !== client) return
     this.discard(managed)
-  }
-
-  /** Has no caller today and does not ask the memory check; one that is added has to. */
-  warmupClient(root: string, server: ResolvedServer): void {
-    if (this.disposed) return
-    const key = lspClientKey(root, server)
-    if (this.clients.has(key) || this.pendingStops.has(key)) return
-
-    this.evictForAdmission()
-    try {
-      this.ensureNotOutOfMemory(key, root, server.id)
-      this.ensureRespawnAllowed(key, root, server.id)
-    } catch {
-      return
-    }
-    this.startClient(key, root, server, false)
   }
 
   isServerInitializing(root: string, server: ClientIdentity): boolean {

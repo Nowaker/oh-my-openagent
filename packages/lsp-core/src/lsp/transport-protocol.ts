@@ -14,6 +14,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+/** The settings a server is told, by section, when it asks for them and once after its start. */
+export const GENERAL_SETTINGS: Readonly<Record<string, object>> = { json: { validate: { enable: true } } }
+
+/**
+ * Those for TypeScript 7's own server. Without the second one it runs `npm install` for missing types, in a cache
+ * that all projects share. It has to be in the answer and in the message after the start, which this server takes
+ * as all the settings there are.
+ */
+export const NATIVE_TYPESCRIPT_SETTINGS: Readonly<Record<string, object>> = {
+  ...GENERAL_SETTINGS,
+  typescript: { disableAutomaticTypeAcquisition: true },
+}
+
 export function parseConfigurationItems(params: unknown): ConfigurationItem[] {
   if (!isRecord(params) || !Array.isArray(params["items"])) return []
   const items: ConfigurationItem[] = []
