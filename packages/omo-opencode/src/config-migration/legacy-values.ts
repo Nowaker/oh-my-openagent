@@ -48,17 +48,20 @@ function addMissing(
 }
 
 /**
- * Agents under their current names. Two spellings of one name are joined: the current spelling wins, then the one
- * written first, and a setting that loses is named.
+ * Agents under their current names, with only the values that work. Two spellings of one name are joined: the current
+ * spelling wins, then the one written first, and a setting that loses is named.
  */
 export function joinedLegacyAgents(agents: Readonly<Record<string, unknown>>): LegacyValues {
   const accepted: Record<string, unknown> = {}
   const refused: string[] = []
-  const named = Object.entries(agents).map(([written, value]) => ({
-    name: AGENT_NAME_MAP[written.toLowerCase()] ?? AGENT_NAME_MAP[written] ?? written,
-    value,
-    written,
-  }))
+  // Checked before they are joined, so that an invalid value never displaces a valid one.
+  const named = Object.entries(agents).flatMap(([written, value]) => {
+    const name = AGENT_NAME_MAP[written.toLowerCase()] ?? AGENT_NAME_MAP[written] ?? written
+    const checked = acceptedLegacyValues({ agents: { [name]: value } })
+    refused.push(...checked.refused.map((key) => key.replace(`agents.${name}`, () => `agents.${written}`)))
+    const valid = isPlainRecord(checked.accepted.agents) ? checked.accepted.agents[name] : undefined
+    return valid === undefined ? [] : [{ name, value: valid, written }]
+  })
   for (const { name, value, written } of [
     ...named.filter((agent) => agent.written === agent.name),
     ...named.filter((agent) => agent.written !== agent.name),
