@@ -11,8 +11,12 @@ export const MEMORY_CHECK_REFUSED_EXIT_CODE = 75
 export const MEMORY_CHECK_TIMEOUT_MS = 10_000
 export const MEMORY_CHECK_MAX_OUTPUT_BYTES = 4_096
 
-/** Why there is too little memory to start `command` for `root`, or undefined when it may start. Never rejects. */
-export type MemoryCheck = (root: string, command: readonly string[]) => Promise<string | undefined>
+/** Why there is too little memory to start `command` for `root`, or undefined when it may start. Never rejects; `signal` ends the asking. */
+export type MemoryCheck = (
+  root: string,
+  command: readonly string[],
+  signal?: AbortSignal,
+) => Promise<string | undefined>
 
 /**
  * Asks `executable`, called with the workspace root and then the command about to start. It refuses with
@@ -20,8 +24,12 @@ export type MemoryCheck = (root: string, command: readonly string[]) => Promise<
  * talkative executable refuses nothing; the last two are ended with everything they started.
  */
 export function createMemoryCheck(executable: string, timers: TimerProvider = realTimerProvider): MemoryCheck {
-  return (root, command) =>
+  return (root, command, signal) =>
     new Promise((resolve) => {
+      if (signal?.aborted) {
+        resolve(undefined)
+        return
+      }
       let child: ChildProcess
       try {
         const prepared = createSpawnCommand([executable, root, ...command])
@@ -36,10 +44,12 @@ export function createMemoryCheck(executable: string, timers: TimerProvider = re
         resolve(undefined)
         return
       }
-      const allow = () => {
+      const answer = (reason: string | undefined) => {
         timers.clearTimeout(timer)
-        resolve(undefined)
+        signal?.removeEventListener("abort", end)
+        resolve(reason)
       }
+      const allow = () => answer(undefined)
       const end = () => {
         // Closed first, so output that is still buffered does not end it a second time.
         child.stdout?.destroy()
@@ -47,6 +57,7 @@ export function createMemoryCheck(executable: string, timers: TimerProvider = re
         allow()
       }
       const timer = timers.setTimeout(end, MEMORY_CHECK_TIMEOUT_MS)
+      signal?.addEventListener("abort", end, { once: true })
       const output: Buffer[] = []
       let outputBytes = 0
       child.stdout?.on("data", (chunk: Buffer) => {
@@ -57,9 +68,8 @@ export function createMemoryCheck(executable: string, timers: TimerProvider = re
       child.stdout?.on("error", allow)
       child.once("error", allow)
       child.once("close", (exitCode) => {
-        timers.clearTimeout(timer)
         const reason = Buffer.concat(output).toString("utf8").replace(/\s+/g, " ").trim()
-        resolve(exitCode === MEMORY_CHECK_REFUSED_EXIT_CODE && reason.length > 0 ? reason : undefined)
+        answer(exitCode === MEMORY_CHECK_REFUSED_EXIT_CODE && reason.length > 0 ? reason : undefined)
       })
     })
 }

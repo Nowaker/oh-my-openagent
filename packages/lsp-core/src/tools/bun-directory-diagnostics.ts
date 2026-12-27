@@ -33,7 +33,7 @@ export async function runBunDirectoryDiagnostics(
 
   const checkArgs = ["check", "--no-pretty", "."]
   const memoryCheck = options.memoryCheck ?? memoryCheckFromEnvironment()
-  const refusal = memoryCheck && (await awaitWithSignal(memoryCheck(absDir, [checkBun, ...checkArgs]), signal))
+  const refusal = memoryCheck && (await awaitWithSignal(memoryCheck(absDir, [checkBun, ...checkArgs], signal), signal))
   if (refusal !== undefined) throw new LspStartRefusedError(refusal)
 
   let typecheck: FileDiagnostic[]
