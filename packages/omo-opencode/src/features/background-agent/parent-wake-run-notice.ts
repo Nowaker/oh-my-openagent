@@ -65,20 +65,34 @@ export function runWakePromptPart(identity: RunWakePart, noReply: boolean) {
   return { ...(noReply ? withInternalNoReplyMarker(part) : part), metadata: { omoParentWake: identity.key } }
 }
 
-/** What the list of a batch of reminders says for one that names no run (`parent-wake-recovery-batch.ts`). */
-const LISTED_WITHOUT_RUN = /^- (?:background_output\(|For results without a task or run ID)/m
+export function taskIDsIn(notice: string): string[] {
+  return [...notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "").matchAll(/^<task-id>([\w-]+)<\/task-id>\r?$/gm)].flatMap(([, id]) => id ? [id] : [])
+}
+
+/** How the visible list of a batch of reminders names one. Stored lists are found by it again: a change loses the older ones. */
+export const listEntry = {
+  run: (runID: string) => `- <resume-run-id>${runID}</resume-run-id>`,
+  task: (taskID: string) => `- background_output(task_id="${taskID}")`,
+  unnamed: "- For results without a task or run ID, look for the original background task notification in the conversation history. If it is unavailable, the reminder alone does not identify the task.",
+}
 
 /**
  * Whether the model can see this part of a message. A reminder sent in a batch is hidden, and the batch's visible list
- * names it instead: by its runs, or, when it has none, in a line of its own kind.
+ * has to name it instead: its runs, or the tasks of the notice it stands for. One entry stands for all without either.
  */
-export function isShownToModel(part: MessagePart, parts: readonly MessagePart[]): boolean {
+export function isShownToModel(part: MessagePart, parts: readonly MessagePart[], notice?: string): boolean {
   if (!part.ignored) return true
   const runIDs = stripInternalInitiatorMarkers(part.text ?? "").split(/\r?\n\r?\n/).map(recoveryPointerRunID)
-  const names = runIDs.every((id) => id !== undefined)
-    ? (text: string) => runIDs.every((id) => text.includes(`<resume-run-id>${id}</resume-run-id>`))
-    : (text: string) => LISTED_WITHOUT_RUN.test(text)
-  return parts.some((other) => other !== part && other.type === "text" && !other.ignored && names(other.text ?? ""))
+  const byRun = runIDs.flatMap((id) => id ? [listEntry.run(id)] : [])
+  // Without its notice, nothing tells which entry stands for a reminder that names no run.
+  if (byRun.length < runIDs.length && notice === undefined) return false
+  const byTask = taskIDsIn(notice ?? "").map(listEntry.task)
+  const entries = byRun.length === runIDs.length ? byRun : byTask.length > 0 ? byTask : [listEntry.unnamed]
+  return parts.some((other) => {
+    if (other === part || other.type !== "text" || other.ignored) return false
+    const lines = (other.text ?? "").split(/\r?\n/)
+    return entries.every((entry) => lines.some((line) => line === entry || line.startsWith(`${entry}:`)))
+  })
 }
 
 /**
@@ -96,7 +110,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
   displacedToolReply?: boolean
   explicitFailure?: boolean
   failedAt?: number
-}): RunWakeAdmission {
+}, notice?: string): RunWakeAdmission {
   const admitted = new Map<string, {
     readonly noReply: boolean
     answer?: "consumed" | "failed-reply" | "reply"
@@ -139,7 +153,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
       const payload = role === "user" && typeof text === "string" && isSyntheticOrInternalTextPart(part)
         ? stripInternalInitiatorMarkers(text) : undefined
       if (part.metadata?.omoParentWake === identity.key) {
-        if (text === undefined || payload === undefined || !isTextAsSent(payload, identity.text) || !isShownToModel(part, message.parts ?? []) || !messageID || !part.id || admitted.size > 0) return "conflicting"
+        if (text === undefined || payload === undefined || !isTextAsSent(payload, identity.text) || !isShownToModel(part, message.parts ?? [], notice) || !messageID || !part.id || admitted.size > 0) return "conflicting"
         admitted.set(messageID, { noReply: hasInternalNoReplyMarker(text) })
       } else if (payload === identity.text && part.metadata?.omoParentWake === undefined) {
         unidentified = true

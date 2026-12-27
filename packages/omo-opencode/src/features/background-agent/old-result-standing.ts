@@ -42,10 +42,10 @@ function wasRead(messages: readonly ParentWakeSessionMessage[], notice: number, 
  * Where any other stored notice stands, found by the key it was sent with: a lost background job, for example. The key of
  * a reminder sent in a batch is on an ignored part, which the batch's visible list has to name.
  */
-export function oldNoticeStanding(key: string, { messages, complete }: ParentWakeHistory): Exclude<OldResultStanding, "listed"> {
+export function oldNoticeStanding(key: string, notice: string, { messages, complete }: ParentWakeHistory): Exclude<OldResultStanding, "listed"> {
   if (!complete) return "unknown"
   const stored = messages.flatMap((row, index) =>
-    role(row) === "user" && row.parts?.some((part) => part.metadata?.omoParentWake === key && isShownToModel(part, row.parts ?? [])) ? [index] : [])
+    role(row) === "user" && row.parts?.some((part) => part.metadata?.omoParentWake === key && isShownToModel(part, row.parts ?? [], notice)) ? [index] : [])
   return standingOf(stored, messages)
 }
 

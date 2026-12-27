@@ -132,7 +132,7 @@ export class ParentWakeDispatchedTracker {
       if (!part || history?.receipts?.has(wake) === false) continue
       if (wake.oldReceipt) {
         if (undoPending === undefined) continue
-        const state = history ? storedRunNotice(part, history.messages) : undefined
+        const state = history ? storedRunNotice(part, history.messages, undefined, wake.notifications[0]) : undefined
         if (!history?.complete || undoPending || state === "conflicting" || state === "unidentified" || !settleOldReceipt(sessionID, wake, history, lost)) {
           wake.holdReason = undoPending ? "parent-undo-pending" : state === "conflicting" ? "stored-notice-conflict"
             : history?.complete ? "stored-notice-identity-unverified" : "receipt-history-incomplete"
@@ -140,7 +140,7 @@ export class ParentWakeDispatchedTracker {
         continue
       }
       const evidence: { displacedToolReply?: boolean } = {}
-      const state = history ? storedRunNotice(part, history.messages, evidence) : undefined
+      const state = history ? storedRunNotice(part, history.messages, evidence, wake.notifications[0]) : undefined
       const displaced = evidence.displacedToolReply && terminalRunIDs(part.text).length > 0
       if (state === "consumed" || (!wake.shouldReply && (state === "no-reply" || state === "reply" || state === "failed-reply"))) {
         receipts.delete(wake)
@@ -360,7 +360,7 @@ function settleOldReceipt(sessionID: string, wake: PendingParentWake, history: P
 function settleOldNotice(sessionID: string, wake: PendingParentWake, history: ParentWakeHistory): boolean {
   const part = wake.dispatchedRunPrompt
   if (!part || wake.notifications.some((notice) => recoveryPointerRunID(notice) !== undefined)) return false
-  const standing = oldNoticeStanding(part.key, history)
+  const standing = oldNoticeStanding(part.key, wake.notifications[0] ?? "", history)
   if (standing !== "visible" && standing !== "read") return false
   log("[background-agent] Settled an old notice without a turn:", { parentSessionID: sessionID, reason: standing })
   return true

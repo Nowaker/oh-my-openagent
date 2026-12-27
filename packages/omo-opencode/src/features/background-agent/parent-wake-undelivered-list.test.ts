@@ -859,7 +859,7 @@ test("a mixed noReply deposit keeps a separate reply obligation for both result 
       parts: [{ type: "text", text: "Handled both" }] })
     await notifier.flushPendingParentWake(PARENT)
     expect(notifier.listUndeliveredWakes()).toEqual([])
-    expect(storedRunNotice(receipt, history)).toBe("consumed")
+    expect(storedRunNotice(receipt, history, undefined, legacy)).toBe("consumed")
   } finally {
     notifier.shutdown()
     clock.mockRestore()
@@ -908,7 +908,7 @@ test("a recovery burst presents one actionable list and each receipt settles aft
     const receipts = notifier.listUndeliveredWakes().flatMap((wake) => wake.receipts ?? [])
     expect(receipts).toHaveLength(pending.length)
     for (const receipt of receipts) {
-      expect(storedRunNotice(receipt.part, history)).toBe("reply")
+      expect(storedRunNotice(receipt.part, history, undefined, receipt.notice)).toBe("reply")
       reopened.restoreReceipt(PARENT, receipt)
     }
     notifier.shutdown()

@@ -151,6 +151,7 @@ export class ParentWakeNotifier {
   private acceptReceiptRetries(sessionID: string, messages: Awaited<ReturnType<ParentWakeSessionInspector["loadMessages"]>>, undoPending: boolean): boolean {
     const retries = this.dispatchedTracker.reconcileRunWakes(sessionID, messages, undoPending)
     for (const wake of retries) {
+      this.receiptHistory.allowLook(sessionID, wake)
       this.requeueWake(sessionID, wake)
       this.schedulePendingParentWakeFlush(sessionID)
     }
