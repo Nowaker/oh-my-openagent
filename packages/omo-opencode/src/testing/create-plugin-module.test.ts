@@ -8,6 +8,8 @@ import type { ReadOwnerIdleCounts } from "../features/running-jobs/owner-idle"
 import { createPluginModule } from "./create-plugin-module"
 import { unsafeTestValue } from "../../../../test-support/unsafe-test-value"
 
+type ToastInput = { readonly body: { readonly title: string; readonly message: string; readonly variant: string } }
+
 const sourcePlugin = new URL("../index.ts", import.meta.url).href
 
 const mockInitConfigContext = mock(() => {})
@@ -610,18 +612,20 @@ describe("createPluginModule()", () => {
         skippedConflictCount: 0,
         targetBackupPaths: [] as string[],
       }))
-      const showToast = mock(async () => ({}))
+      const showToast = mock(async (_input: ToastInput) => ({}))
       const pluginModule = createTestPluginModule({ runOpenCodeStartupMigration })
       mockLoadPluginConfig.mockReturnValue({})
 
       // when
-      await pluginModule.server({
-        directory: "/tmp/project",
-        client: { tui: { showToast } },
-      } as Parameters<typeof pluginModule.server>[0])
+      await pluginModule.server(
+        unsafeTestValue<Parameters<typeof pluginModule.server>[0]>({
+          directory: "/tmp/project",
+          client: { tui: { showToast } },
+        }),
+      )
 
       // then: read the recorded toast before any asymmetric matcher can touch it
-      const toastBody = showToast.mock.calls[0]?.[0]?.body as { readonly message: string } | undefined
+      const toastBody = showToast.mock.calls[0]?.[0].body
       const message = toastBody?.message ?? ""
       expect(toastBody?.title).toBe("Configuration migrated")
       expect(message).toContain("not imported: agents, categories")
@@ -644,18 +648,20 @@ describe("createPluginModule()", () => {
         sourcesLeftInPlace: [legacyPath],
         targetBackupPaths: [] as string[],
       }))
-      const showToast = mock(async () => ({}))
+      const showToast = mock(async (_input: ToastInput) => ({}))
       const pluginModule = createTestPluginModule({ runOpenCodeStartupMigration })
       mockLoadPluginConfig.mockReturnValue({})
 
       // when
-      await pluginModule.server({
-        directory: "/tmp/project",
-        client: { tui: { showToast } },
-      } as Parameters<typeof pluginModule.server>[0])
+      await pluginModule.server(
+        unsafeTestValue<Parameters<typeof pluginModule.server>[0]>({
+          directory: "/tmp/project",
+          client: { tui: { showToast } },
+        }),
+      )
 
       // then
-      const toastBody = showToast.mock.calls[0]?.[0]?.body as { readonly message: string } | undefined
+      const toastBody = showToast.mock.calls[0]?.[0].body
       expect(toastBody).toMatchObject({ title: "Configuration not migrated", variant: "warning" })
       expect(toastBody?.message).toContain(legacyPath)
       expect(toastBody?.message).toContain("made_up_key")
