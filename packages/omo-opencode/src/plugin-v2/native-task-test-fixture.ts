@@ -59,6 +59,13 @@ export async function createNativeTaskFixture(
     readonly status?: "running" | "completed"
     readonly childPermissions?: NativeSession["permissions"]
     readonly beforeNativeResult?: () => Promise<void>
+    /** Runs while the bridge waits for a child, with its live session and messages to settle. */
+    readonly onWait?: (
+      child: { readonly session: NativeSession; readonly messages: NativeMessage[] },
+      signal: AbortSignal | undefined,
+      settle: (outcome: NonNullable<NativeSession["outcome"]>) => void,
+    ) => Promise<void>
+    readonly signal?: AbortSignal
   } = {},
 ): Promise<NativeTaskFixture> {
   const host = createHostDelegationFixture()
@@ -267,8 +274,14 @@ export async function createNativeTaskFixture(
         const data = [...(messages.get(sessionID) ?? [])]
         return { data: order === "desc" ? data.reverse() : data, cursor: {} }
       },
-      wait: async () => {
+      wait: async ({ sessionID }, request) => {
         trace.push("native.wait")
+        const session = sessions.get(sessionID)
+        const content = messages.get(sessionID)
+        if (!options.onWait || !session || !content) return
+        await options.onWait({ session, messages: content }, request?.signal, (outcome) => {
+          sessions.set(sessionID, { ...session, outcome })
+        })
       },
       interrupt: async () => ({ interrupted: false }),
       cancelChild: async ({ parentID, sessionID }) => {
@@ -316,7 +329,7 @@ export async function createNativeTaskFixture(
       .parse("msg_parent"),
     agent: Agent.ID.make("worker"),
     id: CallID.make("call_parent"),
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
     progress: async () => {
       trace.push("host.progress")
     },

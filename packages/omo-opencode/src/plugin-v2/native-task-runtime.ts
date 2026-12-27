@@ -17,6 +17,7 @@ import {
 } from "./native-task-arguments"
 import { buildNativeTaskPlan } from "./native-task-policy"
 import { applyNativeTaskSettings, persistNativeTaskProgress } from "./native-task-progress"
+import { foregroundNativeAnswer } from "./native-task-foreground"
 import { nativeTaskOutput } from "./native-task-output"
 import { nativeTaskCancel } from "./native-task-cancel"
 import type {
@@ -74,11 +75,10 @@ export function createNativeTaskRuntime(
       readonly prepared?: Awaited<ReturnType<typeof buildNativeTaskPlan>>
     },
   ): Promise<NativeInvocationResult> => {
-    const { notice } = options
     const bound = bindings()
     if (!native) throw new NativeTaskCapabilityError("captured native subagent tool")
     const engine = native
-    if (notice !== "each") requireOptions(typeof notice === "string" ? notice : "group")
+    if (options.notice !== "each") requireOptions(typeof options.notice === "string" ? options.notice : "group")
     const fork = !args.category && args.subagent_type === "fork"
     if (fork) {
       requireOptions("fork")
@@ -101,11 +101,18 @@ export function createNativeTaskRuntime(
     const prepared =
       options.prepared ??
       (await buildNativeTaskPlan(ctx, { args, context, bindings: bound, previous, previousSession }))
-    if (!prepared.background && handoff !== undefined && handoff > 0) requireOptions("foregroundHandoffMs")
+    const handoffMs = !prepared.background && handoff !== undefined && handoff > 0 ? handoff : undefined
+    if (handoffMs !== undefined) requireOptions("foregroundHandoffMs")
+    // This call returns a foreground child's answer itself, so an engine that also reports it would deliver it twice.
+    const notice =
+      !prepared.background && handoffMs === undefined && ctx.app.capabilities?.subagentOptions === true
+        ? "none"
+        : options.notice
     await options.authorize(prepared.plan.agent)
     let progressedSessionID: string | undefined
     // Native packages/core/src/session/info.ts:30 maps absent variants to "default"; reverse that sentinel for subagent model refs.
     const variant = prepared.plan.model?.variant === "default" ? undefined : prepared.plan.model?.variant
+    const started = performance.now()
     const result = await engine.execute(
       {
         agent: prepared.plan.agent,
@@ -118,7 +125,7 @@ export function createNativeTaskRuntime(
         ...(args.task_id ? { sessionID: args.task_id } : {}),
         ...(fork ? { fork: true } : {}),
         ...(notice === "each" ? {} : { notice }),
-        ...(!prepared.background && handoff !== undefined && handoff > 0 ? { foregroundHandoffMs: handoff } : {}),
+        ...(handoffMs === undefined ? {} : { foregroundHandoffMs: handoffMs }),
       },
       {
         ...context,
@@ -147,15 +154,31 @@ export function createNativeTaskRuntime(
       )
     if (args.task_id && output.sessionID !== args.task_id)
       throw new NativeTaskError("native-child-mismatch", "Native continuation returned a different child session")
+    const answer =
+      prepared.background || output.status === "completed"
+        ? undefined
+        : await foregroundNativeAnswer(ctx, {
+            sessionID: output.sessionID,
+            context,
+            handoffMs: handoffMs === undefined ? undefined : Math.max(0, handoffMs - (performance.now() - started)),
+          })
+    const receipt = answer === undefined ? output : { ...output, status: "completed" as const, output: answer }
+    const content =
+      answer === undefined
+        ? result.content
+        : `<subagent sessionID="${output.sessionID}" state="completed">\n${answer}\n</subagent>`
     const header = `Background output/cancel alias: bg_${output.sessionID}\nContinuation session ID: ${output.sessionID}`
     return {
       ...result,
-      output: { ...output, background_task_id: `bg_${output.sessionID}` },
+      output: { ...receipt, background_task_id: `bg_${output.sessionID}` },
       content:
-        typeof result.content === "string"
-          ? `${header}\n\n${result.content}`
-          : [{ type: "text", text: header }, ...(result.content ?? [])],
-      metadata: { ...result.metadata, sessionID: output.sessionID, backgroundTaskId: `bg_${output.sessionID}` },
+        typeof content === "string" ? `${header}\n\n${content}` : [{ type: "text", text: header }, ...(content ?? [])],
+      metadata: {
+        ...result.metadata,
+        ...(answer === undefined ? {} : { status: "completed" }),
+        sessionID: output.sessionID,
+        backgroundTaskId: `bg_${output.sessionID}`,
+      },
     }
   }
   const task = async (

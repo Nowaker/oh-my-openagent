@@ -14,7 +14,7 @@ export function nativeSessionID(taskID: string): string {
   return taskID.startsWith("bg_") ? taskID.slice(3) : taskID
 }
 
-async function readNativeTaskMessages(
+export async function readNativeTaskMessages(
   ctx: NativeTaskContext,
   sessionID: string,
   boundary?: string,
