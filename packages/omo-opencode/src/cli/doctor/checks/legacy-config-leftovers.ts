@@ -28,7 +28,7 @@ export function legacyConfigLeftoverWarning(paths: readonly string[]): DoctorIss
   return {
     affects: ["configuration migration"],
     description: `Legacy configuration remains at ${paths.join(", ")}. It is not part of the unified OMO config chain.`,
-    fix: "Run `oh-my-openagent config migrate` to move it into ~/.omo/omo.jsonc. If it stays there, nothing in it could be imported: move what you need by hand and delete it.",
+    fix: "Run `oh-my-openagent config migrate` to move it into ~/.omo/omo.jsonc. If it stays there, nothing in it could be imported, or it is managed through a linked folder: move what you still need by hand.",
     severity: "warning",
     title: "Legacy OMO configuration remains",
   }

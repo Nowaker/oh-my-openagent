@@ -1,5 +1,3 @@
-import type { MigrationSourceLeftInPlace } from "@oh-my-opencode/omo-config-core"
-
 import { deepDifference } from "./deep-diff"
 import { legacyMigrationHistory } from "./legacy-history"
 import { acceptedLegacyValues, holdsSettings, joinedLegacyAgents } from "./legacy-values"
@@ -18,8 +16,14 @@ type LoadedConfig = {
 }
 
 export const NOT_IMPORTED_PREFIX = "not imported: "
-/** A file that is not moved away: nothing in it could be imported, or it lies behind a linked folder. */
+/** A file that was not moved away because nothing in it could be imported, or that came after the import. */
 export const LEFT_IN_PLACE_PREFIX = "left in place, no longer read: "
+/** A file managed elsewhere, such as in a dotfiles checkout. Never advise deleting it. */
+export const BEHIND_LINK_PREFIX = "kept, managed through a linked folder, no longer read: "
+
+export function leftInPlaceDiagnostic({ link, path }: Pick<DiscoveredLegacyConfigSource, "link" | "path">): string {
+  return `${link === "directory" ? BEHIND_LINK_PREFIX : LEFT_IN_PLACE_PREFIX}${path}`
+}
 
 /**
  * Legacy top-level keys the current `[opencode]` view still accepts under the same name
@@ -100,7 +104,7 @@ function transformLegacyKeys(value: Readonly<Record<string, unknown>>): Transfor
 type LoadedConfigWithDrops = {
   readonly configs: readonly LoadedConfig[]
   readonly notImported: readonly string[]
-  readonly leftInPlace: readonly (MigrationSourceLeftInPlace & { readonly sidecar: boolean })[]
+  readonly leftInPlace: readonly { readonly imported: boolean; readonly metadata: DiscoveredLegacyConfigSource }[]
 }
 
 function loadedConfigs(
@@ -129,7 +133,7 @@ function loadedConfigs(
     if (metadata === undefined) return []
     const imported = !unusable.has(metadata.configPath)
     if (imported && metadata.link !== "directory") return []
-    return [{ path, imported, sidecar: metadata.kind === "migration-sidecar" }]
+    return [{ imported, metadata }]
   })
   return { configs, leftInPlace, notImported: [...notImported].sort() }
 }
@@ -151,9 +155,13 @@ function documentWithHistory(
   return {
     diagnostics: [
       ...notImported.map((key) => `${NOT_IMPORTED_PREFIX}${key}`),
-      ...leftInPlace.filter(({ sidecar }) => !sidecar).map(({ path }) => `${LEFT_IN_PLACE_PREFIX}${path}`),
+      ...leftInPlace
+        .filter(({ metadata }) => metadata.kind !== "migration-sidecar")
+        .map(({ metadata }) => leftInPlaceDiagnostic(metadata)),
     ],
-    ...(leftInPlace.length === 0 ? {} : { sourcesLeftInPlace: leftInPlace.map(({ path, imported }) => ({ path, imported })) }),
+    ...(leftInPlace.length === 0
+      ? {}
+      : { sourcesLeftInPlace: leftInPlace.map(({ imported, metadata }) => ({ path: metadata.path, imported })) }),
     document: {
       $schema: OMO_SCHEMA_URL,
       ...(Object.keys(opencode).length === 0 ? {} : { "[opencode]": opencode }),

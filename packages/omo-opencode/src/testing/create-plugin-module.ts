@@ -146,6 +146,7 @@ function startupToastBody(input: {
   readonly migratedFrom: readonly string[]
   readonly notImportedKeys: readonly string[]
   readonly sourcesLeftInPlace: readonly string[]
+  readonly sourcesBehindLink: readonly string[]
   readonly skippedConflictCount: number
   readonly targetBackupPaths: readonly string[]
 }): Record<string, unknown> | undefined {
@@ -159,6 +160,10 @@ function startupToastBody(input: {
       : ` Kept ${input.skippedConflictCount} existing value${input.skippedConflictCount === 1 ? "" : "s"}.`
   const notImported =
     input.notImportedKeys.length === 0 ? "" : ` Keys not imported: ${input.notImportedKeys.join(", ")}.`
+  const behindLink =
+    input.sourcesBehindLink.length === 0
+      ? ""
+      : ` ${input.sourcesBehindLink.join(", ")} was kept, because it is managed through a linked folder. OMO no longer reads it.`
   const leftInPlace =
     input.sourcesLeftInPlace.length === 0
       ? ""
@@ -176,13 +181,13 @@ function startupToastBody(input: {
   if (summary.length > 0 || backups.length > 0)
     return {
       title: "Configuration migrated",
-      message: `${summary}${conflicts}${notImported}${backups}${leftInPlace}${diagnostics}`.trim(),
+      message: `${summary}${conflicts}${notImported}${backups}${leftInPlace}${behindLink}${diagnostics}`.trim(),
       variant: "success",
     }
-  if (leftInPlace.length > 0)
+  if (leftInPlace.length > 0 || behindLink.length > 0)
     return {
-      title: "Configuration not migrated",
-      message: `${notImported}${leftInPlace}${diagnostics}`.trim(),
+      title: leftInPlace.length > 0 ? "Configuration not migrated" : "Old configuration no longer read",
+      message: `${notImported}${leftInPlace}${behindLink}${diagnostics}`.trim(),
       variant: "warning",
     }
   if (diagnostics.length > 0)
@@ -247,6 +252,7 @@ export function createPluginModule(overrides: Partial<PluginModuleDeps> = {}): P
       migratedFrom: startupMigration.migratedFrom,
       notImportedKeys: startupMigration.notImportedKeys,
       sourcesLeftInPlace: startupMigration.sourcesLeftInPlace,
+      sourcesBehindLink: startupMigration.sourcesBehindLink,
       skippedConflictCount: startupMigration.skippedConflictCount,
       targetBackupPaths: startupMigration.targetBackupPaths,
     })

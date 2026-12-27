@@ -2,7 +2,12 @@ export { CONFIG_JSONC_MIGRATION_ID, OPENCODE_CONFIG_MIGRATION_ID, discoverLegacy
 export { createLegacyConfigMigrationPlans } from "./migration-plans"
 export { executeLegacyConfigMigrationPlan } from "./migration-executor"
 export { transformConfigJsoncSources } from "./transform-config-jsonc"
-export { LEFT_IN_PLACE_PREFIX, NOT_IMPORTED_PREFIX, transformOpenCodeSources } from "./transform-opencode"
+export {
+  BEHIND_LINK_PREFIX,
+  LEFT_IN_PLACE_PREFIX,
+  NOT_IMPORTED_PREFIX,
+  transformOpenCodeSources,
+} from "./transform-opencode"
 export { REASONING_UNIFICATION_MIGRATION_ID, transformReasoningUnification } from "./reasoning-unification"
 export type { ExecuteLegacyConfigMigrationPlanOptions } from "./migration-executor"
 export type { CreateLegacyConfigMigrationPlansOptions, LegacyConfigMigrationPlan } from "./migration-plans"

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs"
+import { existsSync, lstatSync } from "node:fs"
 import { posix, win32 } from "node:path"
 
 import {
@@ -122,6 +122,7 @@ function migrationPlan(homeDir: string, options: CodexConfigMigrationOptions): M
     sources: sourcePaths.map((path) => ({
       backupPath: paths.join(backupRoot, path === configPath ? "config.jsonc" : "config.jsonc.migrations.json"),
       path,
+      ...((options.fileSystem ?? { lstatSync }).lstatSync(path).isSymbolicLink() ? { viaLink: true } : {}),
     })),
     // The file the loader reads: omo.json counts only without an omo.jsonc.
     targetPath: sourceExists(options, jsoncPath) || !sourceExists(options, jsonPath) ? jsoncPath : jsonPath,
