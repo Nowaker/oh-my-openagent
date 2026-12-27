@@ -229,10 +229,12 @@ describe("OpenCode config migration transform", () => {
       categories: { deep: { model: "anthropic/claude-opus-4-4" } },
       disabled_agents: ["OmO"],
       disabled_hooks: ["anthropic-auto-compact", "empty-message-sanitizer"],
-      experimental: { hashline_edit: { enabled: true } },
       sisyphus_agent: { model: "provider/sisyphus" },
     })
-    expect(result.diagnostics).toEqual(["not imported: lsp"])
+    expect(result.diagnostics).toEqual([
+      "not imported: experimental.hashline_edit (invalid value)",
+      "not imported: lsp",
+    ])
     expect(result.document.legacy_migrations).toBeUndefined()
   })
 
@@ -285,7 +287,13 @@ describe("OpenCode config migration transform", () => {
     const cases: ReadonlyArray<{ readonly value: unknown; readonly notImported: readonly string[]; readonly stays: boolean }> = [
       { value: {}, notImported: [], stays: false },
       { value: { $schema: "https://legacy.example/schema.json" }, notImported: [], stays: false },
-      { value: { agents: "not-a-record", categories: null }, notImported: ["agents", "categories"], stays: true },
+      {
+        value: { agents: "not-a-record", categories: null },
+        notImported: ["agents (invalid value)", "categories (invalid value)"],
+        stays: true,
+      },
+      { value: { auto_update: "false" }, notImported: ["auto_update (invalid value)"], stays: true },
+      { value: { agents: {}, made_up_key: 1 }, notImported: ["made_up_key"], stays: true },
       { value: { lsp: {}, made_up_key: 1 }, notImported: ["lsp", "made_up_key"], stays: true },
       { value: ["not a config"], notImported: [], stays: true },
     ]
@@ -312,5 +320,50 @@ describe("OpenCode config migration transform", () => {
         ...(stays ? [`left in place, no longer read: ${root.path}`] : []),
       ])
     }
+  })
+
+  function userTransform(value: unknown) {
+    const root: DiscoveredLegacyConfigSource = {
+      baseRoot: "/home/alice/.config/opencode",
+      configPath: "/home/alice/.config/opencode/oh-my-openagent.jsonc",
+      kind: "user-config",
+      path: "/home/alice/.config/opencode/oh-my-openagent.jsonc",
+      precedence: 0,
+    }
+    return transformOpenCodeSources({ discovered: [root], scope: { kind: "user" }, sources: [loaded(root, value)] })
+  }
+
+  test("#given valid and invalid values in one file #when transformed #then the valid ones are imported and the others are named without their value", () => {
+    const result = userTransform({
+      agents: { oracle: { model: "anthropic/legacy", temperature: "hot" } },
+      auto_update: "false",
+      monitor: { enabled: true },
+    })
+
+    expect(result.document["[opencode]"]).toEqual({
+      agents: { oracle: { model: "anthropic/legacy" } },
+      monitor: { enabled: true },
+    })
+    expect(result.diagnostics).toEqual([
+      "not imported: agents.oracle.temperature (invalid value)",
+      "not imported: auto_update (invalid value)",
+    ])
+    expect(result.sourcesLeftInPlace).toBeUndefined()
+  })
+
+  test("#given an agent under two spellings #when transformed #then they are joined, the current spelling wins, and what it overrides is named", () => {
+    const result = userTransform({
+      agents: {
+        sisyphus: { model: "anthropic/current", temperature: 0.1 },
+        Sisyphus: { model: "anthropic/older", temperature: 0.1, prompt_append: "Be brief." },
+      },
+    })
+
+    expect(result.document["[opencode]"]).toEqual({
+      agents: { sisyphus: { model: "anthropic/current", temperature: 0.1, prompt_append: "Be brief." } },
+    })
+    expect(result.diagnostics).toEqual([
+      "not imported: agents.Sisyphus.model (another spelling of sisyphus sets it too)",
+    ])
   })
 })

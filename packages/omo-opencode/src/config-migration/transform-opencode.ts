@@ -1,8 +1,8 @@
 import type { MigrationSourceLeftInPlace } from "@oh-my-opencode/omo-config-core"
-import { migrateAgentNames } from "@oh-my-opencode/utils/migration/agent-names"
 
 import { deepDifference } from "./deep-diff"
 import { legacyMigrationHistory } from "./legacy-history"
+import { acceptedLegacyValues, holdsSettings, joinedLegacyAgents } from "./legacy-values"
 import { isPlainRecord, mergeRecords, withoutLegacyMetadata } from "./record-values"
 import { OMO_SCHEMA_URL } from "./schema-url"
 import type { DiscoveredLegacyConfigSource } from "./types"
@@ -25,7 +25,8 @@ export const LEFT_IN_PLACE_PREFIX = "left in place, no longer read: "
  * Legacy top-level keys the current `[opencode]` view still accepts under the same name
  * (`assets/omo.schema.json` `#/definitions/opencode`), plus `models`, which predates the view
  * schema and has always been carried by this transform. Every other legacy key has no current
- * equivalent and is reported as `not imported: <key>` so no value is dropped silently (#10957).
+ * equivalent and is reported as `not imported: <key>` so no value is dropped silently (#10957), as is
+ * every value the view would refuse.
  */
 export const IMPORTABLE_OPENCODE_KEYS: ReadonlySet<string> = new Set([
   "agent_definitions",
@@ -88,15 +89,12 @@ function transformLegacyKeys(value: Readonly<Record<string, unknown>>): Transfor
     config.sisyphus_agent = config.omo_agent
     delete config.omo_agent
   }
-  const imported: Record<string, unknown> = {}
-  const notImported = new Set<string>()
-  for (const [key, entry] of Object.entries(config)) {
-    if (!IMPORTABLE_OPENCODE_KEYS.has(key)) notImported.add(key)
-    else if (key !== "agents" && key !== "categories") imported[key] = entry
-    else if (!isPlainRecord(entry)) notImported.add(key)
-    else imported[key] = key === "agents" ? migrateAgentNames(entry).migrated : entry
-  }
-  return { imported, notImported: [...notImported].sort() }
+  const joined = isPlainRecord(config.agents) ? joinedLegacyAgents(config.agents) : undefined
+  if (joined !== undefined) config.agents = joined.accepted
+  const known = Object.entries(config).filter(([key]) => IMPORTABLE_OPENCODE_KEYS.has(key))
+  const { accepted, refused } = acceptedLegacyValues(Object.fromEntries(known))
+  const unknown = Object.keys(config).filter((key) => !IMPORTABLE_OPENCODE_KEYS.has(key))
+  return { imported: accepted, notImported: [...unknown, ...refused, ...(joined?.refused ?? [])].sort() }
 }
 
 type LoadedConfigWithDrops = {
@@ -121,10 +119,10 @@ function loadedConfigs(
       continue
     }
     const transformed = transformLegacyKeys(source.value)
-    configs.push({ metadata, value: transformed.imported })
+    const usable = holdsSettings(transformed.imported)
+    configs.push({ metadata, value: usable ? transformed.imported : {} })
     for (const key of transformed.notImported) notImported.add(key)
-    if (transformed.notImported.length > 0 && Object.keys(transformed.imported).length === 0)
-      unusable.add(metadata.configPath)
+    if (transformed.notImported.length > 0 && !usable) unusable.add(metadata.configPath)
   }
   const leftInPlace = sources.flatMap(({ path }) => {
     const metadata = metadataByPath.get(path)

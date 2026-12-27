@@ -1,6 +1,6 @@
 import { copyRecord, isPlainRecord } from "./record-values"
 
-function equalValues(left: unknown, right: unknown): boolean {
+export function equalValues(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true
   if (Array.isArray(left) && Array.isArray(right)) {
     return left.length === right.length && left.every((value, index) => equalValues(value, right[index]))
