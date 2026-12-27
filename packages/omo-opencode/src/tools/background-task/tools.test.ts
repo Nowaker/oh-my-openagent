@@ -430,7 +430,10 @@ describe("background_cancel", () => {
     expect(output).toContain("Task cancelled successfully")
   })
 
-  test("says that the child of a cancelled task has not stopped yet", async () => {
+  test.each([
+    ["open", "is being repeated"],
+    ["given up", "none is tried any more"],
+  ] as const)("says that the child of a cancelled task has not stopped (%s)", async (childAbort, text) => {
     // #given
     const task = createTask({ status: "running" })
     const manager = unsafeTestValue<BackgroundManager>({
@@ -438,7 +441,7 @@ describe("background_cancel", () => {
       getAllDescendantTasks: () => [task],
       cancelTask: async () => {
         task.status = "cancelled"
-        task.childStillStopping = true
+        task.childAbort = childAbort
         return true
       },
     })
@@ -453,7 +456,7 @@ describe("background_cancel", () => {
     // #then
     for (const output of [single, all]) {
       expect(output).toContain("cancelled")
-      expect(output).toContain("has not stopped yet")
+      expect(output).toContain(text)
     }
   })
 

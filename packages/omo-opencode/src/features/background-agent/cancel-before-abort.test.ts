@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, jest, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,6 +18,7 @@ const STOPPED = { data: true }
 const rigs: Array<{ manager: BackgroundManager; directory: string; answerAborts: () => void }> = []
 
 afterEach(async () => {
+  jest.useRealTimers()
   releaseAllPromptAsyncReservationsForTesting()
   for (const { manager, directory, answerAborts } of rigs.splice(0)) {
     answerAborts()
@@ -26,8 +27,9 @@ afterEach(async () => {
   }
 })
 
+const realSetImmediate = setImmediate
 /** One event-loop turn drains the prompt gate's microtasks without a timed sleep. */
-const settle = () => new Promise<void>((resolve) => setImmediate(resolve))
+const settle = () => new Promise<void>((resolve) => realSetImmediate(resolve))
 
 /** A running child with an answer. Each abort waits for the next entry of `aborts`; the child runs on until a test says it stopped. */
 function cancelRig() {
@@ -35,7 +37,10 @@ function cancelRig() {
   const parent = `${PARENT}-${crypto.randomUUID()}`
   const aborts: Array<PromiseWithResolvers<unknown>> = []
   let answering = false
-  const child = { busy: false, statusGate: undefined as Promise<void> | undefined, statusAsked: Promise.withResolvers<void>() }
+  const child = { busy: false, statusGate: undefined as Promise<void> | undefined, statusAsked: Promise.withResolvers<void>(), statusFails: false, historyHangs: false }
+  /** What the durable store held of the parent's runs at each abort. */
+  const storedAtAbort: unknown[][] = []
+  const stored = () => new TaskRunStore().list(parent).map((run) => run.terminal?.notification)
   const messages: unknown[] = [
     { info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "look" }] },
     {
@@ -53,6 +58,7 @@ function cancelRig() {
       status: async () => {
         if (child.statusGate) child.statusAsked.resolve()
         await child.statusGate
+        if (child.statusFails) return { error: { message: "status unavailable" } }
         return { data: child.busy ? { [CHILD]: { type: "busy" } } : {} }
       },
       create: async () => ({ data: { id: CHILD } }),
@@ -75,11 +81,13 @@ function cancelRig() {
       abort: () => {
         const answer = Promise.withResolvers<unknown>()
         aborts.push(answer)
+        storedAtAbort.push(stored())
         if (answering) answer.resolve(STOPPED)
         return answer.promise
       },
       todo: async () => ({ data: [] }),
-      messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === CHILD ? messages : [] }),
+      messages: ({ path }: { path: { id: string } }) =>
+        path.id === CHILD && child.historyHangs ? new Promise(() => {}) : Promise.resolve({ data: path.id === CHILD ? [...messages] : [] }),
     },
   }
   const manager = new BackgroundManager({
@@ -111,7 +119,7 @@ function cancelRig() {
   }
   /** The slots the child's key takes, which a second child would need. */
   const slots = () => manager["concurrencyManager"].getCount("explore")
-  return { manager, parent, child, aborts, messages, childPrompts, parentPrompts, parentPrompted: parentPrompted.promise, refuse, poll, launch, slots }
+  return { manager, parent, child, aborts, messages, childPrompts, parentPrompts, parentPrompted: parentPrompted.promise, refuse, poll, launch, slots, stored, storedAtAbort }
 }
 
 async function runningChild(rig: ReturnType<typeof cancelRig>): Promise<BackgroundTask> {
@@ -222,15 +230,14 @@ describe("a cancel is recorded before the child's abort", () => {
   test("#given an abort that is not answered yet #when OpenCode ends before the notice is ready #then the next process finds a cancelled run", async () => {
     const rig = cancelRig()
     const task = await runningChild(rig)
-    const stored = () => new TaskRunStore().list(rig.parent).map((run) => [run.taskId, run.terminal?.notification])
-    expect(stored()).toEqual([[task.id, undefined]])
+    expect(rig.stored()).toEqual([undefined])
 
     const cancelling = rig.manager.cancelTask(task.id)
 
-    expect(stored()).toEqual([[task.id, expect.stringContaining("[BACKGROUND TASK CANCELLED]")]])
+    expect(rig.storedAtAbort).toEqual([[expect.stringContaining("[BACKGROUND TASK CANCELLED]")]])
     await rig.parentPrompted
     expect(rig.parentPrompts[0]).toContain("half an answer")
-    expect(stored()).toEqual([[task.id, expect.stringContaining("half an answer")]])
+    expect(rig.stored()).toEqual([expect.stringContaining("half an answer")])
     rig.aborts[0]?.resolve(STOPPED)
     expect(await cancelling).toBe(true)
   })
@@ -241,9 +248,22 @@ describe("a cancel is recorded before the child's abort", () => {
 
     const cancelling = rig.manager.cancelTask(task.id, { skipNotification: true })
 
-    expect(new TaskRunStore().list(rig.parent)).toEqual([])
+    expect(rig.storedAtAbort).toEqual([[]])
     rig.aborts[0]?.resolve(STOPPED)
     await cancelling
+  })
+
+  test("#given a fork #when it is cancelled #then the parent is told, and the store holds, that it was cancelled", async () => {
+    const rig = cancelRig()
+    const task = await runningChild(rig)
+    task.ownMessagesSince = 1
+
+    const cancelling = rig.manager.cancelTask(task.id)
+    rig.aborts[0]?.resolve(STOPPED)
+
+    expect(await cancelling).toBe(true)
+    await expectOneCancelNotice(rig)
+    expect(rig.stored()).toEqual([expect.stringContaining("[BACKGROUND TASK CANCELLED]")])
   })
 })
 
@@ -256,7 +276,7 @@ describe("a cancelled child that does not stop", () => {
 
     expect(await cancelling).toBe(true)
     expect(task.status).toBe("cancelled")
-    expect(task.childStillStopping).toBe(true)
+    expect(task.childAbort).toBe("open")
     expect(rig.slots()).toBe(1)
 
     await rig.poll()
@@ -266,7 +286,7 @@ describe("a cancelled child that does not stop", () => {
     rig.aborts[1]?.resolve(STOPPED)
     await settle()
 
-    expect(task.childStillStopping).toBeUndefined()
+    expect(task.childAbort).toBeUndefined()
     expect(rig.slots()).toBe(0)
     await rig.poll()
     expect(rig.aborts).toHaveLength(2)
@@ -285,7 +305,7 @@ describe("a cancelled child that does not stop", () => {
 
     expect(rig.aborts).toHaveLength(1)
     expect(rig.slots()).toBe(0)
-    expect(task.childStillStopping).toBeUndefined()
+    expect(task.childAbort).toBeUndefined()
   })
 
   test("#given a child that never stops #when five aborts have failed #then its slot is free and it is left alone", async () => {
@@ -303,10 +323,69 @@ describe("a cancelled child that does not stop", () => {
     }
 
     expect(rig.slots()).toBe(0)
-    expect(task.childStillStopping).toBe(true)
+    expect(task.childAbort).toBe("given up")
     await rig.poll(2)
     expect(rig.aborts).toHaveLength(5)
   })
+
+  test("#given a cancelled child still being stopped #when a direct prompt starts another run and that is cancelled too #then no slot stays taken", async () => {
+    const rig = cancelRig()
+    const task = await runningChild(rig)
+    const first = rig.manager.cancelTask(task.id, { skipNotification: true })
+    rig.aborts[0]?.resolve(REFUSED)
+    await first
+    expect(rig.slots()).toBe(1)
+    const prompt = { id: "msg_3", sessionID: CHILD, role: "user", time: { created: Date.now() + 1 } }
+    const answer = { id: "msg_4", sessionID: CHILD, role: "assistant", parentID: "msg_3", time: { created: Date.now() + 2 } }
+    rig.messages.push({ info: prompt, parts: [{ type: "text", text: "a person" }] })
+    const message = (info: unknown) => unsafeTestValue<Parameters<BackgroundManager["handleEvent"]>[0]>({ type: "message.updated", properties: { sessionID: CHILD, info } })
+    rig.manager.handleEvent(message(prompt))
+    rig.manager.handleEvent(message(answer))
+    while (task.status !== "running") await settle()
+    expect(rig.slots()).toBe(0)
+
+    const second = rig.manager.cancelTask(task.id, { skipNotification: true })
+    rig.aborts[1]?.resolve(STOPPED)
+
+    expect(await second).toBe(true)
+    expect(task.childAbort).toBeUndefined()
+    expect(rig.slots()).toBe(0)
+  })
+
+  test.each(["the history is never answered", "the statuses cannot be read"] as const)(
+    "#given an abort that fails #when %s #then the slot is free after five tries and the child can be resumed",
+    async (fault) => {
+      const rig = cancelRig()
+      const task = await runningChild(rig)
+      const cancelling = rig.manager.cancelTask(task.id, { skipNotification: true })
+      rig.aborts[0]?.resolve(REFUSED)
+      await cancelling
+      jest.useFakeTimers()
+      const hangs = fault === "the history is never answered"
+      if (hangs) rig.child.historyHangs = true
+      else rig.child.statusFails = true
+
+      for (let tries = 2; tries <= 5; tries++) {
+        expect(rig.slots()).toBe(1)
+        await rig.poll()
+        if (hangs) jest.advanceTimersByTime(10_000)
+        else rig.aborts[tries - 1]?.resolve(REFUSED)
+        await settle()
+      }
+
+      expect(rig.aborts).toHaveLength(hangs ? 1 : 5)
+      expect(rig.slots()).toBe(0)
+      expect(task.childAbort).toBe("given up")
+      jest.useRealTimers()
+      rig.child.historyHangs = false
+      rig.child.statusFails = false
+      rig.child.busy = false
+      releaseAllPromptAsyncReservationsForTesting()
+      await rig.manager.resume({ sessionId: CHILD, prompt: "go on", parentSessionId: rig.parent, parentMessageId: "msg-2" })
+      expect(task.status).toBe("running")
+      expect(task.childAbort).toBeUndefined()
+    },
+  )
 
   test("#given an abort that fails #when somebody else has prompted the child since #then their run is not aborted", async () => {
     const rig = cancelRig()

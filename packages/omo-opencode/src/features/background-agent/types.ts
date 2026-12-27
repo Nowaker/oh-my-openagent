@@ -129,8 +129,8 @@ export interface BackgroundTask {
   openTodosWait?: { readonly answerID: string; readonly polls: number }
   /** What the notice says of the todos that were still open when the current run was completed without them. */
   openTodosNote?: string
-  /** Set on a cancelled task until its child's abort is confirmed; it stays when the aborts were given up. */
-  childStillStopping?: boolean
+  /** Set while a cancelled task's child has not stopped: its abort is under way or repeated, or was given up. */
+  childAbort?: "open" | "given up"
   /** The `at` of the child's pause the parent was told about; cleared once the pause is gone. */
   pausedAt?: number
   /** The `pausedAt` of a pause that is gone while the child has not been seen running since; the parent is not told yet. */
