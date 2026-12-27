@@ -127,7 +127,7 @@ describe("BackgroundManager.cancelTask cleanup", () => {
     expect(manager.getTask(task.id)?.sessionId).toBe(task.sessionId)
   })
 
-  test("#given running task abort returns SDK error #when cancelTask runs #then cancellation fails and task stays running", async () => {
+  test("#given running task abort returns SDK error #when cancelTask runs #then the task is cancelled and its child still stopping", async () => {
     // given
     const manager = createBackgroundManager(undefined, async () => ({ error: { message: "session still active" } }))
     const task = createMockTask({
@@ -146,10 +146,10 @@ describe("BackgroundManager.cancelTask cleanup", () => {
     })
 
     // then
-    expect(cancelled).toBe(false)
-    expect(task.status).toBe("running")
-    expect(getTaskMap(manager).get(task.id)).toBe(task)
-    expect(getPendingByParent(manager).get(task.parentSessionId)).toEqual(new Set([task.id]))
+    expect(cancelled).toBe(true)
+    expect(task.status).toBe("cancelled")
+    expect(task.childStillStopping).toBe(true)
+    expect(getPendingByParent(manager).get(task.parentSessionId)).toBeUndefined()
   })
 
   test("#given the run ledger cannot be written #when cancelTask runs #then it reports the cancel before it throws", async () => {
@@ -171,20 +171,6 @@ describe("BackgroundManager.cancelTask cleanup", () => {
     // then
     await expect(cancelling).rejects.toThrow("ledger is read-only")
     expect(reported).toEqual(["cancelled"])
-  })
-
-  test("#given running task abort returns SDK error #when cancelTask runs #then it reports no cancel", async () => {
-    // given
-    const manager = createBackgroundManager(undefined, async () => ({ error: { message: "session still active" } }))
-    const task = createMockTask({ id: "task-refused", parentSessionId: "parent-refused", sessionId: "session-refused" })
-    getTaskMap(manager).set(task.id, task)
-    const reported: string[] = []
-
-    // when
-    await manager.cancelTask(task.id, { skipNotification: true, onCancelled: () => reported.push(task.status) })
-
-    // then
-    expect(reported).toEqual([])
   })
 
   test("#given a running task #when cancelTask called with skipNotification=false #then task is also eventually removed", async () => {

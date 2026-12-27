@@ -43,6 +43,9 @@ async function cancelBashCommand(
 Command ID: ${id}${record ? `\nCommand: ${record.command}\nOutput file: ${record.outputPath}` : ""}`
 }
 
+const CHILD_STILL_STOPPING =
+  "The child has not stopped yet, so its abort is being repeated a few times. It takes up a concurrency slot until it stops or the last try has failed; after that it may still run."
+
 export function createBackgroundCancel(
   manager: BackgroundManager,
   _client: BackgroundCancelClient,
@@ -118,6 +121,7 @@ export function createBackgroundCancel(
           }
 
           const cancelledInfo: Array<{ id: string; description: string; status: string; sessionID?: string }> = []
+          const stillStopping: string[] = []
 
           for (const task of cancellableTasks) {
             // A cancel that can no longer be recorded would look like one that never happened.
@@ -130,6 +134,7 @@ export function createBackgroundCancel(
               status: originalStatus === "pending" ? "pending" : "running",
               sessionID: task.sessionId,
             })
+            if (task.childStillStopping) stillStopping.push(`\`${task.id}\``)
           }
 
           const tableRows = cancelledInfo
@@ -158,7 +163,7 @@ ${resumableTasks.map((t) => `- \`${t.sessionID}\` (${t.description})`).join("\n"
 | Task ID | Description | Status | Session ID |
 |---------|-------------|--------|------------|
 ${tableRows}
-${resumeSection}`
+${stillStopping.length > 0 ? `\n${stillStopping.join(", ")}: ${CHILD_STILL_STOPPING}\n` : ""}${resumeSection}`
         }
 
         const taskId = args.taskId
@@ -197,7 +202,7 @@ Status: ${task.status}`
 Task ID: ${task.id}
 Description: ${task.description}
 Session ID: ${task.sessionId}
-Status: ${task.status}`
+Status: ${task.status}${task.childStillStopping ? `\n\n${CHILD_STILL_STOPPING}` : ""}`
       } catch (error) {
         return `${bashStopReceipt()}[ERROR] Error cancelling task: ${error instanceof Error ? error.message : String(error)}`
       }
