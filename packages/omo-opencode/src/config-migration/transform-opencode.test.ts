@@ -351,6 +351,15 @@ describe("OpenCode config migration transform", () => {
     expect(result.sourcesLeftInPlace).toBeUndefined()
   })
 
+  test("#given two spellings of an agent, the current one with an invalid value #when transformed #then the valid value is kept", () => {
+    const result = userTransform({
+      agents: { sisyphus: { model: 42 }, Sisyphus: { model: "provider/model" } },
+    })
+
+    expect(result.document["[opencode]"]).toEqual({ agents: { sisyphus: { model: "provider/model" } } })
+    expect(result.diagnostics).toEqual(["not imported: agents.sisyphus.model (invalid value)"])
+  })
+
   test("#given an agent under two spellings #when transformed #then they are joined, the current spelling wins, and what it overrides is named", () => {
     const result = userTransform({
       agents: {
