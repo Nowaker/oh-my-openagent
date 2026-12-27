@@ -22,17 +22,21 @@ export type MigrationFileSystem = OmoConfigWriteFileSystem & {
 export type MigrationSourceDescriptor = {
   readonly backupPath?: string
   readonly path: string
+  /** `path` is a link: the backup is a copy of what it shows, and only the link is removed, never the file behind it. */
+  readonly viaLink?: boolean
 }
 
 export type LoadedMigrationSource = MigrationSourceDescriptor & {
   readonly value: unknown
 }
 
+export type MigrationSourceLeftInPlace = { readonly path: string; readonly imported: boolean }
+
 export type MigrationTransformResult = {
   readonly diagnostics: readonly string[]
   readonly document: Readonly<Record<string, unknown>>
-  /** Sources to leave where they are. When that is all of them, nothing is written, and the next run looks at them again. */
-  readonly sourcesLeftInPlace?: readonly string[]
+  /** Sources to leave where they are. When nothing was imported from any source, nothing is written either. */
+  readonly sourcesLeftInPlace?: readonly MigrationSourceLeftInPlace[]
 }
 
 export type MigrationTransform = (
@@ -87,6 +91,8 @@ export type RunMigrationOptions = {
 
 export type MigrationPreview = {
   readonly backupMoves: readonly { readonly from: string; readonly to: string }[]
+  /** Sources that were imported and stay where they are. */
+  readonly importedInPlace?: readonly string[]
   readonly targetPath: string
   readonly transform: Readonly<Record<string, unknown>>
 }

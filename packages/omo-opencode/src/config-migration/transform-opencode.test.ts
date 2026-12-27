@@ -299,10 +299,17 @@ describe("OpenCode config migration transform", () => {
 
       expect(OmoConfigSchema.safeParse(result.document).success).toBe(true)
       expect(result.document["[opencode]"]).toBeUndefined()
-      expect(result.sourcesLeftInPlace).toEqual(stays ? [root.path, sidecar.path] : undefined)
+      expect(result.sourcesLeftInPlace).toEqual(
+        stays
+          ? [
+              { path: root.path, imported: false },
+              { path: sidecar.path, imported: false },
+            ]
+          : undefined,
+      )
       expect(result.diagnostics).toEqual([
         ...notImported.map((key) => `not imported: ${key}`),
-        ...(stays ? [`left in place, nothing in it could be imported: ${root.path}`] : []),
+        ...(stays ? [`left in place, no longer read: ${root.path}`] : []),
       ])
     }
   })

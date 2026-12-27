@@ -162,7 +162,7 @@ function startupToastBody(input: {
   const leftInPlace =
     input.sourcesLeftInPlace.length === 0
       ? ""
-      : ` Nothing in ${input.sourcesLeftInPlace.join(", ")} could be imported, so it stays there, but OMO does not read it. Move what you need to ~/.omo/omo.jsonc.`
+      : ` OMO no longer reads ${input.sourcesLeftInPlace.join(", ")}, which was left in place. Move what you still need to ~/.omo/omo.jsonc and delete it.`
   const diagnostics = input.diagnostics.length === 0 ? "" : ` ${input.diagnostics.join(" ")}`
   const backupPaths = [...new Set([...input.targetBackupPaths, ...input.legacyBackupPaths])]
   const backups = backupPaths.length === 0 ? "" : ` Previous config saved as ${backupPaths.join(", ")}.`

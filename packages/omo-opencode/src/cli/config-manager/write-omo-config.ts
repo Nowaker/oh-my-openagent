@@ -49,7 +49,7 @@ export function writeOmoConfig(installConfig: InstallConfig, options: WriteOmoCo
       output(`Legacy configuration keys not imported: ${migration.notImportedKeys.join(", ")}.${backups}`)
     }
     if (migration.sourcesLeftInPlace.length > 0)
-      output(`Legacy configuration left in place, nothing in it could be imported: ${migration.sourcesLeftInPlace.join(", ")}`)
+      output(`Legacy configuration left in place, no longer read: ${migration.sourcesLeftInPlace.join(", ")}`)
     return { success: true, configPath: writtenPath }
   } catch (error) {
     return {

@@ -1,6 +1,7 @@
 import {
   canonicalPath,
   hostPathOperations,
+  isBehindLink,
   isWindowsPathOperations,
   pathKey,
   usesWindowsPathSemantics,
@@ -11,6 +12,7 @@ const TAURI_IDENTIFIERS = ["ai.opencode.desktop", "ai.opencode.desktop.dev"] as 
 
 export type ConfigRoot = {
   readonly activeProfile?: string
+  readonly behindLink?: boolean
   readonly path: string
   readonly precedence: number
 }
@@ -89,7 +91,11 @@ export function configRoots(options: ConfigMigrationDiscoveryOptions): readonly 
     const key = pathKey(candidate.path, options)
     if (seen.has(key)) continue
     seen.add(key)
-    result.push({ ...candidate, path: canonicalPath(candidate.path, options) })
+    result.push({
+      ...candidate,
+      ...(isBehindLink(candidate.path, options) ? { behindLink: true } : {}),
+      path: canonicalPath(candidate.path, options),
+    })
   }
   return result
 }

@@ -7,6 +7,8 @@ import type { MigrationClock, MigrationEnvironment, MigrationFileSystem, Migrati
 export type MigrationBackupMove = {
   readonly from: string
   readonly to: string
+  /** `from` is a link: copy what it shows, then remove the link. */
+  readonly viaLink?: boolean
 }
 
 export type MigrationJournal = {
@@ -74,7 +76,7 @@ function parseJournal(value: unknown): MigrationJournal {
     if (!isPlainObject(move) || typeof move["from"] !== "string" || typeof move["to"] !== "string") {
       throw new Error("Migration journal backup move is invalid")
     }
-    backupMoves.push({ from: move["from"], to: move["to"] })
+    backupMoves.push({ from: move["from"], to: move["to"], ...(move["viaLink"] === true ? { viaLink: true } : {}) })
   }
 
   return {

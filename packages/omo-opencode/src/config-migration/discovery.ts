@@ -4,9 +4,11 @@ import {
   canonicalPath,
   configPaths,
   discoveryFileSystem,
+  isBehindLink,
   pathKey,
   profileDirectories,
   projectDirectories,
+  unresolvedPathKey,
 } from "./discovery-paths"
 import { configRoots } from "./discovery-roots"
 import {
@@ -18,10 +20,24 @@ import {
 export const OPENCODE_CONFIG_MIGRATION_ID = "2026-07-opencode-config-unification"
 export const CONFIG_JSONC_MIGRATION_ID = "2026-07-codex-config-jsonc"
 
+/** A file's own path and whether it is reached through a link. Only a linked file keeps the path it was found at. */
+function location(
+  found: string,
+  behindLink: boolean,
+  options: ConfigMigrationDiscoveryOptions,
+): Pick<DiscoveredLegacyConfigSource, "link" | "path"> {
+  const real = canonicalPath(found, options)
+  if (behindLink) return { link: "directory", path: real }
+  const { basename, dirname, join } = options.pathOperations
+  const here = join(canonicalPath(dirname(found), options), basename(found))
+  return pathKey(real, options) === unresolvedPathKey(here, options) ? { path: real } : { link: "file", path: here }
+}
+
 function addConfigAndSidecar(
   sources: DiscoveredLegacyConfigSource[],
   seen: Set<string>,
-  source: Omit<DiscoveredLegacyConfigSource, "kind" | "path">,
+  source: Omit<DiscoveredLegacyConfigSource, "kind" | "link" | "path">,
+  behindLink: boolean,
   options: ConfigMigrationDiscoveryOptions,
 ): void {
   const configPath = canonicalPath(source.configPath, options)
@@ -37,14 +53,14 @@ function addConfigAndSidecar(
             ? "user-config"
             : "profile-config"
           : "project-config",
-      path: configPath,
+      ...location(source.configPath, behindLink, options),
     })
   }
   const sidecarPath = `${source.configPath}.migrations.json`
   const sidecarKey = pathKey(sidecarPath, options)
   if (!seen.has(sidecarKey) && discoveryFileSystem(options).existsSync(sidecarPath)) {
     seen.add(sidecarKey)
-    sources.push({ ...source, configPath, kind: "migration-sidecar", path: canonicalPath(sidecarPath, options) })
+    sources.push({ ...source, configPath, kind: "migration-sidecar", ...location(sidecarPath, behindLink, options) })
   }
 }
 
@@ -61,6 +77,7 @@ function discoverOpenCodeSources(options: ConfigMigrationDiscoveryOptions): read
           configPath,
           precedence: root.precedence * 10 + index,
         },
+        root.behindLink === true,
         options,
       )
     }
@@ -81,6 +98,7 @@ function discoverOpenCodeSources(options: ConfigMigrationDiscoveryOptions): read
             precedence: root.precedence * 10 + index,
             profile,
           },
+          root.behindLink === true || isBehindLink(profileDirectory, options),
           options,
         )
       }
@@ -97,6 +115,7 @@ function discoverOpenCodeSources(options: ConfigMigrationDiscoveryOptions): read
           precedence: 1000 + directoryIndex * 10 + fileIndex,
           projectRoot,
         },
+        isBehindLink(configDirectory, options),
         options,
       )
     }
@@ -111,7 +130,7 @@ function discoverConfigJsoncSources(options: ConfigMigrationDiscoveryOptions): r
     sources.push({
       configPath: canonicalPath(configPath, options),
       kind: "config-jsonc",
-      path: canonicalPath(configPath, options),
+      ...location(configPath, false, options),
       precedence: 0,
     })
   }
@@ -120,7 +139,7 @@ function discoverConfigJsoncSources(options: ConfigMigrationDiscoveryOptions): r
     sources.push({
       configPath: canonicalPath(configPath, options),
       kind: "migration-sidecar",
-      path: canonicalPath(sidecarPath, options),
+      ...location(sidecarPath, false, options),
       precedence: 0,
     })
   }

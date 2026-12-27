@@ -43,7 +43,7 @@ export type OpenCodeStartupMigrationResult = {
   readonly migratedFrom: readonly string[]
   /** Legacy top-level keys the transform could not map into the unified config (#10957). */
   readonly notImportedKeys: readonly string[]
-  /** Legacy files that stay where they are, because nothing in them could be imported. */
+  /** Legacy files that stay where they are although OMO no longer reads them. */
   readonly sourcesLeftInPlace: readonly string[]
   readonly reloadRequired: boolean
   readonly results: readonly MigrationRunResult[]
@@ -62,7 +62,9 @@ function uniqueSources(results: readonly MigrationRunResult[]): readonly string[
   return [
     ...new Set(
       results.flatMap((result) =>
-        result.status === "migrated" ? (result.preview?.backupMoves.map((move) => move.from) ?? []) : [],
+        result.status === "migrated"
+          ? [...(result.preview?.backupMoves.map((move) => move.from) ?? []), ...(result.preview?.importedInPlace ?? [])]
+          : [],
       ),
     ),
   ].sort()

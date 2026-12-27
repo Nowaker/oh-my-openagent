@@ -1,3 +1,4 @@
+import type { MigrationSourceLeftInPlace } from "@oh-my-opencode/omo-config-core"
 import { migrateAgentNames } from "@oh-my-opencode/utils/migration/agent-names"
 
 import { deepDifference } from "./deep-diff"
@@ -17,7 +18,8 @@ type LoadedConfig = {
 }
 
 export const NOT_IMPORTED_PREFIX = "not imported: "
-export const LEFT_IN_PLACE_PREFIX = "left in place, nothing in it could be imported: "
+/** A file that is not moved away: nothing in it could be imported, or it lies behind a linked folder. */
+export const LEFT_IN_PLACE_PREFIX = "left in place, no longer read: "
 
 /**
  * Legacy top-level keys the current `[opencode]` view still accepts under the same name
@@ -100,10 +102,7 @@ function transformLegacyKeys(value: Readonly<Record<string, unknown>>): Transfor
 type LoadedConfigWithDrops = {
   readonly configs: readonly LoadedConfig[]
   readonly notImported: readonly string[]
-  /** Config files that hold something, none of which could be imported. */
-  readonly unusable: readonly string[]
-  /** Those files and their sidecars. */
-  readonly leftInPlace: readonly string[]
+  readonly leftInPlace: readonly (MigrationSourceLeftInPlace & { readonly sidecar: boolean })[]
 }
 
 function loadedConfigs(
@@ -127,10 +126,14 @@ function loadedConfigs(
     if (transformed.notImported.length > 0 && Object.keys(transformed.imported).length === 0)
       unusable.add(metadata.configPath)
   }
-  const leftInPlace = sources
-    .map((source) => source.path)
-    .filter((path) => unusable.has(metadataByPath.get(path)?.configPath ?? ""))
-  return { configs, leftInPlace, notImported: [...notImported].sort(), unusable: [...unusable].sort() }
+  const leftInPlace = sources.flatMap(({ path }) => {
+    const metadata = metadataByPath.get(path)
+    if (metadata === undefined) return []
+    const imported = !unusable.has(metadata.configPath)
+    if (imported && metadata.link !== "directory") return []
+    return [{ path, imported, sidecar: metadata.kind === "migration-sidecar" }]
+  })
+  return { configs, leftInPlace, notImported: [...notImported].sort() }
 }
 
 function mergedConfigs(configs: readonly LoadedConfig[]): Record<string, unknown> {
@@ -144,15 +147,15 @@ function documentWithHistory(
   profiles: Record<string, unknown>,
   discovered: readonly DiscoveredLegacyConfigSource[],
   sources: readonly LoadedLegacyConfigSource[],
-  { leftInPlace, notImported, unusable }: Omit<LoadedConfigWithDrops, "configs">,
+  { leftInPlace, notImported }: Omit<LoadedConfigWithDrops, "configs">,
 ): ConfigMigrationTransformResult {
   const history = legacyMigrationHistory(discovered, sources)
   return {
     diagnostics: [
       ...notImported.map((key) => `${NOT_IMPORTED_PREFIX}${key}`),
-      ...unusable.map((path) => `${LEFT_IN_PLACE_PREFIX}${path}`),
+      ...leftInPlace.filter(({ sidecar }) => !sidecar).map(({ path }) => `${LEFT_IN_PLACE_PREFIX}${path}`),
     ],
-    ...(leftInPlace.length === 0 ? {} : { sourcesLeftInPlace: leftInPlace }),
+    ...(leftInPlace.length === 0 ? {} : { sourcesLeftInPlace: leftInPlace.map(({ path, imported }) => ({ path, imported })) }),
     document: {
       $schema: OMO_SCHEMA_URL,
       ...(Object.keys(opencode).length === 0 ? {} : { "[opencode]": opencode }),

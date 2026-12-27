@@ -82,7 +82,7 @@ function backupMoves(
     if (paths.has(destination) || protectedPaths.has(destination))
       throw new MigrationTransactionError(`Migration backup path is protected: ${destination}`)
     destinations.add(destination)
-    moves.push({ from: source.path, to: destination })
+    moves.push({ from: source.path, to: destination, ...(source.viaLink ? { viaLink: true } : {}) })
   }
   return moves
 }
@@ -172,9 +172,10 @@ function executePlan(input: {
 
   const loaded = replaceTarget ? [{ path: plan.targetPath, value: target }] : loadSources(existingSources, fileSystem)
   const transformed = transformResult(plan.transform(loaded))
-  const leftInPlace = new Set(transformed.sourcesLeftInPlace)
-  const movedSources = existingSources.filter((source) => !leftInPlace.has(source.path))
-  if (leftInPlace.size > 0 && movedSources.length === 0) {
+  const left = transformed.sourcesLeftInPlace ?? []
+  const movedSources = existingSources.filter((source) => !left.some(({ path }) => path === source.path))
+  const importedInPlace = left.filter(({ imported }) => imported).map(({ path }) => path)
+  if (left.length > 0 && movedSources.length === 0 && importedInPlace.length === 0) {
     return { diagnostics: transformed.diagnostics, journalResumed, status: "skipped" }
   }
   const prepared = replaceTarget
@@ -187,7 +188,12 @@ function executePlan(input: {
     : prepareTargetWrite({ additions: transformed.document, migrationId: plan.id, target, targetPath: plan.targetPath })
   const diagnostics = [...transformed.diagnostics, ...prepared.diagnostics]
   const moves = backupMoves(movedSources, plan.id, fileSystem, protectedPaths)
-  const preview = { backupMoves: moves, targetPath: plan.targetPath, transform: transformed.document }
+  const preview = {
+    backupMoves: moves,
+    ...(importedInPlace.length === 0 ? {} : { importedInPlace }),
+    targetPath: plan.targetPath,
+    transform: transformed.document,
+  }
   if (input.dryRun) return { diagnostics, journalResumed, preview, status: "planned" }
 
   ensureBackupDirectories(moves, fileSystem)
@@ -225,7 +231,7 @@ function executePlan(input: {
     input.renewLock()
     if (fileSystem.existsSync(move.to))
       throw new MigrationTransactionError(`Migration backup path already exists: ${move.to}`)
-    moveMigrationBackup(fileSystem, move.from, move.to)
+    moveMigrationBackup(fileSystem, move)
     input.onBoundary?.("source-moved")
     Object.assign(targetRecorded, { completedMoves: [...targetRecorded.completedMoves, move.from] })
     writeMigrationJournal(targetRecorded, fileSystem, env, input.process, input.clock)

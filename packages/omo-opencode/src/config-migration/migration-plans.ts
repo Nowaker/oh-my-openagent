@@ -67,6 +67,7 @@ function descriptors(
             pathOperations.basename(source.path),
           ),
     path: source.path,
+    ...(source.link === "file" ? { viaLink: true } : {}),
   }))
 }
 
