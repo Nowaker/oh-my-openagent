@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { isBackgroundNotice, isDeliveredNotice, noticeField, noticeJobs, noticeMark, noticeOfPart, noticeWire, type NoticeMark } from "@oh-my-opencode/utils/background-notice"
+import { isBackgroundNotice, isDeliveredNotice, noticeField, noticeJobs, noticeMark, noticeOfPart, noticeWire, storedNoticeField, type NoticeMark } from "@oh-my-opencode/utils/background-notice"
 import { isPlainRecord } from "@oh-my-opencode/utils/record-type-guard"
 import {
   createInternalAgentTextPart,
@@ -103,6 +103,18 @@ export const listEntry = {
   unnamed: "- For results without a task or run ID, look for the original background task notification in the conversation history. If it is unavailable, the reminder alone does not identify the task.",
 }
 
+/** The `call:` of a list in the short form. Its `run` field has every run it stands for, in the part's mark only; the model gets the tasks. */
+const LIST_CALL = "background_reminder"
+
+/** How a list names a reminder: the field and IDs of the short form, and the lines of the one before it. */
+type ListedAs = { readonly key: "run" | "tasks" | "unnamed"; readonly ids: readonly string[]; readonly lines: readonly string[] }
+
+/** Whether a part is a list in the short form that names all of these. Like every notice in that form, it needs its mark. */
+function isListOf(part: MessagePart, { key, ids }: ListedAs): boolean {
+  const named = storedNoticeField(part, "call") === LIST_CALL ? storedNoticeField(part, key)?.split(" ") : undefined
+  return named !== undefined && ids.every((id) => named.includes(id))
+}
+
 /**
  * Whether the model can see this part of a message. A reminder sent in a batch is hidden, and the batch's visible list
  * has to name it instead: its runs, or the tasks of the notice it stands for. One entry stands for all without either.
@@ -110,15 +122,18 @@ export const listEntry = {
 export function isShownToModel(part: MessagePart, parts: readonly MessagePart[], notice?: string): boolean {
   if (!part.ignored) return true
   const runIDs = stripInternalInitiatorMarkers(part.text ?? "").split(/\r?\n\r?\n/).map(recoveryPointerRunID)
-  const byRun = runIDs.flatMap((id) => id ? [listEntry.run(id)] : [])
+  const runs = runIDs.flatMap((id) => id ? [id] : [])
   // Without its notice, nothing tells which entry stands for a reminder that names no run.
-  if (byRun.length < runIDs.length && notice === undefined) return false
-  const byTask = tasksIn(notice ?? "").map(({ id }) => listEntry.task(id))
-  const entries = byRun.length === runIDs.length ? byRun : byTask.length > 0 ? byTask : [listEntry.unnamed]
+  if (runs.length < runIDs.length && notice === undefined) return false
+  const tasks = tasksIn(notice ?? "").map(({ id }) => id)
+  const listed: ListedAs = runs.length === runIDs.length ? { key: "run", ids: runs, lines: runs.map(listEntry.run) }
+    : tasks.length > 0 ? { key: "tasks", ids: tasks, lines: tasks.map(listEntry.task) }
+    : { key: "unnamed", ids: [], lines: [listEntry.unnamed] }
   return parts.some((other) => {
     if (other === part || other.type !== "text" || other.ignored) return false
+    if (isListOf(other, listed)) return true
     const lines = (other.text ?? "").split(/\r?\n/)
-    return entries.every((entry) => lines.some((line) => line === entry || line.startsWith(`${entry}:`)))
+    return listed.lines.every((entry) => lines.some((line) => line === entry || line.startsWith(`${entry}:`)))
   })
 }
 
