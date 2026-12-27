@@ -14,6 +14,10 @@ export interface SpawnedProcess {
   exitCode: number | null
   exited: Promise<number>
   kill(signal?: NodeJS.Signals): void
+  /** Whether its process group is certainly still ours. Always false where that cannot be known. */
+  ownsGroup(): boolean
+  /** SIGKILL for the whole group, but only while it is certainly ours. False when it did not. See `reapingDone()`. */
+  killOwnGroup(): boolean
   killed: boolean
 }
 
@@ -70,6 +74,21 @@ function guardPipeErrors(stream: NodeJS.EventEmitter, pipe: string): void {
   })
 }
 
+/**
+ * Whether an exit code that is not set proves that the child was not reaped. Until then nobody else can get its
+ * pid or its group. Node reaps on its event loop and sets the code of every child it reaped in the same phase.
+ * Bun can reap on another thread, before JavaScript hears of it.
+ */
+const EXIT_IS_SEEN_AT_ONCE = process.platform !== "win32" && process.versions["bun"] === undefined
+
+/**
+ * Resolves in a phase of the event loop in which nothing is reaped. Only then an exit code that is not set is
+ * the proof: within another child's exit event a server may be reaped already with its code still unset.
+ */
+export function reapingDone(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
 function wrap(proc: ChildProcess, scratch: string): SpawnedProcess {
   const exitedPromise = new Promise<number>((resolve) => {
     let spawnFailed = false
@@ -93,6 +112,9 @@ function wrap(proc: ChildProcess, scratch: string): SpawnedProcess {
   guardPipeErrors(proc.stdout, "stdout")
   guardPipeErrors(proc.stderr, "stderr")
 
+  const ownsGroup = () =>
+    EXIT_IS_SEEN_AT_ONCE && proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null
+
   return {
     stdin: proc.stdin,
     stdout: proc.stdout,
@@ -109,6 +131,16 @@ function wrap(proc: ChildProcess, scratch: string): SpawnedProcess {
     exited: exitedPromise,
     kill(signal?: NodeJS.Signals) {
       killProcessTree(proc, signal ?? "SIGTERM")
+    },
+    ownsGroup,
+    killOwnGroup() {
+      if (!ownsGroup() || proc.pid === undefined) return false
+      try {
+        return process.kill(-proc.pid, "SIGKILL")
+      } catch (error) {
+        reportKillError("own process group kill", error)
+        return false
+      }
     },
   }
 }

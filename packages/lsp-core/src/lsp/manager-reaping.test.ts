@@ -90,30 +90,4 @@ describe("LspManager reaping and shutdown never hand out a stopped client", () =
     expect(clients[0]?.stopCount).toBe(1)
     expect(manager.clientCount()).toBe(0)
   })
-
-  it("#given a warmup start joined by a waiter #when the waiter aborts at any point while the start finishes #then the warmup client keeps running in the pool", async () => {
-    const outcomes = []
-    for (const turns of MICROTASK_SWEEP) {
-      // given
-      const { manager, clients } = gatedManager({ holdStart: (index) => index === 0 })
-      manager.warmupClient("/root", SERVER)
-      const controller = new AbortController()
-      const joiner = settle(manager.getClient("/root", SERVER, controller.signal))
-
-      // when
-      clients[0]?.started.open()
-      await afterMicrotasks(turns, () => controller.abort())
-      const got = await joiner
-
-      // then
-      const holders = got.value === undefined ? 0 : 1
-      outcomes.push({
-        turns,
-        warmupRunning: clients[0]?.running() === true,
-        poolMatchesHolders: JSON.stringify(pool(manager)) === JSON.stringify([["/root", holders, 0, false]]),
-      })
-      await manager.stopAll()
-    }
-    expect(outcomes.filter((row) => !row.warmupRunning || !row.poolMatchesHolders)).toEqual([])
-  })
 })

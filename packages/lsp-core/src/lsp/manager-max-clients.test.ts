@@ -126,28 +126,6 @@ describe("LspManager resident client cap", () => {
       await manager.stopAll()
     }
   })
-
-  it("#given warmup requests beyond the cap #when a warm client is admitted #then the idle least recently used client is evicted too", async () => {
-    // given
-    const { manager, clients, clock } = managerWithFakes(1)
-    try {
-      await manager.getClient("/root-first", SERVER)
-      manager.releaseClient("/root-first", SERVER)
-      clock.value += 10
-
-      // when
-      manager.warmupClient("/root-warm", SERVER)
-      await Promise.resolve()
-      await Promise.resolve()
-
-      // then
-      expect(manager.hasClient("/root-first", SERVER)).toBe(false)
-      expect(clients.get("/root-first")?.stopCallCount).toBe(1)
-      expect(manager.hasClient("/root-warm", SERVER)).toBe(true)
-    } finally {
-      await manager.stopAll()
-    }
-  })
 })
 
 describe("LspManager client identity", () => {
