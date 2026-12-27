@@ -7,10 +7,12 @@ import { afterEach, describe, expect, it } from "bun:test"
 import { ControlledClock } from "./controlled-clock-test-support.js"
 import {
   createMemoryCheck,
+  createShortageCheck,
   MEMORY_CHECK_COMMAND_ENV,
   MEMORY_CHECK_MAX_OUTPUT_BYTES,
   MEMORY_CHECK_TIMEOUT_MS,
   memoryCheckFromEnvironment,
+  shortageCheckFromEnvironment,
 } from "./memory-check.js"
 
 const directories: string[] = []
@@ -37,6 +39,15 @@ describe.skipIf(process.platform === "win32")("the memory check command", () => 
 
     expect(await createMemoryCheck(path)("/project", COMMAND)).toBe("1.1 GB free, 3 GB needed")
     expect(readFileSync(join(directory, "arguments"), "utf8").trim().split("\n")).toEqual(["/project", ...COMMAND])
+  })
+
+  it("#given a command that finds memory short #when asked about it #then its reason comes back and it got one argument", async () => {
+    const { path, directory } = script(
+      `printf '%s\\n' "$@" > "$(dirname "$0")/arguments"\necho 'memory pressure is 2'\nexit 75`,
+    )
+
+    expect(await createShortageCheck(path)()).toBe("memory pressure is 2")
+    expect(readFileSync(join(directory, "arguments"), "utf8")).toBe("--shortage\n")
   })
 
   it.each([
@@ -84,5 +95,6 @@ describe("memoryCheckFromEnvironment", () => {
   it("#given no command or an empty one #when read #then nothing is asked", () => {
     expect(memoryCheckFromEnvironment({})).toBeUndefined()
     expect(memoryCheckFromEnvironment({ [MEMORY_CHECK_COMMAND_ENV]: "" })).toBeUndefined()
+    expect(shortageCheckFromEnvironment({ [MEMORY_CHECK_COMMAND_ENV]: "" })).toBeUndefined()
   })
 })
