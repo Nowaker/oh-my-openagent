@@ -191,7 +191,7 @@ describe("createRunningJobsLedger", () => {
     roots.push(root)
     const legacy = "Legacy background result"
     const run = "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<run-id>6fef89d4-8bb2-4e7e-81d8-4217d7d3ee33</run-id>\n</system-reminder>"
-    const receipt = { notice: legacy, part: { key: "legacy-key", text: legacy }, shouldReply: true, dispatchedAt: 1, storedBy: 2 }
+    const receipt = { notice: legacy, part: { key: "legacy-key", text: legacy }, shouldReply: true, dispatchedAt: 1 }
     const common = { root, argv: [], isAlive: () => false, bashBackgroundManager: { listAll: () => [] } }
     const first = createRunningJobsLedger({ ...common, backgroundManager: {
       listUnfinishedTasks: () => [], queueSessionNotice: async () => {},

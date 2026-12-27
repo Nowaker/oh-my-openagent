@@ -28,8 +28,6 @@ export type ParentWakeSessionMessage = {
     readonly summary?: unknown
     /** Set by OpenCode when a person ended the turn at this step. */
     readonly ended?: unknown
-    /** Written by OpenCode's Vibeterm fork: the machine that created the message. */
-    readonly vibeterm?: { readonly creator?: { readonly machineId?: unknown } | null } | null
     readonly time?: {
       readonly created?: unknown
       readonly updated?: unknown

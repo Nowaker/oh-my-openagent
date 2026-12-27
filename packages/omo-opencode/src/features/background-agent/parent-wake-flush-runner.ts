@@ -13,7 +13,6 @@ import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
 import type { ParentWakeSessionInspector } from "./parent-wake-session-inspector"
 import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
 import type { ParentWakeNotifierDeps } from "./parent-wake-notifier-types"
-import { OLD_RESULT_AGE_MS } from "./constants"
 import { UnchangedHistory } from "./parent-wake-history-changes"
 import type { ParentReceiptHistory } from "./parent-receipt-history"
 import { isRunWakeNotice } from "./parent-wake-run-notice"
@@ -76,7 +75,6 @@ export class ParentWakeFlushRunner {
     const { isOutdatedNotice } = this.deps.notifierDeps
     const pendingWake = this.deps.pendingQueue.getWake(sessionID)
     if (pendingWake && isOutdatedNotice) this.dropNotices(sessionID, pendingWake, pendingWake.notifications.filter(isOutdatedNotice))
-    if (pendingWake) this.leaveOldRepliesToReceipts(sessionID, pendingWake)
     if (!this.deps.pendingQueue.hasWake(sessionID)) {
       this.forgetHolds(sessionID)
       this.newestMessages.delete(sessionID)
@@ -112,8 +110,7 @@ export class ParentWakeFlushRunner {
         revision = this.unchangedHistory?.beforeRead(sessionID)
         return this.deps.receiptHistory.readForWake(sessionID, latestWake, (messages) => latestWake.notifications.every((notice) =>
           reconcileRunNotice({ sessionID, notice, history: { messages, complete: false }, wantsReply: noticeWantsReply(latestWake, notice),
-            noReply: !noticeWantsReply(latestWake, notice), tracked: false,
-            storedBy: (key) => this.storedBy(sessionID, latestWake, key) }).kind === "settled"))
+            noReply: !noticeWantsReply(latestWake, notice), tracked: false }).kind === "settled"))
       })
       : undefined
     if (await this.dropAdmittedWakeConsumedByParent(sessionID, latestWake)) {
@@ -408,14 +405,13 @@ export class ParentWakeFlushRunner {
         getDispatchedWake: () => this.deps.dispatchedTracker.getWake(sessionID),
         hasRecordedPromptAfterDispatch: (wake) =>
           this.deps.sessionInspector.hasRecordedPromptMessageAfterDispatchedWake(sessionID, wake),
-        trackDispatchedWake: (wake, dispatchedAt, storedBy) => {
-          if (this.deps.isOpen()) this.deps.dispatchedTracker.trackWake(sessionID, wake, dispatchedAt, storedBy)
+        trackDispatchedWake: (wake, dispatchedAt) => {
+          if (this.deps.isOpen()) this.deps.dispatchedTracker.trackWake(sessionID, wake, dispatchedAt)
         },
-        noticeStoredBy: (key) => this.storedBy(sessionID, latestWake, key),
         trackInFlightParts: (parts, dispatchedAt, noReply) => this.deps.dispatchedTracker.markInFlightReceipts(sessionID,
           parts.map((part) => {
             const shouldReply = noticeWantsReply(latestWake, part.notice)
-            return { ...part, dispatchedAt, shouldReply, neverSeen: true as const, ...(noReply && shouldReply ? { admitOnly: true } : {}) }
+            return { ...part, dispatchedAt, shouldReply, ...(noReply && shouldReply ? { admitOnly: true } : {}) }
           })),
         requeueWake: (wake) => this.requeueWake(sessionID, wake),
         scheduleFlush: (delayMs) => this.schedulePendingParentWakeFlush(sessionID, delayMs),
@@ -462,22 +458,6 @@ export class ParentWakeFlushRunner {
     }
     wake.shouldReply = remaining.some((notice) => noticeWantsReply(wake, notice))
     wake.notifications = remaining
-  }
-
-  private storedBy(sessionID: string, wake: PendingParentWake, key: string): number | undefined {
-    return this.deps.dispatchedTracker.storedBy(sessionID, key) ?? wake.retainedReplyReceipts?.find(({ part }) => part.key === key)?.storedBy
-  }
-
-  /** A notice already sent over a day ago gets no more reminders: its receipt is checked and ended like any old one. */
-  private leaveOldRepliesToReceipts(sessionID: string, wake: PendingParentWake): void {
-    const old = (wake.retainedReplyReceipts ?? []).filter(({ notice, dispatchedAt }) =>
-      wake.notifications.includes(notice) && Date.now() - dispatchedAt > OLD_RESULT_AGE_MS)
-    for (const { notice, part, dispatchedAt, storedBy, neverSeen } of old) {
-      this.deps.dispatchedTracker.trackWake(sessionID, { promptContext: {}, notifications: [notice], shouldReply: true,
-        dispatchedRunPrompt: part, holdReason: "admission-unconfirmed", queuedAt: dispatchedAt, ...(neverSeen && { neverSeen }) }, dispatchedAt, storedBy)
-    }
-    this.deps.dispatchedTracker.ageReceipts(sessionID)
-    this.dropNotices(sessionID, wake, old.map(({ notice }) => notice))
   }
 
   private reportHold(sessionID: string, reason: string): void {

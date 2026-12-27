@@ -42,9 +42,7 @@ type ParentWakePromptDispatchInput = {
   readonly reserveDispatch?: ReserveOwnerWork
   readonly getDispatchedWake: () => PendingParentWake | undefined
   readonly hasRecordedPromptAfterDispatch: (wake: PendingParentWake) => Promise<boolean>
-  readonly trackDispatchedWake: (wake: PendingParentWake, dispatchedAt: number, storedBy?: number) => void
-  /** The latest time the part with this key can have been stored, where that is known. */
-  readonly noticeStoredBy?: (key: string) => number | undefined
+  readonly trackDispatchedWake: (wake: PendingParentWake, dispatchedAt: number) => void
   readonly trackInFlightParts?: (parts: readonly { readonly notice: string; readonly part: RunWakePart }[],
     dispatchedAt: number, noReply: boolean) => void
   readonly requeueWake: (wake: PendingParentWake) => void
@@ -105,7 +103,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       const decision = reconcileRunNotice({ sessionID: input.sessionID, notice, history,
         wantsReply: wantsReply(notice), noReply: input.forceNoReply === true || !wantsReply(notice), tracked: input.hasTrackedRunNotice?.(notice) === true,
         recoverDisplaced: wake.displacedNotices?.includes(notice), isTrackedPart: (key) => input.hasTrackedRunNotice?.(notice, key) === true,
-        fallbackPointer: KEYED_FALLBACK_POINTER, storedBy: input.noticeStoredBy })
+        fallbackPointer: KEYED_FALLBACK_POINTER })
       switch (decision.kind) {
         case "settled": settled.push(notice); break
         case "send": runParts.push({ notice, part: decision.part }); break
@@ -249,23 +247,22 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     delete input.latestWake.gateHoldExpiresAt
     delete wake.gateHistoryLimit
     markRetainedNoReplyAdmission(input, dispatchStartedAt, [...(legacyPart ? legacy : []), ...runParts.map(({ notice }) => notice)])
-    trackRunParts(Date.now())
+    trackRunParts()
     if (legacyPart) input.trackDispatchedWake(createTrackedDispatchedWake(input, legacy, noReply), dispatchStartedAt)
     keepHeld()
 
-    function trackRunParts(storedBy?: number): void {
+    function trackRunParts(): void {
       wake.keyedNotices = [...new Set([...(wake.keyedNotices ?? []), ...runParts.map(({ notice }) => notice)])]
       const owedParts = noReply && input.retainPendingWake ? runParts.filter(({ notice }) => wantsReply(notice)) : []
       if (owedParts.length > 0) {
         const receipts = owedParts.map(({ notice, part }) => ({ notice, part, shouldReply: true, admitOnly: true,
-          dispatchedAt: dispatchStartedAt, storedBy,
-          ...(storedBy === undefined && { neverSeen: true as const }) }) satisfies NonNullable<PendingParentWake["retainedReplyReceipts"]>[number])
+          dispatchedAt: dispatchStartedAt }) satisfies NonNullable<PendingParentWake["retainedReplyReceipts"]>[number])
         wake.retainedReplyReceipts = [...new Map([...(wake.retainedReplyReceipts ?? []), ...receipts]
           .map((receipt) => [receipt.part.key, receipt])).values()]
       }
       for (const { notice, part } of runParts) {
         input.trackDispatchedWake({ ...cloneParentWake(wake), notifications: [notice], shouldReply: !noReply && wantsReply(notice),
-          noReplyAdmittedAt: undefined, ...(storedBy === undefined && { neverSeen: true as const }), dispatchedRunPrompt: part, holdReason: "admission-unconfirmed" }, dispatchStartedAt, storedBy)
+          noReplyAdmittedAt: undefined, dispatchedRunPrompt: part, holdReason: "admission-unconfirmed" }, dispatchStartedAt)
       }
     }
   } catch (error) {

@@ -144,7 +144,7 @@ export class ParentWakeSessionInspector {
 /**
  * Reads the parent's history newest page first. With `scanOlder` it follows older pages until the history ends, or,
  * given `since`, until a page's oldest row was created before it: the snapshot is then complete for every row since.
- * It goes on past `since` while `hasAll` misses something, or while the step that ran when a notice arrived is not in it.
+ * It goes on past `since` while `hasAll` misses something.
  * Of each page only what a wake decision reads is kept.
  */
 export async function readParentWakeSessionMessages(
@@ -180,7 +180,7 @@ export async function readParentWakeSessionMessages(
       pages.push(page)
       if (input.since !== undefined && createdBefore(page[0], input.since)) {
         const read = snapshot(true)
-        if (read && !startsAfterRunningStep(read.messages) && (input.hasAll?.(read.messages) ?? true)) return read
+        if (read && (input.hasAll?.(read.messages) ?? true)) return read
       }
       if (typeof cursor !== "string" || !cursor) {
         const ended = cursorReadable || messages.length < limit
@@ -207,12 +207,6 @@ export async function readParentWakeSessionMessages(
   } finally {
     abort.abort()
   }
-}
-
-/** Whether a notice comes before the first step here, so that the step it may have arrived in is on an older page. */
-function startsAfterRunningStep(messages: readonly ParentWakeSessionMessage[]): boolean {
-  const firstStep = messages.findIndex((row) => (row.info?.role ?? row.role) === "assistant")
-  return messages.slice(0, firstStep < 0 ? undefined : firstStep).some((row) => row.parts?.some((part) => part.metadata?.omoParentWake !== undefined))
 }
 
 function createdBefore(row: ParentWakeSessionMessage | undefined, since: number): boolean {

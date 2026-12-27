@@ -1,6 +1,6 @@
 import { stripInternalInitiatorMarkers } from "../../shared/internal-initiator-marker"
 import { OLD_RESULTS_LIST_LINE } from "./background-task-notification-template"
-import { identifyRunWakePart, isTextAsSent, terminalRunIDs } from "./parent-wake-run-notice"
+import { identifyRunWakePart, isShownToModel, isTextAsSent, terminalRunIDs } from "./parent-wake-run-notice"
 import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
 
 /**
@@ -40,17 +40,13 @@ function wasRead(messages: readonly ParentWakeSessionMessage[], notice: number, 
 
 /**
  * Where any other stored notice stands, found by the key it was sent with: a lost background job, for example. The key of
- * a reminder sent in a batch is on an ignored part; the batch's visible text is in the same message.
+ * a reminder sent in a batch is on an ignored part, which the batch's visible list has to name.
  */
 export function oldNoticeStanding(key: string, { messages, complete }: ParentWakeHistory): Exclude<OldResultStanding, "listed"> {
   if (!complete) return "unknown"
   const stored = messages.flatMap((row, index) =>
-    role(row) === "user" && row.parts?.some((part) => part.metadata?.omoParentWake === key && (!part.ignored || row.parts?.some(isVisibleText))) ? [index] : [])
+    role(row) === "user" && row.parts?.some((part) => part.metadata?.omoParentWake === key && isShownToModel(part, row.parts ?? [])) ? [index] : [])
   return standingOf(stored, messages)
-}
-
-function isVisibleText(part: NonNullable<ParentWakeSessionMessage["parts"]>[number]): boolean {
-  return part.type === "text" && !part.ignored && Boolean(part.text?.trim())
 }
 
 function standingOf(stored: readonly number[], messages: readonly ParentWakeSessionMessage[]): "visible" | "read" | "unseen" {

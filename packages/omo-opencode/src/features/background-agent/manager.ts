@@ -562,7 +562,6 @@ export class BackgroundManager {
       owesRun: (sessionID, runID) => this.parentWakeNotifier.listUndeliveredWakes().some((wake) =>
         wake.sessionID === sessionID && wake.notifications.some((notice) => terminalRunIDs(notice).includes(runID.toLowerCase()))),
       settleReceipts: (sessionID, notice) => this.parentWakeNotifier.settleRunNotice(sessionID, notice),
-      noticeStoredBy: (sessionID, key) => this.parentWakeNotifier.noticeStoredBy(sessionID, key),
       reserveOwnerWork: this.reserveOwnerWork,
       adopt: (record) => this.adoptRecordedRun(record),
       historyChanges: this.parentHistoryChanges,

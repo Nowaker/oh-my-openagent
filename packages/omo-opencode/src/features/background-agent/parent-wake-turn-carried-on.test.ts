@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
-import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedRunNotice } from "./parent-wake-run-notice"
+import { presentRunWakeParts } from "./parent-wake-recovery-batch"
+import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 
@@ -26,8 +27,8 @@ const compaction = (at: number, auto = true): Row[] => [
   answer("msg_summary", "msg_compact", at + 1, { summary: true }),
 ]
 
-const decide = (history: readonly Row[], storedBy: number | undefined = T + 1) => reconcileRunNotice({ sessionID: PARENT, notice: NOTICE,
-  history: { messages: history, complete: true }, wantsReply: true, noReply: false, tracked: false, storedBy: () => storedBy })
+const decide = (history: readonly Row[]) => reconcileRunNotice({ sessionID: PARENT, notice: NOTICE, history: { messages: history, complete: true },
+  wantsReply: true, noReply: false, tracked: false })
 
 describe("a notice whose turn went on under a newer message", () => {
   const start = [noticeRow(), step("msg_a", "msg_notice", 10, 20), user("msg_new", 15)]
@@ -57,6 +58,7 @@ describe("a notice whose turn went on under a newer message", () => {
     ["the turn is still running", [...start, step("msg_b", "msg_new", 21, 30)]],
     ["nothing follows a step that ended with stop although it made a tool call", stopWithTool],
     ["the answer failed", [...start, answer("msg_b", "msg_new", 21, { error: { name: "APIError" } })]],
+    ["it arrived while a step ran and only a newer message was answered", [user("msg_ask", -20), step("msg_run", "msg_ask", -10, 5), noticeRow(), user("msg_new", 3), answer("msg_b", "msg_new", 6)]],
     ["nothing replied to the notice", [noticeRow(), user("msg_new", 15), answer("msg_b", "msg_new", 21)]],
     ["the person compacted the session", [...start.slice(0, 2), ...compaction(21, false), user("msg_new", 40), answer("msg_b", "msg_new", 41)]],
     ["a later message set off the compaction", [...start.slice(0, 2), user("msg_new", 25), ...compaction(26), user("msg_continue", 40), answer("msg_b", "msg_continue", 41)]],
@@ -66,63 +68,28 @@ describe("a notice whose turn went on under a newer message", () => {
     expect(decide(history).kind).not.toBe("settled")
   })
 
-  describe("that arrived while a step of a running turn ran", () => {
-    const running = (info: Record<string, unknown> = {}, parts?: Parts) => [user("msg_ask", -20), step("msg_run", "msg_ask", -10, 5, info, parts), noticeRow(), user("msg_new", 3)]
-
-    test.each<[string, Row[]]>([
-      ["the next step answers the newer message", [...running(), answer("msg_b", "msg_new", 6)]],
-      ["the turn takes more steps first", [...running(), step("msg_b", "msg_new", 6, 12), answer("msg_c", "msg_new", 13)]],
-      ["another message takes over later", [...running(), step("msg_b", "msg_new", 6, 12), user("msg_newer", 9), answer("msg_c", "msg_newer", 13)]],
-      ["a compaction follows a step that had it", [...running(), step("msg_b", "msg_new", 6, 12), ...compaction(13), user("msg_continue", 30), answer("msg_c", "msg_continue", 31)]],
-    ])("is read when %s", (_name, history) => {
-      expect(decide(history)).toEqual({ kind: "settled" })
-    })
-
-    test.each<[string, Row[]]>([
-      ["the turn is still running", [...running(), step("msg_b", "msg_new", 6, 12)]],
-      ["no step followed", running()],
-      ["the turn broke off and a later one answered", [...running(), step("msg_b", "msg_new", 6, 12), user("msg_later", 40), answer("msg_c", "msg_later", 41)]],
-      ["the step after it failed", [...running(), step("msg_b", "msg_new", 6, 12, { error: { name: "APIError" } }), answer("msg_c", "msg_new", 13)]],
-      ["the person stopped the turn after reading it", [...running(), step("msg_b", "msg_new", 6, 12, { ended: "reject" }), answer("msg_c", "msg_new", 13)]],
-      ["the answer failed", [...running(), answer("msg_b", "msg_new", 6, { error: { name: "APIError" } })]],
-      ["the running step itself broke off", [...running({ error: { name: "MessageAbortedError" } }), answer("msg_b", "msg_new", 6)]],
-      ["the turn had already answered", [...running({ finish: "stop" }, [{ type: "text", text: "Done" }]), answer("msg_b", "msg_new", 6)]],
-      ["the next step is linked to an older message", [...running(), answer("msg_b", "msg_ask", 6)]],
-      ["the next step began before the running one ended", [...running(), answer("msg_b", "msg_new", 4)]],
-      ["the next step names a message that came after it", [...running(), answer("msg_b", "msg_later", 6), user("msg_later", 7)]],
-      ["a compaction came before any step had it", [...running(), ...compaction(6), user("msg_continue", 30), answer("msg_b", "msg_continue", 31)]],
-    ])("stays owed when %s", (_name, history) => {
-      expect(decide(history).kind).not.toBe("settled")
-    })
-  })
-
-  test("a notice that arrived while a step ran is read only when it was stored before that step ended", () => {
-    const history = [user("msg_ask", -20), step("msg_run", "msg_ask", -10, 5), noticeRow(), user("msg_new", 3), answer("msg_b", "msg_new", 6)]
-    const input = { sessionID: PARENT, notice: NOTICE, history: { messages: history, complete: true }, wantsReply: true, noReply: false, tracked: false }
-
-    expect(reconcileRunNotice({ ...input, storedBy: () => T + 5 })).toEqual({ kind: "settled" })
-    expect(reconcileRunNotice({ ...input, storedBy: () => T + 6 }).kind).toBe("held")
-    expect(reconcileRunNotice(input).kind).toBe("held")
-  })
-
-  test.each<[string, (string | undefined)[], boolean]>([
-    ["on one machine", ["here", "here", "here"], true],
-    ["by an engine that does not say where", [undefined, undefined, undefined], true],
-    ["on another machine than the notice", ["there", "here", "there"], false],
-    ["before the session moved", ["there", "there", "here"], false],
-  ])("the time a notice was stored by counts only when its steps ran %s", (_name, [running, notice, next], settled) => {
-    const on = (row: Row, machineId: string | undefined): Row => ({ ...row, info: { ...row.info, ...(machineId && { vibeterm: { creator: { machineId } } }) } })
-    const history = [user("msg_ask", -20), on(step("msg_run", "msg_ask", -10, 5), running), on(noticeRow(), notice), user("msg_new", 3), on(answer("msg_b", "msg_new", 6), next)]
-
-    expect(decide(history).kind === "settled").toBe(settled)
-  })
-
   test("a notice that was sent and not found is not sent again while older messages were not read", () => {
     const { key } = identifyRunWakePart(PARENT, NOTICE)
     const input = { sessionID: PARENT, notice: NOTICE, wantsReply: true, noReply: false, tracked: false }
 
     expect(reconcileRunNotice({ ...input, history: { messages: [], complete: true, unproven: new Set([key]) } })).toEqual({ kind: "held", reason: "receipt-history-incomplete" })
     expect(reconcileRunNotice({ ...input, history: { messages: [], complete: true, unproven: new Set(["another"]) } }).kind).toBe("send")
+  })
+
+  test("a hidden reminder counts as read only while its batch's visible list names it", () => {
+    const other = noticeOf("0c7d2b1e-3c55-4a8f-9d55-0b1f4ee2a9a1")
+    const pointer = identifyRunWakePart(PARENT, NOTICE, recoveryPointerText(RUN))
+    const batch = (...notices: string[]) => presentRunWakeParts(notices.map((notice) => ({ notice,
+      part: identifyRunWakePart(PARENT, notice, terminalRunIDs(notice).map(recoveryPointerText).join("\n\n")) })), false)
+    const stateOf = (parts: ReturnType<typeof batch>) => storedRunNotice(pointer, [user("msg_notice", 0, parts.map((part, index) => ({ ...part, id: `prt_${index}` }))),
+      answer("msg_a", "msg_notice", 10)])
+    const own = batch(NOTICE), both = batch(NOTICE, other)
+    const hidden = own.filter(({ ignored }) => ignored), listOfOther = batch(other).filter(({ ignored }) => !ignored)
+
+    expect(stateOf(own)).toBe("consumed")
+    expect(stateOf(both)).toBe("consumed")
+    expect(stateOf(hidden)).toBe("conflicting")
+    expect(stateOf([...hidden, ...listOfOther])).toBe("conflicting")
   })
 
   test("a stored notice with changed content stays a conflict", () => {
