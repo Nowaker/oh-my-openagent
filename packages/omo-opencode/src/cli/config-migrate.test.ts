@@ -34,7 +34,7 @@ afterEach(() => {
 })
 
 describe("runConfigMigrate", () => {
-  test("#given legacy configuration #when dry run is requested #then it prints the transform and move plan without writing a target", () => {
+  test("#given legacy configuration #when dry run is requested #then it names the settings and the move plan without values and without writing a target", () => {
     // given
     const fixture = createFixture()
     const sourceMtime = statSync(fixture.sourcePath).mtimeMs
@@ -50,7 +50,8 @@ describe("runConfigMigrate", () => {
 
     // then
     expect(exitCode).toBe(0)
-    expect(lines.join("\n")).toContain("transform")
+    expect(lines.join("\n")).toContain("[opencode].agents.oracle.model")
+    expect(lines.join("\n")).not.toContain("anthropic/legacy")
     expect(lines.join("\n")).toContain("move-plan")
     expect(existsSync(fixture.targetPath)).toBe(false)
     expect(statSync(fixture.sourcePath).mtimeMs).toBe(sourceMtime)
@@ -73,10 +74,13 @@ describe("runConfigMigrate", () => {
     // then
     expect(exitCode).toBe(0)
     const report = JSON.parse(lines.join("\n")) as {
-      migrations: Array<{ readonly movePlan: unknown[]; readonly transform?: unknown }>
+      migrations: Array<{ readonly movePlan: unknown[]; readonly settings?: readonly string[] }>
     }
     const legacy = report.migrations.find((migration) => migration.movePlan.length > 0)
-    expect(legacy?.transform).toBeDefined()
+    expect(legacy?.settings).toEqual(
+      expect.arrayContaining(["[opencode].agents.oracle.model", "[opencode].model_fallback"]),
+    )
+    expect(lines.join("\n")).not.toContain("anthropic/legacy")
     expect(legacy?.movePlan).toHaveLength(1)
   })
 
@@ -179,6 +183,31 @@ describe("runConfigMigrate", () => {
     expect(readFileSync(fixture.targetPath, "utf8")).toBe(migrated)
     expect(statSync(fixture.targetPath).mtimeMs).toBe(before)
   })
+  for (const json of [false, true]) {
+    test(`#given a legacy value the current config overrides #when migrating ${json ? "with --json" : "as text"} #then the conflict is named without either value`, () => {
+      // given
+      const fixture = createFixture()
+      mkdirSync(join(fixture.homeDir, ".omo"), { recursive: true })
+      writeFileSync(
+        fixture.targetPath,
+        JSON.stringify({ "[opencode]": { agents: { oracle: { model: "anthropic/MINE" } } } }),
+      )
+      const lines: string[] = []
+
+      // when
+      runConfigMigrate({
+        cwd: fixture.root,
+        environment: { HOME: fixture.homeDir, XDG_CONFIG_HOME: join(fixture.homeDir, ".config") },
+        json,
+        output: (line) => lines.push(line),
+      })
+
+      // then
+      const printed = lines.join("\n")
+      expect(printed).toContain("skipped: [opencode].agents.oracle.model")
+      expect(printed).not.toContain("anthropic/")
+    })
+  }
   for (const crashedAfterWrite of [false, true]) {
     test(`#given a pending journal for an existing target ${crashedAfterWrite ? "whose write already happened" : "not yet written"} #when recovery runs #then it names the backup it kept (#8187)`, () => {
       // given
