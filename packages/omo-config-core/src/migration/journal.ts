@@ -40,6 +40,11 @@ function journalTempPath(path: string, process: MigrationProcess, clock: Migrati
   return attempt === 0 ? `${path}.${suffix}.tmp` : `${path}.${suffix}.${attempt}.tmp`
 }
 
+/** A journal of an older version names conflicts with both values, which can be prompts or keys. */
+function withoutValues(diagnostic: string): string {
+  return diagnostic.replace(/^(skipped: .*?) legacy=.*$/s, "$1 (the current value stays)")
+}
+
 function parseJournal(value: unknown): MigrationJournal {
   if (!isPlainObject(value)) throw new Error("Migration journal must be an object")
   if (value["version"] !== 1) throw new Error("Migration journal version is unsupported")
@@ -82,7 +87,7 @@ function parseJournal(value: unknown): MigrationJournal {
   return {
     backupMoves,
     completedMoves: [...value["completedMoves"]],
-    diagnostics: diagnostics === undefined ? [] : [...diagnostics],
+    diagnostics: diagnostics === undefined ? [] : diagnostics.map(withoutValues),
     migrationId: value["migrationId"],
     ...(targetBackupPath === undefined ? {} : { targetBackupPath }),
     targetPath: value["targetPath"],

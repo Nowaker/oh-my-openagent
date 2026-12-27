@@ -15,7 +15,8 @@ class CrossDeviceBackupFileSystem extends MemoryMigrationFileSystem {
   backupRenameErrorCode: string | undefined
 
   override renameSync(oldPath: string, newPath: string): void {
-    if (this.backupRenameErrorCode !== undefined && newPath.includes("/migration-backup-")) {
+    const intoBackups = newPath.includes("/migration-backup-") && !oldPath.includes("/migration-backup-")
+    if (this.backupRenameErrorCode !== undefined && intoBackups) {
       const error = new Error(`${this.backupRenameErrorCode}: backup rename failed '${oldPath}' -> '${newPath}'`)
       Object.defineProperty(error, "code", { value: this.backupRenameErrorCode })
       throw error
