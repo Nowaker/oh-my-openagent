@@ -1,5 +1,7 @@
 import { posix } from "node:path"
 
+import { collectMigrationEdits } from "@oh-my-opencode/omo-config-core"
+
 import { LEFT_IN_PLACE_PREFIX, NOT_IMPORTED_PREFIX } from "../config-migration"
 import { runOpenCodeStartupMigration } from "../startup-migration"
 
@@ -17,7 +19,8 @@ type MigrationReport = {
   readonly status: string
   readonly targetBackupPath?: string
   readonly targetPath?: string
-  readonly transform?: Readonly<Record<string, unknown>>
+  /** The settings the migration carries, by dotted key. Never their values, which can hold prompts and keys. */
+  readonly settings?: readonly string[]
 }
 
 function reports(result: ReturnType<typeof runOpenCodeStartupMigration>): readonly MigrationReport[] {
@@ -28,7 +31,10 @@ function reports(result: ReturnType<typeof runOpenCodeStartupMigration>): readon
     ...(entry.targetBackupPath === undefined ? {} : { targetBackupPath: entry.targetBackupPath }),
     ...(entry.preview === undefined
       ? {}
-      : { targetPath: entry.preview.targetPath, transform: entry.preview.transform }),
+      : {
+          targetPath: entry.preview.targetPath,
+          settings: collectMigrationEdits(entry.preview.transform).map(({ path }) => path.join(".")),
+        }),
   }))
 }
 
@@ -37,7 +43,7 @@ function printText(report: readonly MigrationReport[], output: (line: string) =>
     output(`status: ${entry.status}`)
     if (entry.targetPath !== undefined) output(`target: ${entry.targetPath}`)
     if (entry.targetBackupPath !== undefined) output(`backup: ${entry.targetBackupPath}`)
-    if (entry.transform !== undefined) output(`transform: ${JSON.stringify(entry.transform, null, 2)}`)
+    if (entry.settings !== undefined) output(`settings: ${entry.settings.join(", ")}`)
     if (entry.movePlan.length > 0) output(`move-plan: ${JSON.stringify(entry.movePlan, null, 2)}`)
     for (const diagnostic of entry.diagnostics)
       output(
