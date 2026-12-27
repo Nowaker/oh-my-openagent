@@ -124,8 +124,8 @@ export class ParentWakeSessionInspector {
 
   async loadMessages(sessionID: string, scanOlder = false,
     enough?: (messages: readonly ParentWakeSessionMessage[]) => boolean, since?: number,
-    hasAll?: (messages: readonly ParentWakeSessionMessage[]) => boolean): Promise<ParentWakeHistory | undefined> {
-    return readParentWakeSessionMessages(this.client, { sessionID, directory: this.options.directory, scanOlder, enough, since, hasAll })
+    goOn?: (messages: readonly ParentWakeSessionMessage[]) => boolean): Promise<ParentWakeHistory | undefined> {
+    return readParentWakeSessionMessages(this.client, { sessionID, directory: this.options.directory, scanOlder, enough, since, goOn })
   }
 
   /** Whether the session has an undo the next stored message makes final. True as well when that cannot be read. */
@@ -144,14 +144,14 @@ export class ParentWakeSessionInspector {
 /**
  * Reads the parent's history newest page first. With `scanOlder` it follows older pages until the history ends, or,
  * given `since`, until a page's oldest row was created before it: the snapshot is then complete for every row since.
- * It goes on past `since` while `hasAll` misses something.
+ * It reads on past `since` while `goOn` says so; that history stays complete since then, whatever a page further back does.
  * Of each page only what a wake decision reads is kept.
  */
 export async function readParentWakeSessionMessages(
   client: PromptDispatchClient,
   input: { readonly sessionID: string; readonly directory: string; readonly scanOlder?: boolean; readonly limit?: number;
     readonly enough?: (messages: readonly ParentWakeSessionMessage[]) => boolean; readonly since?: number;
-    readonly hasAll?: (messages: readonly ParentWakeSessionMessage[]) => boolean },
+    readonly goOn?: (messages: readonly ParentWakeSessionMessage[]) => boolean },
 ): Promise<ParentWakeHistory | undefined> {
   const { sessionID, directory, limit = MAX_WAKE_HISTORY_ROWS } = input
   const abort = new AbortController()
@@ -159,18 +159,19 @@ export async function readParentWakeSessionMessages(
   const cursors = new Set<string>()
   const snapshot = (complete: boolean, fromStart = false): ParentWakeHistory | undefined =>
     pages.length > 0 ? { messages: [...pages].reverse().flat(), complete, ...(fromStart && { fromStart }) } : undefined
+  let reached = false
   const scan = async (): Promise<ParentWakeHistory | undefined> => {
     let before: string | undefined
     while (!abort.signal.aborted) {
       const request = client.session?.messages?.({ path: { id: sessionID },
         query: { directory, limit, ...(before && { before }) }, headers: HISTORY_REQUEST_HEADERS, signal: abort.signal })
-      if (!request) return snapshot(false)
+      if (!request) return snapshot(reached)
       const response = await request
-      if (abort.signal.aborted || (isRecord(response) && response.error != null)) return snapshot(false)
+      if (abort.signal.aborted || (isRecord(response) && response.error != null)) return snapshot(reached)
       const messages: unknown = Array.isArray(response) ? response : isRecord(response) ? response.data : undefined
       if (!Array.isArray(messages) || messages.length > limit || !messages.every(isParentWakeHistoryRow)) {
         log("[background-agent] Malformed parent wake history:", { sessionID })
-        return snapshot(false)
+        return snapshot(reached)
       }
       const raw = isRecord(response) ? response.response : undefined
       const headers = isRecord(raw) && isRecord(raw.headers) ? raw.headers : undefined
@@ -179,20 +180,21 @@ export async function readParentWakeSessionMessages(
       const page = messages.map(normalizeHistoryRow)
       pages.push(page)
       if (input.since !== undefined && createdBefore(page[0], input.since)) {
+        reached = true
         const read = snapshot(true)
-        if (read && (input.hasAll?.(read.messages) ?? true)) return read
+        if (read && !input.goOn?.(read.messages)) return read
       }
       if (typeof cursor !== "string" || !cursor) {
         const ended = cursorReadable || messages.length < limit
-        return snapshot(ended, ended)
+        return snapshot(ended || reached, ended)
       }
       if (!input.scanOlder || messages.length === 0 || cursors.has(cursor) || (pages.length === 1 && input.enough?.(page))) {
-        return snapshot(false)
+        return snapshot(reached)
       }
       cursors.add(cursor)
       before = cursor
     }
-    return snapshot(false)
+    return snapshot(reached)
   }
   try {
     return await withDispatchTimeout(scan(), DEFAULT_PROMPT_DISPATCH_TIMEOUT_MS, "Parent wake history")
@@ -203,13 +205,13 @@ export async function readParentWakeSessionMessages(
       sessionID,
       error: errorText,
     })
-    return snapshot(false)
+    return snapshot(reached)
   } finally {
     abort.abort()
   }
 }
 
-function createdBefore(row: ParentWakeSessionMessage | undefined, since: number): boolean {
+export function createdBefore(row: ParentWakeSessionMessage | undefined, since: number): boolean {
   const created = row?.info?.time?.created ?? row?.time?.created
   return typeof created === "number" && Number.isFinite(created) && created < since
 }

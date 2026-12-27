@@ -48,7 +48,7 @@ export function reconcileRunNotice(input: {
     for (let attempt = 0; attempt <= messages.length; attempt++) {
       const pointer = identifyRunWakePart(sessionID, notice, pointerText, attempt)
       const pointerEvidence: { unansweredMessageID?: string; explicitFailure?: boolean; failedAt?: number } = {}
-      const reply = storedRunNotice(pointer, messages, pointerEvidence)
+      const reply = storedRunNotice(pointer, messages, pointerEvidence, notice)
       if (reply !== "absent") evidence.unansweredMessageID = pointerEvidence.unansweredMessageID
       if (reply === "failed-reply") {
         failure = pointerEvidence.failedAt === undefined ? undefined : { at: pointerEvidence.failedAt, count: (failure?.count ?? 0) + 1 }
