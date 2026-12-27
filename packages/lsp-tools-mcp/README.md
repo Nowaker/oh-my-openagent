@@ -80,6 +80,15 @@ The shared daemon runtime itself is configured only through `OMO_LSP_DAEMON_DIR`
 
 TypeScript servers download no types of their own accord: automatic type acquisition is off for typescript-language-server and for TypeScript 7's own server, unless a config file changes how the server is started.
 
+TypeScript 7's own server is started with `GOMEMLIMIT=3GiB`, unless the daemon's environment already has a `GOMEMLIMIT` or a config file changes how the server is started. Measured on a project that takes 2.9 GB just to load, on Linux:
+
+| `GOMEMLIMIT` | Peak after edits | After 2 minutes idle | Checking 5 files again after an edit |
+| --- | --- | --- | --- |
+| none | 4.6-5.6 GB | 3.9-5.6 GB | 3.5-7.8 s, one file up to 2.7 s |
+| `3GiB` | 3.8-3.9 GB | 3.0 GB | 12-17 s, one file up to 6.5 s |
+
+It is a target and not a cap, so the server can take more for a while. A project that needs more than 3 GB just to load gets slower still: set a higher `GOMEMLIMIT` for it, in the daemon's environment or as `env` of the `typescript` server in a config file. With a config file the server also loses the other defaults, so it may download missing types again and is never ended for lack of memory.
+
 In a Bun project, diagnostics on a single `.ts`, `.tsx`, `.mts` or `.cts` file come from `bun check` and start no language server:
 
 - One run at a time per daemon. Calls that arrive during a run go into the next one together, project by project.
