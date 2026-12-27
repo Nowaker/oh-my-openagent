@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join, posix } from "node:path"
 
@@ -201,6 +211,26 @@ describe("getCodexOmoConfig", () => {
     expect(result.warnings).toContain(
       "omo-codex: configuration migration: skipped: [codex].telemetry.enabled (the current value stays)",
     )
+  })
+
+  it("#given a config.jsonc linked by a relative path #when Codex migrates #then the backup is a readable copy and the file behind the link stays", () => {
+    // given
+    const homeDir = createTemporaryDirectory("omo-codex-legacy-link-")
+    const content = JSON.stringify({ "[codex]": { telemetry: { enabled: false } } })
+    mkdirSync(join(homeDir, ".omo"))
+    mkdirSync(join(homeDir, "dotfiles"))
+    writeFileSync(join(homeDir, "dotfiles", "config.jsonc"), content)
+    symlinkSync("../dotfiles/config.jsonc", join(homeDir, ".omo", "config.jsonc"))
+
+    // when
+    const result = getCodexOmoConfig({ cwd: homeDir, homeDir, env: {} })
+
+    // then
+    expect(result.telemetry?.enabled).toBe(false)
+    const backup = readdirSync(join(homeDir, ".omo")).find((entry) => entry.startsWith("migration-backup-"))
+    expect(readFileSync(join(homeDir, ".omo", backup ?? "", ".omo", "config.jsonc"), "utf-8")).toBe(content)
+    expect(readFileSync(join(homeDir, "dotfiles", "config.jsonc"), "utf-8")).toBe(content)
+    expect(() => lstatSync(join(homeDir, ".omo", "config.jsonc"))).toThrow("ENOENT")
   })
 
   it("#given an omo.json and no omo.jsonc #when Codex migrates #then the legacy settings go into omo.json", () => {

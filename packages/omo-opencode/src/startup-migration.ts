@@ -11,6 +11,7 @@ import {
 } from "@oh-my-opencode/omo-config-core"
 
 import {
+  BEHIND_LINK_PREFIX,
   createLegacyConfigMigrationPlans,
   LEFT_IN_PLACE_PREFIX,
   NOT_IMPORTED_PREFIX,
@@ -46,6 +47,8 @@ export type OpenCodeStartupMigrationResult = {
   readonly notImportedKeys: readonly string[]
   /** Legacy files that stay where they are although OMO no longer reads them. */
   readonly sourcesLeftInPlace: readonly string[]
+  /** Legacy files that were kept because a linked folder leads to them: something else manages them. */
+  readonly sourcesBehindLink: readonly string[]
   readonly reloadRequired: boolean
   readonly results: readonly MigrationRunResult[]
   readonly skippedConflictCount: number
@@ -101,6 +104,7 @@ export function runOpenCodeStartupMigration(options: OpenCodeStartupMigrationOpt
       migratedFrom: [],
       notImportedKeys: [],
       sourcesLeftInPlace: [],
+      sourcesBehindLink: [],
       reloadRequired: false,
       results: [],
       skippedConflictCount: 0,
@@ -144,6 +148,7 @@ export function runOpenCodeStartupMigration(options: OpenCodeStartupMigrationOpt
       migratedFrom,
       notImportedKeys: reported(diagnostics, NOT_IMPORTED_PREFIX),
       sourcesLeftInPlace: reported(diagnostics, LEFT_IN_PLACE_PREFIX),
+      sourcesBehindLink: reported(diagnostics, BEHIND_LINK_PREFIX),
       reloadRequired: batch.journalResumed || migratedFrom.length > 0,
       results: batch.results,
       skippedConflictCount: diagnostics.filter((diagnostic) => diagnostic.startsWith("skipped:")).length,
@@ -162,6 +167,7 @@ export function runOpenCodeStartupMigration(options: OpenCodeStartupMigrationOpt
       migratedFrom: [],
       notImportedKeys: [],
       sourcesLeftInPlace: [],
+      sourcesBehindLink: [],
       reloadRequired: false,
       results: [],
       skippedConflictCount: 0,

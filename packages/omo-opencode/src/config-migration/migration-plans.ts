@@ -4,7 +4,7 @@ import { discoverLegacyConfigGroups, CONFIG_JSONC_MIGRATION_ID, OPENCODE_CONFIG_
 import { canonicalPath, discoveryFileSystem, hostPathOperations, pathKey, projectDirectories } from "./discovery-paths"
 import { mergeRecords } from "./record-values"
 import { transformConfigJsoncSources } from "./transform-config-jsonc"
-import { LEFT_IN_PLACE_PREFIX, transformOpenCodeSources } from "./transform-opencode"
+import { leftInPlaceDiagnostic, transformOpenCodeSources } from "./transform-opencode"
 import { REASONING_UNIFICATION_MIGRATION_ID, transformReasoningUnification } from "./reasoning-unification"
 import { CATEGORY_DEEP_SPLIT_MIGRATION_ID, transformCategoryDeepSplit } from "./category-deep-split"
 import { HARNESS_NATIVE_RENAME_MIGRATION_ID, transformHarnessNativeRename } from "./harness-native-rename"
@@ -73,7 +73,7 @@ function descriptors(
 }
 
 function leftoverDiagnostics(sources: readonly DiscoveredLegacyConfigSource[]): readonly string[] {
-  return sources.filter(({ kind }) => kind !== "migration-sidecar").map(({ path }) => `${LEFT_IN_PLACE_PREFIX}${path}`)
+  return sources.filter(({ kind }) => kind !== "migration-sidecar").map(leftInPlaceDiagnostic)
 }
 
 function openCodeInspection(

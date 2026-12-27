@@ -2,7 +2,7 @@ import { posix } from "node:path"
 
 import { collectMigrationEdits } from "@oh-my-opencode/omo-config-core"
 
-import { LEFT_IN_PLACE_PREFIX, NOT_IMPORTED_PREFIX } from "../config-migration"
+import { BEHIND_LINK_PREFIX, LEFT_IN_PLACE_PREFIX, NOT_IMPORTED_PREFIX } from "../config-migration"
 import { runOpenCodeStartupMigration } from "../startup-migration"
 
 export type ConfigMigrateOptions = {
@@ -39,7 +39,7 @@ function reports(result: ReturnType<typeof runOpenCodeStartupMigration>): readon
 }
 
 function diagnosticLine(diagnostic: string): string {
-  return diagnostic.startsWith(NOT_IMPORTED_PREFIX) || diagnostic.startsWith(LEFT_IN_PLACE_PREFIX)
+  return [BEHIND_LINK_PREFIX, LEFT_IN_PLACE_PREFIX, NOT_IMPORTED_PREFIX].some((prefix) => diagnostic.startsWith(prefix))
     ? diagnostic
     : `conflict: ${diagnostic}`
 }
@@ -86,6 +86,7 @@ export function runConfigMigrate(options: ConfigMigrateOptions = {}): number {
     if (result.journalResumed) output("Recovered pending migration journal.")
     if (result.resumedTargetBackupPath !== undefined) output(`backup: ${result.resumedTargetBackupPath}`)
     for (const diagnostic of result.resumedDiagnostics ?? []) output(diagnosticLine(diagnostic))
+    if (result.journalResumed) for (const path of result.legacyBackupPaths) output(`backup: ${path}`)
     printText(report, output)
     if (report.every((entry) => entry.status === "skipped" && entry.diagnostics.length === 0))
       output("Nothing to migrate.")

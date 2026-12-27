@@ -52,6 +52,10 @@ export function writeOmoConfig(installConfig: InstallConfig, options: WriteOmoCo
     }
     if (migration.sourcesLeftInPlace.length > 0)
       output(`Legacy configuration left in place, no longer read: ${migration.sourcesLeftInPlace.join(", ")}`)
+    if (migration.sourcesBehindLink.length > 0)
+      output(
+        `Legacy configuration kept, managed through a linked folder, no longer read: ${migration.sourcesBehindLink.join(", ")}`,
+      )
     return { success: true, configPath: writtenPath }
   } catch (error) {
     return {
