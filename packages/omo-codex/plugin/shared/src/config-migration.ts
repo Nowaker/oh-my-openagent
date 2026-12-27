@@ -105,6 +105,8 @@ function migrationPlan(homeDir: string, options: CodexConfigMigrationOptions): M
   const paths = options.pathOperations ?? (platform === "win32" ? win32 : posix)
   const configPath = paths.join(homeDir, ".omo", "config.jsonc")
   const sidecarPath = `${configPath}.migrations.json`
+  const jsoncPath = paths.join(homeDir, ".omo", "omo.jsonc")
+  const jsonPath = paths.join(homeDir, ".omo", "omo.json")
   const sourcePaths = [configPath, sidecarPath].filter((path) => sourceExists(options, path))
   if (sourcePaths.length === 0) return undefined
   const backupRoot = paths.join(
@@ -119,7 +121,8 @@ function migrationPlan(homeDir: string, options: CodexConfigMigrationOptions): M
       backupPath: paths.join(backupRoot, path === configPath ? "config.jsonc" : "config.jsonc.migrations.json"),
       path,
     })),
-    targetPath: paths.join(homeDir, ".omo", "omo.jsonc"),
+    // The file the loader reads: omo.json counts only without an omo.jsonc.
+    targetPath: sourceExists(options, jsoncPath) || !sourceExists(options, jsonPath) ? jsoncPath : jsonPath,
     transform: (sources) => transformConfigJsonc(configPath, sources),
   }
 }

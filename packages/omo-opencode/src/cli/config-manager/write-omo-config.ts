@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 
-import { resolveUserOmoConfigPath, updateOmoConfig } from "@oh-my-opencode/omo-config-core"
+import { resolveOmoConfigPaths, resolveUserOmoConfigPath, updateOmoConfig } from "@oh-my-opencode/omo-config-core"
 
 import { parseJsonc } from "../../shared"
 import { runOpenCodeStartupMigration } from "../../startup-migration"
@@ -13,8 +13,10 @@ function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 }
 
-function existingOpenCodeConfig(path: string): Record<string, unknown> {
-  if (!existsSync(path)) return {}
+/** The `[opencode]` block of the user file the loader reads, `omo.json` or `omo.jsonc`; `updateOmoConfig` writes the same one. */
+function existingOpenCodeConfig(): Record<string, unknown> {
+  const path = resolveOmoConfigPaths({ cwd: process.cwd() }).find(({ scope }) => scope === "user")?.path
+  if (path === undefined || !existsSync(path)) return {}
   const document = parseJsonc<Record<string, unknown>>(readFileSync(path, "utf-8"))
   return record(document["[opencode]"])
 }
@@ -32,7 +34,7 @@ export function writeOmoConfig(installConfig: InstallConfig, options: WriteOmoCo
     const migration = runOpenCodeStartupMigration({
       afterMigrations: () => {
         const generated = generateOmoConfig(installConfig)
-        const merged = deepMergeRecord(generated, existingOpenCodeConfig(targetPath))
+        const merged = deepMergeRecord(generated, existingOpenCodeConfig())
         const result = updateOmoConfig({
           edits: [{ path: ["[opencode]"], value: merged }],
           scope: "user",
