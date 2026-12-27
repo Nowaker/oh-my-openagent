@@ -1,7 +1,6 @@
 import { log } from "../../shared"
 import { TaskRunStore } from "../running-jobs/task-run-store"
-import { OLD_RESULT_AGE_MS } from "./constants"
-import { buildOldResultsNotificationText, buildUnconfirmedNoticesText, tasksInNotice, type OldTaskResult } from "./background-task-notification-template"
+import { buildOldResultsNotificationText, tasksInNotice, type OldTaskResult } from "./background-task-notification-template"
 import { oldNoticeStanding, oldResultStanding } from "./old-result-standing"
 import { cloneParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { unrefTimerHandle } from "./parent-wake-timer-handle"
@@ -28,11 +27,6 @@ export class ParentWakeDispatchedTracker {
   private readonly runWakes = new Map<string, Set<PendingParentWake>>()
   private readonly runWakeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly receiptCheckDelays = new Map<string, number>()
-  /**
-   * By session and part key, when OpenCode had stored a part this process sent, or took over with its receipt. Kept as
-   * long as the receipt, or the record of a run it reports, which run recovery settles by the same time.
-   */
-  private readonly storedTimes = new Map<string, Map<string, { readonly at: number; readonly runIDs: readonly string[] }>>()
   // Sessions whose wake has left the pending queue but is still mid-dispatch
   // (the `await dispatchInternalPrompt(...)` window, which can span the prompt
   // gate's status/message checks plus the dispatch itself). The pending entry is
@@ -88,32 +82,6 @@ export class ParentWakeDispatchedTracker {
     return new Set(this.runWakes.get(sessionID))
   }
 
-  /** The latest time the part can have been stored, where that is known: OpenCode answers a prompt once it is stored. */
-  storedBy(sessionID: string, key: string): number | undefined {
-    return this.storedTimes.get(sessionID)?.get(key)?.at
-  }
-
-  /** Ends the wait for a reply to what was sent over a day ago, as a restart does: it is followed by no more reminders. */
-  ageReceipts(sessionID: string): void {
-    for (const wake of this.runWakes.get(sessionID) ?? []) {
-      if (wake.oldReceipt || Date.now() - (wake.dispatchedAt ?? Infinity) <= OLD_RESULT_AGE_MS) continue
-      if (wake.shouldReply) wake.unconfirmed = true
-      wake.oldReceipt = true
-      wake.shouldReply = false
-    }
-  }
-
-  private dropStoredTimes(sessionID: string): void {
-    const times = this.storedTimes.get(sessionID)
-    if (!times) return
-    const held = new Set([...this.runWakes.get(sessionID) ?? []].map(({ dispatchedRunPrompt }) => dispatchedRunPrompt?.key))
-    const store = new TaskRunStore()
-    for (const [key, { runIDs }] of times) {
-      if (!held.has(key) && !runIDs.some((runID) => store.read(sessionID, runID))) times.delete(key)
-    }
-    if (times.size === 0) this.storedTimes.delete(sessionID)
-  }
-
   /** When the notice itself, not a reminder of it, was first sent, by the receipts held here or kept with its wake. */
   firstSentAt(sessionID: string, notice: string, retained: readonly ParentWakeReceipt[] = []): number | undefined {
     const { key } = identifyRunWakePart(sessionID, notice)
@@ -144,11 +112,9 @@ export class ParentWakeDispatchedTracker {
 
   settleRunNotice(sessionID: string, notice: string): void {
     const receipts = this.runWakes.get(sessionID)
-    if (receipts) {
-      for (const wake of receipts) if (wake.notifications.includes(notice)) receipts.delete(wake)
-      this.clearEmptyRunWakes(sessionID, receipts)
-    }
-    this.dropStoredTimes(sessionID)
+    if (!receipts) return
+    for (const wake of receipts) if (wake.notifications.includes(notice)) receipts.delete(wake)
+    this.clearEmptyRunWakes(sessionID, receipts)
   }
 
   /**
@@ -160,23 +126,21 @@ export class ParentWakeDispatchedTracker {
     const retry: PendingParentWake[] = []
     if (!receipts) return retry
     const lost = new Map<string, OldTaskResult>()
-    const unconfirmed: { notice: string; stored: boolean }[] = []
     for (const wake of receipts) {
       const part = wake.dispatchedRunPrompt
       if (wake.oldReceipt && undoPending) wake.holdReason = "parent-undo-pending"
       if (!part || history?.receipts?.has(wake) === false) continue
       if (wake.oldReceipt) {
         if (undoPending === undefined) continue
-        const state = history ? storedRunNotice(part, history.messages, undefined, this.storedBy(sessionID, part.key)) : undefined
-        if (state === "consumed") delete wake.unconfirmed
-        if (!history?.complete || undoPending || state === "conflicting" || state === "unidentified" || !settleOldReceipt(sessionID, wake, history, lost, unconfirmed)) {
+        const state = history ? storedRunNotice(part, history.messages) : undefined
+        if (!history?.complete || undoPending || state === "conflicting" || state === "unidentified" || !settleOldReceipt(sessionID, wake, history, lost)) {
           wake.holdReason = undoPending ? "parent-undo-pending" : state === "conflicting" ? "stored-notice-conflict"
             : history?.complete ? "stored-notice-identity-unverified" : "receipt-history-incomplete"
         } else receipts.delete(wake)
         continue
       }
       const evidence: { displacedToolReply?: boolean } = {}
-      const state = history ? storedRunNotice(part, history.messages, evidence, this.storedBy(sessionID, part.key)) : undefined
+      const state = history ? storedRunNotice(part, history.messages, evidence) : undefined
       const displaced = evidence.displacedToolReply && terminalRunIDs(part.text).length > 0
       if (state === "consumed" || (!wake.shouldReply && (state === "no-reply" || state === "reply" || state === "failed-reply"))) {
         receipts.delete(wake)
@@ -184,7 +148,7 @@ export class ParentWakeDispatchedTracker {
         (displaced || state === "failed-reply" || (state === "no-reply" && wake.noReplyAdmittedAt !== undefined))) {
         const dispatchedAt = wake.dispatchedAt
         const retainedReplyReceipts = dispatchedAt === undefined ? wake.retainedReplyReceipts : wake.notifications.map((notice) => ({
-          notice, part, shouldReply: true, dispatchedAt, storedBy: this.storedBy(sessionID, part.key),
+          notice, part, shouldReply: true, dispatchedAt,
           ...(wake.noReplyAdmittedAt !== undefined ? { admitOnly: true as const } : {}),
         }))
         retry.push({ promptContext: wake.promptContext, notifications: wake.notifications, shouldReply: true,
@@ -197,12 +161,8 @@ export class ParentWakeDispatchedTracker {
       }
     }
     this.clearEmptyRunWakes(sessionID, receipts)
-    this.dropStoredTimes(sessionID)
     if (lost.size > 0) {
       retry.push({ promptContext: {}, notifications: [buildOldResultsNotificationText([...lost.values()])], shouldReply: false })
-    }
-    if (unconfirmed.length > 0) {
-      retry.push({ promptContext: {}, notifications: [buildUnconfirmedNoticesText(unconfirmed)], shouldReply: false })
     }
     return retry
   }
@@ -233,7 +193,7 @@ export class ParentWakeDispatchedTracker {
   /** What a receipt check can change: which receipts are held, and why. */
   receiptState(sessionID: string): string {
     return [...this.runWakes.get(sessionID) ?? []]
-      .map((wake) => `${wake.dispatchedRunPrompt?.key ?? ""} ${wake.holdReason ?? ""} ${wake.notifications.length} ${wake.oldReceipt === true}`).join("\n")
+      .map((wake) => `${wake.dispatchedRunPrompt?.key ?? ""} ${wake.holdReason ?? ""} ${wake.notifications.length}`).join("\n")
   }
 
   /** Sets the delay before the next receipt check from whether the one that just ran changed anything. */
@@ -312,17 +272,10 @@ export class ParentWakeDispatchedTracker {
     }
   }
 
-  trackWake(sessionID: string, wake: PendingParentWake, dispatchedAt: number, storedBy?: number): void {
+  trackWake(sessionID: string, wake: PendingParentWake, dispatchedAt: number): void {
     const dispatchedWake = cloneParentWake(wake)
     dispatchedWake.dispatchedAt = dispatchedAt
     if (dispatchedWake.dispatchedRunPrompt) {
-      const { key } = dispatchedWake.dispatchedRunPrompt
-      const times = this.storedTimes.get(sessionID) ?? new Map<string, { readonly at: number; readonly runIDs: readonly string[] }>()
-      if (storedBy === undefined) times.delete(key)
-      else {
-        this.storedTimes.set(sessionID, times.set(key, { at: Math.max(storedBy, times.get(key)?.at ?? storedBy),
-          runIDs: dispatchedWake.notifications.flatMap(terminalRunIDs) }))
-      }
       const receipts = this.runWakes.get(sessionID) ?? new Set<PendingParentWake>()
       receipts.add(dispatchedWake)
       this.runWakes.set(sessionID, receipts)
@@ -368,7 +321,6 @@ export class ParentWakeDispatchedTracker {
     this.runWakeTimers.clear()
     this.receiptCheckDelays.clear()
     this.runWakes.clear()
-    this.storedTimes.clear()
     for (const timer of this.dispatchedParentWakeTimers.values()) {
       clearTimeout(timer)
     }
@@ -383,20 +335,18 @@ export class ParentWakeDispatchedTracker {
 /**
  * Ends the tracking of an old receipt. Its run's record, where there is one, stays with run recovery, which delivers or
  * settles it. Without a record this decides: a result the parent may not have seen is added to `lost`, to be listed once.
- * What the parent has, but nothing shows it read, is added to `unconfirmed` when the receipt turned old here.
  * False when the notice names no run to look for.
  */
-function settleOldReceipt(sessionID: string, wake: PendingParentWake, history: ParentWakeHistory, lost: Map<string, OldTaskResult>,
-  unconfirmed: { notice: string; stored: boolean }[]): boolean {
+function settleOldReceipt(sessionID: string, wake: PendingParentWake, history: ParentWakeHistory, lost: Map<string, OldTaskResult>): boolean {
   const store = new TaskRunStore()
   const runs = wake.notifications.flatMap((notice) => terminalRunIDs(notice).map((runID) => ({ runID, notice })))
-  if (runs.length === 0) return settleOldNotice(sessionID, wake, history, unconfirmed)
+  if (runs.length === 0) return settleOldNotice(sessionID, wake, history)
   for (const { runID, notice } of runs) {
-    const standing = oldResultStanding(sessionID, runID, history, notice)
-    if (wake.unconfirmed && standing === "visible") addUnconfirmed(unconfirmed, notice, true)
     if (store.read(sessionID, runID)) continue
     const task = tasksInNotice(notice).find(({ runId }) => runId === runID)
-    if (standing === "unseen" && !task) return false
+    const standing = oldResultStanding(sessionID, runID, history, notice)
+    // The run's record may have gone while the parent was read back to that run only.
+    if (standing === "unseen" && (!task || !history.fromStart)) return false
     if (standing === "unseen" && task) {
       lost.set(runID, { ...task, summary: `${task.summary}, first reported ${new Date(wake.dispatchedAt ?? 0).toISOString()}` })
       continue
@@ -406,25 +356,12 @@ function settleOldReceipt(sessionID: string, wake: PendingParentWake, history: P
   return true
 }
 
-function addUnconfirmed(list: { notice: string; stored: boolean }[], notice: string, stored: boolean): void {
-  if (!list.some((item) => item.notice === notice)) list.push({ notice, stored })
-}
-
-/**
- * An old notice that is no background result has no run to look up. One the parent still has is settled. One that was
- * never stored, or that a compaction cut away unread, is given to it once more without a turn. One that was stored and
- * is gone was removed or undone by a person, or nothing tells why, and does not come back.
- */
-function settleOldNotice(sessionID: string, wake: PendingParentWake, history: ParentWakeHistory, unconfirmed: { notice: string; stored: boolean }[]): boolean {
+/** An old notice that is no background result has no run to look up. It is settled once its parent has it, and held while that is unproven. */
+function settleOldNotice(sessionID: string, wake: PendingParentWake, history: ParentWakeHistory): boolean {
   const part = wake.dispatchedRunPrompt
   if (!part || wake.notifications.some((notice) => recoveryPointerRunID(notice) !== undefined)) return false
   const standing = oldNoticeStanding(part.key, history)
-  if (standing === "unknown") return false
-  const removed = standing === "unseen" && !wake.neverSeen &&
-    !history.messages.some((row) => row.parts?.some((item) => item.metadata?.omoParentWake === part.key))
-  if ((standing === "unseen" && !removed) || (wake.unconfirmed && standing === "visible")) {
-    for (const notice of wake.notifications) addUnconfirmed(unconfirmed, notice, standing === "visible")
-  }
-  log("[background-agent] Settled an old notice without a turn:", { parentSessionID: sessionID, reason: removed ? "removed" : standing })
+  if (standing !== "visible" && standing !== "read") return false
+  log("[background-agent] Settled an old notice without a turn:", { parentSessionID: sessionID, reason: standing })
   return true
 }

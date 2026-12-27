@@ -10,6 +10,8 @@ import {
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 import { turnCarriedOnToAnswer } from "./parent-wake-turn-carried-on"
 
+type MessagePart = NonNullable<ParentWakeSessionMessage["parts"]>[number]
+
 export type RunWakePart = {
   readonly key: string
   readonly text: string
@@ -63,6 +65,22 @@ export function runWakePromptPart(identity: RunWakePart, noReply: boolean) {
   return { ...(noReply ? withInternalNoReplyMarker(part) : part), metadata: { omoParentWake: identity.key } }
 }
 
+/** What the list of a batch of reminders says for one that names no run (`parent-wake-recovery-batch.ts`). */
+const LISTED_WITHOUT_RUN = /^- (?:background_output\(|For results without a task or run ID)/m
+
+/**
+ * Whether the model can see this part of a message. A reminder sent in a batch is hidden, and the batch's visible list
+ * names it instead: by its runs, or, when it has none, in a line of its own kind.
+ */
+export function isShownToModel(part: MessagePart, parts: readonly MessagePart[]): boolean {
+  if (!part.ignored) return true
+  const runIDs = stripInternalInitiatorMarkers(part.text ?? "").split(/\r?\n\r?\n/).map(recoveryPointerRunID)
+  const names = runIDs.every((id) => id !== undefined)
+    ? (text: string) => runIDs.every((id) => text.includes(`<resume-run-id>${id}</resume-run-id>`))
+    : (text: string) => LISTED_WITHOUT_RUN.test(text)
+  return parts.some((other) => other !== part && other.type === "text" && !other.ignored && names(other.text ?? ""))
+}
+
 /**
  * Whether a stored text is the one that was sent. Vibeterm's plugin moves a metadata tag that a notice quotes to a line
  * of its own before OpenCode stores the message, which changes the whitespace before the tag and nothing else. Use it
@@ -78,7 +96,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
   displacedToolReply?: boolean
   explicitFailure?: boolean
   failedAt?: number
-}, storedBy?: number): RunWakeAdmission {
+}): RunWakeAdmission {
   const admitted = new Map<string, {
     readonly noReply: boolean
     answer?: "consumed" | "failed-reply" | "reply"
@@ -121,7 +139,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
       const payload = role === "user" && typeof text === "string" && isSyntheticOrInternalTextPart(part)
         ? stripInternalInitiatorMarkers(text) : undefined
       if (part.metadata?.omoParentWake === identity.key) {
-        if (text === undefined || payload === undefined || !isTextAsSent(payload, identity.text) || !messageID || !part.id || admitted.size > 0) return "conflicting"
+        if (text === undefined || payload === undefined || !isTextAsSent(payload, identity.text) || !isShownToModel(part, message.parts ?? []) || !messageID || !part.id || admitted.size > 0) return "conflicting"
         admitted.set(messageID, { noReply: hasInternalNoReplyMarker(text) })
       } else if (payload === identity.text && part.metadata?.omoParentWake === undefined) {
         unidentified = true
@@ -153,7 +171,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
       !latest.parts.some(part => part.type === "tool")
   }
   const [admissionID, ...others] = admitted.keys()
-  if (consumed || (admissionID !== undefined && others.length === 0 && turnCarriedOnToAnswer(messages, admissionID, isTerminalText, storedBy))) return "consumed"
+  if (consumed || (admissionID !== undefined && others.length === 0 && turnCarriedOnToAnswer(messages, admissionID, isTerminalText))) return "consumed"
   const replies = [...admitted.values()].filter(({ noReply, answer }) => !noReply || answer !== undefined)
   if (evidence) {
     evidence.unansweredMessageID = [...admitted.entries()].findLast(([, row]) => !row.noReply && row.answer === undefined)?.[0]

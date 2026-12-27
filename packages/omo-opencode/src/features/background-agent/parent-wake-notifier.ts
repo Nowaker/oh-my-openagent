@@ -112,7 +112,6 @@ export class ParentWakeNotifier {
 
   /** The timer's check: a history that has not changed since the last complete read cannot settle a receipt. */
   private recheckReceipts(sessionID: string): Promise<void> {
-    this.dispatchedTracker.ageReceipts(sessionID)
     if (this.closed || !this.unchangedHistory?.isUnchanged(sessionID, this.dispatchedTracker.receiptState(sessionID))) {
       return this.reconcileReceipts(sessionID)
     }
@@ -125,7 +124,6 @@ export class ParentWakeNotifier {
     if (this.closed || !this.hasRunReceipts(sessionID)) return Promise.resolve()
     const current = this.receiptChecks.get(sessionID)
     if (current) return current
-    this.dispatchedTracker.ageReceipts(sessionID)
     const before = this.dispatchedTracker.receiptState(sessionID)
     let retried = false
     const revision = this.unchangedHistory?.beforeRead(sessionID)
@@ -223,10 +221,7 @@ export class ParentWakeNotifier {
           if (wake.dispatchedRunPrompt && wake.dispatchedAt !== undefined) {
             const pending = this.pendingQueue.getWakes().get(sessionID)
             const shouldReply = wake.shouldReply || (pending !== undefined && noticeWantsReply(pending, notification) && pending.admittedNotifications?.includes(notification) === true)
-            const storedBy = this.dispatchedTracker.storedBy(sessionID, wake.dispatchedRunPrompt.key)
             addReceipt(entry, { notice: notification, part: wake.dispatchedRunPrompt, shouldReply, dispatchedAt: wake.dispatchedAt,
-              ...(storedBy !== undefined ? { storedBy } : {}),
-              ...(wake.neverSeen ? { neverSeen: true as const } : {}),
               ...(shouldReply && (!wake.shouldReply || wake.noReplyAdmittedAt !== undefined) ? { admitOnly: true } : {}) })
           }
           if (reason && !entry.holds?.some((hold) => hold.notice === notification && hold.reason === reason && hold.receiptKey === receiptKey)) {
@@ -264,12 +259,7 @@ export class ParentWakeNotifier {
     this.dispatchedTracker.trackWake(sessionID, { promptContext: {}, notifications: [receipt.notice],
       shouldReply: receipt.shouldReply && !old, ...(old ? { oldReceipt: true as const } : {}), dispatchedRunPrompt: receipt.part, holdReason: "admission-unconfirmed",
       ...(receipt.admitOnly ? { noReplyAdmittedAt: receipt.dispatchedAt } : {}),
-      ...(receipt.neverSeen ? { neverSeen: true as const } : {}),
-      queuedAt: receipt.dispatchedAt }, receipt.dispatchedAt, receipt.storedBy)
-  }
-
-  noticeStoredBy(sessionID: string, key: string): number | undefined {
-    return this.dispatchedTracker.storedBy(sessionID, key)
+      queuedAt: receipt.dispatchedAt }, receipt.dispatchedAt)
   }
 
   settleRunNotice(sessionID: string, notice: string): void {

@@ -45,8 +45,6 @@ type RecoveryDeps = {
   /** Whether this run's result is already queued, being sent or awaiting its receipt. Without it any owed wake counts. */
   readonly owesRun?: (sessionId: string, runId: string) => boolean
   readonly settleReceipts?: (sessionID: string, notice: string) => void
-  /** The latest time a sent part can have been stored, where this process knows it. */
-  readonly noticeStoredBy?: (sessionID: string, key: string) => number | undefined
   readonly reserveOwnerWork?: () => Disposable
   /** Tracks a claimed run whose child still works or waits, without prompting it; false when it cannot. */
   readonly adopt?: (record: TaskRunRecord) => Promise<boolean>
@@ -360,18 +358,16 @@ export class TaskRunRecovery {
       }
       const notice = stored?.notice ?? terminal.notification
       const recovered = this.recovered.has(record.runId)
-      const lastActive = recovered ? await this.childLastActive(record) : await this.ownChildLastActive(record)
+      const lastActive = recovered ? await this.childLastActive(record) : Date.now()
       if (lastActive === undefined) {
         unfinished = true
         this.hold(record, notice, "child-history-unavailable")
         this.retry(parentSessionId, startup)
         continue
       }
-      // A run of this process ends its wait with its receipt, which then tells the parent what stayed unclear.
-      const old = Date.now() - lastActive > OLD_RESULT_AGE_MS && (recovered || !this.isOwed(record))
+      const old = Date.now() - lastActive > OLD_RESULT_AGE_MS
       const wantsReply = terminal.shouldReply && !old
-      const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false,
-        storedBy: (key: string) => this.deps.noticeStoredBy?.(parentSessionId, key) }
+      const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false }
       const ordinary = reconcileRunNotice(input)
       if (old && ordinary.kind !== "held") {
         // Storing a message makes a pending undo final, so an old result waits until the undo is taken back or made.
@@ -382,8 +378,8 @@ export class TaskRunRecovery {
         } else if (standing !== undefined && standing !== "unseen") {
           log("[background-agent] Settled an old result without a turn:", { parentSessionID: parentSessionId,
             childSessionID: record.childSessionId, runID: record.runId, reason: standing, record: true })
-          this.discard(record)
           this.deps.settleReceipts?.(parentSessionId, notice)
+          this.discard(record)
           continue
         } else {
           this.holds.delete(record.runId)
@@ -402,8 +398,8 @@ export class TaskRunRecovery {
         this.resumed.get(record.runId) !== ordinary.unansweredMessageID && !isOnlyUnreadWake(history.messages, ordinary.unansweredMessageID)
       const decision = displaced ? reconcileRunNotice({ ...input, recoverDisplaced: true }) : ordinary
       if (decision.kind === "settled") {
-        this.discard(record)
         this.deps.settleReceipts?.(parentSessionId, notice)
+        this.discard(record)
         continue
       }
       if (decision.kind === "held" && decision.retryAt !== undefined) retryAt = Math.min(retryAt, decision.retryAt)
@@ -463,15 +459,6 @@ export class TaskRunRecovery {
     }
     this.lastActive.set(record.runId, lastActive)
     return lastActive
-  }
-
-  /** The same for a run of this process; one that cannot be read, or has no child, counts as active now. */
-  private async ownChildLastActive(record: TaskRunRecord): Promise<number> {
-    if (!record.childSessionId || Date.now() - record.startedAt <= OLD_RESULT_AGE_MS) return Date.now()
-    const time = (await readParentWakeSessionMessages(this.deps.client, { sessionID: record.childSessionId,
-      directory: record.childDirectory ?? record.directory, limit: 1 }))?.messages.at(-1)?.info?.time
-    const ended = time?.completed ?? time?.created
-    return typeof ended === "number" && Number.isFinite(ended) ? ended : Date.now()
   }
 
   private hold(record: TaskRunRecord, notice: string, reason: string): void {

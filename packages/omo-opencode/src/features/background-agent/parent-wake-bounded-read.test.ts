@@ -9,6 +9,7 @@ import { buildBackgroundTaskNotificationText } from "./background-task-notificat
 import type { OpencodeClient } from "./opencode-client"
 import { ParentHistoryChanges } from "./parent-wake-history-changes"
 import { ParentWakeNotifier } from "./parent-wake-notifier"
+import { KEYED_FALLBACK_POINTER, presentRunWakeParts } from "./parent-wake-recovery-batch"
 import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import { readParentWakeSessionMessages } from "./parent-wake-session-inspector"
 import { isOpenToolCall } from "./session-stopped-on-error"
@@ -407,15 +408,16 @@ describe("a delivery whose run record is gone", () => {
     }
   })
 
-  test("#given a read of the whole parent that fails on the way #when the receipt is checked again #then that counts as a try", async () => {
+  test.each([1, 5])("#given a read of the whole parent that fails at page %d #when the receipt is checked again #then that counts as a try", async (failPage) => {
     const parent = `ses_${randomUUID()}`
-    const fixture = longParent(12_000, { failPage: 5 })
+    const fixture = longParent(12_000, { failPage })
     const { notifier } = notifierFor(fixture)
     try {
       notifier.restoreReceipt(parent, receiptFor(parent, noticeFor(runTask(parent)), fixture.timeOf(11_000)))
       await notifier.flushPendingParentWake(parent)
-      expect(fixture.served.pages).toBe(5)
+      expect(fixture.served.pages).toBe(failPage)
 
+      fixture.failing.page = undefined
       fixture.served.pages = 0
       await notifier.flushPendingParentWake(parent)
       expect(fixture.served.pages).toBe(2)
@@ -424,88 +426,153 @@ describe("a delivery whose run record is gone", () => {
     }
   })
 
-  test.each([
-    { kind: "a background result", notice: (parent: string) => noticeFor(runTask(parent)) },
-    { kind: "another notice", notice: () => "<system-reminder>\n[MONITOR]\nThe build is through.\n</system-reminder>" },
-  ])("#given $kind stays unanswered here for a day #when its receipt is checked #then the parent is told once, without a turn", async ({ notice: noticeIn }) => {
+  /** The checks, one every `everyMs`, that read more than the newest pages. */
+  async function farReads(parent: string, fixture: ReturnType<typeof longParent>, notifier: ParentWakeNotifier, clock: { ahead: number }, checks: number, everyMs: number) {
+    const far: number[] = []
+    for (let check = 0; check < checks; check++) {
+      clock.ahead = check * everyMs
+      fixture.served.pages = 0
+      await notifier.flushPendingParentWake(parent)
+      if (fixture.served.pages > 3) far.push(check)
+    }
+    return far
+  }
+
+  const HOUR = 60 * 60_000
+
+  test("#given a sent notice that is never found #when it is checked every hour for a week #then the wait stops growing at one whole read a day", async () => {
     const parent = `ses_${randomUUID()}`
     const fixture = longParent(12_000)
-    const notice = noticeIn(parent)
-    fixture.deliver(parent, notice, 11_000, undefined, false)
+    const { notifier, prompts } = notifierFor(fixture)
+    using clock = movedClock()
+    try {
+      notifier.restoreReceipt(parent, receiptFor(parent, noticeFor(runTask(parent)), Date.now()))
+
+      expect(await farReads(parent, fixture, notifier, clock, 7 * 24, HOUR)).toEqual([0, 1, 2, 3, 5, 8, 14, 25, 47, 71, 95, 119, 143, 167])
+      expect(notifier.listUndeliveredWakes()[0]?.holdReason).toBe("admission-unconfirmed")
+      expect(prompts).toEqual([])
+    } finally {
+      notifier.shutdown()
+    }
+  })
+
+  test("#given a stored notice that stays unanswered here for days #when it is checked every hour #then nothing ends or is sent, and the reads back to it get rare", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(12_000)
+    const notice = noticeFor(runTask(parent))
+    fixture.deliver(parent, notice, 9_000, undefined, false)
+    const { notifier, prompts } = notifierFor(fixture)
+    using clock = movedClock()
+    try {
+      notifier.restoreReceipt(parent, receiptFor(parent, notice, fixture.timeOf(9_000)))
+      const far = await farReads(parent, fixture, notifier, clock, 4 * 24, HOUR)
+
+      // Sent 8.3 h before the first check: read back to it at every check until it is a day old.
+      expect(far.filter((check) => check < 16)).toHaveLength(16)
+      expect(far.filter((check) => check >= 16)).toEqual([16, 17, 18, 19, 21, 24, 30, 41, 63, 87])
+      expect(notifier.listUndeliveredWakes()[0]).toMatchObject({ notifications: [notice], holdReason: "admitted-awaiting-consumption" })
+      expect(notifier.listUndeliveredWakes()[0]?.receipts?.[0]?.shouldReply).toBe(true)
+      expect(prompts).toEqual([])
+    } finally {
+      notifier.shutdown()
+    }
+  })
+
+  test("#given a notice over a day old waits for its next far read #when the parent answers it #then the newest page settles it at once", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(12_000)
+    const notice = noticeFor(runTask(parent))
+    fixture.deliver(parent, notice, 11_998, undefined, false)
+    const { notifier } = notifierFor(fixture)
+    using clock = movedClock()
+    try {
+      notifier.restoreReceipt(parent, receiptFor(parent, notice, fixture.timeOf(11_998)))
+      clock.ahead = 25 * HOUR
+      await notifier.flushPendingParentWake(parent)
+      await notifier.flushPendingParentWake(parent)
+      expect(notifier.hasRunReceipts(parent)).toBe(true)
+
+      fixture.history.push({ info: { id: id(12_000), role: "assistant", parentID: id(11_998), finish: "stop", time: { created: Date.now(), completed: Date.now() } },
+        parts: [{ id: "prt_answer", type: "text", text: "done" }] })
+      fixture.served.pages = 0
+      await notifier.flushPendingParentWake(parent)
+      expect(notifier.hasRunReceipts(parent)).toBe(false)
+      expect(fixture.served.pages).toBe(1)
+    } finally {
+      notifier.shutdown()
+    }
+  })
+
+  test("#given a wake whose notice was sent over a day ago and is not found #when it is flushed again #then the parent is not read back once more and nothing is sent", async () => {
+    const parent = `ses_${randomUUID()}`
+    const fixture = longParent(12_000)
+    const notice = noticeFor(runTask(parent))
     const { notifier, prompts } = notifierFor(fixture)
     using clock = movedClock()
     try {
       notifier.restoreReceipt(parent, receiptFor(parent, notice, fixture.timeOf(11_000)))
-      await notifier.flushPendingParentWake(parent)
-      expect([notifier.hasRunReceipts(parent), prompts.length]).toEqual([true, 0])
-
-      clock.ahead = 24 * 60 * 60_000
-      for (let check = 0; check < 3; check++) await notifier.flushPendingParentWake(parent)
-      expect(notifier.hasRunReceipts(parent)).toBe(false)
-      expect(prompts.map(({ body }) => body.noReply)).toEqual([true])
-      expect(prompts[0]?.body.parts[0]?.text).toContain("Already in this session")
-    } finally {
-      notifier.shutdown()
-    }
-  })
-
-  test.each([
-    { sending: "was stored", stored: true, told: "Already in this session" },
-    { sending: "got lost", stored: false, told: "These background tasks ended over a day ago" },
-  ])("#given a result sent without a turn $sending and its reminder is still owed after a day #when it is flushed #then the parent is told once and no turn is started", async ({ stored, told }) => {
-    const parent = `ses_${randomUUID()}`
-    const fixture = longParent(1_000)
-    const task = runTask(parent)
-    const notice = noticeFor(task)
-    const { notifier, prompts } = notifierFor(fixture, ({ body }) => {
-      if (!stored) return
-      const at = fixture.history.length
-      fixture.history.push({ info: { id: id(at), role: "user", time: { created: Date.now() } }, parts: body.parts.map((part, index) => ({ ...part, id: `prt_s${at}_${index}` })) })
-    })
-    using clock = movedClock()
-    try {
-      notifier.recordParentSessionActivity(parent)
       notifier.queuePendingParentWake(parent, notice, {}, true, 60_000)
+      clock.ahead = 25 * HOUR
       await notifier.flushPendingParentWake(parent)
-      expect(prompts.map(({ body }) => body.noReply)).toEqual([true])
+      expect(fixture.served.pages).toBeGreaterThanOrEqual(24)
 
-      clock.ahead = 25 * 60 * 60_000
-      for (let check = 0; check < 3; check++) await notifier.flushPendingParentWake(parent)
-      expect(prompts.map(({ body }) => body.noReply)).toEqual([true, true])
-      expect(prompts[1]?.body.parts[0]?.text).toContain(told)
-      expect(prompts[1]?.body.parts[0]?.text).toContain(task.id)
-      expect(notifier.listUndeliveredWakes().flatMap(({ notifications }) => notifications)).not.toContain(notice)
+      fixture.served.pages = 0
+      await notifier.flushPendingParentWake(parent)
+      expect(fixture.served.pages).toBeLessThan(4)
+      expect(prompts).toEqual([])
     } finally {
       notifier.shutdown()
     }
   })
 
-  test("#given the time a notice was stored by #when its receipt is gone #then the time is kept only while the run has a record", async () => {
-    const parent = `ses_${randomUUID()}`
-    const fixture = longParent(3_000)
-    const recorded = runTask(parent), other = runTask(parent)
-    const { recovery } = recoveryFor(parent, fixture)
-    finishedRun(recovery, recorded, fixture.timeOf(2_000))
-    recovery.close()
-    const { notifier } = notifierFor(fixture)
-    const known = (task: BackgroundTask) => notifier.noticeStoredBy(parent, identifyRunWakePart(parent, noticeFor(task)).key) !== undefined
-    try {
-      for (const [task, at] of [[recorded, 2_500], [other, 2_600]] as const) {
-        fixture.deliver(parent, noticeFor(task), at)
-        notifier.restoreReceipt(parent, { ...receiptFor(parent, noticeFor(task), fixture.timeOf(at)), storedBy: fixture.timeOf(at) + 100 })
-      }
-      expect([known(recorded), known(other)]).toEqual([true, true])
-      await notifier.flushPendingParentWake(parent)
-      expect(notifier.hasRunReceipts(parent)).toBe(false)
-      expect([known(recorded), known(other)]).toEqual([true, false])
-
-      new TaskRunStore().remove(parent, recorded.runId)
-      notifier.settleRunNotice(parent, noticeFor(recorded))
-      expect(known(recorded)).toBe(false)
-    } finally {
-      notifier.shutdown()
-      new TaskRunStore().remove(parent, recorded.runId)
+  describe("a receipt restored over a day old whose run has a record", () => {
+    function restored(change: (parent: string, notice: string, fixture: ReturnType<typeof longParent>) => void) {
+      const parent = `ses_${randomUUID()}`
+      const fixture = longParent(12_000)
+      const task = runTask(parent)
+      const { recovery } = recoveryFor(parent, fixture)
+      const notice = finishedRun(recovery, task, fixture.timeOf(900))
+      recovery.close()
+      change(parent, notice, fixture)
+      return { parent, fixture, task, notice }
     }
+
+    test("#given it cannot be settled #when it is checked again #then the parent is not read back to the run once more", async () => {
+      const { parent, fixture, task, notice } = restored((parent, notice, fixture) => fixture.deliver(parent, notice, 1_000, (text) => text.replace("COMPLETED", "CANCELLED")))
+      const { notifier, prompts } = notifierFor(fixture)
+      try {
+        notifier.restoreReceipt(parent, receiptFor(parent, notice, fixture.timeOf(1_000)))
+        await notifier.flushPendingParentWake(parent)
+        expect(fixture.served.pages).toBeGreaterThan(20)
+        expect(notifier.listUndeliveredWakes()[0]?.holdReason).toBe("stored-notice-conflict")
+
+        fixture.served.pages = 0
+        await notifier.flushPendingParentWake(parent)
+        expect(fixture.served.pages).toBe(0)
+        expect(notifier.listUndeliveredWakes()[0]?.holdReason).toBe("stored-notice-conflict")
+        expect(prompts).toEqual([])
+      } finally {
+        notifier.shutdown()
+        new TaskRunStore().remove(parent, task.runId)
+      }
+    })
+
+    test("#given the record goes while the parent is read back to the run only #when that read ends #then a result stored before it is not listed as lost", async () => {
+      const { parent, fixture, task, notice } = restored((parent, notice, fixture) => fixture.deliver(parent, notice, 100))
+      const { notifier, prompts } = notifierFor(fixture, undefined, { messages: async (request) => {
+        new TaskRunStore().remove(parent, task.runId)
+        return fixture.messages(request)
+      } })
+      try {
+        notifier.restoreReceipt(parent, receiptFor(parent, notice, fixture.timeOf(1_000)))
+        await notifier.flushPendingParentWake(parent)
+        await notifier.flushPendingParentWake(parent)
+        expect(prompts).toEqual([])
+        expect(notifier.listUndeliveredWakes().flatMap(({ notifications }) => notifications)).toEqual([notice])
+      } finally {
+        notifier.shutdown()
+      }
+    })
   })
 
   test("#given an old receipt is restored while the parent is read for a recent one #when that read ends #then the old result waits for its own read and is not listed as lost", async () => {
@@ -537,31 +604,6 @@ describe("a delivery whose run record is gone", () => {
     }
   })
 
-  test("#given the step that ran when a notice arrived is on the page before the limit #when the receipt is checked #then that page is read too and the notice settles", async () => {
-    const parent = `ses_${randomUUID()}`
-    const fixture = longParent(12_000)
-    const notice = noticeFor(runTask(parent))
-    const edge = 12_000 - 2 * PAGE, at = edge + 8, ends = at + 6
-    const message = (index: number) => ({ info: { id: id(index), role: "user", time: { created: fixture.timeOf(index) } }, parts: [{ id: `prt_${index}`, type: "text", text: "more" }] })
-    fixture.history[edge - 1] = { info: { id: id(edge - 1), role: "assistant", parentID: id(edge - 2), finish: "tool-calls",
-      time: { created: fixture.timeOf(edge - 1), completed: fixture.timeOf(ends) } }, parts: [{ id: "prt_tool", type: "tool", state: { status: "completed" } }] }
-    for (let index = edge; index < ends; index++) fixture.history[index] = message(index)
-    fixture.deliver(parent, notice, at)
-    fixture.history[ends] = { info: { id: id(ends), role: "assistant", parentID: id(ends - 1), finish: "stop",
-      time: { created: fixture.timeOf(ends), completed: fixture.timeOf(ends) + 500 } }, parts: [{ id: "prt_answer", type: "text", text: "done" }] }
-    const { notifier, prompts } = notifierFor(fixture)
-    try {
-      notifier.restoreReceipt(parent, { ...receiptFor(parent, notice, fixture.timeOf(at)), storedBy: fixture.timeOf(at) + 100 })
-      await notifier.flushPendingParentWake(parent)
-
-      expect(fixture.served.pages).toBe(3)
-      expect(notifier.hasRunReceipts(parent)).toBe(false)
-      expect(prompts).toEqual([])
-    } finally {
-      notifier.shutdown()
-    }
-  })
-
   test("#given a reminder was sent long after its notice #when the reminder's receipt is checked #then its own sending is the limit", async () => {
     const parent = `ses_${randomUUID()}`
     const fixture = longParent(12_000)
@@ -584,24 +626,24 @@ describe("a delivery whose run record is gone", () => {
     }
   })
 
-  test.each([
-    { answer: "accepted the sending", result: { data: {} }, known: true },
-    { answer: "failed after it", result: { error: { name: "UnknownError" } }, known: false },
-  ])("#given OpenCode $answer #when the receipt is saved #then the time it was stored by is known: $known", async ({ result, known }) => {
+  test("#given a notice stored while a step ran, by times alone #when only a newer message was answered #then it stays owed", async () => {
     const parent = `ses_${randomUUID()}`
-    const { notifier } = notifierFor(longParent(100), undefined, { promptAsync: async () => result })
+    const fixture = longParent(1_000)
+    const { notifier } = notifierFor(fixture, ({ body }) => {
+      const at = fixture.history.length, now = Date.now()
+      const step = (index: number, parentID: string, from: number, to: number, finish: string, part: object) =>
+        ({ info: { id: id(index), role: "assistant", parentID, finish, time: { created: now + from, completed: now + to } }, parts: [{ id: `prt_s${index}`, ...part }] }) as ParentWakeSessionMessage
+      fixture.history.push(step(at, id(at - 2), -1_000, 5_000, "tool-calls", { type: "tool", state: { status: "completed" } }),
+        { info: { id: id(at + 1), role: "user", time: { created: now } }, parts: body.parts.map((part, index) => ({ ...part, id: `prt_n${index}` })) },
+        { info: { id: id(at + 2), role: "user", time: { created: now + 1_000 } }, parts: [{ id: "prt_newer", type: "text", text: "more" }] },
+        step(at + 3, id(at + 2), 5_001, 6_000, "stop", { type: "text", text: "done" }))
+    })
+    const notice = noticeFor(runTask(parent))
     try {
-      const before = Date.now()
-      notifier.queuePendingParentWake(parent, noticeFor(runTask(parent)), {}, true, 60_000)
+      notifier.queuePendingParentWake(parent, notice, {}, true, 60_000)
       await notifier.flushPendingParentWake(parent)
-
-      const receipt = notifier.listUndeliveredWakes()[0]?.receipts?.[0]
-      if (!receipt) throw new Error("the sending left no receipt")
-      if (known) {
-        expect(receipt.storedBy).toBeGreaterThanOrEqual(before)
-        expect(receipt.storedBy).toBeLessThanOrEqual(Date.now())
-      } else expect(receipt.storedBy).toBeUndefined()
-      expect(receipt.neverSeen).toBe(known ? undefined : true)
+      await notifier.flushPendingParentWake(parent)
+      expect(notifier.listUndeliveredWakes()[0]).toMatchObject({ notifications: [notice], holdReason: "admitted-awaiting-consumption" })
     } finally {
       notifier.shutdown()
     }
@@ -628,9 +670,12 @@ describe("a delivery whose run record is gone", () => {
 
 describe("a delivery over a day old that is no background result", () => {
   const LOST_JOB = "<system-reminder>\n[BACKGROUND JOBS LOST]\nOpenCode stopped while a monitor was running.\n</system-reminder>"
-  const hide = (fixture: ReturnType<typeof longParent>, visible: string) => {
-    const part = fixture.history[1_000]?.parts?.[0]
-    fixture.history[1_000] = { ...fixture.history[1_000], parts: [{ ...part, synthetic: true, ignored: true }, { id: "prt_visible", type: "text", text: visible }] }
+  const reminder = (parent: string) => identifyRunWakePart(parent, LOST_JOB, KEYED_FALLBACK_POINTER)
+  /** Stores the reminder the way a batch does: hidden, beside a visible list that names it, or beside another text. */
+  const inBatch = (fixture: ReturnType<typeof longParent>, parent: string, listed: boolean) => {
+    const parts = presentRunWakeParts([{ notice: LOST_JOB, part: reminder(parent) }], false).map((part, index) => ({ ...part, id: `prt_b${index}` }))
+    fixture.history[1_000] = { ...fixture.history[1_000], parts: listed ? parts
+      : [...parts.filter(({ ignored }) => ignored), { id: "prt_visible", type: "text", text: "Review these background results." }] }
   }
   const compactAt = (fixture: ReturnType<typeof longParent>, at: number) => {
     fixture.history[at] = { info: { id: id(at), role: "user", time: { created: fixture.timeOf(at) } }, parts: [{ id: `prt_c${at}`, type: "compaction" }] }
@@ -639,78 +684,32 @@ describe("a delivery over a day old that is no background result", () => {
   }
 
   test.each([
-    { stored: "and is still visible", settled: true, repeated: false, change: () => {} },
-    { stored: "and was read before a compaction cut it away", settled: true, repeated: false, change: (fixture: ReturnType<typeof longParent>) => compactAt(fixture, 1_100) },
-    { stored: "as a hidden part of a batch with a visible text", settled: true, repeated: false, change: (fixture: ReturnType<typeof longParent>) => hide(fixture, "Review these background results.") },
-    { stored: "as a hidden part without a visible text", settled: true, repeated: true, change: (fixture: ReturnType<typeof longParent>) => hide(fixture, "") },
-    { stored: "and was cut away before anything read it", settled: true, repeated: true, change: (fixture: ReturnType<typeof longParent>) => compactAt(fixture, 1_001) },
-    { stored: "but was edited since", settled: false, repeated: false, change: (fixture: ReturnType<typeof longParent>) => {
+    { stored: "and is still visible", settled: true, change: () => {} },
+    { stored: "and was read before a compaction cut it away", settled: true, change: (fixture: ReturnType<typeof longParent>) => compactAt(fixture, 1_100) },
+    { stored: "as a hidden reminder that its batch lists", settled: true, hidden: true, change: (fixture: ReturnType<typeof longParent>, parent: string) => inBatch(fixture, parent, true) },
+    { stored: "as a hidden reminder whose list is gone from the batch", settled: false, hidden: true, change: (fixture: ReturnType<typeof longParent>, parent: string) => inBatch(fixture, parent, false) },
+    { stored: "and was cut away before anything read it", settled: false, change: (fixture: ReturnType<typeof longParent>) => compactAt(fixture, 1_001) },
+    { stored: "but was edited since", settled: false, change: (fixture: ReturnType<typeof longParent>) => {
       const part = fixture.history[1_000]?.parts?.[0]
       fixture.history[1_000] = { ...fixture.history[1_000], parts: [{ ...part, text: part?.text?.replace("a monitor", "a command") }] }
     } },
-    { stored: "but was removed or undone since", settled: true, repeated: false, change: (fixture: ReturnType<typeof longParent>) => { fixture.history.splice(1_000, 1) } },
-  ])("#given it was stored once $stored #when its receipt is checked #then settled is $settled, and repeated once without a turn is $repeated", async ({ settled, repeated, change }) => {
+    { stored: "but was removed since", settled: false, change: (fixture: ReturnType<typeof longParent>) => { fixture.history.splice(1_000, 1) } },
+  ])("#given it was stored once $stored #when its receipt is checked #then settled is $settled and nothing is sent", async ({ settled, hidden, change }) => {
     const parent = `ses_${randomUUID()}`
     const fixture = longParent(12_000)
     fixture.deliver(parent, LOST_JOB, 1_000)
-    change(fixture)
+    change(fixture, parent)
     const { notifier, prompts } = notifierFor(fixture)
     try {
-      notifier.restoreReceipt(parent, { notice: LOST_JOB, part: identifyRunWakePart(parent, LOST_JOB), shouldReply: true, dispatchedAt: fixture.timeOf(1_000) })
+      notifier.restoreReceipt(parent, { notice: LOST_JOB, part: hidden ? reminder(parent) : identifyRunWakePart(parent, LOST_JOB), shouldReply: true, dispatchedAt: fixture.timeOf(1_000) })
       await notifier.flushPendingParentWake(parent)
       expect(notifier.hasRunReceipts(parent)).toBe(!settled)
-      expect(prompts.map(({ body }) => body.noReply)).toEqual(repeated ? [true] : [])
-      if (repeated) expect(prompts[0]?.body.parts[0]?.text).toContain("OpenCode stopped while a monitor was running.")
+      expect(prompts).toEqual([])
 
       fixture.served.pages = 0
       await notifier.flushPendingParentWake(parent)
       expect(fixture.served.pages).toBe(0)
-      expect(prompts).toHaveLength(repeated ? 1 : 0)
     } finally {
-      notifier.shutdown()
-    }
-  })
-})
-
-describe("a notice over a day old that is not in its parent", () => {
-  const LOST_JOB = "<system-reminder>\n[BACKGROUND JOBS LOST]\nOpenCode stopped while a monitor was running.\n</system-reminder>"
-  const receipt = (parent: string, dispatchedAt: number) =>
-    ({ notice: LOST_JOB, part: identifyRunWakePart(parent, LOST_JOB), shouldReply: true, dispatchedAt, neverSeen: true as const })
-
-  test("#given its sending was never confirmed and no read found it #when its receipt is checked #then it is given to the parent once, without a turn", async () => {
-    const parent = `ses_${randomUUID()}`
-    const fixture = longParent(12_000)
-    const { notifier, prompts } = notifierFor(fixture)
-    try {
-      notifier.restoreReceipt(parent, receipt(parent, fixture.timeOf(1_000)))
-      for (let check = 0; check < 3; check++) await notifier.flushPendingParentWake(parent)
-
-      expect(prompts.map(({ body }) => body.noReply)).toEqual([true])
-      expect(prompts[0]?.body.parts[0]?.text).toContain("OpenCode stopped while a monitor was running.")
-      expect(notifier.hasRunReceipts(parent)).toBe(false)
-    } finally {
-      notifier.shutdown()
-    }
-  })
-
-  test("#given an earlier read had found it and a person removed it since #when a day has passed #then its receipt ends and nothing is sent", async () => {
-    const parent = `ses_${randomUUID()}`
-    const fixture = longParent(12_000)
-    fixture.deliver(parent, LOST_JOB, 11_000, undefined, false)
-    const { notifier, prompts } = notifierFor(fixture)
-    const real = Date.now
-    try {
-      notifier.restoreReceipt(parent, receipt(parent, fixture.timeOf(11_000)))
-      await notifier.flushPendingParentWake(parent)
-      expect(notifier.listUndeliveredWakes()[0]?.receipts?.[0]?.neverSeen).toBeUndefined()
-
-      fixture.history.splice(11_000, 1)
-      Date.now = () => real() + 24 * 60 * 60_000
-      for (let check = 0; check < 3; check++) await notifier.flushPendingParentWake(parent)
-      expect(notifier.hasRunReceipts(parent)).toBe(false)
-      expect(prompts).toEqual([])
-    } finally {
-      Date.now = real
       notifier.shutdown()
     }
   })

@@ -25,7 +25,7 @@ const RunningJobSchema = z.object({
   notifications: z.array(z.string()).readonly().optional(),
   receipts: z.array(z.object({
     notice: z.string(), part: z.object({ key: z.string().min(1), text: z.string() }),
-    shouldReply: z.boolean(), dispatchedAt: z.number(), storedBy: z.number().optional(), neverSeen: z.literal(true).optional(), admitOnly: z.literal(true).optional(),
+    shouldReply: z.boolean(), dispatchedAt: z.number(), admitOnly: z.literal(true).optional(),
   })).readonly().optional(),
 })
 
