@@ -71,11 +71,11 @@ function migrationWarnings(result: CodexStartupMigrationResult): readonly string
   if (result.migratedFrom.length > 0) {
     warnings.push(`omo-codex: migrated legacy configuration from ${result.migratedFrom.join(", ")}`)
   }
-  for (const migration of result.results) {
-    for (const diagnostic of migration.diagnostics) {
-      warnings.push(`omo-codex: configuration migration: ${diagnostic}`)
-    }
-  }
+  const diagnostics = [
+    ...(result.resumedDiagnostics ?? []),
+    ...result.results.flatMap((migration) => migration.diagnostics),
+  ]
+  for (const diagnostic of diagnostics) warnings.push(`omo-codex: configuration migration: ${diagnostic}`)
   return warnings
 }
 

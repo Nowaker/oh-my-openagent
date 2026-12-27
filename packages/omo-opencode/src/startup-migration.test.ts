@@ -258,12 +258,38 @@ describe("runOpenCodeStartupMigration", () => {
     // when
     const result = run(fileSystem)
 
-    // then
+    // then: the next start still says so, although the migration has run
+    const target = fileSystem.files.get(targetPath)
+    expect(run(fileSystem).sourcesLeftInPlace).toEqual([unusablePath])
+    expect(fileSystem.files.get(targetPath)).toBe(target)
     expect(result.migratedFrom).toEqual([rootSourcePath])
     expect(result.sourcesLeftInPlace).toEqual([unusablePath])
     expect(fileSystem.existsSync(rootSourcePath)).toBe(false)
     expect(fileSystem.existsSync(unusablePath)).toBe(true)
     expect(parseFile(fileSystem, targetPath)["[opencode]"]).toEqual({ disabled_hooks: ["comment-checker"] })
+  })
+
+  test("#given a crash before the run could report #when the next start goes on #then it says what the crashed run had to say", () => {
+    // given
+    const fileSystem = createFileSystem()
+    fileSystem.files.set(rootSourcePath, JSON.stringify({ disabled_hooks: ["comment-checker"], made_up_key: "a value" }))
+    const crashed = run(fileSystem, {
+      onBoundary: (boundary) => {
+        if (boundary === "source-moved") throw new Error("crash")
+      },
+    })
+    expect(crashed.error).toBe("crash")
+
+    // when
+    const resumed = run(fileSystem)
+    const after = run(fileSystem)
+
+    // then
+    expect(resumed.notImportedKeys).toEqual(["made_up_key"])
+    expect(resumed.legacyBackupPaths).toEqual([
+      `${homeDir}/.omo/migration-backup-2026-07-27T12-34-56-789Z-opencode-config/.config/opencode/oh-my-openagent.json`,
+    ])
+    expect(after.notImportedKeys).toEqual([])
   })
 
   test("#given a journal recorded the target write #when recovery crosses filesystems #then it copies the backup before evaluating migration sources", () => {

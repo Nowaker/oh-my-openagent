@@ -44,6 +44,8 @@ export type CodexConfigMigrationResult = {
   readonly error?: string
   readonly journalResumed: boolean
   readonly migratedFrom: readonly string[]
+  /** What an interrupted run had to say, of whichever edition it was. */
+  readonly resumedDiagnostics?: readonly string[]
   readonly results: readonly MigrationRunResult[]
 }
 
@@ -166,6 +168,7 @@ export function runCodexConfigMigration(options: CodexConfigMigrationOptions): C
       ...(batch.status === "locked" ? { error: "Configuration migration is already running" } : {}),
       journalResumed: batch.journalResumed,
       migratedFrom: migratedSources(batch.results),
+      ...(batch.resumedDiagnostics === undefined ? {} : { resumedDiagnostics: batch.resumedDiagnostics }),
       results: batch.results,
     }
   } catch (error) {
