@@ -73,6 +73,11 @@ The shared daemon runtime itself is configured only through `OMO_LSP_DAEMON_DIR`
 - Exit code 75 with a reason on stdout refuses the start: diagnostics answer `Not confirmed clean: <reason>`, other tools fail with the reason. Any other exit code, no reason, more than 4 KB of output, no answer within 10 seconds, or a missing executable allows it. One that is too slow or too talkative is ended together with everything it started.
 - When a directory's files need several servers and only some may start, the files of the others are listed as `Not checked: <n> files, <reason>`. They count neither as clean nor as files with errors.
 - A server that is already running keeps answering and is not asked about.
+- When a language server is refused, the daemon first ends its own servers of other workspace roots that have no request running and were not used for 2 minutes, and asks once more. The start stays refused if that was not enough. The daemon's log has one line per server, `[lsp] sent SIGKILL to the idle server <id> of <root> (pid <pid>, <n> MB when last looked at) to make room for <id> of <root>`, or `kept the idle server ...` with the reason when it was needed again or the time was over. A refused `bun check` ends nothing.
+- A server ended this way gets one SIGKILL together with its helper processes, and only while the daemon has not reaped it, so its process group can be nobody else's. Under Bun and on Windows the daemon cannot know that and ends no server for memory. It ends only servers that leave nothing half-written on disk: TypeScript 7's own, `typescript-language-server` and `pyright`, each from its npm package and started by default. One with a command, environment or options of your own stays, and so does one behind a script that hides what it starts.
+- Starts that need the check are decided one after the other, each within 12 seconds of its call; later it is refused. A server that is already running answers without waiting for any of that.
+
+TypeScript servers download no types of their own accord: automatic type acquisition is off for typescript-language-server and for TypeScript 7's own server, unless a config file changes how the server is started.
 
 Examples:
 

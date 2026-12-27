@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url"
 
 import { LspClientTransport } from "./transport.js"
+import { GENERAL_SETTINGS } from "./transport-protocol.js"
 import { TSSERVER_REQUEST_COMMAND } from "./tsserver-diagnostics.js"
 
 interface InitializeCapabilities {
@@ -102,7 +103,7 @@ export class LspClientConnection extends LspClientTransport {
     this.setDocumentFormattingSupported(supportsDocumentFormatting(result?.capabilities))
     await this.sendNotification("initialized", {})
     await this.sendNotification("workspace/didChangeConfiguration", {
-      settings: { json: { validate: { enable: true } } },
+      settings: this.server.settings ?? GENERAL_SETTINGS,
     })
   }
 }

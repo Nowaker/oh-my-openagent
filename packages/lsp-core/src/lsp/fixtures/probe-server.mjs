@@ -5,11 +5,18 @@
 //   symbol-error     answers initialize, fails documentSymbol
 //   empty-symbols    answers documentSymbol with no symbols
 //   late-symbols     answers the first documentSymbol with no symbols, later ones with one
+//   helper           exits on shutdown; its helper process ignores SIGTERM and stays connected to port argv[3]
 const mode = process.argv[2] ?? "ok";
 
 if (mode === "exit") {
 	process.stderr.write("probe-server: refusing to start\n");
 	process.exit(3);
+}
+
+if (mode === "helper") {
+	const { spawn } = await import("node:child_process");
+	const helper = `process.on("SIGTERM", () => {}); require("node:net").connect(${Number(process.argv[3])}, "127.0.0.1")`;
+	spawn(process.execPath, ["-e", helper], { stdio: "ignore" });
 }
 
 let buffer = Buffer.alloc(0);
@@ -49,6 +56,7 @@ function handle(message) {
 		return;
 	}
 	if (message.method === "shutdown") {
+		if (mode === "helper") process.exit(0);
 		send({ id: message.id, result: null });
 		return;
 	}

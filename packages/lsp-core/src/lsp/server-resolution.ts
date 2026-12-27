@@ -4,9 +4,11 @@ import { dirname, join, resolve } from "node:path"
 import { contextCwd } from "../request-context.js"
 import { getDisabledServerIds, getMergedServers, type ServerWithSource } from "./config-loader.js"
 import { withHostJsRuntime } from "./host-js-runtime.js"
+import { isProgramOf } from "./known-program.js"
 import { nativeTypescriptCommand, nativeTypescriptSearchDirectory } from "./native-typescript.js"
 import { BUILTIN_SERVERS, LSP_INSTALL_HINTS } from "./server-definitions.js"
 import { isServerInstalled, resolveServerBinary } from "./server-installation.js"
+import { NATIVE_TYPESCRIPT_SETTINGS } from "./transport-protocol.js"
 import type { ServerLookupResult } from "./types.js"
 
 /**
@@ -49,6 +51,23 @@ function applicableServers(workingDirectory: string): ServerWithSource[] {
   return getMergedServers().filter((server) => isApplicable(server, workingDirectory))
 }
 
+/**
+ * The servers that leave nothing half-written on disk whenever they end, by the npm package they come from.
+ * Checked in their sources (December 2026): pyright writes nothing by itself, and the TypeScript ones only to the
+ * cache of their type downloads, which our default start turns off. Not cleared are basedpyright, which writes
+ * its baseline straight into the project, gopls and rust-analyzer, which run `go` and `cargo`, and jdtls, which
+ * saves its workspace when it is shut down. clangd replaces its files safely, but a bare binary cannot be told.
+ */
+const PACKAGES_LEAVING_NOTHING_HALF_WRITTEN: Readonly<Record<string, string>> = {
+  typescript: "typescript-language-server",
+  pyright: "pyright",
+}
+
+/** No config file changed how the server is started: neither its command nor its environment nor its options. */
+function startsByDefault(server: ServerWithSource): boolean {
+  return server.inheritsBuiltinCommand && server.env === undefined && server.configuredInitialization === undefined
+}
+
 function usesBuiltinCommand(id: string, command: string[]): boolean {
   const builtin = BUILTIN_SERVERS[id]?.command
   return (
@@ -72,6 +91,8 @@ export function findServerForExtension(ext: string, targetPath?: string): Server
     if (!server.extensions.includes(ext)) continue
     const nativeTypescript = nativeTypescriptCommand(server, searchDirectory)
     if (nativeTypescript !== null) {
+      const [tsc = ""] = nativeTypescript
+      const known = startsByDefault(server) && isProgramOf("typescript", "tsc", tsc)
       // The builtin initialization is typescript-language-server's option set; tsc gets only
       // what a config file supplied.
       return {
@@ -83,11 +104,16 @@ export function findServerForExtension(ext: string, targetPath?: string): Server
           priority: server.priority,
           ...(server.env === undefined ? {} : { env: server.env }),
           ...(server.configuredInitialization === undefined ? {} : { initialization: server.configuredInitialization }),
+          ...(startsByDefault(server) ? { settings: NATIVE_TYPESCRIPT_SETTINGS } : {}),
+          ...(known ? { leavesNothingHalfWritten: true as const } : {}),
         },
       }
     }
     const binaryPath = resolveServerBinary(server.command, workingDirectory)
     if (binaryPath !== null) {
+      const [program = ""] = server.command
+      const packageName = startsByDefault(server) ? PACKAGES_LEAVING_NOTHING_HALF_WRITTEN[server.id] : undefined
+      const known = packageName !== undefined && isProgramOf(packageName, program, binaryPath)
       const resolvedServer = {
         id: server.id,
         command: usesBuiltinCommand(server.id, server.command)
@@ -111,6 +137,7 @@ export function findServerForExtension(ext: string, targetPath?: string): Server
         server: {
           ...resolvedServer,
           ...(server.initialization === undefined ? {} : { initialization: server.initialization }),
+          ...(known ? { leavesNothingHalfWritten: true as const } : {}),
         },
       }
     }

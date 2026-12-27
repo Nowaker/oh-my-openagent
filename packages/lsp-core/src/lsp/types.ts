@@ -14,6 +14,13 @@ export interface ResolvedServer {
   priority: number
   env?: Record<string, string>
   initialization?: Record<string, unknown>
+  /** The settings it is told, by section, instead of the general ones. */
+  settings?: Readonly<Record<string, object>>
+  /**
+   * Its end at any moment leaves nothing half-written on disk. Set by the resolution alone, and only for a
+   * program that it knows, started the way we start it by default: a name says nothing about what runs.
+   */
+  leavesNothingHalfWritten?: true
 }
 
 export interface ServerLookupInfo {

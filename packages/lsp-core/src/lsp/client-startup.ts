@@ -7,11 +7,10 @@ import type { LspClient } from "./client.js"
  * is held by its waiters, counted in `pendingWaiters` from the moment they join until each one either
  * becomes a reference or leaves. A waiter whose signal aborts (a caller cancellation or a directory
  * scan's start deadline) detaches: it stops counting and rejects at once, and never awaits a shutdown.
- * When the last waiter of a waiter-held startup leaves while it holds no reference, the manager drops
+ * When the last waiter of a startup leaves while it holds no reference, the manager drops
  * the startup from its pool (so `clientCount()` no longer counts it) and stops it as a tracked
  * tombstone, which the next getClient for that key and `stopAll()` await, so no process outlives the
- * manager. A start that fails is dropped and stopped the same way, once. A warmup startup has no waiter
- * to lose and runs to its end.
+ * manager. A start that fails is dropped and stopped the same way, once.
  *
  * States of one key: ABSENT; STARTING (N counted waiters); RESIDENT (R references, plus the counted
  * waiters of a start that just finished); STOPPING (not pooled, stop tracked in `pendingStops`).
@@ -33,22 +32,24 @@ export interface ManagedClient {
   readonly root: string
   readonly serverId: string
   readonly client: LspClient
-  /** False for a warmup startup, which no waiter holds. */
-  readonly heldByWaiters: boolean
+  /** See `ResolvedServer`. */
+  readonly leavesNothingHalfWritten: boolean
   refCount: number
   pendingWaiters: number
   lastUsedAt: number
   initPromise: Promise<void> | null
   isInitializing: boolean
   initializingSince: number | null
+  /** What its process group had in memory when the manager last looked. */
+  residentMb?: number | undefined
 }
 
 export interface StartupRequest {
   readonly key: string
   readonly root: string
   readonly serverId: string
+  readonly leavesNothingHalfWritten: boolean
   readonly client: LspClient
-  readonly heldByWaiters: boolean
 }
 
 export class ClientStartups {
@@ -103,7 +104,7 @@ export class ClientStartups {
 
   detach(managed: ManagedClient): void {
     managed.pendingWaiters--
-    if (managed.pendingWaiters === 0 && managed.refCount === 0 && managed.heldByWaiters) this.discard(managed)
+    if (managed.pendingWaiters === 0 && managed.refCount === 0) this.discard(managed)
   }
 }
 

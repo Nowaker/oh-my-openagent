@@ -1,11 +1,22 @@
 import { reportBestEffortCleanupError } from "./cleanup-errors.js"
 import { realTimerProvider } from "./timer-provider.js"
 import type { TimerProvider } from "./timer-provider.js"
-import { INIT_TIMEOUT_MS, REQUEST_TIMEOUT_MS, STOP_HARD_KILL_TIMEOUT_MS, STOP_SIGKILL_GRACE_MS } from "./constants.js"
+import {
+  INIT_TIMEOUT_MS,
+  REQUEST_TIMEOUT_MS,
+  START_DECISION_MS,
+  STOP_HARD_KILL_TIMEOUT_MS,
+  STOP_SIGKILL_GRACE_MS,
+} from "./constants.js"
 import { LspConnectionClosedError, LspProcessExitedError, LspRequestTimeoutError } from "./errors.js"
 import { JsonRpcConnection } from "./json-rpc-connection.js"
 import { type SpawnedProcess, spawnProcess } from "./process.js"
-import { createLspSpawnEnv, parseConfigurationItems, parseDiagnosticsParams } from "./transport-protocol.js"
+import {
+  createLspSpawnEnv,
+  GENERAL_SETTINGS,
+  parseConfigurationItems,
+  parseDiagnosticsParams,
+} from "./transport-protocol.js"
 import type { Diagnostic, ResolvedServer } from "./types.js"
 import type { WorkspaceApplyEditResponse } from "./workspace-mutation-controller.js"
 
@@ -152,10 +163,8 @@ export class LspClientTransport {
 
     this.connection.onRequest("workspace/configuration", (params) => {
       const items = parseConfigurationItems(params)
-      return items.map((item) => {
-        if (item.section === "json") return { validate: { enable: true } }
-        return {}
-      })
+      const settings = this.server.settings ?? GENERAL_SETTINGS
+      return items.map(({ section }) => (section === undefined ? {} : (settings[section] ?? {})))
     })
 
     this.connection.onRequest("client/registerCapability", () => null)
@@ -331,6 +340,48 @@ export class LspClientTransport {
 
     this.processExited = true
     this.diagnosticsStore.clear()
+  }
+
+  /** Whether `killGroup()` would end the server. False for one that has ended. */
+  canKillGroup(): boolean {
+    return this.isAlive() && this.proc?.ownsGroup() === true
+  }
+
+  /**
+   * Ends the server and every helper in its process group with one SIGKILL, if the group is certainly its own;
+   * says whether it did. To be called in the step after `reapingDone()`. Nothing gentler comes first: a server
+   * that exits by itself takes the proof with it that the group is ours, and a helper would stay behind.
+   */
+  killGroup(): boolean {
+    if (this.proc?.killOwnGroup() !== true) return false
+    this.processExited = true
+    return true
+  }
+
+  /** After `killGroup()`, until the server is gone. One that is partly in swap takes a while. */
+  async goneAfterKill(): Promise<void> {
+    const { proc, connection } = this
+    this.proc = null
+    this.connection = null
+    try {
+      connection?.dispose()
+    } catch (error) {
+      reportBestEffortCleanupError("connection dispose", error)
+    }
+    await this.exitsWithin(proc, START_DECISION_MS)
+    this.diagnosticsStore.clear()
+  }
+
+  private async exitsWithin(proc: SpawnedProcess | null, timeoutMs: number): Promise<void> {
+    let timer: ReturnType<TimerProvider["setTimeout"]> | undefined
+    const late = new Promise<void>((resolve) => {
+      timer = this.timerProvider.setTimeout(resolve, timeoutMs)
+    })
+    try {
+      await Promise.race([proc?.exited, late])
+    } finally {
+      if (timer !== undefined) this.timerProvider.clearTimeout(timer)
+    }
   }
 
   getStoredDiagnostics(uri: string): Diagnostic[] {
