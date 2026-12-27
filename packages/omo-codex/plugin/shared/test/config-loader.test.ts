@@ -107,7 +107,7 @@ describe("getCodexOmoConfig", () => {
     expect(result.task?.default_concurrency).toBe(7)
   })
 
-  it("#given a codex SOT setting with the wrong type #when loading config #then the value is rejected with a warning", () => {
+  it("#given a codex SOT setting with the wrong type #when loading config #then only that value is dropped, with a warning", () => {
     // given
     const homeDir = createTemporaryDirectory("omo-codex-shared-invalid-home-")
     const cwd = createTemporaryDirectory("omo-codex-shared-invalid-project-")
@@ -120,9 +120,11 @@ describe("getCodexOmoConfig", () => {
     const result = getCodexOmoConfig({ cwd, homeDir, env: {} })
 
     // then
-    expect(result.telemetry).toBeUndefined()
-    expect(result.warnings).toContain(
-      `Invalid omo config at ${join(homeDir, ".omo", "omo.jsonc")}: [codex].telemetry.enabled`,
+    expect(result.telemetry?.enabled).toBe(true)
+    expect(result.warnings).toContainEqual(
+      expect.stringContaining(
+        `Ignored invalid value in ${join(homeDir, ".omo", "omo.jsonc")}: [codex].telemetry.enabled`,
+      ),
     )
   })
 
