@@ -15,15 +15,13 @@ const OPEN = "[vibeterm_metadata]"
 const CLOSE = "[/vibeterm_metadata]"
 const SEPARATOR = "\n\n---\n\n"
 
-const CALLS: ReadonlySet<string> = new Set([
-  "background_task",
-  "background_reminder",
-  "vibeterm_monitor_event",
-  "vibeterm_bash_exit",
-  "vibeterm_bash_lines",
-])
+const CALLS = ["background_task", "background_reminder", "vibeterm_monitor_event", "vibeterm_bash_exit", "vibeterm_bash_lines"]
 
 const HEAD = /^\[vibeterm_metadata\]\n([\s\S]*?)\n\[\/vibeterm_metadata\](?=\n|$)/
+/** How a stored notice begins: `status:` right below `call:` tells it from the older blocks with the same calls. */
+const OPENING = new RegExp(`^\\[vibeterm_metadata\\]\\ncall: (?:${CALLS.join("|")})\\nstatus: `)
+/** Vibeterm's inbox puts the ticket for a delivery's own agent or model above its call. */
+const TICKET = /^(\[vibeterm_metadata\]\n)profile_override: \S+\n/
 const HIDDEN = /\n(?: {2})?(?:run|all_done): [^\n]*/g
 const FIELD = /^(- | {2})?([\w-]+): (.*)$/
 const TAGS = /\[\/?vibeterm_metadata\]|<\/?system-reminder>|<!--\s*OMO_\w+\s*-->/g
@@ -111,7 +109,7 @@ function headFields(text: string): readonly HeadField[] | undefined {
     return key !== undefined && value !== undefined ? [{ indent, key, value: unquote(value) }] : []
   })
   const top = (key: string) => fields?.find((field) => field.indent === "" && field.key === key)?.value
-  return CALLS.has(top("call") ?? "") && top("status") !== undefined ? fields : undefined
+  return CALLS.includes(top("call") ?? "") && top("status") !== undefined ? fields : undefined
 }
 
 export function isBackgroundNotice(text: string): boolean {
@@ -166,12 +164,13 @@ function shownHead(head: string): string {
 /**
  * The mark of a stored part that is a notice in this form, and the only proof that it is one: the mark holds a whole
  * head, and the text opens with that head. A text alone can be somebody's example, and a mark alone can be left over
- * on a text that was changed.
+ * on a text that was changed. OpenCode's fork (`isOmoNotice`) and Vibeterm (`backgroundNoticeMark`) decide by the same
+ * rule; `background-notice-cases.ts` holds all three to it.
  */
 export function noticeMark(part: PartLike): NoticeMark | undefined {
   const mark = isPlainRecord(part.metadata) ? part.metadata.backgroundNotice : undefined
   if (!isPlainRecord(mark) || typeof mark.head !== "string" || part.text === undefined) return undefined
-  if (HEAD.exec(mark.head)?.[0] !== mark.head || !isBackgroundNotice(mark.head) || HEAD.exec(part.text)?.[0] !== shownHead(mark.head)) return undefined
+  if (HEAD.exec(mark.head)?.[0] !== mark.head || !OPENING.test(mark.head) || HEAD.exec(part.text)?.[0] !== shownHead(mark.head)) return undefined
   return { head: mark.head, ...(mark.noReply === true ? { noReply: true as const } : {}) }
 }
 
@@ -187,12 +186,18 @@ export function noticeOfPart(part: PartLike): string | undefined {
   return mark === undefined ? undefined : `${mark.head}${part.text?.slice(shownHead(mark.head).length) ?? ""}`
 }
 
-/** The block of a notice that Vibeterm's inbox delivered: it binds the block it wrote to the text. */
+/** The block of a notice that Vibeterm's inbox delivered: it binds the whole block to a text that opens with what is shown of it. */
 function deliveredHead(part: PartLike): string | undefined {
   const envelope = isPlainRecord(part.metadata) ? part.metadata.vibeterm : undefined
   const provenance = isPlainRecord(envelope) && envelope.schema === 1 ? envelope.provenance : undefined
-  return isPlainRecord(provenance) && typeof provenance.block === "string" && provenance.modelText === part.text &&
-    isBackgroundNotice(provenance.block) ? provenance.block : undefined
+  if (!isPlainRecord(provenance) || typeof provenance.block !== "string" || part.text === undefined || provenance.modelText !== part.text) return undefined
+  const { block } = provenance
+  const shown = HEAD.exec(part.text)?.[0]
+  if (!shown || HEAD.exec(block)?.[0] !== block || !OPENING.test(shown.replace(TICKET, "$1"))) return undefined
+  // The text leaves out lines about the delivery itself; the others stand in their order.
+  const lines = block.split("\n")
+  let at = 0
+  return shown.split("\n").every((line) => (at = lines.indexOf(line, at) + 1) > 0) ? block : undefined
 }
 
 export function isDeliveredNotice(part: PartLike): boolean {
