@@ -30,6 +30,8 @@ export type DiscoveredLegacyConfigSource = {
   readonly configPath: string
   readonly isActiveProfile?: boolean
   readonly kind: LegacyConfigSourceKind
+  /** Where the file is really kept: `file` when `path` itself is a link, `directory` when a folder on the way is one. */
+  readonly link?: "directory" | "file"
   readonly path: string
   readonly precedence: number
   readonly profile?: string

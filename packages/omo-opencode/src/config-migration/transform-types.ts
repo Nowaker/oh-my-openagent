@@ -1,3 +1,5 @@
+import type { MigrationSourceLeftInPlace } from "@oh-my-opencode/omo-config-core"
+
 import type { DiscoveredLegacyConfigSource } from "./types"
 
 export type LoadedLegacyConfigSource = {
@@ -8,7 +10,7 @@ export type LoadedLegacyConfigSource = {
 export type ConfigMigrationTransformResult = {
   readonly diagnostics: readonly string[]
   readonly document: Record<string, unknown>
-  readonly sourcesLeftInPlace?: readonly string[]
+  readonly sourcesLeftInPlace?: readonly MigrationSourceLeftInPlace[]
 }
 
 export type OpenCodeTransformScope =

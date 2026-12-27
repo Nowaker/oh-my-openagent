@@ -29,7 +29,8 @@ export function hostPathOperations(options: ConfigMigrationDiscoveryOptions): Co
   return usesWindowsPathSemantics(options) ? win32 : options.pathOperations
 }
 
-function comparisonPath(path: string, options: ConfigMigrationDiscoveryOptions): string {
+/** `pathKey` of a path taken as it is, without following links. */
+export function unresolvedPathKey(path: string, options: ConfigMigrationDiscoveryOptions): string {
   return usesWindowsPathSemantics(options) ? path.replaceAll("\\", "/").toLowerCase() : path
 }
 
@@ -53,7 +54,18 @@ export function canonicalPath(path: string, options: ConfigMigrationDiscoveryOpt
 }
 
 export function pathKey(path: string, options: ConfigMigrationDiscoveryOptions): string {
-  return comparisonPath(canonicalPath(path, options), options)
+  return unresolvedPathKey(canonicalPath(path, options), options)
+}
+
+/** Whether a folder is a link or lies behind one. A link above the home directory moves all of it and does not count. */
+export function isBehindLink(directory: string, options: ConfigMigrationDiscoveryOptions): boolean {
+  const pathOperations = hostPathOperations(options)
+  const relative = pathOperations.relative(options.homeDir, directory)
+  const expected =
+    relative.startsWith("..") || pathOperations.isAbsolute(relative)
+      ? pathOperations.resolve(directory)
+      : pathOperations.join(canonicalPath(options.homeDir, options), relative)
+  return pathKey(directory, options) !== unresolvedPathKey(expected, options)
 }
 
 export function configPaths(directory: string, options: ConfigMigrationDiscoveryOptions): readonly string[] {
