@@ -1,5 +1,5 @@
 import { isSyntheticOrInternalUserMessage, log, normalizeSDKResponse } from "../../shared"
-import { noticeField } from "@oh-my-opencode/utils/background-notice"
+import { storedNoticeField } from "@oh-my-opencode/utils/background-notice"
 import { latestAssistantTurnBlocksInternalPrompt } from "@oh-my-opencode/utils/prompt-async-gate/pending-tool-turn"
 import type { DispatchedMonitorOutput, MonitorPromptClient, MonitorSessionMessage } from "./output-injector-types"
 
@@ -118,7 +118,8 @@ function monitorMessageContainsBatch(message: MonitorSessionMessage, output: Dis
     message.parts?.some(
       (part) =>
         typeof part.text === "string" &&
-        (noticeField(part.text, "id") === output.record.id && noticeField(part.text, "batch") === String(output.batch.batchSeq) ||
+        (storedNoticeField(part, "call") === "vibeterm_monitor_event" && storedNoticeField(part, "id") === output.record.id &&
+          storedNoticeField(part, "batch") === String(output.batch.batchSeq) ||
         /^<system-reminder>\n\[MONITOR [A-Z]+\]/.test(part.text) &&
         part.text.includes(monitorMarker) &&
         part.text.includes(batchMarker)),

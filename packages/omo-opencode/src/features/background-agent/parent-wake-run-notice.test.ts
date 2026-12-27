@@ -57,6 +57,35 @@ test("is stored without its run ID or a marker in the text, and found again by i
   expect(oldResultStanding(PARENT, RUNS[0], { messages, complete: true }, notice)).toBe("visible")
 })
 
+test("conflicts with a stored notice whose head differs only in the lines its text leaves out", () => {
+  const notice = taskNotice()
+  const { part } = stored(notice, false)
+  const other = runWakePromptPart(identifyRunWakePart(PARENT, notice.replace(`run: ${RUNS[0]}`, `run: ${RUNS[1]}`)), false)
+  const messages = [{ info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ ...other, id: "prt_1", metadata: { ...other.metadata, omoParentWake: part.metadata.omoParentWake } }] }]
+  const { mark: _mark, ...takenOver } = identifyRunWakePart(PARENT, notice)
+
+  expect(other.text).toBe(part.text)
+  expect(storedRunNotice(identifyRunWakePart(PARENT, notice), messages)).toBe("conflicting")
+  expect(storedRunNotice(takenOver, messages, undefined, notice)).toBe("conflicting")
+})
+
+test("a question that opens with an example of this form counts as the person's own words", () => {
+  const notice = taskNotice()
+  const displacedBy = (part: object) => {
+    const evidence: { displacedToolReply?: boolean } = {}
+    storedRunNotice(identifyRunWakePart(PARENT, notice), [...stored(notice, false).messages,
+      { info: { id: "msg_a", role: "assistant", parentID: "msg_1", finish: "tool-calls", time: { created: 10, completed: 20 } },
+        parts: [{ type: "tool", state: { status: "completed", time: { start: 11, end: 12 } } }] },
+      { info: { id: "msg_new", role: "user", time: { created: 25 } }, parts: [{ id: "prt_new", type: "text", ...part }] },
+      { info: { id: "msg_b", role: "assistant", parentID: "msg_new", finish: "stop", time: { created: 26, completed: 30 } }, parts: [{ type: "text", text: "Done" }] },
+    ], evidence)
+    return evidence.displacedToolReply
+  }
+
+  expect(displacedBy({ text: `${taskNotice("failed")}\n\nWhat does this mean?` })).toBe(true)
+  expect(displacedBy(runWakePromptPart(identifyRunWakePart(PARENT, taskNotice("failed")), false))).toBe(false)
+})
+
 test("one reminder names the tasks of a notice in this form", () => {
   const pointer = identifyRunWakePart(PARENT, taskNotice(), recoveryPointerText(RUNS[0]))
   expect(isRunRecoveryPointer(pointer.text)).toBe(true)

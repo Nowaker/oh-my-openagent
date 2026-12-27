@@ -41,7 +41,7 @@ describe("pollSyncSession internal all-complete wakes", () => {
 
   test.each([
     ["in its text", { text: internalAllCompleteWake }],
-    ["in its metadata", { text: "done", metadata: { backgroundNotice: { noReply: true,
+    ["in its metadata", { text: "[vibeterm_metadata]\ncall: background_task\nstatus: completed\n[/vibeterm_metadata]", metadata: { backgroundNotice: { noReply: true,
       head: "[vibeterm_metadata]\ncall: background_task\nstatus: completed\nall_done: true\n[/vibeterm_metadata]" } } }],
   ])("#given terminal assistant turn followed by internal all-complete wake, marked %s #when polling #then the sync task completes", async (_where, wake) => {
     // given

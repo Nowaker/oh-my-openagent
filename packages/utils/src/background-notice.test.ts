@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
-  formatBackgroundNotice, groupBody, isBackgroundNotice, isDeliveredNotice, noticeField, noticeJobs, noticeMark, noticeOfPart, noticeWire,
+  formatBackgroundNotice, groupBody, isBackgroundNotice, isDeliveredNotice, noticeField, noticeJobs, noticeMark, noticeMetadata, noticeOfPart, noticeWire,
+  storedNoticeField,
 } from "./background-notice"
 
 const RUN = "00000000-0000-4000-8000-000000000001"
@@ -79,8 +80,19 @@ describe("what is sent", () => {
     expect(noticeMark({ text: noticeWire(NOTICE)?.text })).toBeUndefined()
   })
 
-  test("is not taken for the notice when the text's head is another one", () => {
-    expect(noticeOfPart({ ...sent(NOTICE), text: sent(NOTICE).text?.replace("completed", "failed") })).toBeUndefined()
+  test.each([
+    ["the text's head is another one", { text: sent(NOTICE).text?.replace("completed", "failed") }],
+    ["the text has no head any more", { text: "Look at this instead" }],
+    ["the head stands further down", { text: `See:\n${sent(NOTICE).text}` }],
+    ["the mark holds no head", { metadata: { backgroundNotice: { head: "h", noReply: true } } }],
+    ["the mark holds more than a head", { metadata: { backgroundNotice: { head: NOTICE, noReply: true } } }],
+    ["nothing marks it", { metadata: undefined }],
+  ])("is not taken for a notice when %s", (_what, change) => {
+    const part = { ...sent(NOTICE, true), ...change }
+    expect(noticeMark(part)).toBeUndefined()
+    expect(noticeOfPart(part)).toBeUndefined()
+    expect(noticeMetadata(part)).toEqual({})
+    expect(storedNoticeField(part, "id")).toBeUndefined()
   })
 })
 
@@ -88,6 +100,7 @@ test("a notice Vibeterm's inbox delivered is known by the block bound to its tex
   const text = noticeWire(NOTICE)?.text ?? ""
   const metadata = (modelText: string, block = text.split("\n\n---\n\n")[0]) => ({ vibeterm: { schema: 1, provenance: { modelText, block, entries: [] } } })
   expect(isDeliveredNotice({ text, metadata: metadata(text) })).toBe(true)
+  expect(storedNoticeField({ text, metadata: metadata(text) }, "id")).toBe("bg_1")
   expect(isDeliveredNotice({ text, metadata: metadata(`${text}!`) })).toBe(false)
   expect(isDeliveredNotice({ text, metadata: metadata(text, "[vibeterm_metadata]\ncall: vibeterm_prompt_session\n[/vibeterm_metadata]") })).toBe(false)
 })

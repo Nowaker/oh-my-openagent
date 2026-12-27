@@ -144,6 +144,8 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
     explicitFailure?: boolean
     failedAt?: number
   }>()
+  // What the text leaves out counts too. A receipt taken over from another process has no mark, but its notice does.
+  const head = identity.mark?.head ?? (notice !== undefined && identity.text === shownNotice(notice) ? noticeWire(notice)?.mark.head : undefined)
   let unidentified = false
   let consumed = false
   for (const message of messages) {
@@ -180,7 +182,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
       const payload = role === "user" && typeof text === "string" && isSyntheticOrInternalTextPart(part)
         ? stripInternalInitiatorMarkers(text) : undefined
       if (part.metadata?.omoParentWake === identity.key) {
-        if (text === undefined || payload === undefined || !isTextAsSent(payload, identity.text) || !isShownToModel(part, message.parts ?? [], notice) || !messageID || !part.id || admitted.size > 0) return "conflicting"
+        if (text === undefined || payload === undefined || !isTextAsSent(payload, identity.text) || (head !== undefined && noticeMark(part)?.head !== head) || !isShownToModel(part, message.parts ?? [], notice) || !messageID || !part.id || admitted.size > 0) return "conflicting"
         admitted.set(messageID, { noReply: isNoReplyTextPart(part) })
       } else if (payload === identity.text && part.metadata?.omoParentWake === undefined) {
         unidentified = true
@@ -284,7 +286,7 @@ function toolReplyWasDisplaced(messages: readonly ParentWakeSessionMessage[], ad
 
 function isIndependentInput(parts: ParentWakeSessionMessage["parts"]): boolean {
   if (!parts?.length || parts.some((part) => part.metadata?.omoParentWake !== undefined || noticeMark(part) !== undefined ||
-    (typeof part.text === "string" && isRunWakeNotice(part.text)))) return false
+    (typeof part.text === "string" && !isBackgroundNotice(part.text) && isRunWakeNotice(part.text)))) return false
   const visible = parts.filter((part) => part.type === "text" && part.text?.trim() &&
     (part.ignored == null || part.ignored === false) && !isSyntheticOrInternalTextPart(part))
   const [main] = visible

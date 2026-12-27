@@ -153,14 +153,25 @@ export interface NoticeMark {
 export function noticeWire(notice: string): { readonly text: string; readonly mark: NoticeMark } | undefined {
   if (!isBackgroundNotice(notice)) return undefined
   const head = HEAD.exec(notice)?.[0] ?? ""
-  return { text: `${head.replace(HIDDEN, "")}${notice.slice(head.length)}`, mark: { head } }
+  return { text: `${shownHead(head)}${notice.slice(head.length)}`, mark: { head } }
 }
 
 type PartLike = { readonly text?: string; readonly metadata?: unknown }
 
+/** What of a head the text shows. */
+function shownHead(head: string): string {
+  return head.replace(HIDDEN, "")
+}
+
+/**
+ * The mark of a stored part that is a notice in this form, and the only proof that it is one: the mark holds a whole
+ * head, and the text opens with that head. A text alone can be somebody's example, and a mark alone can be left over
+ * on a text that was changed.
+ */
 export function noticeMark(part: PartLike): NoticeMark | undefined {
   const mark = isPlainRecord(part.metadata) ? part.metadata.backgroundNotice : undefined
-  if (!isPlainRecord(mark) || typeof mark.head !== "string") return undefined
+  if (!isPlainRecord(mark) || typeof mark.head !== "string" || part.text === undefined) return undefined
+  if (HEAD.exec(mark.head)?.[0] !== mark.head || !isBackgroundNotice(mark.head) || HEAD.exec(part.text)?.[0] !== shownHead(mark.head)) return undefined
   return { head: mark.head, ...(mark.noReply === true ? { noReply: true as const } : {}) }
 }
 
@@ -173,15 +184,22 @@ export function noticeMetadata(part: PartLike): { metadata: { backgroundNotice: 
 /** The whole notice a stored part was sent for, or undefined when it holds none in this form. */
 export function noticeOfPart(part: PartLike): string | undefined {
   const mark = noticeMark(part)
-  const shown = part.text === undefined ? undefined : HEAD.exec(part.text)?.[0]
-  if (mark === undefined || shown === undefined || part.text === undefined || mark.head.replace(HIDDEN, "") !== shown) return undefined
-  return `${mark.head}${part.text.slice(shown.length)}`
+  return mark === undefined ? undefined : `${mark.head}${part.text?.slice(shownHead(mark.head).length) ?? ""}`
 }
 
-/** Whether Vibeterm's inbox delivered this part as such a notice: it binds the block it wrote to the text. */
-export function isDeliveredNotice(part: PartLike): boolean {
+/** The block of a notice that Vibeterm's inbox delivered: it binds the block it wrote to the text. */
+function deliveredHead(part: PartLike): string | undefined {
   const envelope = isPlainRecord(part.metadata) ? part.metadata.vibeterm : undefined
   const provenance = isPlainRecord(envelope) && envelope.schema === 1 ? envelope.provenance : undefined
   return isPlainRecord(provenance) && typeof provenance.block === "string" && provenance.modelText === part.text &&
-    isBackgroundNotice(provenance.block)
+    isBackgroundNotice(provenance.block) ? provenance.block : undefined
+}
+
+export function isDeliveredNotice(part: PartLike): boolean {
+  return deliveredHead(part) !== undefined
+}
+
+/** A field from the head of a stored part, whoever delivered the notice; undefined for a part that is not proven to be one. */
+export function storedNoticeField(part: PartLike, key: string): string | undefined {
+  return noticeField(noticeMark(part)?.head ?? deliveredHead(part) ?? "", key)
 }
