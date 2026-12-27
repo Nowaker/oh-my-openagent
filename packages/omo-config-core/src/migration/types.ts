@@ -68,6 +68,8 @@ export type MigrationPlan = {
    */
   readonly shouldRun?: (target: Readonly<Record<string, unknown>>) => boolean
   readonly sources: readonly MigrationSourceDescriptor[]
+  /** Reported, with nothing written, by a run that finds sources although the target already carries this migration's marker. */
+  readonly leftoverDiagnostics?: readonly string[]
   readonly targetPath: string
   readonly transform: MigrationTransform
 }
@@ -79,6 +81,7 @@ export type RunMigrationOptions = {
   readonly id: string
   readonly isProcessAlive?: (pid: number) => boolean
   readonly leaseDurationMs?: number
+  readonly leftoverDiagnostics?: MigrationPlan["leftoverDiagnostics"]
   readonly mode?: "merge" | "replace-target"
   readonly onBoundary?: (boundary: MigrationBoundary) => void
   readonly pid?: number
@@ -108,7 +111,7 @@ export type MigrationRunResult = {
 
 export type RunMigrationsOptions = Omit<
   RunMigrationOptions,
-  "id" | "mode" | "shouldRun" | "sources" | "targetPath" | "transform"
+  "id" | "leftoverDiagnostics" | "mode" | "shouldRun" | "sources" | "targetPath" | "transform"
 > & {
   readonly afterMigrations?: (results: readonly MigrationRunResult[]) => void
   readonly discover: () => readonly MigrationPlan[]
@@ -119,6 +122,9 @@ export type MigrationBatchRunResult = {
   readonly journalResumed: boolean
   /** The pre-write copy a resumed journal's target write kept, when it rewrote an existing target. */
   readonly resumedTargetBackupPath?: string
+  /** What the interrupted run had to say, which nobody has seen, and where it backed its sources up. */
+  readonly resumedDiagnostics?: readonly string[]
+  readonly resumedSourceBackupPaths?: readonly string[]
   readonly results: readonly MigrationRunResult[]
   readonly status: "completed" | "locked"
 }

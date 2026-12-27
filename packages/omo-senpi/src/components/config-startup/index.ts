@@ -42,6 +42,9 @@ export type SenpiStartupMigrationResult = {
   readonly error?: string
   readonly journalResumed: boolean
   readonly migratedFrom: readonly string[]
+  /** What an interrupted run had to say, and where it backed its sources up. */
+  readonly resumedBackupPaths?: readonly string[]
+  readonly resumedDiagnostics?: readonly string[]
   readonly results: readonly MigrationRunResult[]
 }
 
@@ -122,6 +125,8 @@ export function runSenpiStartupMigration(options: SenpiStartupMigrationOptions):
       ...(batch.status === "locked" ? { error: "Configuration migration is already running" } : {}),
       journalResumed: batch.journalResumed,
       migratedFrom: migratedSources(batch.results),
+      ...(batch.resumedDiagnostics === undefined ? {} : { resumedDiagnostics: batch.resumedDiagnostics }),
+      ...(batch.resumedSourceBackupPaths === undefined ? {} : { resumedBackupPaths: batch.resumedSourceBackupPaths }),
       results: batch.results,
     }
   } catch (error) {
@@ -189,18 +194,22 @@ export function notificationMessages(
     })
   else if (migration.journalResumed)
     messages.push({ message: "OmO Native: recovered an interrupted configuration migration", type: "info" })
-  const migrationDiagnostics = migration.results.flatMap((result) => result.diagnostics)
+  const migrationDiagnostics = [
+    ...(migration.resumedDiagnostics ?? []),
+    ...migration.results.flatMap((result) => result.diagnostics),
+  ]
   if (migrationDiagnostics.length > 0) {
     // The keys the transform dropped still live in the migrated sources' backups; name that place
     // once so a dropped setting has an address to recover from (#10974).
     const droppedKeys = migrationDiagnostics.some((diagnostic) => diagnostic.startsWith("not imported: "))
     const backups = droppedKeys
       ? [
-          ...new Set(
-            migration.results.flatMap((result) =>
+          ...new Set([
+            ...(migration.resumedBackupPaths ?? []),
+            ...migration.results.flatMap((result) =>
               result.status === "migrated" ? (result.preview?.backupMoves.map((move) => move.to) ?? []) : [],
             ),
-          ),
+          ]),
         ].sort()
       : []
     const backupSuffix = backups.length > 0 ? `; backup: ${backups.join(", ")}` : ""

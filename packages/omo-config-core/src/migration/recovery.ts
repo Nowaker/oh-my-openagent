@@ -34,7 +34,14 @@ export function resumeMigrationJournal(input: {
   readonly process: MigrationProcess
   readonly renewLock: () => void
   readonly writeTarget: MigrationTargetWriter
-}): { readonly resumed: boolean; readonly targetBackupPath?: string } {
+}):
+  | { readonly resumed: false; readonly targetBackupPath?: undefined }
+  | {
+      readonly resumed: true
+      readonly diagnostics: readonly string[]
+      readonly sourceBackupPaths: readonly string[]
+      readonly targetBackupPath?: string
+    } {
   const read = readMigrationJournal(input.fileSystem, input.env)
   if (read === null) return { resumed: false }
   let journal = read
@@ -101,5 +108,10 @@ export function resumeMigrationJournal(input: {
     (journal.targetBackupPath !== undefined && input.fileSystem.existsSync(journal.targetBackupPath)
       ? journal.targetBackupPath
       : undefined)
-  return targetBackupPath === undefined ? { resumed: true } : { resumed: true, targetBackupPath }
+  return {
+    resumed: true,
+    diagnostics: journal.diagnostics,
+    sourceBackupPaths: journal.backupMoves.map((move) => move.to),
+    ...(targetBackupPath === undefined ? {} : { targetBackupPath }),
+  }
 }

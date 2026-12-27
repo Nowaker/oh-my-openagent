@@ -4,7 +4,7 @@ import { discoverLegacyConfigGroups, CONFIG_JSONC_MIGRATION_ID, OPENCODE_CONFIG_
 import { canonicalPath, discoveryFileSystem, hostPathOperations, pathKey, projectDirectories } from "./discovery-paths"
 import { mergeRecords } from "./record-values"
 import { transformConfigJsoncSources } from "./transform-config-jsonc"
-import { transformOpenCodeSources } from "./transform-opencode"
+import { LEFT_IN_PLACE_PREFIX, transformOpenCodeSources } from "./transform-opencode"
 import { REASONING_UNIFICATION_MIGRATION_ID, transformReasoningUnification } from "./reasoning-unification"
 import { CATEGORY_DEEP_SPLIT_MIGRATION_ID, transformCategoryDeepSplit } from "./category-deep-split"
 import { HARNESS_NATIVE_RENAME_MIGRATION_ID, transformHarnessNativeRename } from "./harness-native-rename"
@@ -20,6 +20,7 @@ import type { ConfigMigrationTransformResult, OpenCodeTransformScope } from "./t
 export type LegacyConfigMigrationPlan = {
   readonly id: string
   readonly inspect: (sources: Parameters<MigrationTransform>[0]) => ConfigMigrationTransformResult
+  readonly leftoverDiagnostics?: readonly string[]
   readonly mode?: "merge" | "replace-target"
   readonly shouldRun?: (target: Readonly<Record<string, unknown>>) => boolean
   readonly sources: readonly MigrationSourceDescriptor[]
@@ -71,6 +72,10 @@ function descriptors(
   }))
 }
 
+function leftoverDiagnostics(sources: readonly DiscoveredLegacyConfigSource[]): readonly string[] {
+  return sources.filter(({ kind }) => kind !== "migration-sidecar").map(({ path }) => `${LEFT_IN_PLACE_PREFIX}${path}`)
+}
+
 function openCodeInspection(
   input: OpenCodePlanInput,
   loaded: Parameters<MigrationTransform>[0],
@@ -96,6 +101,7 @@ function openCodePlan(
   return {
     id: OPENCODE_CONFIG_MIGRATION_ID,
     inspect: (loaded) => openCodeInspection(input, loaded),
+    leftoverDiagnostics: leftoverDiagnostics(input.sources),
     sources: descriptors(input.sources, options, timestamp),
     targetPath: input.targetPath,
     transform: (loaded) => openCodeInspection(input, loaded),
@@ -238,6 +244,7 @@ export function createLegacyConfigMigrationPlans(
             id: CONFIG_JSONC_MIGRATION_ID,
             inspect: (loaded: Parameters<MigrationTransform>[0]) =>
               transformConfigJsoncSources({ discovered: configJsoncGroup.sources, sources: loaded }),
+            leftoverDiagnostics: leftoverDiagnostics(configJsoncGroup.sources),
             sources: descriptors(configJsoncGroup.sources, options, timestamp),
             targetPath: userTargetPath,
             transform: (loaded: Parameters<MigrationTransform>[0]) =>

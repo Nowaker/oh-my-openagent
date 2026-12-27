@@ -2,6 +2,7 @@ import { posix } from "node:path"
 
 import {
   runMigrations,
+  type MigrationBatchRunResult,
   type MigrationBoundary,
   type MigrationClock,
   type MigrationEnvironment,
@@ -51,6 +52,8 @@ export type OpenCodeStartupMigrationResult = {
   /** Every pre-write copy of an existing target this run kept, including one a resumed journal kept. */
   readonly targetBackupPaths: readonly string[]
   readonly resumedTargetBackupPath?: string
+  /** What an interrupted run had to say; `results` holds only this run's. */
+  readonly resumedDiagnostics?: readonly string[]
 }
 
 function homeDirectory(options: OpenCodeStartupMigrationOptions): string {
@@ -70,29 +73,22 @@ function uniqueSources(results: readonly MigrationRunResult[]): readonly string[
   ].sort()
 }
 
-function reported(results: readonly MigrationRunResult[], prefix: string): readonly string[] {
+function reported(diagnostics: readonly string[], prefix: string): readonly string[] {
   const values = new Set(
-    results
-      .flatMap((result) => result.diagnostics)
-      .filter((diagnostic) => diagnostic.startsWith(prefix))
-      .map((diagnostic) => diagnostic.slice(prefix.length)),
+    diagnostics.filter((diagnostic) => diagnostic.startsWith(prefix)).map((diagnostic) => diagnostic.slice(prefix.length)),
   )
   return [...values].sort()
 }
 
-function legacyBackupPaths(results: readonly MigrationRunResult[]): readonly string[] {
+function legacyBackupPaths(batch: MigrationBatchRunResult): readonly string[] {
   return [
-    ...new Set(
-      results.flatMap((result) =>
+    ...new Set([
+      ...(batch.resumedSourceBackupPaths ?? []),
+      ...batch.results.flatMap((result) =>
         result.status === "migrated" ? (result.preview?.backupMoves.map((move) => move.to) ?? []) : [],
       ),
-    ),
+    ]),
   ].sort()
-}
-
-function skippedConflictCount(results: readonly MigrationRunResult[]): number {
-  return results.flatMap((result) => result.diagnostics).filter((diagnostic) => diagnostic.startsWith("skipped:"))
-    .length
 }
 
 export function runOpenCodeStartupMigration(options: OpenCodeStartupMigrationOptions): OpenCodeStartupMigrationResult {
@@ -134,20 +130,25 @@ export function runOpenCodeStartupMigration(options: OpenCodeStartupMigrationOpt
         }),
     })
     const migratedFrom = uniqueSources(batch.results)
+    const diagnostics = [
+      ...(batch.resumedDiagnostics ?? []),
+      ...batch.results.flatMap((result) => result.diagnostics),
+    ]
     const targetBackupPaths = [
       ...(batch.resumedTargetBackupPath === undefined ? [] : [batch.resumedTargetBackupPath]),
       ...batch.results.flatMap((result) => (result.targetBackupPath === undefined ? [] : [result.targetBackupPath])),
     ]
     return {
       journalResumed: batch.journalResumed,
-      legacyBackupPaths: legacyBackupPaths(batch.results),
+      legacyBackupPaths: legacyBackupPaths(batch),
       migratedFrom,
-      notImportedKeys: reported(batch.results, NOT_IMPORTED_PREFIX),
-      sourcesLeftInPlace: reported(batch.results, LEFT_IN_PLACE_PREFIX),
+      notImportedKeys: reported(diagnostics, NOT_IMPORTED_PREFIX),
+      sourcesLeftInPlace: reported(diagnostics, LEFT_IN_PLACE_PREFIX),
       reloadRequired: batch.journalResumed || migratedFrom.length > 0,
       results: batch.results,
-      skippedConflictCount: skippedConflictCount(batch.results),
+      skippedConflictCount: diagnostics.filter((diagnostic) => diagnostic.startsWith("skipped:")).length,
       targetBackupPaths,
+      ...(batch.resumedDiagnostics === undefined ? {} : { resumedDiagnostics: batch.resumedDiagnostics }),
       ...(batch.resumedTargetBackupPath === undefined
         ? {}
         : { resumedTargetBackupPath: batch.resumedTargetBackupPath }),

@@ -38,6 +38,12 @@ function reports(result: ReturnType<typeof runOpenCodeStartupMigration>): readon
   }))
 }
 
+function diagnosticLine(diagnostic: string): string {
+  return diagnostic.startsWith(NOT_IMPORTED_PREFIX) || diagnostic.startsWith(LEFT_IN_PLACE_PREFIX)
+    ? diagnostic
+    : `conflict: ${diagnostic}`
+}
+
 function printText(report: readonly MigrationReport[], output: (line: string) => void): void {
   for (const entry of report) {
     output(`status: ${entry.status}`)
@@ -45,12 +51,7 @@ function printText(report: readonly MigrationReport[], output: (line: string) =>
     if (entry.targetBackupPath !== undefined) output(`backup: ${entry.targetBackupPath}`)
     if (entry.settings !== undefined) output(`settings: ${entry.settings.join(", ")}`)
     if (entry.movePlan.length > 0) output(`move-plan: ${JSON.stringify(entry.movePlan, null, 2)}`)
-    for (const diagnostic of entry.diagnostics)
-      output(
-        diagnostic.startsWith(NOT_IMPORTED_PREFIX) || diagnostic.startsWith(LEFT_IN_PLACE_PREFIX)
-          ? diagnostic
-          : `conflict: ${diagnostic}`,
-      )
+    for (const diagnostic of entry.diagnostics) output(diagnosticLine(diagnostic))
   }
 }
 
@@ -72,6 +73,7 @@ export function runConfigMigrate(options: ConfigMigrateOptions = {}): number {
     journalResumed: result.journalResumed,
     migratedFrom: result.migratedFrom,
     migrations: report,
+    ...(result.resumedDiagnostics === undefined ? {} : { resumedDiagnostics: result.resumedDiagnostics }),
     skippedConflictCount: result.skippedConflictCount,
     targetBackupPaths: result.targetBackupPaths,
   }
@@ -83,6 +85,7 @@ export function runConfigMigrate(options: ConfigMigrateOptions = {}): number {
   } else {
     if (result.journalResumed) output("Recovered pending migration journal.")
     if (result.resumedTargetBackupPath !== undefined) output(`backup: ${result.resumedTargetBackupPath}`)
+    for (const diagnostic of result.resumedDiagnostics ?? []) output(diagnosticLine(diagnostic))
     printText(report, output)
     if (report.every((entry) => entry.status === "skipped" && entry.diagnostics.length === 0))
       output("Nothing to migrate.")

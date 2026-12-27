@@ -167,7 +167,8 @@ function executePlan(input: {
       target,
     })
   ) {
-    return { diagnostics: [], journalResumed, status: "skipped" }
+    const leftovers = existingSources.length > 0 ? plan.leftoverDiagnostics : undefined
+    return { diagnostics: leftovers ?? [], journalResumed, status: "skipped" }
   }
 
   const loaded = replaceTarget ? [{ path: plan.targetPath, value: target }] : loadSources(existingSources, fileSystem)
@@ -292,6 +293,9 @@ export function runMigrations(options: RunMigrationsOptions): MigrationBatchRunR
     return {
       journalResumed,
       ...(resumed.targetBackupPath === undefined ? {} : { resumedTargetBackupPath: resumed.targetBackupPath }),
+      ...(resumed.resumed
+        ? { resumedDiagnostics: resumed.diagnostics, resumedSourceBackupPaths: resumed.sourceBackupPaths }
+        : {}),
       results,
       status: "completed",
     }

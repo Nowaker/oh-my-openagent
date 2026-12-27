@@ -4,7 +4,7 @@ import type { LegacyConfigMigrationPlan } from "./migration-plans"
 
 export type ExecuteLegacyConfigMigrationPlanOptions = Omit<
   RunMigrationOptions,
-  "id" | "sources" | "targetPath" | "transform"
+  "id" | "leftoverDiagnostics" | "sources" | "targetPath" | "transform"
 >
 
 export function executeLegacyConfigMigrationPlan(
