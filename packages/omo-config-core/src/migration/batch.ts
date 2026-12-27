@@ -230,8 +230,6 @@ function executePlan(input: {
   input.onBoundary?.("target-recorded")
   for (const move of targetRecorded.backupMoves) {
     input.renewLock()
-    if (fileSystem.existsSync(move.to))
-      throw new MigrationTransactionError(`Migration backup path already exists: ${move.to}`)
     moveMigrationBackup(fileSystem, move)
     input.onBoundary?.("source-moved")
     Object.assign(targetRecorded, { completedMoves: [...targetRecorded.completedMoves, move.from] })

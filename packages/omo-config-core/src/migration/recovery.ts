@@ -86,15 +86,12 @@ export function resumeMigrationJournal(input: {
     if (targetRecorded.completedMoves.includes(move.from)) continue
     input.renewLock()
     if (input.fileSystem.existsSync(move.from)) {
-      // A link whose copy was made before the crash still has to go; the same copy may be made again.
+      // The crashed run had copied it and only the source was left to remove.
       const copied =
-        move.viaLink === true &&
         input.fileSystem.existsSync(move.to) &&
         input.fileSystem.readFileSync(move.to, "utf-8") === input.fileSystem.readFileSync(move.from, "utf-8")
-      if (input.fileSystem.existsSync(move.to) && !copied) {
-        throw new MigrationTransactionError(`Migration backup path already exists: ${move.to}`)
-      }
-      moveMigrationBackup(input.fileSystem, move)
+      if (copied) input.fileSystem.unlinkSync(move.from)
+      else moveMigrationBackup(input.fileSystem, move)
     } else if (!input.fileSystem.existsSync(move.to)) {
       throw new MigrationTransactionError(`Migration source and backup are both missing: ${move.from}`)
     }
