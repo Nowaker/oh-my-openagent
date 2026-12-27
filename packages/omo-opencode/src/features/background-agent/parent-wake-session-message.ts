@@ -5,6 +5,10 @@ export type ParentWakeHistory = {
   readonly complete: boolean
   /** The held receipts the read was made for. One added while it ran may be stored further back, and waits for its own. */
   readonly receipts?: ReadonlySet<PendingParentWake>
+  /** The read reached the first message. */
+  readonly fromStart?: boolean
+  /** The keys of parts that were sent and are not in here, although older rows were not read. */
+  readonly unproven?: ReadonlySet<string>
 }
 
 export function isOnlyUnreadWake(history: readonly ParentWakeSessionMessage[], messageID: string): boolean {
@@ -24,6 +28,8 @@ export type ParentWakeSessionMessage = {
     readonly summary?: unknown
     /** Set by OpenCode when a person ended the turn at this step. */
     readonly ended?: unknown
+    /** Written by OpenCode's Vibeterm fork: the machine that created the message. */
+    readonly vibeterm?: { readonly creator?: { readonly machineId?: unknown } | null } | null
     readonly time?: {
       readonly created?: unknown
       readonly updated?: unknown

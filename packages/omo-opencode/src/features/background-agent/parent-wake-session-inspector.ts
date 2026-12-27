@@ -157,8 +157,8 @@ export async function readParentWakeSessionMessages(
   const abort = new AbortController()
   const pages: ParentWakeSessionMessage[][] = []
   const cursors = new Set<string>()
-  const snapshot = (complete: boolean): ParentWakeHistory | undefined =>
-    pages.length > 0 ? { messages: [...pages].reverse().flat(), complete } : undefined
+  const snapshot = (complete: boolean, fromStart = false): ParentWakeHistory | undefined =>
+    pages.length > 0 ? { messages: [...pages].reverse().flat(), complete, ...(fromStart && { fromStart }) } : undefined
   const scan = async (): Promise<ParentWakeHistory | undefined> => {
     let before: string | undefined
     while (!abort.signal.aborted) {
@@ -182,7 +182,10 @@ export async function readParentWakeSessionMessages(
         const read = snapshot(true)
         if (read && !startsAfterRunningStep(read.messages) && (input.hasAll?.(read.messages) ?? true)) return read
       }
-      if (typeof cursor !== "string" || !cursor) return snapshot(cursorReadable || messages.length < limit)
+      if (typeof cursor !== "string" || !cursor) {
+        const ended = cursorReadable || messages.length < limit
+        return snapshot(ended, ended)
+      }
       if (!input.scanOlder || messages.length === 0 || cursors.has(cursor) || (pages.length === 1 && input.enough?.(page))) {
         return snapshot(false)
       }

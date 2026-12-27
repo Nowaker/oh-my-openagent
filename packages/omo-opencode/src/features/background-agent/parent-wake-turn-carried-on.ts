@@ -8,6 +8,8 @@ const role = (row: ParentWakeSessionMessage) => row.info?.role ?? row.role
 const idOf = (row: ParentWakeSessionMessage) => row.info?.id ?? row.id
 const createdAt = (row: ParentWakeSessionMessage | undefined) => row?.info?.time?.created ?? row?.time?.created
 
+const machineOf = (row: ParentWakeSessionMessage | undefined) => row?.info?.vibeterm?.creator?.machineId
+
 /** The step's time when it completed without an error and no person ended the turn at it. */
 function cleanStep(row: ParentWakeSessionMessage): { readonly from: number; readonly to: number } | undefined {
   const from = createdAt(row)
@@ -47,6 +49,8 @@ export function turnCarriedOnToAnswer(messages: readonly ParentWakeSessionMessag
   const linkedAt = messages.findIndex((row) => role(row) === "user" && idOf(row) === next?.info?.parentID)
   const started = createdAt(next)
   const linkedCreated = createdAt(messages[linkedAt])
+  // OMO and the engine are one process, so `storedBy` and these times are one clock, but only on one machine.
+  if (machineOf(messages[at]) !== machineOf(running) || machineOf(running) !== machineOf(next)) return false
   if (typeof started !== "number" || started < span.to || typeof linkedCreated !== "number" || linkedCreated > started) return false
   return linkedAt >= at && next?.info?.summary !== true && goesOnToAnswer(messages, running, isAnswerText)
 }

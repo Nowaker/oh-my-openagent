@@ -23,7 +23,7 @@ export function reconcileRunNotice(input: {
   readonly storedBy?: (key: string) => number | undefined
   readonly now?: number
 }): RunWakeDecision {
-  const { sessionID, notice, history: { messages, complete }, wantsReply, noReply, tracked } = input
+  const { sessionID, notice, history: { messages, complete, unproven }, wantsReply, noReply, tracked } = input
   const result = identifyRunWakePart(sessionID, notice)
   const evidence: { unansweredMessageID?: string; displacedToolReply?: boolean; failedAt?: number } = {}
   const admission = storedRunNotice(result, messages, evidence, input.storedBy?.(result.key))
@@ -36,7 +36,7 @@ export function reconcileRunNotice(input: {
   if (tracked && !input.recoverDisplaced && !displacedToolReply) return { kind: "held", reason: admission === "absent" ? "admission-unconfirmed" : "admitted-awaiting-consumption" }
   if (admission === "absent") {
     if (tracked || input.recoverDisplaced) return { kind: "held", reason: "admission-unconfirmed" }
-    return complete ? { kind: "send", part: result } : { kind: "held", reason: "receipt-history-incomplete" }
+    return complete && !unproven?.has(result.key) ? { kind: "send", part: result } : { kind: "held", reason: "receipt-history-incomplete" }
   }
   if (admission === "unidentified") return { kind: "held", reason: "stored-notice-identity-unverified" }
 
@@ -68,7 +68,7 @@ export function reconcileRunNotice(input: {
       }
       if (reply === "absent" && input.isTrackedPart?.(pointer.key)) return { kind: "held", reason: "admission-unconfirmed" }
       if (reply === "absent" && !noReply && canSendPointer) {
-        if (!complete) return { kind: "held", reason: "receipt-history-incomplete" }
+        if (!complete || unproven?.has(pointer.key)) return { kind: "held", reason: "receipt-history-incomplete" }
         const retryAt = failure && failedReplyRetryAt(failure, messages, input.now ?? Date.now())
         return retryAt === undefined ? { kind: "send", part: pointer } : { kind: "held", reason: "failed-reply-backoff", retryAt }
       }

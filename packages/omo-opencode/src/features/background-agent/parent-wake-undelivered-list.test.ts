@@ -661,7 +661,7 @@ test("the final OpenCode history page preserves valid parts with nullable option
     data, response: new Response(null),
   }) } }, { sessionID: PARENT, directory: "/tmp/test-omo", scanOlder: true })
 
-  expect(await read([row])).toEqual({ messages: [{ ...row, parts: [part] }], complete: true })
+  expect(await read([row])).toEqual({ messages: [{ ...row, parts: [part] }], complete: true, fromStart: true })
   expect(await read([{ ...row, parts: [{ ...row.parts[0], metadata: [] }] }])).toBeUndefined()
   expect(await read([{ ...row, parts: [{ ...row.parts[0], time: "unknown" }] }])).toBeUndefined()
   expect(await read([{ ...row, parts: [{ ...row.parts[0], synthetic: "true" }] }])).toBeUndefined()
