@@ -2,7 +2,7 @@ import { LspClient } from "./client.js"
 import { ControlledClock } from "./controlled-clock-test-support.js"
 import { LspManager } from "./manager.js"
 import type { groupMemoryMb } from "./group-memory.js"
-import type { MemoryCheck } from "./memory-check.js"
+import type { MemoryCheck, ShortageCheck } from "./memory-check.js"
 import type { TimerProvider } from "./timer-provider.js"
 import type { ResolvedServer } from "./types.js"
 
@@ -108,6 +108,7 @@ export interface GatedManagerOptions {
   readonly holdStart?: (index: number) => boolean
   readonly holdStops?: boolean
   readonly memoryCheck?: MemoryCheck
+  readonly shortageCheck?: ShortageCheck
   readonly log?: (line: string) => void
   readonly memoryOf?: typeof groupMemoryMb
   /** Replaces the clock's setTimeout, for timers that do not fire in time. */
@@ -126,6 +127,7 @@ export function gatedManager(options: GatedManagerOptions = {}) {
     now: clock.now,
     timers: { ...clock, setTimeout: options.setTimeout ?? clock.setTimeout },
     ...(options.memoryCheck === undefined ? {} : { memoryCheck: options.memoryCheck }),
+    ...(options.shortageCheck === undefined ? {} : { shortageCheck: options.shortageCheck }),
     ...(options.log === undefined ? {} : { log: options.log }),
     memoryOf: options.memoryOf ?? (async () => new Map()),
     clientFactory: (root, server) => {

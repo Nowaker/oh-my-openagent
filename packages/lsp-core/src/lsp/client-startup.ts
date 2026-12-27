@@ -40,8 +40,8 @@ export interface ManagedClient {
   initPromise: Promise<void> | null
   isInitializing: boolean
   initializingSince: number | null
-  /** What its process group had in memory when the manager last looked. */
-  residentMb?: number | undefined
+  /** What its process group took when the manager last looked. */
+  memoryMb?: number | undefined
 }
 
 export interface StartupRequest {
