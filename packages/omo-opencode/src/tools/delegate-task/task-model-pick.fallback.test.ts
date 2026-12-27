@@ -79,10 +79,13 @@ function createEngine() {
   const prompted: Sent[] = []
   const answered = new Set<string>()
   const waiting = new Map<number, () => void>()
+  /** Holds each child's prompt back until it settles; the child is idle without messages meanwhile. */
+  const held: { until?: Promise<void>; polled?: () => void } = {}
   /** Runs while the wait reads the whole history for its result, before that read answers. */
   const hooks: { duringFinalRead?: (session: string) => Promise<void> } = {}
   const promptAsync = async ({ path, body }: { path: { id: string }; body: Body }) => {
     if (path.id === PARENT) return {}
+    await held.until
     prompted.push({ session: path.id, model: `${body.model?.providerID}/${body.model?.modelID} ${body.variant}` })
     waiting.get(prompted.length)?.()
     return {}
@@ -122,6 +125,7 @@ function createEngine() {
       message: async () => ({ data: { info: { role: "assistant", providerID: "anthropic" } } }),
       messages: async ({ path, query }: { path: { id: string }; query?: object }) => {
         if (!query && answered.has(path.id)) await hooks.duringFinalRead?.(path.id)
+        if (!prompted.some(({ session }) => session === path.id)) held.polled?.()
         return historyOf(path.id)
       },
       status: async () => ({
@@ -159,6 +163,7 @@ function createEngine() {
     }),
   )
   return {
+    held,
     hooks,
     created,
     prompted,
@@ -221,6 +226,24 @@ describe("a picked model in the real background manager", () => {
     expect(result).not.toContain("answer of ses_child_1")
     expect(result).toContain("This model (anthropic/claude-sonnet-5-5)")
     expect(result).toContain("session_id: ses_child_2")
+  })
+
+  test("waits for a child whose prompt is still on its way", async () => {
+    const engine = createEngine()
+    const arrives = Promise.withResolvers<void>()
+    const polledOften = Promise.withResolvers<void>()
+    let polls = 0
+    engine.held.until = arrives.promise
+    engine.held.polled = () => {
+      if (++polls === 10) polledOften.resolve()
+    }
+    const call = engine.run("openai/gpt-6.2-sol", false)
+    await polledOften.promise
+    arrives.resolve()
+    await engine.prompts(1)
+    engine.answer("ses_child_1")
+
+    expect(await call).toContain("answer of ses_child_1")
   })
 
   test("goes on to the fallback's answer when the model fails while the result is read", async () => {

@@ -205,6 +205,8 @@ export async function executeUnstableAgentTask(
         preferResponseOnMissingData: true,
       })
       if (retried()) continue
+      // Idle without a single message: its prompt has not arrived yet, so there is nothing to call finished.
+      if (msgs.length === 0) continue
       // The newest messages, not their count, show progress: a limited read stops counting at its limit.
       const progress = idleProgress(msgs)
       stuck = progress.unfinished && progress.mark === lastMark
