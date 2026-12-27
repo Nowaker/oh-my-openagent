@@ -73,7 +73,7 @@ afterEach(async () => {
   for (const spy of spies) spy.mockRestore()
 })
 
-/** `task` with the real background manager, on an engine whose children stay busy until the test ends their turn. */
+/** `task` with the real background manager, on an engine whose children are busy from their prompt until the test ends their turn. */
 function createEngine() {
   const created: Sent[] = []
   const prompted: Sent[] = []
@@ -126,7 +126,7 @@ function createEngine() {
       },
       status: async () => ({
         data: Object.fromEntries(
-          created.map(({ session }) => [session, { type: answered.has(session) ? "idle" : "busy" }]),
+          prompted.map(({ session }) => [session, { type: answered.has(session) ? "idle" : "busy" }]),
         ),
       }),
       todo: async () => ({ data: [] }),
