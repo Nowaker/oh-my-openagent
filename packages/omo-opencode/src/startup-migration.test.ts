@@ -202,6 +202,31 @@ describe("runOpenCodeStartupMigration", () => {
     for (const diagnostic of notImported) expect(diagnostic).toMatch(/^not imported: [a-z_]+$/)
   })
 
+  for (const [scope, directory, legacyPath] of [
+    ["user", `${homeDir}/.omo`, rootSourcePath],
+    ["project", `${cwd}/.omo`, `${cwd}/.opencode/oh-my-openagent.json`],
+  ] as const) {
+    test(`#given a ${scope} omo.json and no omo.jsonc #when startup migration runs #then the legacy settings go into omo.json, which keeps counting`, () => {
+      // given
+      const fileSystem = createFileSystem()
+      fileSystem.directories.add(directory)
+      fileSystem.files.set(`${directory}/omo.json`, JSON.stringify({ "[opencode]": { disabled_mcps: ["context7"] } }))
+      fileSystem.files.set(legacyPath, JSON.stringify({ disabled_hooks: ["comment-checker"] }))
+
+      // when
+      const result = run(fileSystem)
+
+      // then
+      expect(result.error).toBeUndefined()
+      expect(result.migratedFrom).toEqual([legacyPath])
+      expect(fileSystem.existsSync(`${directory}/omo.jsonc`)).toBe(false)
+      expect(parseFile(fileSystem, `${directory}/omo.json`)["[opencode]"]).toEqual({
+        disabled_mcps: ["context7"],
+        disabled_hooks: ["comment-checker"],
+      })
+    })
+  }
+
   test("#given a legacy source with nothing to import #when startup migration runs twice #then the file stays, nothing is written, and each run says so", () => {
     // given
     const fileSystem = createFileSystem()

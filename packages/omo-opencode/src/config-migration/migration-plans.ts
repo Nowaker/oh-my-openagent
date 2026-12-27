@@ -191,13 +191,22 @@ function existingOmoConfigPath(directory: string, options: ConfigMigrationDiscov
   return undefined
 }
 
+/** The file the loader reads in a `.omo` directory, which the settings have to go into: `omo.json` only without an `omo.jsonc`. */
+function targetConfigPath(directory: string, options: ConfigMigrationDiscoveryOptions): string {
+  const { join } = hostPathOperations(options)
+  const { existsSync } = discoveryFileSystem(options)
+  const jsonc = join(directory, "omo.jsonc")
+  const json = join(directory, "omo.json")
+  return existsSync(jsonc) || !existsSync(json) ? jsonc : json
+}
+
 export function createLegacyConfigMigrationPlans(
   options: CreateLegacyConfigMigrationPlansOptions,
 ): readonly LegacyConfigMigrationPlan[] {
   const timestamp = backupTimestamp(options.backupTimestamp)
   const [openCodeGroup, configJsoncGroup] = discoverLegacyConfigGroups(options)
   const pathOperations = hostPathOperations(options)
-  const userTargetPath = pathOperations.join(options.homeDir, ".omo", "omo.jsonc")
+  const userTargetPath = targetConfigPath(pathOperations.join(options.homeDir, ".omo"), options)
   const userSources = openCodeGroup.sources.filter((source) => source.projectRoot === undefined)
   const projectSources = new Map<string, DiscoveredLegacyConfigSource[]>()
   for (const source of openCodeGroup.sources) {
@@ -215,7 +224,7 @@ export function createLegacyConfigMigrationPlans(
     projectInputs.push({
       scopes: [{ kind: "project", projectRoot }],
       sources,
-      targetPath: pathOperations.join(projectRoot, ".omo", "omo.jsonc"),
+      targetPath: targetConfigPath(pathOperations.join(projectRoot, ".omo"), options),
     })
   }
   const openCodeInputs: OpenCodePlanInput[] = [...(userInput === undefined ? [] : [userInput]), ...projectInputs]

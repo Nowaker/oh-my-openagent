@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -108,6 +108,23 @@ describe("writeOmoConfig", () => {
     const path = join(homeDirectory, ".omo", "omo.jsonc")
     const document = parseJsonc<Record<string, unknown>>(readFileSync(path, "utf-8"))
     expect(record(record(document["[opencode]"])).disabled_hooks).toEqual(["comment-checker"])
+  })
+
+  it("#given only an omo.json #when writing #then its settings win and stay in that file", () => {
+    const directory = join(homeDirectory, ".omo")
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(
+      join(directory, "omo.json"),
+      JSON.stringify({ "[opencode]": { agents: { sisyphus: { model: "custom/provider-model" } } } }),
+    )
+
+    const result = writeOmoConfig(installConfig)
+
+    expect(result.success).toBe(true)
+    expect(result.configPath).toBe(join(directory, "omo.json"))
+    expect(existsSync(join(directory, "omo.jsonc"))).toBe(false)
+    const document = parseJsonc<Record<string, unknown>>(readFileSync(join(directory, "omo.json"), "utf-8"))
+    expect(record(record(record(document["[opencode]"]).agents).sisyphus).model).toBe("custom/provider-model")
   })
 
   it("#given no user config #when writing #then creates the user omo document", () => {

@@ -201,6 +201,24 @@ describe("getCodexOmoConfig", () => {
     )
   })
 
+  it("#given an omo.json and no omo.jsonc #when Codex migrates #then the legacy settings go into omo.json", () => {
+    // given
+    const homeDir = createTemporaryDirectory("omo-codex-legacy-json-")
+    writeLegacyOmoConfig(homeDir, JSON.stringify({ "[codex]": { telemetry: { enabled: false } } }))
+    const jsonPath = join(homeDir, ".omo", "omo.json")
+    writeFileSync(jsonPath, JSON.stringify({ disabled_skills: ["kept"] }))
+
+    // when
+    getCodexOmoConfig({ cwd: homeDir, homeDir, env: {} })
+
+    // then
+    expect(readdirSync(join(homeDir, ".omo"))).not.toContain("omo.jsonc")
+    expect(JSON.parse(readFileSync(jsonPath, "utf-8"))).toMatchObject({
+      disabled_skills: ["kept"],
+      "[codex]": { telemetry: { enabled: false } },
+    })
+  })
+
   it("#given overlapping [omo] and [senpi] blocks in legacy config #when Codex migrates #then the transform conflict is reported", () => {
     // given
     const homeDir = createTemporaryDirectory("omo-codex-legacy-senpi-conflict-")
