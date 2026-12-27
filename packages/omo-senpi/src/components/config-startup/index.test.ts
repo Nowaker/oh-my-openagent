@@ -138,15 +138,16 @@ describe("runSenpiStartupMigration", () => {
       "skipped",
       "skipped",
       "skipped",
-      "skipped",
+      "migrated",
     ])
     expect(parse(fileSystem.readFileSync("/home/alice/.omo/omo.jsonc", "utf-8"))).toMatchObject({
       _migrations: [
         "2026-07-opencode-config-unification",
         "2026-07-codex-config-jsonc",
         "2026-08-reasoning-unification",
+        "2026-09-opencode-routing-notice",
       ],
-      "[opencode]": { disabled_hooks: ["startup-toast"] },
+      "[opencode]": { agents: { finder: { model: "provider/finder" } }, disabled_hooks: ["startup-toast"] },
     })
   })
 
@@ -192,10 +193,11 @@ describe("runSenpiStartupMigration", () => {
     if (opencodeResult === undefined) throw new Error("Expected OpenCode race result")
     expect(opencodeResult.status).toBe("locked")
     expect(opencodeResult.results.filter((entry) => entry.status === "migrated")).toHaveLength(0)
-    expect(senpiResult.results.filter((entry) => entry.status === "migrated")).toHaveLength(2)
+    expect(senpiResult.results.filter((entry) => entry.status === "migrated")).toHaveLength(3)
     expect(parse(fileSystem.readFileSync("/home/alice/.omo/omo.jsonc", "utf-8"))._migrations).toEqual([
       "2026-07-opencode-config-unification",
       "2026-08-reasoning-unification",
+      "2026-09-opencode-routing-notice",
     ])
   })
 })

@@ -22,8 +22,8 @@ function reported(document: Readonly<Record<string, unknown>>): boolean {
 /**
  * Reports, once, the OpenCode edition's agent and category model settings Native does not use,
  * with the mapping `omo setup` applies. It writes nothing but its `_migrations` marker: the legacy
- * migration deliberately never copies those settings (#7270), and `omo setup` carries them with the
- * user's consent. Gated on content like the other in-place plans, so a config with nothing to
+ * migration copies those settings only to `[opencode]`, never to `[native]` (#7270), and `omo setup`
+ * carries them there with the user's consent. Gated on content like the other in-place plans, so a config with nothing to
  * report gets no write and no marker.
  */
 export function createOpenCodeRoutingNoticePlan(options: RoutingNoticePlanOptions): MigrationPlan {
