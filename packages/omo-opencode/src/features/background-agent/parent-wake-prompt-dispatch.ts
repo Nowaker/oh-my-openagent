@@ -258,13 +258,14 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       const owedParts = noReply && input.retainPendingWake ? runParts.filter(({ notice }) => wantsReply(notice)) : []
       if (owedParts.length > 0) {
         const receipts = owedParts.map(({ notice, part }) => ({ notice, part, shouldReply: true, admitOnly: true,
-          dispatchedAt: dispatchStartedAt, storedBy }) satisfies NonNullable<PendingParentWake["retainedReplyReceipts"]>[number])
+          dispatchedAt: dispatchStartedAt, storedBy,
+          ...(storedBy === undefined && { neverSeen: true as const }) }) satisfies NonNullable<PendingParentWake["retainedReplyReceipts"]>[number])
         wake.retainedReplyReceipts = [...new Map([...(wake.retainedReplyReceipts ?? []), ...receipts]
           .map((receipt) => [receipt.part.key, receipt])).values()]
       }
       for (const { notice, part } of runParts) {
         input.trackDispatchedWake({ ...cloneParentWake(wake), notifications: [notice], shouldReply: !noReply && wantsReply(notice),
-          noReplyAdmittedAt: undefined, dispatchedRunPrompt: part, holdReason: "admission-unconfirmed" }, dispatchStartedAt, storedBy)
+          noReplyAdmittedAt: undefined, ...(storedBy === undefined && { neverSeen: true as const }), dispatchedRunPrompt: part, holdReason: "admission-unconfirmed" }, dispatchStartedAt, storedBy)
       }
     }
   } catch (error) {

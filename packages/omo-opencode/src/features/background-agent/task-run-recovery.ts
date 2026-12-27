@@ -64,6 +64,8 @@ export class TaskRunRecovery {
   /** When each recovered run's child was last active, read once so a result keeps the treatment it started with. */
   private readonly lastActive = new Map<string, number>()
   private readonly failedChildReads = new Map<string, number>()
+  /** The owner each run had when it got its one extra pass beyond the retry limit. */
+  private readonly extraPasses = new Map<string, string>()
   private readonly checking = new Map<string, Promise<void>>()
   /** The parents whose running pass is a startup pass. */
   private readonly startingUp = new Set<string>()
@@ -125,6 +127,7 @@ export class TaskRunRecovery {
       this.resumed.delete(task.runId)
       this.lastActive.delete(task.runId)
       this.failedChildReads.delete(task.runId)
+      this.extraPasses.delete(task.runId)
       this.store.remove(task.parentSessionId, task.runId)
     }
   }
@@ -177,16 +180,16 @@ export class TaskRunRecovery {
     else this.schedule(parentSessionId)
   }
 
-  private scheduleStartup(parentSessionId: string): void {
+  private scheduleStartup(parentSessionId: string, extra = false): void {
     if (this.closed || this.startupTimers.has(parentSessionId)) return
     const attempts = this.startupRetries.get(parentSessionId) ?? 0
-    if (attempts >= RUN_ADOPTION_RETRIES) {
+    if (attempts >= RUN_ADOPTION_RETRIES && !extra) {
       log("[background-agent] Left recorded runs to parent activity after startup retries:", { parentSessionId, attempts })
       return
     }
     try {
       using ownerWork = this.deps.reserveOwnerWork?.()
-      this.startupRetries.set(parentSessionId, attempts + 1)
+      this.startupRetries.set(parentSessionId, Math.min(attempts + 1, RUN_ADOPTION_RETRIES))
       const timer = setTimeout(() => {
         this.startupTimers.delete(parentSessionId)
         void this.startup(parentSessionId, true).catch((error: unknown) => this.logDeferredRecovery(parentSessionId, error))
@@ -198,17 +201,17 @@ export class TaskRunRecovery {
     }
   }
 
-  private schedule(parentSessionId: string): void {
+  private schedule(parentSessionId: string, extra = false): void {
     if (this.closed || this.timers.has(parentSessionId)) return
     const attempts = this.retries.get(parentSessionId) ?? 0
-    if (attempts >= MAX_RECOVERY_RETRIES && ![...this.holds.values()].some((hold) => hold.sessionID === parentSessionId)) return
+    if (attempts >= MAX_RECOVERY_RETRIES && !extra && ![...this.holds.values()].some((hold) => hold.sessionID === parentSessionId)) return
     try {
       using ownerWork = this.deps.reserveOwnerWork?.()
       this.retries.set(parentSessionId, Math.min(attempts + 1, MAX_RECOVERY_RETRIES))
       const timer = setTimeout(() => {
         this.timers.delete(parentSessionId)
         void this.recover(parentSessionId, false, true).catch((error: unknown) => this.logDeferredRecovery(parentSessionId, error))
-      }, attempts < MAX_RECOVERY_RETRIES ? RETRY_MS : 60_000)
+      }, extra || attempts < MAX_RECOVERY_RETRIES ? RETRY_MS : 60_000)
       timer.unref?.()
       this.timers.set(parentSessionId, timer)
     } catch (error) {
@@ -290,6 +293,18 @@ export class TaskRunRecovery {
       if (await ownerNow(record)) actionable.push(record)
     }
     if (this.closed || actionable.length === 0) return
+    // A run left alone before the read may be free after it. Past the retry limit no timer looks again, so such a run
+    // gets one extra pass per owner, which then reads as far back as it needs.
+    const lookAgain = async (): Promise<void> => {
+      const timers = startup ? this.startupTimers : this.timers
+      for (const record of records) {
+        if (this.closed || timers.has(parentSessionId)) return
+        if (actionable.includes(record) || this.extraPasses.get(record.runId) === record.owner.id || !(await ownerNow(record))) continue
+        this.extraPasses.set(record.runId, record.owner.id)
+        if (startup) this.scheduleStartup(parentSessionId, true)
+        else this.schedule(parentSessionId, true)
+      }
+    }
     const revision = unchanged?.beforeRead(parentSessionId)
     // Also taken before the read: a result stored and settled while it runs is missing from this history, not undelivered.
     const owedBefore = new Set(actionable.filter((record) => this.isOwed(record)).map(({ runId }) => runId))
@@ -301,6 +316,7 @@ export class TaskRunRecovery {
     if (this.closed) return
     if (!history) {
       this.retry(parentSessionId, startup)
+      await lookAgain()
       return
     }
     for (const record of actionable) {
@@ -344,14 +360,15 @@ export class TaskRunRecovery {
       }
       const notice = stored?.notice ?? terminal.notification
       const recovered = this.recovered.has(record.runId)
-      const lastActive = recovered ? await this.childLastActive(record) : Date.now()
+      const lastActive = recovered ? await this.childLastActive(record) : await this.ownChildLastActive(record)
       if (lastActive === undefined) {
         unfinished = true
         this.hold(record, notice, "child-history-unavailable")
         this.retry(parentSessionId, startup)
         continue
       }
-      const old = Date.now() - lastActive > OLD_RESULT_AGE_MS
+      // A run of this process ends its wait with its receipt, which then tells the parent what stayed unclear.
+      const old = Date.now() - lastActive > OLD_RESULT_AGE_MS && (recovered || !this.isOwed(record))
       const wantsReply = terminal.shouldReply && !old
       const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false,
         storedBy: (key: string) => this.deps.noticeStoredBy?.(parentSessionId, key) }
@@ -365,8 +382,8 @@ export class TaskRunRecovery {
         } else if (standing !== undefined && standing !== "unseen") {
           log("[background-agent] Settled an old result without a turn:", { parentSessionID: parentSessionId,
             childSessionID: record.childSessionId, runID: record.runId, reason: standing, record: true })
-          this.deps.settleReceipts?.(parentSessionId, notice)
           this.discard(record)
+          this.deps.settleReceipts?.(parentSessionId, notice)
           continue
         } else {
           this.holds.delete(record.runId)
@@ -385,8 +402,8 @@ export class TaskRunRecovery {
         this.resumed.get(record.runId) !== ordinary.unansweredMessageID && !isOnlyUnreadWake(history.messages, ordinary.unansweredMessageID)
       const decision = displaced ? reconcileRunNotice({ ...input, recoverDisplaced: true }) : ordinary
       if (decision.kind === "settled") {
-        this.deps.settleReceipts?.(parentSessionId, notice)
         this.discard(record)
+        this.deps.settleReceipts?.(parentSessionId, notice)
         continue
       }
       if (decision.kind === "held" && decision.retryAt !== undefined) retryAt = Math.min(retryAt, decision.retryAt)
@@ -408,17 +425,7 @@ export class TaskRunRecovery {
       this.retry(parentSessionId, startup)
     }
     await this.queueOldResults(parentSessionId, oldResults)
-    // A run left alone before the read may be free by now. Past the retry limit no timer looks again, so this does; the
-    // new pass then reads as far back as that run needs.
-    if (!(startup ? this.startupTimers : this.timers).has(parentSessionId)) {
-      for (const record of records) {
-        if (this.closed) return
-        if (actionable.includes(record) || !(await ownerNow(record))) continue
-        ;(startup ? this.startupRetries : this.retries).delete(parentSessionId)
-        this.retry(parentSessionId, startup)
-        break
-      }
-    }
+    await lookAgain()
     if (revision !== undefined && history.complete && !unfinished && state === this.passState(parentSessionId, this.records(parentSessionId, startup))) {
       unchanged?.checked(parentSessionId, revision, state, retryAt)
     }
@@ -456,6 +463,15 @@ export class TaskRunRecovery {
     }
     this.lastActive.set(record.runId, lastActive)
     return lastActive
+  }
+
+  /** The same for a run of this process; one that cannot be read, or has no child, counts as active now. */
+  private async ownChildLastActive(record: TaskRunRecord): Promise<number> {
+    if (!record.childSessionId || Date.now() - record.startedAt <= OLD_RESULT_AGE_MS) return Date.now()
+    const time = (await readParentWakeSessionMessages(this.deps.client, { sessionID: record.childSessionId,
+      directory: record.childDirectory ?? record.directory, limit: 1 }))?.messages.at(-1)?.info?.time
+    const ended = time?.completed ?? time?.created
+    return typeof ended === "number" && Number.isFinite(ended) ? ended : Date.now()
   }
 
   private hold(record: TaskRunRecord, notice: string, reason: string): void {

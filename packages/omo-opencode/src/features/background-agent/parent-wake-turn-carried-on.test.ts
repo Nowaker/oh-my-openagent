@@ -105,6 +105,26 @@ describe("a notice whose turn went on under a newer message", () => {
     expect(reconcileRunNotice(input).kind).toBe("held")
   })
 
+  test.each<[string, (string | undefined)[], boolean]>([
+    ["on one machine", ["here", "here", "here"], true],
+    ["by an engine that does not say where", [undefined, undefined, undefined], true],
+    ["on another machine than the notice", ["there", "here", "there"], false],
+    ["before the session moved", ["there", "there", "here"], false],
+  ])("the time a notice was stored by counts only when its steps ran %s", (_name, [running, notice, next], settled) => {
+    const on = (row: Row, machineId: string | undefined): Row => ({ ...row, info: { ...row.info, ...(machineId && { vibeterm: { creator: { machineId } } }) } })
+    const history = [user("msg_ask", -20), on(step("msg_run", "msg_ask", -10, 5), running), on(noticeRow(), notice), user("msg_new", 3), on(answer("msg_b", "msg_new", 6), next)]
+
+    expect(decide(history).kind === "settled").toBe(settled)
+  })
+
+  test("a notice that was sent and not found is not sent again while older messages were not read", () => {
+    const { key } = identifyRunWakePart(PARENT, NOTICE)
+    const input = { sessionID: PARENT, notice: NOTICE, wantsReply: true, noReply: false, tracked: false }
+
+    expect(reconcileRunNotice({ ...input, history: { messages: [], complete: true, unproven: new Set([key]) } })).toEqual({ kind: "held", reason: "receipt-history-incomplete" })
+    expect(reconcileRunNotice({ ...input, history: { messages: [], complete: true, unproven: new Set(["another"]) } }).kind).toBe("send")
+  })
+
   test("a stored notice with changed content stays a conflict", () => {
     const [row, ...rest] = [...start, answer("msg_b", "msg_new", 21)]
     const part = row?.parts?.[0]

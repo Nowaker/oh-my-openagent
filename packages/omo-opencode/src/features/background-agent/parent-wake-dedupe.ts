@@ -33,6 +33,10 @@ export type PendingParentWake = {
   silentNotices?: readonly string[]
   /** A receipt for a notice sent over a day ago: it is never followed by a reminder. */
   oldReceipt?: true
+  /** An old receipt that still wanted a reply when it turned a day old here: its parent is told that it stayed unclear. */
+  unconfirmed?: true
+  /** As on its receipt: the sending was not confirmed and no read has found the notice. */
+  neverSeen?: true
 }
 
 export function resolveParentWakePromptContext(promptContext: ParentWakePromptContext): ParentWakePromptContext {
@@ -74,6 +78,8 @@ export function cloneParentWake(wake: PendingParentWake): PendingParentWake {
     ...(wake.displacedNotices !== undefined ? { displacedNotices: wake.displacedNotices } : {}),
     ...(wake.silentNotices !== undefined ? { silentNotices: wake.silentNotices } : {}),
     ...(wake.oldReceipt ? { oldReceipt: true as const } : {}),
+    ...(wake.unconfirmed ? { unconfirmed: true as const } : {}),
+    ...(wake.neverSeen ? { neverSeen: true as const } : {}),
   }
 }
 

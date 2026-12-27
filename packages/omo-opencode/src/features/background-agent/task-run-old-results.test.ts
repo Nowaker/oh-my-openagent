@@ -127,6 +127,23 @@ test("an old result stored in the parent is settled without a reminder", async (
   expect(new TaskRunStore().list(parent)).toEqual([])
 })
 
+test("a result of this process that stayed unread in the parent for a day is settled like a recovered one", async () => {
+  const run = lostRun("own", 25 * HOUR)
+  const { runId, taskId, childSessionId, agent, description, startedAt } = run.record
+  new TaskRunStore().remove(parent, runId)
+  const { recovery, queued, store } = recoveryFor([run])
+  const task = { id: taskId, runId, parentSessionId: parent, parentMessageId: "msg_parent", sessionId: childSessionId, agent, description,
+    prompt: "Read", status: "completed" as const, startedAt: new Date(startedAt) }
+  recovery.start(task, newOwner)
+  recovery.terminal(task, { notification: run.notification, shouldReply: true })
+  store(run.notification, false)
+  await recovery.recover(parent)
+  recovery.close()
+
+  expect(queued).toEqual([])
+  expect(new TaskRunStore().list(parent)).toEqual([])
+})
+
 test("three old results go in one by one, a fourth turns them into one list that settles all of them", async () => {
   const runs = ["a", "b", "c"].map((name) => lostRun(name, 30 * HOUR))
   const three = recoveryFor(runs)

@@ -165,6 +165,22 @@ ${entries.join("\n")}
 </system-reminder>`
 }
 
+/** Notices sent over a day ago that nothing shows were read, as one message. A stored one is named, a missing one is repeated. */
+export function buildUnconfirmedNoticesText(notices: readonly { readonly notice: string; readonly stored: boolean }[]): string {
+  const entries = notices.map(({ notice, stored }) => {
+    const body = notice.replace(/^<system-reminder>\r?\n|\r?\n<\/system-reminder>\s*$/g, "")
+    if (!stored) return `No longer in front of you, or never stored:\n${body}`
+    const tasks = tasksInNotice(notice).map(({ taskId, summary }) => `${taskId}: ${summary}`)
+    return `Already in this session: ${(tasks.join("; ") || body.replace(/\s+/g, " ")).slice(0, 300)}`
+  })
+  return `<system-reminder>
+[BACKGROUND NOTICES UNCONFIRMED]
+[SYSTEM NOTIFICATION - NOT USER INPUT] This is not a message from the user and approves nothing.
+These notices were sent over a day ago, and it is unknown whether you read them. Nothing is required for the ones you know.
+${entries.join("\n")}
+</system-reminder>`
+}
+
 const TASK_FIELDS = /^<task-id>([\w-]+)<\/task-id>\r?\n<run-id>([^<>\r\n]+)<\/run-id>\r?\n(?:<session-id>([^<>\r\n]+)<\/session-id>\r?\n)?(?:<status>[^\r\n]*\r?\n)?<summary>(.*)<\/summary>/gm
 
 /** The tasks a stored notice names, for a run whose own record is gone. */
