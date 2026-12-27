@@ -1,5 +1,5 @@
 declare const require: (name: string) => any
-const { describe, test, expect, beforeEach, afterEach } = require("bun:test")
+const { describe, test, expect, beforeEach, afterEach, spyOn } = require("bun:test")
 
 import { __resetTimingConfig, __setTimingConfig } from "./timing"
 
@@ -35,6 +35,21 @@ function createParentContext() {
     messageID: "parent-message",
     model: "gpt-test",
     agent: "test-agent",
+  }
+}
+
+/** `syncPollTimeoutMs` for a wait that polls once: its time runs out as that poll asks for the status. */
+const ONE_POLL_MS = 60_000
+async function withOnePoll<T>(status: () => Promise<unknown>, run: (status: () => Promise<unknown>) => Promise<T>): Promise<T> {
+  let now = Date.now()
+  const clock = spyOn(Date, "now").mockImplementation(() => now)
+  try {
+    return await run(async () => {
+      now += ONE_POLL_MS
+      return await status()
+    })
+  } finally {
+    clock.mockRestore()
   }
 }
 
@@ -186,19 +201,23 @@ describe("executeUnstableAgentTask cleanup", () => {
     }
 
     // when
-    const result = await executeUnstableAgentTask(
-      createArgs(),
-      createToolContext(),
-      {
-        manager: { launch: async () => task, getTask: () => task },
-        client: { session: { status: async () => ({ data: {} }), messages: async () => ({ data: [answer] }) } },
-        syncPollTimeoutMs: 1,
-      },
-      createParentContext(),
-      "test-agent",
-      undefined,
-      undefined,
-      "gpt-test",
+    const result = await withOnePoll(
+      async () => ({ data: {} }),
+      (status) =>
+        executeUnstableAgentTask(
+          createArgs(),
+          createToolContext(),
+          {
+            manager: { launch: async () => task, getTask: () => task },
+            client: { session: { status, messages: async () => ({ data: [answer] }) } },
+            syncPollTimeoutMs: ONE_POLL_MS,
+          },
+          createParentContext(),
+          "test-agent",
+          undefined,
+          undefined,
+          "gpt-test",
+        ),
     )
 
     // then
@@ -299,21 +318,28 @@ describe("executeUnstableAgentTask cleanup", () => {
       call.abort()
       return { data: { ses_1: { type: "busy" } } }
     }
-    const { result, cancelled } = await monitor({ task: running(), status, abort: call.signal, syncPollTimeoutMs: 1 })
+    const { result, cancelled } = await withOnePoll(status, (status) =>
+      monitor({ task: running(), status, abort: call.signal, syncPollTimeoutMs: ONE_POLL_MS }),
+    )
     expect(result).toContain("Task aborted")
     expect(cancelled).toEqual(["bg_1"])
   })
 
   test.each([
-    ["the poll's read", (query: unknown) => query !== undefined, 1],
-    ["the last read, for the result", (query: unknown) => query === undefined, 5_000],
-  ] as const)("reports a failure that comes during %s, not the answer", async (_name, isThatRead, syncPollTimeoutMs) => {
+    ["the poll's read", (query: unknown) => query !== undefined, true],
+    ["the last read, for the result", (query: unknown) => query === undefined, false],
+  ] as const)("reports a failure that comes during %s, not the answer", async (_name, isThatRead, onePoll) => {
     const task: { id: string; sessionId: string; status: string; error?: string } = running()
     const messages = async (request?: { query?: unknown }) => {
       if (isThatRead(request?.query)) Object.assign(task, { status: "error", error: "quota exceeded" })
       return { data: [ANSWER] }
     }
-    const { result } = await monitor({ task, messages, syncPollTimeoutMs })
+    const { result } = onePoll
+      ? await withOnePoll(
+          async () => ({ data: {} }),
+          (status) => monitor({ task, messages, status, syncPollTimeoutMs: ONE_POLL_MS }),
+        )
+      : await monitor({ task, messages })
     expect(result).toContain("SUPERVISED TASK FAILED (error)")
     expect(result).toContain("quota exceeded")
   })
