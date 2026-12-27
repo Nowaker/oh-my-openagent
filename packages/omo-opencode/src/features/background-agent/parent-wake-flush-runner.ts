@@ -14,7 +14,7 @@ import type { ParentWakeSessionInspector } from "./parent-wake-session-inspector
 import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
 import type { ParentWakeNotifierDeps } from "./parent-wake-notifier-types"
 import { UnchangedHistory } from "./parent-wake-history-changes"
-import { runNoticesHistoryFloor } from "./parent-wake-history-floor"
+import type { ParentReceiptHistory } from "./parent-receipt-history"
 import { isRunWakeNotice } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 
@@ -23,6 +23,7 @@ type ParentWakeFlushRunnerDeps = {
   readonly pendingQueue: ParentWakePendingQueue
   readonly dispatchedTracker: ParentWakeDispatchedTracker
   readonly sessionInspector: ParentWakeSessionInspector
+  readonly receiptHistory: ParentReceiptHistory
   readonly reconcileReceipts: (sessionID: string) => Promise<void>
   readonly isOpen: () => boolean
   readonly busyParentWakeDelayMs?: number
@@ -107,9 +108,10 @@ export class ParentWakeFlushRunner {
     const receiptHistory = latestWake.notifications.some(isRunWakeNotice) || latestWake.keyedNotices?.length
       ? readOnce(() => {
         revision = this.unchangedHistory?.beforeRead(sessionID)
-        return this.deps.sessionInspector.loadMessages(sessionID, true, (messages) => latestWake.notifications.every((notice) =>
+        return this.deps.receiptHistory.read(sessionID, latestWake, (messages) => latestWake.notifications.every((notice) =>
           reconcileRunNotice({ sessionID, notice, history: { messages, complete: false }, wantsReply: noticeWantsReply(latestWake, notice),
-            noReply: !noticeWantsReply(latestWake, notice), tracked: false }).kind === "settled"), this.historyFloor(sessionID, latestWake))
+            noReply: !noticeWantsReply(latestWake, notice), tracked: false,
+            storedBy: (key) => this.deps.dispatchedTracker.storedBy(sessionID, key) }).kind === "settled"))
       })
       : undefined
     if (await this.dropAdmittedWakeConsumedByParent(sessionID, latestWake)) {
@@ -357,15 +359,6 @@ export class ParentWakeFlushRunner {
       fingerprint(await this.deps.sessionInspector.loadNewestMessage(sessionID)) === this.newestMessages.get(sessionID)
   }
 
-  /** The pending wake's history read also settles this parent's dispatched run receipts, so its floor covers both. */
-  private historyFloor(sessionID: string, wake: PendingParentWake): number | undefined {
-    const { dispatchedTracker } = this.deps
-    return runNoticesHistoryFloor(sessionID, [
-      ...wake.notifications.map((notice) => ({ notice, sentAt: dispatchedTracker.firstSentAt(sessionID, notice, wake.retainedReplyReceipts) })),
-      ...dispatchedTracker.runWakeNotices(sessionID),
-    ])
-  }
-
   private async sendParentWakePrompt(
     sessionID: string,
     latestWake: PendingParentWake,
@@ -413,9 +406,10 @@ export class ParentWakeFlushRunner {
         getDispatchedWake: () => this.deps.dispatchedTracker.getWake(sessionID),
         hasRecordedPromptAfterDispatch: (wake) =>
           this.deps.sessionInspector.hasRecordedPromptMessageAfterDispatchedWake(sessionID, wake),
-        trackDispatchedWake: (wake, dispatchedAt) => {
-          if (this.deps.isOpen()) this.deps.dispatchedTracker.trackWake(sessionID, wake, dispatchedAt)
+        trackDispatchedWake: (wake, dispatchedAt, storedBy) => {
+          if (this.deps.isOpen()) this.deps.dispatchedTracker.trackWake(sessionID, wake, dispatchedAt, storedBy)
         },
+        noticeStoredBy: (key) => this.deps.dispatchedTracker.storedBy(sessionID, key),
         trackInFlightParts: (parts, dispatchedAt, noReply) => this.deps.dispatchedTracker.markInFlightReceipts(sessionID,
           parts.map((part) => {
             const shouldReply = noticeWantsReply(latestWake, part.notice)
@@ -430,8 +424,7 @@ export class ParentWakeFlushRunner {
           holds.set(notice, reason)
           this.noticeHolds.set(sessionID, holds)
         },
-        readHistory: () => options.receiptHistory?.() ??
-          this.deps.sessionInspector.loadMessages(sessionID, true, undefined, this.historyFloor(sessionID, latestWake)),
+        readHistory: () => options.receiptHistory?.() ?? this.deps.receiptHistory.read(sessionID, latestWake),
         dropPendingNotices: (settled) => {
           if (this.deps.pendingQueue.getWake(sessionID) === latestWake && latestWake.notifications === notifications) {
             this.dropNotices(sessionID, latestWake, settled)

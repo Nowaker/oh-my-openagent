@@ -45,6 +45,8 @@ type RecoveryDeps = {
   /** Whether this run's result is already queued, being sent or awaiting its receipt. Without it any owed wake counts. */
   readonly owesRun?: (sessionId: string, runId: string) => boolean
   readonly settleReceipts?: (sessionID: string, notice: string) => void
+  /** The latest time a sent part can have been stored, where this process knows it. */
+  readonly noticeStoredBy?: (sessionID: string, key: string) => number | undefined
   readonly reserveOwnerWork?: () => Disposable
   /** Tracks a claimed run whose child still works or waits, without prompting it; false when it cannot. */
   readonly adopt?: (record: TaskRunRecord) => Promise<boolean>
@@ -351,7 +353,8 @@ export class TaskRunRecovery {
       }
       const old = Date.now() - lastActive > OLD_RESULT_AGE_MS
       const wantsReply = terminal.shouldReply && !old
-      const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false }
+      const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false,
+        storedBy: (key: string) => this.deps.noticeStoredBy?.(parentSessionId, key) }
       const ordinary = reconcileRunNotice(input)
       if (old && ordinary.kind !== "held") {
         // Storing a message makes a pending undo final, so an old result waits until the undo is taken back or made.

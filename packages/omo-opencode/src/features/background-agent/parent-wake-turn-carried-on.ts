@@ -25,8 +25,11 @@ type IsAnswerText = (part: NonNullable<ParentWakeSessionMessage["parts"]>[number
  * Whether the turn that had this message went on to an answer although a newer message took it over. OpenCode links each
  * step to the newest message, so one that arrives while a step runs takes the turn over, and no later step names the
  * first message again although the model has it.
+ *
+ * `storedBy` is the latest time this message can have been stored. OpenCode stamps a message before its chat.message
+ * hooks run and stores it after them, up to 13 s later in one parent, so a newer message can reach a step before it.
  */
-export function turnCarriedOnToAnswer(messages: readonly ParentWakeSessionMessage[], messageID: string, isAnswerText: IsAnswerText): boolean {
+export function turnCarriedOnToAnswer(messages: readonly ParentWakeSessionMessage[], messageID: string, isAnswerText: IsAnswerText, storedBy?: number): boolean {
   const replies = messages.filter((row) => role(row) === "assistant" && row.info?.parentID === messageID)
   const last = replies.at(-1)
   if (last) return replies.every(cleanStep) && isToolStep(last) && goesOnToAnswer(messages, last, isAnswerText)
@@ -37,9 +40,14 @@ export function turnCarriedOnToAnswer(messages: readonly ParentWakeSessionMessag
   const running = messages.slice(0, Math.max(0, at)).findLast((row) => role(row) === "assistant")
   const span = running && cleanStep(running)
   if (!running || !span || !isToolStep(running) || typeof arrived !== "number" || arrived < span.from || arrived > span.to) return false
+  // The next step reads the history after this one ends, so it had what was stored by then.
+  if (storedBy === undefined || storedBy > span.to) return false
   // Only a step linked to this message or a newer one proves that the model had it.
   const next = messages.slice(at + 1).find((row) => role(row) === "assistant")
   const linkedAt = messages.findIndex((row) => role(row) === "user" && idOf(row) === next?.info?.parentID)
+  const started = createdAt(next)
+  const linkedCreated = createdAt(messages[linkedAt])
+  if (typeof started !== "number" || started < span.to || typeof linkedCreated !== "number" || linkedCreated > started) return false
   return linkedAt >= at && next?.info?.summary !== true && goesOnToAnswer(messages, running, isAnswerText)
 }
 

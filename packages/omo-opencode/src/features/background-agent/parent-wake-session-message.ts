@@ -1,6 +1,10 @@
+import type { PendingParentWake } from "./parent-wake-dedupe"
+
 export type ParentWakeHistory = {
   readonly messages: readonly ParentWakeSessionMessage[]
   readonly complete: boolean
+  /** The held receipts the read was made for. One added while it ran may be stored further back, and waits for its own. */
+  readonly receipts?: ReadonlySet<PendingParentWake>
 }
 
 export function isOnlyUnreadWake(history: readonly ParentWakeSessionMessage[], messageID: string): boolean {

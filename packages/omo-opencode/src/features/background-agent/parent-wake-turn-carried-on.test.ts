@@ -26,8 +26,8 @@ const compaction = (at: number, auto = true): Row[] => [
   answer("msg_summary", "msg_compact", at + 1, { summary: true }),
 ]
 
-const decide = (history: readonly Row[]) => reconcileRunNotice({ sessionID: PARENT, notice: NOTICE, history: { messages: history, complete: true },
-  wantsReply: true, noReply: false, tracked: false })
+const decide = (history: readonly Row[], storedBy: number | undefined = T + 1) => reconcileRunNotice({ sessionID: PARENT, notice: NOTICE,
+  history: { messages: history, complete: true }, wantsReply: true, noReply: false, tracked: false, storedBy: () => storedBy })
 
 describe("a notice whose turn went on under a newer message", () => {
   const start = [noticeRow(), step("msg_a", "msg_notice", 10, 20), user("msg_new", 15)]
@@ -88,10 +88,21 @@ describe("a notice whose turn went on under a newer message", () => {
       ["the running step itself broke off", [...running({ error: { name: "MessageAbortedError" } }), answer("msg_b", "msg_new", 6)]],
       ["the turn had already answered", [...running({ finish: "stop" }, [{ type: "text", text: "Done" }]), answer("msg_b", "msg_new", 6)]],
       ["the next step is linked to an older message", [...running(), answer("msg_b", "msg_ask", 6)]],
+      ["the next step began before the running one ended", [...running(), answer("msg_b", "msg_new", 4)]],
+      ["the next step names a message that came after it", [...running(), answer("msg_b", "msg_later", 6), user("msg_later", 7)]],
       ["a compaction came before any step had it", [...running(), ...compaction(6), user("msg_continue", 30), answer("msg_b", "msg_continue", 31)]],
     ])("stays owed when %s", (_name, history) => {
       expect(decide(history).kind).not.toBe("settled")
     })
+  })
+
+  test("a notice that arrived while a step ran is read only when it was stored before that step ended", () => {
+    const history = [user("msg_ask", -20), step("msg_run", "msg_ask", -10, 5), noticeRow(), user("msg_new", 3), answer("msg_b", "msg_new", 6)]
+    const input = { sessionID: PARENT, notice: NOTICE, history: { messages: history, complete: true }, wantsReply: true, noReply: false, tracked: false }
+
+    expect(reconcileRunNotice({ ...input, storedBy: () => T + 5 })).toEqual({ kind: "settled" })
+    expect(reconcileRunNotice({ ...input, storedBy: () => T + 6 }).kind).toBe("held")
+    expect(reconcileRunNotice(input).kind).toBe("held")
   })
 
   test("a stored notice with changed content stays a conflict", () => {

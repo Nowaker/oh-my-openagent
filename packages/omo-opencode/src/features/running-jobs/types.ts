@@ -6,6 +6,8 @@ export type ParentWakeReceipt = {
   readonly shouldReply: boolean
   readonly admitOnly?: true
   readonly dispatchedAt: number
+  /** When OpenCode had answered the sending, so the notice was stored by then. Absent when that was not seen. */
+  readonly storedBy?: number
 }
 
 /** One unfinished job of a session, as the ledger records it: enough to tell the session what was lost and how to resume it. */
