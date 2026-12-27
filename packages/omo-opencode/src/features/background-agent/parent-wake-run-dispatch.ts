@@ -6,7 +6,9 @@ const FAILED_REPLY_BACKOFF_MAX_MS = 60 * 60_000
 
 type RunWakeDecision =
   | { readonly kind: "settled" }
-  | { readonly kind: "held"; readonly reason: string; readonly unansweredMessageID?: string; readonly retryAt?: number }
+  | { readonly kind: "held"; readonly reason: string; readonly unansweredMessageID?: string; readonly retryAt?: number
+    /** Only that no earlier reminder is stored further back is left to show. */
+    readonly reminderUnproven?: true }
   | { readonly kind: "send"; readonly part: RunWakePart }
 
 export function reconcileRunNotice(input: {
@@ -21,7 +23,9 @@ export function reconcileRunNotice(input: {
   readonly isTrackedPart?: (key: string) => boolean
   readonly now?: number
 }): RunWakeDecision {
-  const { sessionID, notice, history: { messages, complete, unproven }, wantsReply, noReply, tracked } = input
+  const { sessionID, notice, history: { messages, complete, unproven, notices, reminderUnproven }, wantsReply, noReply, tracked } = input
+  // Queued while the history was read: what was read says nothing about it.
+  if (notices?.has(notice) === false) return { kind: "held", reason: "receipt-history-incomplete" }
   const result = identifyRunWakePart(sessionID, notice)
   const evidence: { unansweredMessageID?: string; displacedToolReply?: boolean; failedAt?: number } = {}
   const admission = storedRunNotice(result, messages, evidence)
@@ -68,7 +72,8 @@ export function reconcileRunNotice(input: {
       if (reply === "absent" && !noReply && canSendPointer) {
         if (!complete || unproven?.has(pointer.key)) return { kind: "held", reason: "receipt-history-incomplete" }
         const retryAt = failure && failedReplyRetryAt(failure, messages, input.now ?? Date.now())
-        return retryAt === undefined ? { kind: "send", part: pointer } : { kind: "held", reason: "failed-reply-backoff", retryAt }
+        if (retryAt !== undefined) return { kind: "held", reason: "failed-reply-backoff", retryAt }
+        return reminderUnproven?.has(notice) ? { kind: "held", reason: "receipt-history-incomplete", reminderUnproven: true } : { kind: "send", part: pointer }
       }
       const lastTurnRow = messages.findLast((row) => {
         const role = row.info?.role ?? row.role

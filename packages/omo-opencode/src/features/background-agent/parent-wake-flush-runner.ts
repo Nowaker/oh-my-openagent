@@ -226,6 +226,7 @@ export class ParentWakeFlushRunner {
       emptyAssistantTurnRetry,
       toolWaitDecision: finalToolWaitDecision,
       reportAllHeld: ({ history, held, retryAt }) => {
+        if (retryAt !== undefined) this.deps.receiptHistory.allowLook(sessionID, latestWake, retryAt)
         const pending = this.deps.pendingQueue.getWake(sessionID)
         // A notice queued during the dispatch has not been checked yet.
         if (revision === undefined || !history.complete || !pending || pending.shouldReply !== latestWake.shouldReply ||
@@ -423,6 +424,8 @@ export class ParentWakeFlushRunner {
           this.noticeHolds.set(sessionID, holds)
         },
         readHistory: () => options.receiptHistory?.() ?? this.deps.receiptHistory.readForWake(sessionID, latestWake),
+        allowNextLook: () => this.deps.receiptHistory.allowLook(sessionID, latestWake),
+        readForReminders: (notices) => this.deps.receiptHistory.readForReminders(sessionID, latestWake, notices),
         dropPendingNotices: (settled) => {
           if (this.deps.pendingQueue.getWake(sessionID) === latestWake && latestWake.notifications === notifications) {
             this.dropNotices(sessionID, latestWake, settled)
@@ -430,6 +433,7 @@ export class ParentWakeFlushRunner {
         },
         reconcileDispatched: (messages) => {
           for (const wake of this.deps.dispatchedTracker.reconcileRunWakes(sessionID, messages)) {
+            this.deps.receiptHistory.allowLook(sessionID, wake)
             this.requeueWake(sessionID, wake)
             this.schedulePendingParentWakeFlush(sessionID)
           }
