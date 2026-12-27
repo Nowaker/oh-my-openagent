@@ -13,7 +13,12 @@ import {
 } from "./constants.js"
 import { LspClientRespawnBudgetExceededError } from "./errors.js"
 import { groupMemoryMb } from "./group-memory.js"
-import { type MemoryCheck, memoryCheckFromEnvironment } from "./memory-check.js"
+import {
+  type MemoryCheck,
+  memoryCheckFromEnvironment,
+  type ShortageCheck,
+  shortageCheckFromEnvironment,
+} from "./memory-check.js"
 import { reapingDone } from "./process.js"
 import { installProcessSignalCleanup } from "./process-signal-cleanup.js"
 import { StartAdmission, type StartGate } from "./start-admission.js"
@@ -45,9 +50,11 @@ export interface LspManagerOptions {
   now?: () => number
   /** Asked before a server starts; defaults to the command the environment names, if any. */
   memoryCheck?: MemoryCheck
+  /** Asked about once a minute while there is an idle server; defaults to the same command. */
+  shortageCheck?: ShortageCheck
   /** Schedules the reaper and limits how long a start waits for memory. */
   timers?: TimerProvider
-  /** Gets one line per server that is ended to make room for another; defaults to stderr, the daemon's log. */
+  /** Gets one line per server that is ended for memory; defaults to stderr, the daemon's log. */
   log?: (line: string) => void
   /** Reads the memory of process groups, for that line. */
   memoryOf?: typeof groupMemoryMb
@@ -78,6 +85,9 @@ export class LspManager {
   private readonly idleTimeoutMs: number
   private readonly initTimeoutMs: number
   private readonly memoryCheck: MemoryCheck | undefined
+  private readonly shortageCheck: ShortageCheck | undefined
+  private lookingAtMemory = false
+  private readonly stopping = new AbortController()
   private readonly maxResidentClients: number
   private readonly clientFactory: (root: string, server: ResolvedServer) => LspClient
   private readonly now: () => number
@@ -91,6 +101,7 @@ export class LspManager {
     this.idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS
     this.initTimeoutMs = options.initTimeoutMs ?? INIT_TIMEOUT_MS
     this.memoryCheck = options.memoryCheck ?? memoryCheckFromEnvironment()
+    this.shortageCheck = options.shortageCheck ?? shortageCheckFromEnvironment()
     this.maxResidentClients = options.maxResidentClients ?? MAX_RESIDENT_CLIENTS
     this.clientFactory = options.clientFactory ?? ((root, server) => new LspClient(root, server))
     this.now = options.now ?? (() => Date.now())
@@ -160,14 +171,33 @@ export class LspManager {
       const idle = isUnused(managed) && t - managed.lastUsedAt > this.idleTimeoutMs
       if (idle || this.startupExpired(managed, t)) this.discard(managed)
     }
-    if (this.memoryCheck !== undefined) void this.lookAtMemory()
+    if (this.memoryCheck !== undefined || this.shortageCheck !== undefined) void this.lookAtMemory()
   }
 
-  /** Here and not when a server is ended: that must not wait, and afterwards there is nothing left to read. */
+  /**
+   * One look at a time at what the servers take and at whether the machine is short of memory. The sizes are
+   * read here and not when a server is ended: that must not wait, and afterwards there is nothing left to read.
+   */
   private async lookAtMemory(): Promise<void> {
-    const servers = [...this.clients.values()].map((managed) => ({ managed, pid: managed.client.pid() }))
-    const memoryMb = await this.memoryOf(servers.flatMap(({ pid }) => pid ?? []))
-    for (const { managed, pid } of servers) managed.residentMb = pid === undefined ? undefined : memoryMb.get(pid)
+    if (this.lookingAtMemory) return
+    this.lookingAtMemory = true
+    try {
+      const servers = [...this.clients.values()].map((managed) => ({ managed, pid: managed.client.pid() }))
+      const memoryMb = await this.memoryOf(servers.flatMap(({ pid }) => pid ?? []))
+      for (const { managed, pid } of servers) managed.memoryMb = pid === undefined ? undefined : memoryMb.get(pid)
+      const endable = () => [...this.clients.values()].filter((managed) => this.mayEndAtOnce(managed))
+      if (endable().length === 0) return
+      const shortage = await this.shortageCheck?.(this.stopping.signal)
+      if (shortage === undefined) return
+      // One per round, the largest first, so that a short peak does not cost every server.
+      const largest = endable().reduce<ManagedClient | undefined>(
+        (found, managed) => (found !== undefined && (found.memoryMb ?? 0) >= (managed.memoryMb ?? 0) ? found : managed),
+        undefined,
+      )
+      if (largest !== undefined) void this.endAtOnce(largest, `because memory is short: ${shortage}`, () => true)
+    } finally {
+      this.lookingAtMemory = false
+    }
   }
 
   /** Ends the idle servers of other workspace roots, so that `server` can have their memory, and returns their ends. */
@@ -193,8 +223,8 @@ export class LspManager {
 
   /** It stays in the pool, and usable, unless the signal goes out. */
   private async endAtOnce(managed: ManagedClient, why: string, isInTime: () => boolean): Promise<void> {
-    const { client, serverId, root, residentMb } = managed
-    const size = residentMb === undefined ? "memory unknown" : `${residentMb} MB when last looked at`
+    const { client, serverId, root, memoryMb } = managed
+    const size = memoryMb === undefined ? "memory unknown" : `${memoryMb} MB when last looked at`
     const what = `the idle server ${serverId} of ${root} (pid ${client.pid()}, ${size}) ${why}`
     await reapingDone()
     // No await from here to the discard, so nobody can be given a server that is about to end.
@@ -366,6 +396,7 @@ export class LspManager {
 
   async stopAll(): Promise<void> {
     this.disposed = true
+    this.stopping.abort()
 
     this.stopReaper()
 
