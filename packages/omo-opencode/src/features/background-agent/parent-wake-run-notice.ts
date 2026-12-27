@@ -78,7 +78,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
   displacedToolReply?: boolean
   explicitFailure?: boolean
   failedAt?: number
-}): RunWakeAdmission {
+}, storedBy?: number): RunWakeAdmission {
   const admitted = new Map<string, {
     readonly noReply: boolean
     answer?: "consumed" | "failed-reply" | "reply"
@@ -153,7 +153,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
       !latest.parts.some(part => part.type === "tool")
   }
   const [admissionID, ...others] = admitted.keys()
-  if (consumed || (admissionID !== undefined && others.length === 0 && turnCarriedOnToAnswer(messages, admissionID, isTerminalText))) return "consumed"
+  if (consumed || (admissionID !== undefined && others.length === 0 && turnCarriedOnToAnswer(messages, admissionID, isTerminalText, storedBy))) return "consumed"
   const replies = [...admitted.values()].filter(({ noReply, answer }) => !noReply || answer !== undefined)
   if (evidence) {
     evidence.unansweredMessageID = [...admitted.entries()].findLast(([, row]) => !row.noReply && row.answer === undefined)?.[0]

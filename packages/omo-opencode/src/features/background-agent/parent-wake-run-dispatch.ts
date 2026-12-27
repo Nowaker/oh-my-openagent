@@ -19,12 +19,14 @@ export function reconcileRunNotice(input: {
   readonly fallbackPointer?: string
   readonly recoverDisplaced?: boolean
   readonly isTrackedPart?: (key: string) => boolean
+  /** The latest time the part with this key can have been stored, where that is known. */
+  readonly storedBy?: (key: string) => number | undefined
   readonly now?: number
 }): RunWakeDecision {
   const { sessionID, notice, history: { messages, complete }, wantsReply, noReply, tracked } = input
   const result = identifyRunWakePart(sessionID, notice)
   const evidence: { unansweredMessageID?: string; displacedToolReply?: boolean; failedAt?: number } = {}
-  const admission = storedRunNotice(result, messages, evidence)
+  const admission = storedRunNotice(result, messages, evidence, input.storedBy?.(result.key))
   if (admission === "conflicting") return { kind: "held", reason: "stored-notice-conflict" }
   if (admission === "consumed" || (!wantsReply && (admission === "no-reply" || admission === "reply" || admission === "failed-reply"))) {
     return { kind: "settled" }
@@ -48,7 +50,7 @@ export function reconcileRunNotice(input: {
     for (let attempt = 0; attempt <= messages.length; attempt++) {
       const pointer = identifyRunWakePart(sessionID, notice, pointerText, attempt)
       const pointerEvidence: { unansweredMessageID?: string; explicitFailure?: boolean; failedAt?: number } = {}
-      const reply = storedRunNotice(pointer, messages, pointerEvidence)
+      const reply = storedRunNotice(pointer, messages, pointerEvidence, input.storedBy?.(pointer.key))
       if (reply !== "absent") evidence.unansweredMessageID = pointerEvidence.unansweredMessageID
       if (reply === "failed-reply") {
         failure = pointerEvidence.failedAt === undefined ? undefined : { at: pointerEvidence.failedAt, count: (failure?.count ?? 0) + 1 }

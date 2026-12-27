@@ -28,6 +28,8 @@ export class ParentWakeDispatchedTracker {
   private readonly runWakes = new Map<string, Set<PendingParentWake>>()
   private readonly runWakeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly receiptCheckDelays = new Map<string, number>()
+  /** By session and part key, when OpenCode had stored a part this process sent, or took over with its receipt. */
+  private readonly storedTimes = new Map<string, Map<string, number>>()
   // Sessions whose wake has left the pending queue but is still mid-dispatch
   // (the `await dispatchInternalPrompt(...)` window, which can span the prompt
   // gate's status/message checks plus the dispatch itself). The pending entry is
@@ -77,6 +79,15 @@ export class ParentWakeDispatchedTracker {
 
   hasOldReceipts(sessionID: string): boolean {
     return [...this.runWakes.get(sessionID) ?? []].some((wake) => wake.oldReceipt)
+  }
+
+  heldReceipts(sessionID: string): ReadonlySet<PendingParentWake> {
+    return new Set(this.runWakes.get(sessionID))
+  }
+
+  /** The latest time the part can have been stored, where that is known: OpenCode answers a prompt once it is stored. */
+  storedBy(sessionID: string, key: string): number | undefined {
+    return this.storedTimes.get(sessionID)?.get(key)
   }
 
   /** The notices whose receipts are held. An old one looks for its result itself, which may be older than its receipt. */
@@ -131,7 +142,7 @@ export class ParentWakeDispatchedTracker {
     const lost = new Map<string, OldTaskResult>()
     for (const wake of receipts) {
       const part = wake.dispatchedRunPrompt
-      if (!part) continue
+      if (!part || history?.receipts?.has(wake) === false) continue
       if (wake.oldReceipt) {
         if (undoPending === undefined) continue
         const state = history ? storedRunNotice(part, history.messages) : undefined
@@ -142,7 +153,7 @@ export class ParentWakeDispatchedTracker {
         continue
       }
       const evidence: { displacedToolReply?: boolean } = {}
-      const state = history ? storedRunNotice(part, history.messages, evidence) : undefined
+      const state = history ? storedRunNotice(part, history.messages, evidence, this.storedBy(sessionID, part.key)) : undefined
       const displaced = evidence.displacedToolReply && terminalRunIDs(part.text).length > 0
       if (state === "consumed" || (!wake.shouldReply && (state === "no-reply" || state === "reply" || state === "failed-reply"))) {
         receipts.delete(wake)
@@ -150,7 +161,7 @@ export class ParentWakeDispatchedTracker {
         (displaced || state === "failed-reply" || (state === "no-reply" && wake.noReplyAdmittedAt !== undefined))) {
         const dispatchedAt = wake.dispatchedAt
         const retainedReplyReceipts = dispatchedAt === undefined ? wake.retainedReplyReceipts : wake.notifications.map((notice) => ({
-          notice, part, shouldReply: true, dispatchedAt,
+          notice, part, shouldReply: true, dispatchedAt, storedBy: this.storedBy(sessionID, part.key),
           ...(wake.noReplyAdmittedAt !== undefined ? { admitOnly: true as const } : {}),
         }))
         retry.push({ promptContext: wake.promptContext, notifications: wake.notifications, shouldReply: true,
@@ -274,10 +285,14 @@ export class ParentWakeDispatchedTracker {
     }
   }
 
-  trackWake(sessionID: string, wake: PendingParentWake, dispatchedAt: number): void {
+  trackWake(sessionID: string, wake: PendingParentWake, dispatchedAt: number, storedBy?: number): void {
     const dispatchedWake = cloneParentWake(wake)
     dispatchedWake.dispatchedAt = dispatchedAt
     if (dispatchedWake.dispatchedRunPrompt) {
+      const { key } = dispatchedWake.dispatchedRunPrompt
+      const times = this.storedTimes.get(sessionID) ?? new Map<string, number>()
+      if (storedBy === undefined) times.delete(key)
+      else this.storedTimes.set(sessionID, times.set(key, Math.max(storedBy, times.get(key) ?? storedBy)))
       const receipts = this.runWakes.get(sessionID) ?? new Set<PendingParentWake>()
       receipts.add(dispatchedWake)
       this.runWakes.set(sessionID, receipts)
@@ -323,6 +338,7 @@ export class ParentWakeDispatchedTracker {
     this.runWakeTimers.clear()
     this.receiptCheckDelays.clear()
     this.runWakes.clear()
+    this.storedTimes.clear()
     for (const timer of this.dispatchedParentWakeTimers.values()) {
       clearTimeout(timer)
     }
