@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test"
+import { realpathSync } from "node:fs"
 import { join } from "node:path"
 
 import { __resetBunCommandProbeCacheForTests } from "../lsp/bun-project-checks.js"
@@ -61,7 +62,7 @@ describe("lsp_diagnostics on a directory of a Bun project", () => {
     )
 
     await expect(run).rejects.toThrow(/^Not confirmed clean: 1\.1 GB free$/)
-    expect(asked).toEqual([[root, bun.path, "check", "--no-pretty", "."]])
+    expect(asked).toEqual([[realpathSync(root), bun.path, "check", "--no-pretty", "."]])
     expect(commandsRun(bun)).toEqual(["check --help"])
   })
 
