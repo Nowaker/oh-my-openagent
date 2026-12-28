@@ -25,6 +25,7 @@ import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../sha
 import { CONTINUATION_PROMPT, CONTINUATION_COOLDOWN_MS, DEFAULT_SKIP_AGENTS, HOOK_NAME } from "./constants"
 import { isCompactionGuardActive } from "./compaction-guard"
 import { getMessageDir } from "./message-directory"
+import { decideTodoReminder } from "./host-reminder"
 import { isTokenLimitError } from "./token-limit-detection"
 import { isUnrecoverableRequestError } from "./unrecoverable-request-error"
 import { getIncompleteCount } from "./todo"
@@ -55,6 +56,7 @@ export async function injectContinuation(args: {
   sessionStateStore: SessionStateStore
   isContinuationStopped?: (sessionID: string) => boolean
   continuationPermit?: ContinuationPermit
+  admitProgress?: () => boolean
   reserveDispatch?: ReserveOwnerWork
 }): Promise<void> {
   const {
@@ -66,6 +68,7 @@ export async function injectContinuation(args: {
     sessionStateStore,
     isContinuationStopped,
     reserveDispatch,
+    admitProgress,
   } = args
 
   const state = sessionStateStore.getExistingState(sessionID)
@@ -210,7 +213,7 @@ ${todoList}`
     return
   }
 
-  if (injectionState?.continuationBlockReason) {
+  if (!admitProgress && injectionState?.continuationBlockReason) {
     log(`[${HOOK_NAME}] Skipped injection: continuation paused at turn boundary`, {
       sessionID,
       reason: injectionState.continuationBlockReason,
@@ -245,7 +248,10 @@ ${todoList}`
       ...(reserveDispatch ? { reserveDispatch } : {}),
       semanticDedupeHoldMs: CONTINUATION_COOLDOWN_MS,
       shouldDispatch: async () =>
-        !isContinuationStopped?.(sessionID) && (await continuationPermitCurrent(ctx, sessionID, permit)),
+        !isContinuationStopped?.(sessionID) &&
+        (await continuationPermitCurrent(ctx, sessionID, permit)) &&
+        decideTodoReminder(sessionID, "dispatch") !== "refuse" &&
+        (admitProgress?.() ?? true),
       input: {
         path: { id: sessionID },
         body: {

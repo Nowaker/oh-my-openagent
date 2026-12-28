@@ -17,8 +17,10 @@ import {
   FAILURE_RESET_WINDOW_MS,
   HOOK_NAME,
   MAX_CONSECUTIVE_FAILURES,
+  MAX_STAGNATION_COUNT,
 } from "./constants"
 import { startCountdown } from "./countdown"
+import { decideTodoReminder } from "./host-reminder"
 import { hasUnansweredQuestion } from "./pending-question-detection"
 import { findLatestMessageInfo, resolveLatestMessageInfo } from "./resolve-message-info"
 import type { SessionStateStore } from "./session-state"
@@ -56,7 +58,8 @@ export async function handleSessionIdle(args: {
 
   log(`[${HOOK_NAME}] session.idle`, { sessionID })
 
-  const generation = continuationBridge()?.binding(sessionID)?.generation
+  const bridge = continuationBridge()
+  const generation = bridge?.binding(sessionID)?.generation
   const existing = sessionStateStore.getExistingState(sessionID)
   if (generation && existing?.continuationGeneration !== generation) sessionStateStore.cleanup(sessionID)
   const state = sessionStateStore.getState(sessionID)
@@ -175,19 +178,22 @@ export async function handleSessionIdle(args: {
     return
   }
 
-  if (
+  const shouldResetFailures =
     state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES &&
     state.lastInjectedAt &&
     Date.now() - state.lastInjectedAt >= FAILURE_RESET_WINDOW_MS
-  ) {
+  const effectiveFailures = shouldResetFailures ? 0 : state.consecutiveFailures
+  const resetFailures = () => {
+    if (!shouldResetFailures || state.consecutiveFailures < MAX_CONSECUTIVE_FAILURES) return
     state.consecutiveFailures = 0
     log(`[${HOOK_NAME}] Reset consecutive failures after recovery window`, {
       sessionID,
       failureResetWindowMs: FAILURE_RESET_WINDOW_MS,
     })
   }
+  if (!bridge || !("todoReminder" in bridge)) resetFailures()
 
-  if (state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+  if (effectiveFailures >= MAX_CONSECUTIVE_FAILURES) {
     log(`[${HOOK_NAME}] Skipped: max consecutive failures reached`, {
       sessionID,
       consecutiveFailures: state.consecutiveFailures,
@@ -195,7 +201,7 @@ export async function handleSessionIdle(args: {
     return
   }
 
-  const effectiveCooldown = CONTINUATION_COOLDOWN_MS * 2 ** Math.min(state.consecutiveFailures, 5)
+  const effectiveCooldown = CONTINUATION_COOLDOWN_MS * 2 ** Math.min(effectiveFailures, 5)
   if (state.lastInjectedAt && Date.now() - state.lastInjectedAt < effectiveCooldown) {
     log(`[${HOOK_NAME}] Skipped: cooldown active`, {
       sessionID,
@@ -285,16 +291,32 @@ export async function handleSessionIdle(args: {
   if (!eligibleCount) return
   if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) return
 
-  const progressUpdate = sessionStateStore.trackContinuationProgress(sessionID, eligibleCount, eligibleTodos)
-  if (state.continuationBlockReason) {
+  const reminder = decideTodoReminder(sessionID, "countdown")
+  if (reminder === "refuse") {
+    if (state.countdownTimer !== undefined) sessionStateStore.cancelCountdown(sessionID)
+    return
+  }
+  const originalBlockReason = state.continuationBlockReason
+  const recordProgress = () => {
+    resetFailures()
+    return sessionStateStore.trackContinuationProgress(sessionID, eligibleCount, eligibleTodos)
+  }
+  const preview = reminder === "legacy"
+    ? { update: recordProgress(), blockReason: state.continuationBlockReason }
+    : sessionStateStore.previewContinuationProgress(sessionID, eligibleCount, eligibleTodos)
+  if (preview.blockReason) {
+    if (reminder === "allow") recordProgress()
     log(`[${HOOK_NAME}] Skipped: continuation paused at turn boundary`, {
       sessionID,
-      reason: state.continuationBlockReason,
-      hasProgressed: progressUpdate.hasProgressed,
+      reason: preview.blockReason,
+      hasProgressed: preview.update.hasProgressed,
     })
     return
   }
-  if (shouldStopForStagnation({ sessionID, incompleteCount, progressUpdate })) {
+  if (reminder === "legacy") {
+    if (shouldStopForStagnation({ sessionID, incompleteCount, progressUpdate: preview.update })) return
+  } else if (preview.update.stagnationCount >= MAX_STAGNATION_COUNT) {
+    shouldStopForStagnation({ sessionID, incompleteCount, progressUpdate: recordProgress() })
     return
   }
   startCountdown({
@@ -308,6 +330,12 @@ export async function handleSessionIdle(args: {
     sessionStateStore,
     isContinuationStopped,
     continuationPermit,
+    ...(reminder === "allow" ? { admitProgress: () => {
+      if (sessionStateStore.getExistingState(sessionID) !== state || state.wasCancelled) return false
+      if (state.continuationBlockReason && state.continuationBlockReason !== originalBlockReason) return false
+      const progressUpdate = recordProgress()
+      return !state.continuationBlockReason && !shouldStopForStagnation({ sessionID, incompleteCount, progressUpdate })
+    } } : {}),
     transferOwnerWork,
   })
 }

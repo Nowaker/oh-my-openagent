@@ -6,6 +6,7 @@ import { releaseAllPromptAsyncReservationsForTesting } from "../shared/prompt-as
 import { injectContinuation } from "./continuation-injection"
 import { handleSessionIdle } from "./idle-event"
 import { createSessionStateStore } from "./session-state"
+import { COUNTDOWN_SECONDS, FAILURE_RESET_WINDOW_MS, MAX_CONSECUTIVE_FAILURES } from "./constants"
 
 const key = "__vibetermContinuationAuthorityV1"
 const originalBridge: unknown = Reflect.get(globalThis, key)
@@ -19,7 +20,7 @@ afterEach(() => {
   releaseAllPromptAsyncReservationsForTesting()
 })
 
-function fixture() {
+function fixture(todoReminder?: () => unknown) {
   let prompts = 0
   let toasts = 0
   let active = true
@@ -36,6 +37,7 @@ function fixture() {
     freshPlan: () => {
       active = true
     },
+    ...(todoReminder ? { todoReminder } : {}),
   })
   const ctx = unsafeTestValue<PluginInput>({
     directory: "/unwritten-continuation-fixture",
@@ -89,6 +91,79 @@ function fixture() {
 }
 
 describe("host scoped todo dispatch", () => {
+  test("host refusal prevents the countdown and leaves pending progress untouched", async () => {
+    const f = fixture(() => ({ version: 1, remind: false, reason: "queued-wake" }))
+    f.store.trackContinuationProgress("scoped", 1)
+    const state = f.store.getState("scoped")
+    state.continuationGeneration = "generation"
+    state.awaitingPostInjectionProgressCheck = true
+    await handleSessionIdle({ ctx: f.ctx, sessionID: "scoped", sessionStateStore: f.store })
+    expect(f.toasts()).toBe(0)
+    expect(state.stagnationCount).toBe(0)
+    expect(state.awaitingPostInjectionProgressCheck).toBe(true)
+  })
+
+  test("a fresh host refusal at dispatch consumes no attempt and a later allowed reminder still sends", async () => {
+    let remind = true
+    const f = fixture(() => ({ version: 1, remind, reason: "fixture-policy" }))
+    f.store.trackContinuationProgress("scoped", 1)
+    const args = { ctx: f.ctx, sessionID: "scoped", sessionStateStore: f.store }
+    const state = f.store.getState("scoped")
+    state.continuationGeneration = "generation"
+    state.awaitingPostInjectionProgressCheck = true
+    f.onStatus(() => { remind = false })
+    await handleSessionIdle(args)
+    expect(f.toasts()).toBe(1)
+    await Bun.sleep(COUNTDOWN_SECONDS * 1000 + 100)
+    expect(f.prompts()).toBe(0)
+    expect(state.stagnationCount).toBe(0)
+    expect(state.awaitingPostInjectionProgressCheck).toBe(true)
+    expect(state.lastInjectedAt).toBeUndefined()
+    expect(state.consecutiveFailures).toBe(0)
+
+    remind = true
+    f.onStatus(() => { remind = true })
+    await handleSessionIdle(args)
+    remind = false
+    await Bun.sleep(COUNTDOWN_SECONDS * 1000 + 100)
+    expect(f.prompts()).toBe(1)
+  }, (COUNTDOWN_SECONDS * 2 + 2) * 1000)
+
+  test.each([
+    ["missing", undefined],
+    ["throwing", () => { throw new Error("fixture failure") }],
+    ["malformed", () => ({ version: 1, remind: false })],
+  ])("retains dispatch on %s reminder policy", async (_name, policy) => {
+    const f = fixture(policy)
+    await injectContinuation({
+      ctx: f.ctx,
+      sessionID: "scoped",
+      sessionStateStore: f.store,
+      resolvedInfo: { agent: "sisyphus", model: { providerID: "openai", modelID: "test" } },
+    })
+    expect(f.prompts()).toBe(1)
+  })
+
+  test.each([
+    ["missing", undefined],
+    ["unreadable", () => null],
+  ])("keeps legacy idle bookkeeping when %s policy is followed by countdown cancellation", async (_name, policy) => {
+    const f = fixture(policy)
+    const args = { ctx: f.ctx, sessionID: "scoped", sessionStateStore: f.store }
+    f.store.trackContinuationProgress("scoped", 1)
+    const state = f.store.getState("scoped")
+    state.continuationGeneration = "generation"
+    state.awaitingPostInjectionProgressCheck = true
+    state.lastInjectedAt = Date.now() - FAILURE_RESET_WINDOW_MS - 1000
+    state.consecutiveFailures = MAX_CONSECUTIVE_FAILURES
+    await handleSessionIdle(args)
+    expect(f.toasts()).toBe(1)
+    f.store.cancelCountdown("scoped")
+    expect(state.consecutiveFailures).toBe(0)
+    expect(state.stagnationCount).toBe(1)
+    expect(state.awaitingPostInjectionProgressCheck).toBe(false)
+    expect(f.prompts()).toBe(0)
+  })
   test("preserves native continuation with ordinary VT notes but rejects copied structured policy without its bridge", async () => {
     const f = fixture()
     Reflect.set(globalThis, key, undefined)

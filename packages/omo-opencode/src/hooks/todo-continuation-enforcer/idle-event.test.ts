@@ -37,6 +37,7 @@ function createStateStore(): {
         trackCalls.push(sessionID)
         return progressUpdate
       },
+      previewContinuationProgress: () => ({ update: progressUpdate, blockReason: state.continuationBlockReason }),
       resetContinuationProgress: (sessionID: string) => {
         resetCalls.push(sessionID)
       },

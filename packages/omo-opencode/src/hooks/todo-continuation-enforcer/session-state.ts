@@ -29,6 +29,10 @@ export interface SessionStateStore {
   getExistingState: (sessionID: string) => SessionState | undefined
   startPruneInterval: () => void
   trackContinuationProgress: (sessionID: string, incompleteCount: number, todos?: Todo[]) => ContinuationProgressUpdate
+  previewContinuationProgress: (sessionID: string, incompleteCount: number, todos: Todo[]) => {
+    update: ContinuationProgressUpdate
+    blockReason: SessionState["continuationBlockReason"]
+  }
   resetContinuationProgress: (sessionID: string) => void
   cancelCountdown: (sessionID: string) => void
   cleanup: (sessionID: string) => void
@@ -109,12 +113,11 @@ export function createSessionStateStore(): SessionStateStore {
     return undefined
   }
 
-  function trackContinuationProgress(
-    sessionID: string,
+  function updateContinuationProgress(
+    trackedSession: TrackedSessionState,
     incompleteCount: number,
     todos?: Todo[],
   ): ContinuationProgressUpdate {
-    const trackedSession = getTrackedSession(sessionID)
     const state = trackedSession.state
     const previousIncompleteCount = state.lastIncompleteCount
     const previousStagnationCount = state.stagnationCount
@@ -256,7 +259,14 @@ export function createSessionStateStore(): SessionStateStore {
     getState,
     getExistingState,
     startPruneInterval,
-    trackContinuationProgress,
+    trackContinuationProgress: (sessionID, incompleteCount, todos) =>
+      updateContinuationProgress(getTrackedSession(sessionID), incompleteCount, todos),
+    previewContinuationProgress: (sessionID, incompleteCount, todos) => {
+      const tracked = getTrackedSession(sessionID)
+      const preview = { ...tracked, state: { ...tracked.state } }
+      const update = updateContinuationProgress(preview, incompleteCount, todos)
+      return { update, blockReason: preview.state.continuationBlockReason }
+    },
     resetContinuationProgress,
     cancelCountdown,
     cleanup,
