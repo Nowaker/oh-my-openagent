@@ -16,6 +16,7 @@ import { clearFormatterCache } from "../tools/hashline-edit/formatter-trigger"
 import { clearRegisteredAgentNames, registerAgentName } from "../features/claude-code-session-state"
 import { setDefaultAgentForSort } from "../shared/agent-sort-shim"
 import { getConfiguredDefaultAgent } from "./agent-config-assembly"
+import { rememberRuntimeConfig } from "../plugin/runtime-skill-resolver"
 import { openCodeShellTypeResolver } from "../shared/opencode-shell"
 
 export { resolveCategoryConfig } from "./category-config-resolver"
@@ -117,6 +118,7 @@ export function createConfigHandler(deps: ConfigHandlerDeps) {
   let agentConfigSnapshot: AgentConfigSnapshot | undefined
 
   return async (config: Record<string, unknown>) => {
+    rememberRuntimeConfig(ctx.client, config)
     openCodeShellTypeResolver.setConfiguredShell(config.shell)
     const formatterConfig = config.formatter
 
