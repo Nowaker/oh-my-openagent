@@ -712,6 +712,12 @@ task, the original `monitor(...)` or `bash(..., run_in_background=true)` call
 otherwise. A tool that restarts tabs can read the same file to hold a restart
 while a session has jobs running.
 
+The file also keeps a receipt for each notice OMO tried to send until the
+session has read it. 30 seconds after a process starts, it removes files left
+on the same host by processes that are gone when they hold nothing but receipts
+older than 14 days. That gives up such a notice even if it never arrived; one
+line in the log names the sessions and task IDs.
+
 `task(subagent_type: "fork")` starts the child from a copy of the calling
 session instead of an empty one, on the caller's own agent and model, so the
 prompt need not repeat the context. The copy leaves out the caller's

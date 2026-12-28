@@ -1,3 +1,4 @@
+import type { NoticeSightings } from "./notice-sightings"
 import { identifyRunWakePart, recoveryPointerText, storedRunNotice, terminalRunIDs, type RunWakePart } from "./parent-wake-run-notice"
 import { isOnlyUnreadWake, type ParentWakeHistory, type ParentWakeSessionMessage } from "./parent-wake-session-message"
 
@@ -22,13 +23,14 @@ export function reconcileRunNotice(input: {
   readonly recoverDisplaced?: boolean
   readonly isTrackedPart?: (key: string) => boolean
   readonly now?: number
+  readonly sightings?: NoticeSightings
 }): RunWakeDecision {
   const { sessionID, notice, history: { messages, complete, unproven, notices, reminderUnproven }, wantsReply, noReply, tracked } = input
   // Queued while the history was read: what was read says nothing about it.
   if (notices?.has(notice) === false) return { kind: "held", reason: "receipt-history-incomplete" }
   const result = identifyRunWakePart(sessionID, notice)
   const evidence: { unansweredMessageID?: string; displacedToolReply?: boolean; failedAt?: number } = {}
-  const admission = storedRunNotice(result, messages, evidence)
+  const admission = storedRunNotice(result, messages, evidence, undefined, input.sightings)
   if (admission === "conflicting") return { kind: "held", reason: "stored-notice-conflict" }
   if (admission === "consumed" || (!wantsReply && (admission === "no-reply" || admission === "reply" || admission === "failed-reply"))) {
     return { kind: "settled" }
@@ -52,7 +54,7 @@ export function reconcileRunNotice(input: {
     for (let attempt = 0; attempt <= messages.length; attempt++) {
       const pointer = identifyRunWakePart(sessionID, notice, pointerText, attempt)
       const pointerEvidence: { unansweredMessageID?: string; explicitFailure?: boolean; failedAt?: number } = {}
-      const reply = storedRunNotice(pointer, messages, pointerEvidence, notice)
+      const reply = storedRunNotice(pointer, messages, pointerEvidence, notice, input.sightings)
       if (reply !== "absent") evidence.unansweredMessageID = pointerEvidence.unansweredMessageID
       if (reply === "failed-reply") {
         failure = pointerEvidence.failedAt === undefined ? undefined : { at: pointerEvidence.failedAt, count: (failure?.count ?? 0) + 1 }

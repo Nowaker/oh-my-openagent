@@ -17,6 +17,7 @@ import { UnchangedHistory } from "./parent-wake-history-changes"
 import type { ParentReceiptHistory } from "./parent-receipt-history"
 import { isRunWakeNotice } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
+import type { NoticeSightings } from "./notice-sightings"
 
 type ParentWakeFlushRunnerDeps = {
   readonly notifierDeps: ParentWakeNotifierDeps
@@ -24,6 +25,7 @@ type ParentWakeFlushRunnerDeps = {
   readonly dispatchedTracker: ParentWakeDispatchedTracker
   readonly sessionInspector: ParentWakeSessionInspector
   readonly receiptHistory: ParentReceiptHistory
+  readonly sightings: NoticeSightings
   readonly reconcileReceipts: (sessionID: string) => Promise<void>
   readonly isOpen: () => boolean
   readonly busyParentWakeDelayMs?: number
@@ -110,7 +112,7 @@ export class ParentWakeFlushRunner {
         revision = this.unchangedHistory?.beforeRead(sessionID)
         return this.deps.receiptHistory.readForWake(sessionID, latestWake, (messages) => latestWake.notifications.every((notice) =>
           reconcileRunNotice({ sessionID, notice, history: { messages, complete: false }, wantsReply: noticeWantsReply(latestWake, notice),
-            noReply: !noticeWantsReply(latestWake, notice), tracked: false }).kind === "settled"))
+            noReply: !noticeWantsReply(latestWake, notice), tracked: false, sightings: this.deps.sightings }).kind === "settled"))
       })
       : undefined
     if (await this.dropAdmittedWakeConsumedByParent(sessionID, latestWake)) {
@@ -394,6 +396,7 @@ export class ParentWakeFlushRunner {
         sessionID,
         readSessionRoute: () => readSessionRoute(this.deps.notifierDeps.client, sessionID, this.deps.notifierDeps.directory),
         latestWake,
+        sightings: this.deps.sightings,
         ...(options.forceNoReply !== undefined ? { forceNoReply: options.forceNoReply } : {}),
         ...(options.retainPendingWake !== undefined ? { retainPendingWake: options.retainPendingWake } : {}),
         ...(options.skipPromptGateStatusCheck !== undefined
