@@ -14,7 +14,9 @@ const PlanSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("boulder"), workId: z.string() }),
 ])
 const LeaseSchema = z.object({ binding: BindingSchema, plan: PlanSchema })
-const TodoReminderSchema = z.object({ version: z.literal(1), remind: z.boolean(), reason: z.string() })
+const TodoReminderSchema = z.object({
+  version: z.literal(1), remind: z.boolean(), reason: z.string(), warning: z.literal(true).optional(),
+})
 type Binding = z.infer<typeof BindingSchema>
 export type ContinuationPlan = z.infer<typeof PlanSchema>
 type Lease = z.infer<typeof LeaseSchema>

@@ -14,6 +14,7 @@ interface TrackedSessionState {
   lastAccessedAt: number
   lastCompletedCount?: number
   lastTodoSnapshot?: string
+  progressWrite?: symbol
 }
 
 export interface ContinuationProgressUpdate {
@@ -22,6 +23,7 @@ export interface ContinuationProgressUpdate {
   stagnationCount: number
   hasProgressed: boolean
   progressSource: "none" | "todo"
+  rollback?: () => boolean
 }
 
 export interface SessionStateStore {
@@ -29,10 +31,6 @@ export interface SessionStateStore {
   getExistingState: (sessionID: string) => SessionState | undefined
   startPruneInterval: () => void
   trackContinuationProgress: (sessionID: string, incompleteCount: number, todos?: Todo[]) => ContinuationProgressUpdate
-  previewContinuationProgress: (sessionID: string, incompleteCount: number, todos: Todo[]) => {
-    update: ContinuationProgressUpdate
-    blockReason: SessionState["continuationBlockReason"]
-  }
   resetContinuationProgress: (sessionID: string) => void
   cancelCountdown: (sessionID: string) => void
   cleanup: (sessionID: string) => void
@@ -52,6 +50,17 @@ function getTodoSnapshot(todos: Todo[]): string {
     .map(({ key, status }) => `${key}=${status}`)
 
   return entries.join("|")
+}
+
+function snapshotProgress(state: SessionState) {
+  return {
+    lastIncompleteCount: state.lastIncompleteCount,
+    stagnationCount: state.stagnationCount,
+    awaitingPostInjectionProgressCheck: state.awaitingPostInjectionProgressCheck,
+    continuationResponseObserved: state.continuationResponseObserved,
+    continuationBlockReason: state.continuationBlockReason,
+    pendingUserMessageID: state.pendingUserMessageID,
+  }
 }
 
 export function createSessionStateStore(): SessionStateStore {
@@ -200,6 +209,7 @@ export function createSessionStateStore(): SessionStateStore {
     if (!trackedSession) return
 
     trackedSession.lastAccessedAt = Date.now()
+    trackedSession.progressWrite = undefined
 
     const { state } = trackedSession
 
@@ -259,13 +269,27 @@ export function createSessionStateStore(): SessionStateStore {
     getState,
     getExistingState,
     startPruneInterval,
-    trackContinuationProgress: (sessionID, incompleteCount, todos) =>
-      updateContinuationProgress(getTrackedSession(sessionID), incompleteCount, todos),
-    previewContinuationProgress: (sessionID, incompleteCount, todos) => {
+    trackContinuationProgress: (sessionID, incompleteCount, todos) => {
       const tracked = getTrackedSession(sessionID)
-      const preview = { ...tracked, state: { ...tracked.state } }
-      const update = updateContinuationProgress(preview, incompleteCount, todos)
-      return { update, blockReason: preview.state.continuationBlockReason }
+      const state = tracked.state
+      const before = snapshotProgress(state)
+      const { lastCompletedCount, lastTodoSnapshot } = tracked
+      const update = updateContinuationProgress(tracked, incompleteCount, todos)
+      const after = snapshotProgress(state)
+      const write = Symbol()
+      tracked.progressWrite = write
+      return {
+        ...update,
+        rollback: () => {
+          if (sessions.get(sessionID) !== tracked || tracked.progressWrite !== write) return false
+          if (Object.entries(after).some(([key, value]) => Reflect.get(state, key) !== value)) return false
+          tracked.progressWrite = undefined
+          tracked.lastCompletedCount = lastCompletedCount
+          tracked.lastTodoSnapshot = lastTodoSnapshot
+          Object.assign(state, before)
+          return true
+        },
+      }
     },
     resetContinuationProgress,
     cancelCountdown,

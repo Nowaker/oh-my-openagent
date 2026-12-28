@@ -33,7 +33,7 @@ export function startCountdown(args: {
   sessionStateStore: SessionStateStore
   isContinuationStopped?: (sessionID: string) => boolean
   continuationPermit?: ContinuationPermit
-  admitProgress?: () => boolean
+  onReminderRefused?: () => void
   transferOwnerWork?: TransferCountdownOwnerWork
 }): void {
   const {
@@ -46,7 +46,7 @@ export function startCountdown(args: {
     sessionStateStore,
     isContinuationStopped,
     continuationPermit,
-    admitProgress,
+    onReminderRefused,
     transferOwnerWork,
   } = args
 
@@ -85,7 +85,7 @@ export function startCountdown(args: {
             ? (id) => sessionStateStore.getExistingState(id) !== state || isContinuationStopped?.(id) === true
             : isContinuationStopped,
           continuationPermit,
-          admitProgress,
+          onReminderRefused,
           reserveDispatch: admission?.reserveDispatch,
         })
       } catch (error) {

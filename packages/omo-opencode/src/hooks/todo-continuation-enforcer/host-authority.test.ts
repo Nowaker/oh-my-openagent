@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { captureContinuationPermit } from "../../features/run-continuation-state/host-authority"
@@ -6,6 +6,8 @@ import { releaseAllPromptAsyncReservationsForTesting } from "../shared/prompt-as
 import { injectContinuation } from "./continuation-injection"
 import { handleSessionIdle } from "./idle-event"
 import { createSessionStateStore } from "./session-state"
+import { handleNonIdleEvent } from "./non-idle-events"
+import * as logger from "../../shared/logger"
 import { COUNTDOWN_SECONDS, FAILURE_RESET_WINDOW_MS, MAX_CONSECUTIVE_FAILURES } from "./constants"
 
 const key = "__vibetermContinuationAuthorityV1"
@@ -90,6 +92,18 @@ function fixture(todoReminder?: () => unknown) {
   }
 }
 
+async function finishCountdown(args: Parameters<typeof handleSessionIdle>[0]): Promise<void> {
+  const finished = Promise.withResolvers<void>()
+  await handleSessionIdle({
+    ...args,
+    transferOwnerWork: () => ({
+      hold: { [Symbol.dispose]: finished.resolve },
+      reserveDispatch: () => ({ [Symbol.dispose]: () => {} }),
+    }),
+  })
+  await finished.promise
+}
+
 describe("host scoped todo dispatch", () => {
   test("host refusal prevents the countdown and leaves pending progress untouched", async () => {
     const f = fixture(() => ({ version: 1, remind: false, reason: "queued-wake" }))
@@ -112,9 +126,8 @@ describe("host scoped todo dispatch", () => {
     state.continuationGeneration = "generation"
     state.awaitingPostInjectionProgressCheck = true
     f.onStatus(() => { remind = false })
-    await handleSessionIdle(args)
-    expect(f.toasts()).toBe(1)
-    await Bun.sleep(COUNTDOWN_SECONDS * 1000 + 100)
+    await finishCountdown(args)
+    expect(f.toasts()).toBeGreaterThan(0)
     expect(f.prompts()).toBe(0)
     expect(state.stagnationCount).toBe(0)
     expect(state.awaitingPostInjectionProgressCheck).toBe(true)
@@ -122,10 +135,9 @@ describe("host scoped todo dispatch", () => {
     expect(state.consecutiveFailures).toBe(0)
 
     remind = true
-    f.onStatus(() => { remind = true })
-    await handleSessionIdle(args)
-    remind = false
-    await Bun.sleep(COUNTDOWN_SECONDS * 1000 + 100)
+    let statusChecks = 0
+    f.onStatus(() => { remind = ++statusChecks === 2 })
+    await finishCountdown(args)
     expect(f.prompts()).toBe(1)
   }, (COUNTDOWN_SECONDS * 2 + 2) * 1000)
 
@@ -144,8 +156,12 @@ describe("host scoped todo dispatch", () => {
     expect(f.prompts()).toBe(1)
   })
 
-  test("keeps legacy idle bookkeeping when absent policy is followed by countdown cancellation", async () => {
-    const f = fixture()
+  test.each([
+    ["absent", undefined],
+    ["allow", () => ({ version: 1, remind: true, reason: "fixture-policy" })],
+    ["unreadable", () => null],
+  ])("keeps legacy idle bookkeeping when %s policy is followed by countdown cancellation", async (_name, policy) => {
+    const f = fixture(policy)
     const args = { ctx: f.ctx, sessionID: "scoped", sessionStateStore: f.store }
     f.store.trackContinuationProgress("scoped", 1)
     const state = f.store.getState("scoped")
@@ -155,27 +171,74 @@ describe("host scoped todo dispatch", () => {
     state.consecutiveFailures = MAX_CONSECUTIVE_FAILURES
     await handleSessionIdle(args)
     expect(f.toasts()).toBe(1)
-    f.store.cancelCountdown("scoped")
+    handleNonIdleEvent({
+      eventType: "message.updated",
+      properties: { info: { sessionID: "scoped", role: "assistant" } },
+      sessionStateStore: f.store,
+    })
+    expect(state.countdownTimer).toBeUndefined()
     expect(state.consecutiveFailures).toBe(0)
     expect(state.stagnationCount).toBe(1)
     expect(state.awaitingPostInjectionProgressCheck).toBe(false)
+    expect(state.continuationResponseObserved).toBe(false)
     expect(f.prompts()).toBe(0)
   })
 
-  test("unreadable countdown policy followed by a final refusal leaves progress untouched", async () => {
-    let decision: unknown = null
-    const f = fixture(() => decision)
+  test("consults the host before an identical reminder can be coalesced", async () => {
+    let remind = true
+    let refusals = 0
+    const f = fixture(() => {
+      if (!remind) refusals++
+      return { version: 1, remind, reason: "fixture-policy" }
+    })
+    const args = {
+      ctx: f.ctx,
+      sessionID: "scoped",
+      sessionStateStore: f.store,
+      resolvedInfo: { agent: "sisyphus", model: { providerID: "openai", modelID: "test" } },
+    }
+    await injectContinuation(args)
+    const state = f.store.getState("scoped")
+    remind = false
+    await injectContinuation(args)
+    expect(f.prompts()).toBe(1)
+    expect(refusals).toBe(1)
+    expect(state.lastInjectedAt).toBeUndefined()
+  })
+
+  test.each([false, true])("unreadable then refused preserves intervening progress: %s", async (interveningWrite) => {
+    let checks = 0
+    const f = fixture(() => {
+      if (++checks === 1) return null
+      if (interveningWrite) f.store.trackContinuationProgress("scoped", 2)
+      return { version: 1, remind: false, reason: "pending-wake" }
+    })
     const state = f.store.getState("scoped")
     state.continuationGeneration = "generation"
     f.store.trackContinuationProgress("scoped", 1)
     state.awaitingPostInjectionProgressCheck = true
-    await handleSessionIdle({ ctx: f.ctx, sessionID: "scoped", sessionStateStore: f.store })
-    expect(f.toasts()).toBe(1)
-    decision = { version: 1, remind: false, reason: "pending-wake" }
-    await Bun.sleep(COUNTDOWN_SECONDS * 1000 + 100)
+    state.lastInjectedAt = Date.now() - FAILURE_RESET_WINDOW_MS - 1000
+    state.consecutiveFailures = MAX_CONSECUTIVE_FAILURES
+    await finishCountdown({ ctx: f.ctx, sessionID: "scoped", sessionStateStore: f.store })
+    expect(f.toasts()).toBeGreaterThan(0)
     expect(f.prompts()).toBe(0)
-    expect(state.stagnationCount).toBe(0)
-    expect(state.awaitingPostInjectionProgressCheck).toBe(true)
+    expect(state.lastIncompleteCount).toBe(interveningWrite ? 2 : 1)
+    expect(state.stagnationCount).toBe(interveningWrite ? 1 : 0)
+    expect(state.awaitingPostInjectionProgressCheck).toBe(!interveningWrite)
+    expect(state.consecutiveFailures).toBe(interveningWrite ? 0 : MAX_CONSECUTIVE_FAILURES)
+  })
+
+  test("logs an allow-with-warning reason without suppressing the reminder", async () => {
+    const f = fixture(() => ({ version: 1, remind: true, warning: true, reason: "rule-unavailable" }))
+    using log = spyOn(logger, "log")
+    await injectContinuation({
+      ctx: f.ctx,
+      sessionID: "scoped",
+      sessionStateStore: f.store,
+      resolvedInfo: { agent: "sisyphus", model: { providerID: "openai", modelID: "test" } },
+    })
+    expect(f.prompts()).toBe(1)
+    expect(log.mock.calls.some(([, data]) => Reflect.get(Object(data), "reason") === "rule-unavailable")).toBe(true)
   })
 
   test("a refusal while the final pause preflight is outstanding prevents transport", async () => {

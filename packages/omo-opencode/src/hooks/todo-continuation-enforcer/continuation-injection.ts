@@ -56,7 +56,7 @@ export async function injectContinuation(args: {
   sessionStateStore: SessionStateStore
   isContinuationStopped?: (sessionID: string) => boolean
   continuationPermit?: ContinuationPermit
-  admitProgress?: () => boolean
+  onReminderRefused?: () => void
   reserveDispatch?: ReserveOwnerWork
 }): Promise<void> {
   const {
@@ -68,7 +68,7 @@ export async function injectContinuation(args: {
     sessionStateStore,
     isContinuationStopped,
     reserveDispatch,
-    admitProgress,
+    onReminderRefused,
   } = args
 
   const state = sessionStateStore.getExistingState(sessionID)
@@ -213,11 +213,16 @@ ${todoList}`
     return
   }
 
-  if (!admitProgress && injectionState?.continuationBlockReason) {
+  if (injectionState?.continuationBlockReason) {
     log(`[${HOOK_NAME}] Skipped injection: continuation paused at turn boundary`, {
       sessionID,
       reason: injectionState.continuationBlockReason,
     })
+    return
+  }
+
+  if (decideTodoReminder(sessionID, "pre-dispatch") === "refuse") {
+    onReminderRefused?.()
     return
   }
 
@@ -250,9 +255,11 @@ ${todoList}`
       shouldDispatch: async () =>
         !isContinuationStopped?.(sessionID) &&
         (await continuationPermitCurrent(ctx, sessionID, permit)),
-      admitTransport: () =>
-        decideTodoReminder(sessionID, "dispatch") !== "refuse" &&
-        (admitProgress?.() ?? true),
+      admitTransport: () => {
+        if (decideTodoReminder(sessionID, "dispatch") !== "refuse") return true
+        onReminderRefused?.()
+        return false
+      },
       input: {
         path: { id: sessionID },
         body: {

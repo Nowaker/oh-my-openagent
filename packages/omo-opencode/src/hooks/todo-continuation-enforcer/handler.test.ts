@@ -33,7 +33,6 @@ function createRecordingStateStore(): {
       getExistingState: () => state,
       startPruneInterval: () => {},
       trackContinuationProgress: () => progressUpdate,
-      previewContinuationProgress: () => ({ update: progressUpdate, blockReason: state.continuationBlockReason }),
       resetContinuationProgress: () => {},
       cancelCountdown: (sessionID: string) => {
         cancelCalls.push(sessionID)
