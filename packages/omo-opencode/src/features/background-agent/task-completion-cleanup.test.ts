@@ -525,11 +525,11 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
 
     for (const wakeCase of [
       {
-        name: "a default-wake task finishes with a stale idle sibling #then its all-complete notice wakes the parent",
+        name: "a default-wake task finishes with a stale idle sibling #then its notice names the sibling and wakes the parent",
         siblingStatus: "idle",
         taskOptions: { status: "completed" },
         protocolStatus: "completed",
-        allComplete: true,
+        allComplete: false,
         noReply: false,
       },
       {
@@ -541,11 +541,11 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
         noReply: true,
       },
       {
-        name: "a wake none task finishes with a stale idle sibling #then its all-complete notice does not wake the parent",
+        name: "a wake none task finishes with a stale idle sibling #then its notice names the sibling and does not wake the parent",
         siblingStatus: "idle",
         taskOptions: { status: "completed", wake: "none" },
         protocolStatus: "completed",
-        allComplete: true,
+        allComplete: false,
         noReply: true,
       },
       ...([
@@ -593,9 +593,49 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
         expect(payload).toContain(`<task-id>${task.id}</task-id>`)
         expect(payload).toContain(`<status>${wakeCase.protocolStatus}</status>`)
         expect(payload.includes("[ALL BACKGROUND TASKS COMPLETE]")).toBe(wakeCase.allComplete)
+        expect(payload.includes(sibling.id)).toBe(wakeCase.siblingStatus === "idle")
         expect(call?.body.noReply).toBe(wakeCase.noReply)
       })
     }
+
+    test("#when a task finishes while a sibling is only queued #then its notice wakes the parent but does not claim that all are complete", async () => {
+      const { manager, promptAsyncCalls } = createManager(true, { "parent-1": { type: "idle" }, "ses-a": { type: "idle" } })
+      managerUnderTest = manager
+      const task = createTask({ id: "task-a", sessionId: "ses-a", parentSessionId: "parent-1", status: "completed", completedAt: new Date("2026-03-11T00:01:00.000Z") })
+      const sibling = createTask({ id: "task-b", sessionId: undefined, parentSessionId: "parent-1", status: "pending" })
+      getTasks(manager).set(task.id, task)
+      getTasks(manager).set(sibling.id, sibling)
+      getPendingByParent(manager).set(task.parentSessionId, new Set([task.id, sibling.id]))
+
+      await notifyParentSessionForTest(manager, task)
+      await waitForCoalescedFlush(manager, promptAsyncCalls)
+
+      expect(promptAsyncCalls.map(({ body }) => body.noReply)).toEqual([false])
+      expect(JSON.stringify(promptAsyncCalls[0]?.body.parts)).not.toContain("[ALL BACKGROUND TASKS COMPLETE]")
+    })
+
+    test("#when a busy sibling finishes while its status is read #then the notice says all are complete but leaves waking the parent to the sibling", async () => {
+      const { manager, promptAsyncCalls } = createManager(true, { "parent-1": { type: "idle" }, "ses-a": { type: "idle" }, "ses-b": { type: "busy" } })
+      managerUnderTest = manager
+      const task = createTask({ id: "task-a", sessionId: "ses-a", parentSessionId: "parent-1", status: "completed", completedAt: new Date("2026-03-11T00:01:00.000Z") })
+      const sibling = createTask({ id: "task-b", sessionId: "ses-b", parentSessionId: "parent-1" })
+      getTasks(manager).set(task.id, task)
+      getTasks(manager).set(sibling.id, sibling)
+      getPendingByParent(manager).set(task.parentSessionId, new Set([task.id, sibling.id]))
+      const client = Reflect.get(manager, "client") as { session: { status: (...args: unknown[]) => Promise<unknown> } }
+      const readStatus = client.session.status.bind(client.session)
+      client.session.status = async (...args) => {
+        const result = await readStatus(...args)
+        sibling.status = "completed"
+        return result
+      }
+
+      await notifyParentSessionForTest(manager, task)
+      await waitForCoalescedFlush(manager, promptAsyncCalls)
+
+      expect(promptAsyncCalls.map(({ body }) => body.noReply)).toEqual([true])
+      expect(JSON.stringify(promptAsyncCalls[0]?.body.parts)).toContain("[ALL BACKGROUND TASKS COMPLETE]")
+    })
 
     for (const forkCase of [
       { name: "a fork that wrote nothing after its fork point", own: false },

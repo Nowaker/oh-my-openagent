@@ -50,7 +50,7 @@ import {
   startAttempt,
 } from "./attempt-lifecycle"
 import { readTaskNotificationResult } from "./task-notification-result"
-import { buildBackgroundTaskNotificationText, openTodosNote, type BackgroundTaskNotificationInput } from "./background-task-notification-template"
+import { buildBackgroundTaskNotificationText, openTodosNote, type BackgroundTaskNotificationInput, type OpenSiblings } from "./background-task-notification-template"
 import { TaskGroupCollector } from "./task-group-collector"
 import { writeBackgroundTaskMarker } from "./background-task-marker"
 import {
@@ -4147,8 +4147,7 @@ The task was re-queued on a fallback model after a retryable failure.
           : task.status === "interrupt"
             ? "INTERRUPTED"
             : "CANCELLED"
-    const remainingCount = this.enableParentSessionNotifications ? await this.countActiveSiblingSessions(task) : 0
-    const allComplete = remainingCount === 0
+    const siblings = await this.readSiblings(task)
     const terminal: BackgroundTaskNotificationInput = {
       task: {
         id: task.id,
@@ -4162,8 +4161,7 @@ The task was re-queued on a fallback model after a retryable failure.
       },
       duration,
       statusText,
-      allComplete,
-      remainingCount,
+      ...siblings.open,
       result,
       usage: { toolCalls: task.progress?.toolCalls },
       answeredPrompts: task.answeredPrompts?.size,
@@ -4172,7 +4170,7 @@ The task was re-queued on a fallback model after a retryable failure.
     if (this.enableParentSessionNotifications) {
       this.taskRunRecovery.terminal(task, {
         notification: buildBackgroundTaskNotificationText({ ...terminal, grouped: false }),
-        shouldReply: this.shouldReplyToParentNotice(task.wake, { allComplete, isFailure: statusText !== "COMPLETED" }),
+        shouldReply: this.shouldReplyToParentNotice(task.wake, { noneActive: siblings.active === 0, isFailure: statusText !== "COMPLETED" }),
       })
     }
     const grouped = this.taskGroups.collect(task, terminal)
@@ -4187,7 +4185,7 @@ The task was re-queued on a fallback model after a retryable failure.
       })
       return
     }
-    await this.queueParentNotice(task, grouped.notification, remainingCount)
+    await this.queueParentNotice(task, grouped.notification, siblings.active)
   }
 
   /** Registers a fan-out group before its children launch, so each child's notice is held for the group. */
@@ -4199,28 +4197,38 @@ The task was re-queued on a fallback model after a retryable failure.
   settleTaskGroupSize(groupId: string, size: number): void {
     const ready = this.taskGroups.settleSize(groupId, size)
     if (!ready) return
-    this.enqueueNotificationForParent(ready.task.parentSessionId, () =>
-      this.queueParentNotice(ready.task, ready.notification),
-    ).catch((error) => log("[background-agent] Error delivering a settled fan-out group:", { groupId, error }))
+    this.enqueueNotificationForParent(ready.task.parentSessionId, async () => {
+      const siblings = await this.readSiblings(ready.task)
+      await this.queueParentNotice(ready.task, ready.notificationWith(siblings.open), siblings.active)
+    }).catch((error) => log("[background-agent] Error delivering a settled fan-out group:", { groupId, error }))
   }
 
-  private async countActiveSiblingSessions(task: Pick<BackgroundTask, "id" | "parentSessionId">): Promise<number> {
-    const checks = this.getTasksByParentSession(task.parentSessionId).flatMap((sibling) =>
-      sibling.id !== task.id && sibling.status === "running" && sibling.sessionId
-        ? [this.isSessionActive(sibling.sessionId, sibling.cwd)]
-        : [],
-    )
-    return (await Promise.all(checks)).filter(Boolean).length
+  /**
+   * The parent's other tasks. One whose session was busy when its status was read keeps this notice from waking the
+   * parent; what the notice says goes by those still unsettled after the read.
+   */
+  private async readSiblings(task: Pick<BackgroundTask, "id" | "parentSessionId">): Promise<{ readonly active: number; readonly open: OpenSiblings }> {
+    if (!this.enableParentSessionNotifications) return { active: 0, open: { allComplete: true, remainingCount: 0 } }
+    const siblings = await Promise.all(this.getTasksByParentSession(task.parentSessionId)
+      .filter(({ id, status }) => id !== task.id && (status === "running" || status === "pending"))
+      .map(async (sibling) => ({ sibling, active: sibling.status === "running" && sibling.sessionId !== undefined
+        ? await this.isSessionActive(sibling.sessionId, sibling.cwd) : undefined })))
+    const open = siblings.filter(({ sibling }) => sibling.status === "running" || sibling.status === "pending")
+    const unconfirmed = open.flatMap(({ sibling: { id, description }, active }) => active === false ? [{ id, description }] : [])
+    return {
+      active: siblings.filter(({ active }) => active === true).length,
+      open: { allComplete: open.length === 0, remainingCount: open.length - unconfirmed.length, unconfirmed },
+    }
   }
 
   private shouldReplyToParentNotice(
     wake: BackgroundTaskWake | undefined,
-    { allComplete, isFailure }: { readonly allComplete: boolean; readonly isFailure: boolean },
+    { noneActive, isFailure }: { readonly noneActive: boolean; readonly isFailure: boolean },
   ): boolean {
-    return isFailure || wake === "each" || (wake === undefined && allComplete)
+    return isFailure || wake === "each" || (wake === undefined && noneActive)
   }
 
-  private async queueParentNotice(task: BackgroundTask, notification: string, remainingCount?: number): Promise<void> {
+  private async queueParentNotice(task: BackgroundTask, notification: string, activeSiblings: number): Promise<void> {
     if (this.enableParentSessionNotifications) {
       const parentPromptContext = await this.resolveParentWakePromptContext(task)
 
@@ -4231,9 +4239,8 @@ The task was re-queued on a fallback model after a retryable failure.
       })
 
       const isFailureWake = isFailureParentWake({ notifications: [notification], shouldReply: true })
-      // A group released by settleSize has no current sibling count; its members may have reported earlier.
-      const allComplete = (remainingCount ?? (await this.countActiveSiblingSessions(task))) === 0
-      const shouldReply = this.shouldReplyToParentNotice(task.wake, { allComplete, isFailure: isFailureWake })
+      const noneActive = activeSiblings === 0
+      const shouldReply = this.shouldReplyToParentNotice(task.wake, { noneActive, isFailure: isFailureWake })
 
       const shouldDeferNotification = await this.isSessionActive(task.parentSessionId)
 
@@ -4247,7 +4254,7 @@ The task was re-queued on a fallback model after a retryable failure.
         )
         log("[background-agent] Queued notification while parent session is active:", {
           taskId: task.id,
-          allComplete,
+          noneActive,
           isFailureWake,
           shouldReply,
         })
@@ -4261,7 +4268,7 @@ The task was re-queued on a fallback model after a retryable failure.
         )
         log("[background-agent] Queued notification for short-debounce flush to idle parent:", {
           taskId: task.id,
-          allComplete,
+          noneActive,
           isFailureWake,
           shouldReply,
         })
