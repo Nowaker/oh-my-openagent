@@ -209,7 +209,6 @@ function createFixture() {
       storeMessage(child, "user", [{ type: "text", text: "Check" }])
       const task = await manager.adoptForegroundSession({
         ...delegation,
-        taskId: `sync_${sessionId}`,
         sessionId,
         startedAt: new Date(),
       })

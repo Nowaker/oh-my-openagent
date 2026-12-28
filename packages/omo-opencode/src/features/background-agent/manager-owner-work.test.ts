@@ -117,7 +117,7 @@ test("denies launch, resume, foreground adoption and notice before touching the 
     const attempts = await Promise.allSettled([
       manager.launch(launch),
       manager.resume({ ...launch, sessionId: "ses_resume_denied" }),
-      manager.adoptForegroundSession({ ...launch, taskId: "bg_denied", sessionId: "ses_adopt_denied", wake: "each", startedAt: new Date() }),
+      manager.adoptForegroundSession({ ...launch, sessionId: "ses_adopt_denied", wake: "each", startedAt: new Date() }),
       manager.queueSessionNotice(sessionID, "notice"),
     ])
 
@@ -234,6 +234,7 @@ test("keeps a completed child's parent wake counted while its session tears down
   const child = "ses_owner_work_completed_child"
   const parentHistory: ParentWakeSessionMessage[] = []
   const { manager, sessionID, close } = fixture({ session: {
+    get: async ({ path }: { path: { id: string } }) => ({ data: { id: path.id } }),
     status: async () => ({ data: {} }),
     abort: async () => {
       abortStarted.resolve()
@@ -254,7 +255,7 @@ test("keeps a completed child's parent wake counted while its session tears down
   } })
   try {
     const task = await manager.adoptForegroundSession({
-      taskId: "bg_owner_work_completed_child", sessionId: child, parentSessionId: sessionID,
+      sessionId: child, parentSessionId: sessionID,
       agent: "explore", description: "Read", wake: "each", startedAt: new Date(Date.now() - 10_000),
     })
     const flushed = manager.awaitScheduledFlush(sessionID, manager.getScheduledFlushSettledCount(sessionID))
@@ -340,11 +341,12 @@ test("a running child still handles its own session error while it owes a keyed 
   jest.useFakeTimers()
   const child = "ses_nested_parent_with_receipt"
   const { manager, sessionID, close } = fixture({ session: {
+    get: async ({ path }: { path: { id: string } }) => ({ data: { id: path.id } }),
     status: async () => ({ data: {} }), messages: async () => ({ data: [] }), abort: async () => ({}),
     promptAsync: async () => ({}),
   } })
   try {
-    const task = await manager.adoptForegroundSession({ taskId: "bg_nested_receipt", sessionId: child, parentSessionId: sessionID,
+    const task = await manager.adoptForegroundSession({ sessionId: child, parentSessionId: sessionID,
       agent: "explore", description: "nested parent", wake: "each", startedAt: new Date() })
     await manager.queueSessionNotice(child, "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<run-id>c14e3d40-62b2-4301-8f3e-acde182f0001</run-id>\n</system-reminder>")
     manager.handleEvent({ type: "session.idle", properties: { sessionID: child } })
