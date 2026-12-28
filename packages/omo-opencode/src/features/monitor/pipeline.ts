@@ -16,7 +16,12 @@ interface MonitorPipelineComponents {
   sink?: { write(line: OutputLine): void; close(): void }
   /** How much of stdout an earlier process already reported. */
   stdoutStart?: number
+  /** Where the shell put words of its own into stdout, in bytes from its start. Known before they are printed. */
+  remarks?: () => readonly { readonly from: number; readonly to: number }[]
 }
+
+/** What every remark of Vibeterm's shell begins with. A command can print the same, so only its place says whose it is. */
+const REMARK = "[vibeterm] "
 
 interface MonitorPipelineDeps {
   stdout: ReadableStream<Uint8Array>
@@ -41,6 +46,16 @@ export function createMonitorPipeline(
   let stopped = false
   let nextSequence = 1
   let stdoutBytes = components.stdoutStart ?? 0
+  /** Where the next line of stdout begins. */
+  let lineStart = stdoutBytes
+
+  /** A line without what the shell added to it, which goes to the end of the line; undefined when that is all of it. */
+  function ownText(text: string, start: number, end: number): string | undefined {
+    const at = text.indexOf(REMARK)
+    const place = at < 0 ? undefined : components.remarks?.().find(({ from, to }) => from < end && to > start)
+    if (!place) return text
+    return place.from <= start ? undefined : text.slice(0, at)
+  }
 
   function pushDecodedLine(stream: OutputStreamType, decodedLine: { text: string; truncated?: boolean }, end?: number): void {
     if (stopped) {
@@ -61,10 +76,12 @@ export function createMonitorPipeline(
 
     components.sink?.write(outputLine)
     // Only stdout lines are events; stderr is kept for the output file and the ring. So is what Vibeterm's shell remarks.
-    const matched = stream === "stdout" && !outputLine.text.startsWith("[vibeterm] ") && components.filter.matches(outputLine.text)
+    const own = stream === "stdout" ? ownText(outputLine.text, lineStart, end ?? stdoutBytes) : undefined
+    if (stream === "stdout" && end !== undefined) lineStart = end
+    const matched = own !== undefined && components.filter.matches(own)
     components.ring.push(outputLine, matched)
     if (matched) {
-      components.batcher.push(outputLine)
+      components.batcher.push(own === outputLine.text ? outputLine : { ...outputLine, text: own })
     }
   }
 

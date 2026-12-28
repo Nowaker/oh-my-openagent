@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { hostname } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
@@ -17,6 +17,7 @@ import { currentVibetermOwner, ownerRuns } from "./monitor-job-owner"
  *   job.json     written here: what runs, whose it is, and how far its events were delivered.
  *   handle.json  the shell's: the command goes on without us, and how to follow or stop it. A shell that writes none
  *                runs a monitor that ends with this process, as ever.
+ *   remarks.json the shell's: where words of its own are in what it hands on of the output, written before they are.
  *   result.json  the shell's: how it ended.
  *
  * Nothing is kept unless Vibeterm's collector says that it looks after this directory: it holds the time limit and
@@ -52,6 +53,10 @@ export type MonitorJobInfo = z.infer<typeof jobSchema>
 const handleSchema = z.object({ version: z.literal(PROTOCOL), attach: z.array(z.string()).min(1), stop: z.array(z.string()).min(1) })
 const resultSchema = z.object({ version: z.literal(PROTOCOL), kind: z.enum(["exit", "lost"]), stopReason: z.literal("timeout").optional() })
 
+const remarksSchema = z.object({ version: z.literal(PROTOCOL), places: z.array(z.object({ from: z.number(), to: z.number() })) })
+/** Who is taking a monitor up at the moment; `id` tells two turns of one process apart. */
+const turnSchema = z.object({ pid: z.number().int().positive(), start: z.string().min(1), id: z.string() })
+
 const machine = () => process.env["VIBETERM_MACHINE_ID"] || hostname()
 export const monitorJobsRoot = (): string => join(getDataDir(), "opencode", "monitor-jobs")
 
@@ -70,6 +75,15 @@ function read<S extends z.ZodType>(path: string, schema: S): z.output<S> | undef
     return parsed.success ? parsed.data : undefined
   } catch (error) {
     if (error instanceof SyntaxError || (error instanceof Error && "code" in error)) return undefined
+    throw error
+  }
+}
+
+function textOf(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8")
+  } catch (error) {
+    if (error instanceof Error && "code" in error) return undefined
     throw error
   }
 }
@@ -94,6 +108,10 @@ export class MonitorJob {
   /** How to follow the command, once it can go on without this process. */
   attach(): readonly string[] | undefined {
     return read(join(this.dir, "handle.json"), handleSchema)?.attach
+  }
+
+  remarks(): readonly { readonly from: number; readonly to: number }[] {
+    return read(join(this.dir, "remarks.json"), remarksSchema)?.places ?? []
   }
 
   /** Whether the command goes on when this process ends. */
@@ -150,25 +168,52 @@ export class MonitorJob {
 
   /** Makes this process the one that reports the events, if none does. Two that try at once cannot both succeed. */
   async claim(): Promise<MonitorJobInfo | undefined> {
+    const owner = await currentVibetermOwner()
+    if (!owner) return undefined
     const turn = join(this.dir, "claiming")
+    const mine = JSON.stringify({ ...owner, id: randomUUID() })
+    // It gets its name once it says whose it is.
+    const partial = `${turn}.${randomUUID()}`
     try {
-      mkdirSync(turn)
+      writeFileSync(partial, mine, { mode: 0o600, flag: "wx" })
+      linkSync(partial, turn)
     } catch (error) {
       if (!(error instanceof Error && "code" in error)) throw error
-      // Left by a process that was killed in between.
-      const since = statSync(turn, { throwIfNoEntry: false })?.mtimeMs
-      if (error.code === "EEXIST" && since !== undefined && Date.now() - since > 10_000) rmSync(turn, { recursive: true, force: true })
+      if (error.code === "EEXIST") await this.clearAbandonedTurn(turn)
       return undefined
+    } finally {
+      rmSync(partial, { force: true })
     }
+    const isMine = () => textOf(turn) === mine
     try {
       const info = this.info()
-      const owner = await currentVibetermOwner()
-      if (!info || !owner || info.machine !== machine() || (info.owner && await ownerRuns(info.owner))) return undefined
+      if (!info || info.machine !== machine() || (info.owner && await ownerRuns(info.owner)) || !isMine()) return undefined
       const claimed = { ...info, owner }
       this.write(claimed)
       return claimed
     } finally {
-      rmdirSync(turn)
+      if (isMine()) rmSync(turn, { force: true })
+    }
+  }
+
+  /**
+   * Ends the turn of a process that was killed in the middle of it, for the next try. One that lives keeps it however
+   * long it takes: a tab can stand still for many seconds.
+   */
+  private async clearAbandonedTurn(turn: string): Promise<void> {
+    const seen = textOf(turn)
+    if (seen === undefined) return
+    const holder = read(turn, turnSchema)
+    if (holder && await ownerRuns(holder)) return
+    const taken = `${turn}.${randomUUID()}`
+    try {
+      renameSync(turn, taken)
+      // Somebody else was faster and has a turn of its own by now.
+      if (textOf(taken) !== seen) linkSync(taken, turn)
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error)) throw error
+    } finally {
+      rmSync(taken, { force: true })
     }
   }
 

@@ -56,6 +56,7 @@ export function createMonitorState(input: MonitorStateFactoryInput): InternalMon
       batcher,
       ...(outputFile ? { sink: outputFile } : {}),
       stdoutStart: input.job.info()?.lines.bytes ?? 0,
+      remarks: () => input.job.remarks(),
     },
     {
       stdout: monitoredProcess.stdout,

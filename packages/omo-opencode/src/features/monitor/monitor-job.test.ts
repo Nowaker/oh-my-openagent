@@ -1,7 +1,7 @@
 /// <reference types="bun-types" />
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -91,6 +91,8 @@ function machine(options: { swept?: boolean } = {}) {
     pass: (ms: number) => { now += ms },
     /** What the shell writes right before the command starts. */
     shellTookIt: () => write("handle.json", { attach: ["shell", "--attach", dir], stop: ["shell", "--stop", dir] }),
+    /** Where the shell put words of its own into what it hands on. */
+    remarks: (...places: { from: number; to: number }[]) => write("remarks.json", { places }),
     result: (result: object) => write("result.json", { kind: "exit", ...result }),
     change: (change: object) => writeFileSync(join(dir, "job.json"), JSON.stringify({ ...job(), ...change })),
   }
@@ -104,7 +106,9 @@ describe("a monitor's record", () => {
     await first.start("line")
     expect(first.spawned[0]?.env?.[SHELL_JOB_DIR_ENV]).toBe(it.dir)
     it.shellTookIt()
-    first.print("line 1\nother\n[vibeterm] a line of the shell's own\nline 2\n")
+    const before = "line 1\nother\n", remark = "[vibeterm] a line of the shell's own\n"
+    it.remarks({ from: before.length, to: before.length + remark.length })
+    first.print(`${before}${remark}line 2\n`)
     await first.batches(2)
     first.refuse()
     first.print("line 3\nlin")
@@ -131,6 +135,47 @@ describe("a monitor's record", () => {
     expect(next.told.at(-1)).toMatchObject({ batch: { stillRunning: false }, record: { eventsDelivered: 4, exitCode: 0 } })
     await new Promise(setImmediate)
     expect(existsSync(it.dir)).toBe(false)
+  })
+
+  test("#given a command that prints lines like the shell's own #when nothing says that they are #then they are announced, and of a line the shell went on with only the command's part counts", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start("vibeterm|Name")
+    it.shellTookIt()
+
+    // when
+    const own = "[vibeterm] printed by the command\n", prompt = "Name: "
+    it.remarks({ from: own.length + prompt.length, to: own.length + prompt.length + "[vibeterm] waits\n".length })
+    only.print(`${own}${prompt}[vibeterm] waits\n`)
+    await only.batches(2)
+
+    // then
+    expect(only.lines()).toEqual(["[vibeterm] printed by the command", "Name: "])
+  })
+
+  test("#given a process that is still taking a monitor up #when another one looks much later #then it is left to it, and to the next one once that process is gone", async () => {
+    // given
+    const it = machine()
+    await it.opencode().start()
+    it.shellTookIt()
+    it.change({ owner: { pid: process.pid, start: "an earlier process with this pid" } })
+    const { currentVibetermOwner } = await import("./monitor-job-owner")
+    const long = new Date(Date.now() - 3_600_000)
+    const claim = join(it.dir, "claiming")
+    const claimedBy = (owner: object) => { writeFileSync(claim, JSON.stringify({ ...owner, id: "somebody" })); utimesSync(claim, long, long) }
+    claimedBy((await currentVibetermOwner())!)
+    const next = it.opencode()
+
+    // when
+    for (let look = 0; look < 3; look++) await next.manager.adoptSession("ses_1")
+
+    // then
+    expect(next.spawned).toEqual([])
+    claimedBy({ pid: process.pid, start: "an earlier process with this pid" })
+    for (let look = 0; look < 2; look++) await next.manager.adoptSession("ses_1")
+    expect(next.spawned).toHaveLength(1)
+    expect(existsSync(claim)).toBe(false)
   })
 
   test("#given the end of a watch that the session did not take #when its opencode ends #then the next one announces it", async () => {
