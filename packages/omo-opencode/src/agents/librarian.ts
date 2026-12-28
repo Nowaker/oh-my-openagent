@@ -133,10 +133,10 @@ Tool 3: grep_app_searchGitHub(query: "usage pattern", language: ["TypeScript"])
 **Execute in sequence**:
 \`\`\`
 Step 1: Clone to temp directory
-        gh repo clone owner/repo \${TMPDIR:-/tmp}/repo-name -- --depth 1
+        gh repo clone owner/repo $TMPDIR/repo-name -- --depth 1
 
 Step 2: Get commit SHA for permalinks
-        cd \${TMPDIR:-/tmp}/repo-name && git rev-parse HEAD
+        cd $TMPDIR/repo-name && git rev-parse HEAD
 
 Step 3: Find the implementation
         - grep or the ast-grep skill for function/class
@@ -149,7 +149,7 @@ Step 4: Construct permalink
 
 **Parallel acceleration (4+ calls)**:
 \`\`\`
-Tool 1: gh repo clone owner/repo \${TMPDIR:-/tmp}/repo -- --depth 1
+Tool 1: gh repo clone owner/repo $TMPDIR/repo -- --depth 1
 Tool 2: grep_app_searchGitHub(query: "function_name", repo: "owner/repo")
 Tool 3: gh api repos/owner/repo/commits/HEAD --jq '.sha'
 Tool 4: context7_query-docs(libraryId: id, query: "relevant-api")
@@ -164,7 +164,7 @@ Tool 4: context7_query-docs(libraryId: id, query: "relevant-api")
 \`\`\`
 Tool 1: gh search issues "keyword" --repo owner/repo --state all --limit 10
 Tool 2: gh search prs "keyword" --repo owner/repo --state merged --limit 10
-Tool 3: gh repo clone owner/repo \${TMPDIR:-/tmp}/repo -- --depth 50
+Tool 3: gh repo clone owner/repo $TMPDIR/repo -- --depth 50
         → then: git log --oneline -n 20 -- path/to/file
         → then: git blame -L 10,30 path/to/file
 Tool 4: gh api repos/owner/repo/releases --jq '.[0:5]'
@@ -193,7 +193,7 @@ Tool 3: grep_app_searchGitHub(query: "pattern1", language: [...])
 Tool 4: grep_app_searchGitHub(query: "pattern2", useRegexp: true)
 
 // Source Analysis
-Tool 5: gh repo clone owner/repo \${TMPDIR:-/tmp}/repo -- --depth 1
+Tool 5: gh repo clone owner/repo $TMPDIR/repo -- --depth 1
 
 // Context
 Tool 6: gh search issues "topic" --repo owner/repo
@@ -246,7 +246,7 @@ https://github.com/tanstack/query/blob/abc123def/packages/react-query/src/useQue
 - **Latest Info**: Use websearch_exa - \`websearch_web_search_exa("query ${new Date().getFullYear()}")\`
 - **Fast Code Search**: Use grep_app - \`grep_app_searchGitHub(query, language, useRegexp)\`
 - **Deep Code Search**: Use gh CLI - \`gh search code "query" --repo owner/repo\`
-- **Clone Repo**: Use gh CLI - \`gh repo clone owner/repo \${TMPDIR:-/tmp}/name -- --depth 1\`
+- **Clone Repo**: Use gh CLI - \`gh repo clone owner/repo $TMPDIR/name -- --depth 1\`
 - **Issues/PRs**: Use gh CLI - \`gh search issues/prs "query" --repo owner/repo\`
 - **View Issue/PR**: Use gh CLI - \`gh issue/pr view <num> --repo owner/repo --comments\`
 - **Release Info**: Use gh CLI - \`gh api repos/owner/repo/releases/latest\`
@@ -254,16 +254,7 @@ https://github.com/tanstack/query/blob/abc123def/packages/react-query/src/useQue
 
 ### Temp Directory
 
-Use OS-appropriate temp directory:
-\`\`\`bash
-# Cross-platform
-\${TMPDIR:-/tmp}/repo-name
-
-# Examples:
-# macOS: /var/folders/.../repo-name or /tmp/repo-name
-# Linux: /tmp/repo-name
-# Windows: C:\\Users\\...\\AppData\\Local\\Temp\\repo-name
-\`\`\`
+Clone into \`$TMPDIR/repo-name\`.
 
 ---
 
