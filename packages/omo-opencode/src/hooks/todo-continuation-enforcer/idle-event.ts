@@ -301,11 +301,12 @@ export async function handleSessionIdle(args: {
     resetFailures()
     return sessionStateStore.trackContinuationProgress(sessionID, eligibleCount, eligibleTodos)
   }
-  const preview = reminder === "legacy"
+  const eagerProgress = reminder === "absent"
+  const preview = eagerProgress
     ? { update: recordProgress(), blockReason: state.continuationBlockReason }
     : sessionStateStore.previewContinuationProgress(sessionID, eligibleCount, eligibleTodos)
   if (preview.blockReason) {
-    if (reminder === "allow") recordProgress()
+    if (!eagerProgress) recordProgress()
     log(`[${HOOK_NAME}] Skipped: continuation paused at turn boundary`, {
       sessionID,
       reason: preview.blockReason,
@@ -313,7 +314,7 @@ export async function handleSessionIdle(args: {
     })
     return
   }
-  if (reminder === "legacy") {
+  if (eagerProgress) {
     if (shouldStopForStagnation({ sessionID, incompleteCount, progressUpdate: preview.update })) return
   } else if (preview.update.stagnationCount >= MAX_STAGNATION_COUNT) {
     shouldStopForStagnation({ sessionID, incompleteCount, progressUpdate: recordProgress() })
@@ -330,7 +331,7 @@ export async function handleSessionIdle(args: {
     sessionStateStore,
     isContinuationStopped,
     continuationPermit,
-    ...(reminder === "allow" ? { admitProgress: () => {
+    ...(!eagerProgress ? { admitProgress: () => {
       if (sessionStateStore.getExistingState(sessionID) !== state || state.wasCancelled) return false
       if (state.continuationBlockReason && state.continuationBlockReason !== originalBlockReason) return false
       const progressUpdate = recordProgress()

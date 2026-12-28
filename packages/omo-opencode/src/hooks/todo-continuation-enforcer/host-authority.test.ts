@@ -24,7 +24,7 @@ function fixture(todoReminder?: () => unknown) {
   let prompts = 0
   let toasts = 0
   let active = true
-  let statusObserved = () => {}
+  let statusObserved: () => void | Promise<void> = () => {}
   const binding = { version: 1, sessionId: "scoped", machineId: "host", generation: "generation", scopeId: "scope" }
   process.env.VIBETERM_MACHINE_ID = "host"
   Reflect.set(globalThis, key, {
@@ -64,7 +64,7 @@ function fixture(todoReminder?: () => unknown) {
           ],
         }),
         status: async () => {
-          statusObserved()
+          await statusObserved()
           return { data: {} }
         },
         promptAsync: async () => {
@@ -84,7 +84,7 @@ function fixture(todoReminder?: () => unknown) {
     pause: () => {
       active = false
     },
-    onStatus: (action: () => void) => {
+    onStatus: (action: () => void | Promise<void>) => {
       statusObserved = action
     },
   }
@@ -144,11 +144,8 @@ describe("host scoped todo dispatch", () => {
     expect(f.prompts()).toBe(1)
   })
 
-  test.each([
-    ["missing", undefined],
-    ["unreadable", () => null],
-  ])("keeps legacy idle bookkeeping when %s policy is followed by countdown cancellation", async (_name, policy) => {
-    const f = fixture(policy)
+  test("keeps legacy idle bookkeeping when absent policy is followed by countdown cancellation", async () => {
+    const f = fixture()
     const args = { ctx: f.ctx, sessionID: "scoped", sessionStateStore: f.store }
     f.store.trackContinuationProgress("scoped", 1)
     const state = f.store.getState("scoped")
@@ -162,6 +159,46 @@ describe("host scoped todo dispatch", () => {
     expect(state.consecutiveFailures).toBe(0)
     expect(state.stagnationCount).toBe(1)
     expect(state.awaitingPostInjectionProgressCheck).toBe(false)
+    expect(f.prompts()).toBe(0)
+  })
+
+  test("unreadable countdown policy followed by a final refusal leaves progress untouched", async () => {
+    let decision: unknown = null
+    const f = fixture(() => decision)
+    const state = f.store.getState("scoped")
+    state.continuationGeneration = "generation"
+    f.store.trackContinuationProgress("scoped", 1)
+    state.awaitingPostInjectionProgressCheck = true
+    await handleSessionIdle({ ctx: f.ctx, sessionID: "scoped", sessionStateStore: f.store })
+    expect(f.toasts()).toBe(1)
+    decision = { version: 1, remind: false, reason: "pending-wake" }
+    await Bun.sleep(COUNTDOWN_SECONDS * 1000 + 100)
+    expect(f.prompts()).toBe(0)
+    expect(state.stagnationCount).toBe(0)
+    expect(state.awaitingPostInjectionProgressCheck).toBe(true)
+  })
+
+  test("a refusal while the final pause preflight is outstanding prevents transport", async () => {
+    let remind = true
+    const f = fixture(() => ({ version: 1, remind, reason: "fixture-policy" }))
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let statusCalls = 0
+    f.onStatus(() => {
+      if (++statusCalls !== 2) return
+      entered.resolve()
+      return release.promise
+    })
+    const pending = injectContinuation({
+      ctx: f.ctx,
+      sessionID: "scoped",
+      sessionStateStore: f.store,
+      resolvedInfo: { agent: "sisyphus", model: { providerID: "openai", modelID: "test" } },
+    })
+    await entered.promise
+    remind = false
+    release.resolve()
+    await pending
     expect(f.prompts()).toBe(0)
   })
   test("preserves native continuation with ordinary VT notes but rejects copied structured policy without its bridge", async () => {

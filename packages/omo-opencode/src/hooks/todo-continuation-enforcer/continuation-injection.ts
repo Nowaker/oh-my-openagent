@@ -249,7 +249,8 @@ ${todoList}`
       semanticDedupeHoldMs: CONTINUATION_COOLDOWN_MS,
       shouldDispatch: async () =>
         !isContinuationStopped?.(sessionID) &&
-        (await continuationPermitCurrent(ctx, sessionID, permit)) &&
+        (await continuationPermitCurrent(ctx, sessionID, permit)),
+      admitTransport: () =>
         decideTodoReminder(sessionID, "dispatch") !== "refuse" &&
         (admitProgress?.() ?? true),
       input: {

@@ -45,6 +45,7 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
   readonly checkToolState: boolean
   readonly ignoreKnownToolBlocker?: boolean
   readonly shouldDispatch?: () => boolean | Promise<boolean>
+  readonly admitTransport?: () => boolean
   readonly reserveDispatch?: () => Disposable
   readonly onDispatchStarted?: () => void
   readonly retryDispatchFailure?: (error: unknown) => boolean
@@ -65,6 +66,7 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
     checkToolState,
     ignoreKnownToolBlocker,
     shouldDispatch,
+    admitTransport,
     reserveDispatch,
     onDispatchStarted,
     retryDispatchFailure,
@@ -145,7 +147,7 @@ export async function dispatchAfterSessionIdle<TInput>(args: {
             `[prompt-async-gate] ${sessionName} shouldDispatch`,
           )
         : dispatchDecision
-    if (resolvedDispatchDecision === false) {
+    if (resolvedDispatchDecision === false || admitTransport?.() === false) {
       log(`[prompt-async-gate] ${sessionName} cancelled before dispatch`, { sessionID, source })
       return { status: "cancelled" }
     }
