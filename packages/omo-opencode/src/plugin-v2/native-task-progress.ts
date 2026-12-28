@@ -1,6 +1,6 @@
-import { z } from "zod"
 import { expandPermissionRules, type PermissionRule } from "./permission-actions"
 import { mergeHostPermissionRules } from "./host-permissions"
+import { isNativeSessionActive } from "./native-task-output"
 import type {
   NativeTaskContext,
   NativeTaskBindings,
@@ -10,6 +10,7 @@ import type {
 } from "./native-task-types"
 import {
   NATIVE_TASK_METADATA_KEY,
+  nativeMetadataJson,
   nativeTaskMetadata,
   NativeTaskCapabilityError,
   NativeTaskError,
@@ -25,6 +26,7 @@ export async function persistNativeTaskProgress(
     readonly description: string
     readonly fork: boolean
     readonly previous?: NativeTaskMetadata
+    readonly owedNotice?: string
   },
 ): Promise<void> {
   const child = await ctx.session.get({ sessionID: input.sessionID })
@@ -61,6 +63,8 @@ export async function persistNativeTaskProgress(
     ...(input.plan.fallbackChain === undefined ? {} : { fallbackChain: input.plan.fallbackChain }),
     ...(ownMessagesSince === undefined ? {} : { ownMessagesSince }),
     ...(settings === undefined ? {} : { settings }),
+    // A follow-up joins a child that is still working for a debt; its engine job was started without a notice.
+    owedNotice: input.owedNotice ?? (isNativeSessionActive(child) ? input.previous?.owedNotice : undefined),
   })
   let permissions: PermissionRule[] | undefined
   if (model?.tools) {
@@ -82,9 +86,7 @@ export async function persistNativeTaskProgress(
     )
     permissions = mergeHostPermissionRules(rules, { agent: agent.permissions ?? [], session: child.permissions ?? [] })
   }
-  const durableMetadata = z
-    .record(z.string(), z.json())
-    .parse(JSON.parse(JSON.stringify({ ...child.metadata, [NATIVE_TASK_METADATA_KEY]: metadata })))
+  const durableMetadata = nativeMetadataJson({ ...child.metadata, [NATIVE_TASK_METADATA_KEY]: metadata })
   await ctx.session.update({
     sessionID: child.id,
     metadata: durableMetadata,
@@ -102,15 +104,16 @@ export async function persistNativeTaskProgress(
 export async function applyNativeTaskSettings(
   ctx: NativeTaskContext,
   event: Parameters<Parameters<NativeTaskContext["session"]["hook"]>[1]>[0],
-): Promise<void> {
+): Promise<NativeTaskMetadata | undefined> {
   const child = await ctx.session.get({ sessionID: event.sessionID })
   const parsed = nativeTaskMetadata.safeParse(child.metadata?.[NATIVE_TASK_METADATA_KEY])
-  if (!parsed.success || parsed.data.parentSessionID !== child.parentID) return
+  if (!parsed.success || parsed.data.parentSessionID !== child.parentID) return undefined
   const settings = parsed.data.settings
-  if (!settings) return
+  if (!settings) return parsed.data
   if (settings.temperature !== undefined) event.options.temperature = settings.temperature
   if (settings.top_p !== undefined) event.options.topP = settings.top_p
   if (settings.maxTokens !== undefined) event.options.maxOutputTokens = settings.maxTokens
   if (settings.reasoningEffort !== undefined) event.options.reasoningEffort = settings.reasoningEffort
   if (settings.thinking !== undefined) event.options.thinking = settings.thinking
+  return parsed.data
 }

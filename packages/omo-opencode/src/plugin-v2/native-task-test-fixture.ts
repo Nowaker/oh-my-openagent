@@ -33,7 +33,15 @@ const nativeInput = z.object({
   foregroundHandoffMs: z.number().optional(),
 })
 
+type NativeNoticeInput = Parameters<NativeTaskContext["session"]["synthetic"]>[0]
+type NativeCallerEvent = {
+  readonly type: string
+  readonly data: { readonly sessionID: string; readonly reason?: string }
+}
+
 export type NativeTaskFixture = {
+  readonly notices: NativeNoticeInput[]
+  readonly publish: (event: NativeCallerEvent) => void
   readonly ctx: NativeTaskContext
   readonly context: NativeToolContext
   readonly runtime: NativeTaskRuntime
@@ -66,6 +74,10 @@ export async function createNativeTaskFixture(
       settle: (outcome: NonNullable<NativeSession["outcome"]>) => void,
     ) => Promise<void>
     readonly signal?: AbortSignal
+    readonly onNotice?: (notice: NativeNoticeInput) => void
+    readonly onCancelChild?: () => void
+    /** Runs once the bridge has stopped listening for what ended the caller. */
+    readonly onEventsClosed?: () => void
   } = {},
 ): Promise<NativeTaskFixture> {
   const host = createHostDelegationFixture()
@@ -97,6 +109,8 @@ export async function createNativeTaskFixture(
   const assertions: Parameters<NativeTaskContext["permission"]["assert"]>[0][] = []
   const launches: z.infer<typeof nativeInput>[] = []
   const disposals: string[] = []
+  const notices: NativeNoticeInput[] = []
+  const subscribers = new Set<(event: NativeCallerEvent) => void>()
   const tools = new Map<string, NativeTool & { readonly id: string }>()
   const transforms = new Set<(editor: ToolEditor) => void>()
   const contextHooks = new Set<Parameters<NativeTaskContext["session"]["hook"]>[1]>()
@@ -212,6 +226,31 @@ export async function createNativeTaskFixture(
         }
       },
     },
+    event: {
+      subscribe: async function* (request?: { readonly signal?: AbortSignal }) {
+        const queue: NativeCallerEvent[] = []
+        let next = Promise.withResolvers<void>()
+        const push = (event: NativeCallerEvent) => {
+          queue.push(event)
+          next.resolve()
+        }
+        subscribers.add(push)
+        request?.signal?.addEventListener("abort", () => next.resolve(), { once: true })
+        try {
+          while (!request?.signal?.aborted) {
+            const event = queue.shift()
+            if (event) yield event
+            else {
+              await next.promise
+              next = Promise.withResolvers<void>()
+            }
+          }
+        } finally {
+          subscribers.delete(push)
+          options.onEventsClosed?.()
+        }
+      } as unknown as NativeTaskContext["event"]["subscribe"],
+    },
     permission: {
       assert: async (input) => {
         assertions.push(input)
@@ -280,10 +319,15 @@ export async function createNativeTaskFixture(
         const content = messages.get(sessionID)
         if (!options.onWait || !session || !content) return
         await options.onWait({ session, messages: content }, request?.signal, (outcome) => {
-          sessions.set(sessionID, { ...session, outcome })
+          sessions.set(sessionID, { ...(sessions.get(sessionID) ?? session), outcome })
         })
       },
       interrupt: async () => ({ interrupted: false }),
+      synthetic: (async (input: NativeNoticeInput) => {
+        // The engine treats a repeated message ID as the same notice.
+        if (!notices.some((notice) => notice.id === input.id)) notices.push(input)
+        options.onNotice?.(input)
+      }) as unknown as NativeTaskContext["session"]["synthetic"],
       cancelChild: async ({ parentID, sessionID }) => {
         const child = sessions.get(sessionID)
         if (!child || child.parentID !== parentID) throw new Error("Native parent mismatch")
@@ -294,6 +338,7 @@ export async function createNativeTaskFixture(
           }
         trace.push(`native.cancelled:${sessionID}`)
         sessions.set(sessionID, { ...child, outcome: "interrupted" })
+        options.onCancelChild?.()
         return { status: "cancelled" }
       },
       hook: async (_name, callback) => {
@@ -373,6 +418,10 @@ export async function createNativeTaskFixture(
     messages,
     instructions,
     trace,
+    notices,
+    publish: (event) => {
+      for (const push of subscribers) push(event)
+    },
     assertions,
     launches,
     disposals,

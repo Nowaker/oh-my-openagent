@@ -17,7 +17,7 @@ import {
 } from "./native-task-arguments"
 import { buildNativeTaskPlan } from "./native-task-policy"
 import { applyNativeTaskSettings, persistNativeTaskProgress } from "./native-task-progress"
-import { foregroundNativeAnswer } from "./native-task-foreground"
+import { createForegroundTasks, type ForegroundClaim } from "./native-task-foreground"
 import { nativeTaskOutput } from "./native-task-output"
 import { nativeTaskCancel } from "./native-task-cancel"
 import type {
@@ -53,6 +53,7 @@ export function createNativeTaskRuntime(
   let installation: Promise<void> | undefined
   let cleanup: Promise<void> | undefined
   const registrations: NativeRegistration[] = []
+  const foreground = createForegroundTasks(ctx)
   const bindings = (): NativeTaskBindings => {
     if (closed) throw new NativeTaskError("runtime-disposed", "Native task runtime has been disposed")
     if (!config || !managers || !tools)
@@ -103,17 +104,18 @@ export function createNativeTaskRuntime(
       (await buildNativeTaskPlan(ctx, { args, context, bindings: bound, previous, previousSession }))
     const handoffMs = !prepared.background && handoff !== undefined && handoff > 0 ? handoff : undefined
     if (handoffMs !== undefined) requireOptions("foregroundHandoffMs")
-    // This call returns a foreground child's answer itself, so an engine that also reports it would deliver it twice.
-    const notice =
-      !prepared.background && handoffMs === undefined && ctx.app.capabilities?.subagentOptions === true
-        ? "none"
-        : options.notice
+    // This bridge reports a foreground child itself, once; see createForegroundTasks.
+    const reports = !prepared.background && ctx.app.capabilities?.subagentOptions === true
+    const notice = reports ? "none" : options.notice
+    const owedNotice =
+      reports && options.notice === "each" ? `msg_${crypto.randomUUID().replaceAll("-", "")}` : undefined
     await options.authorize(prepared.plan.agent)
     let progressedSessionID: string | undefined
+    let claim: ForegroundClaim | undefined
     // Native packages/core/src/session/info.ts:30 maps absent variants to "default"; reverse that sentinel for subagent model refs.
     const variant = prepared.plan.model?.variant === "default" ? undefined : prepared.plan.model?.variant
     const started = performance.now()
-    const result = await engine.execute(
+    const launching = engine.execute(
       {
         agent: prepared.plan.agent,
         description: prepared.description,
@@ -131,6 +133,7 @@ export function createNativeTaskRuntime(
         ...context,
         progress: async (update) => {
           if (typeof update.sessionID === "string") {
+            if (!prepared.background) claim = foreground.claim(update.sessionID, context)
             await persistNativeTaskProgress(ctx, {
               sessionID: update.sessionID,
               context,
@@ -139,6 +142,7 @@ export function createNativeTaskRuntime(
               description: prepared.description,
               fork,
               previous,
+              owedNotice,
             })
             progressedSessionID = update.sessionID
           }
@@ -146,6 +150,10 @@ export function createNativeTaskRuntime(
         },
       },
     )
+    const result = await launching.catch(async (error: unknown) => {
+      if (claim) await foreground.abandon(claim)
+      throw error
+    })
     const output = nativeSubagentResult.parse(result.output)
     if (progressedSessionID !== output.sessionID)
       throw new NativeTaskError(
@@ -154,18 +162,24 @@ export function createNativeTaskRuntime(
       )
     if (args.task_id && output.sessionID !== args.task_id)
       throw new NativeTaskError("native-child-mismatch", "Native continuation returned a different child session")
-    const answer =
-      prepared.background || output.status === "completed"
-        ? undefined
-        : await foregroundNativeAnswer(ctx, {
-            sessionID: output.sessionID,
-            context,
-            handoffMs: handoffMs === undefined ? undefined : Math.max(0, handoffMs - (performance.now() - started)),
-          })
-    const receipt = answer === undefined ? output : { ...output, status: "completed" as const, output: answer }
+    let answer: string | undefined
+    let handover: string | undefined
+    if (claim && output.status === "completed") await foreground.abandon(claim)
+    else if (claim) {
+      answer = await foreground.answer(
+        claim,
+        handoffMs === undefined ? undefined : Math.max(0, handoffMs - (performance.now() - started)),
+      )
+      if (answer === undefined && owedNotice)
+        handover = `The subagent is still working in the background (sessionID: ${output.sessionID}). You will receive one <background-result kind="subagent"> message when it finishes.\nDO NOT sleep, poll for progress, or duplicate this subagent's work.`
+    }
+    const receipt =
+      answer === undefined
+        ? { ...output, output: handover ?? output.output }
+        : { ...output, status: "completed" as const, output: answer }
     const content =
       answer === undefined
-        ? result.content
+        ? (handover ?? result.content)
         : `<subagent sessionID="${output.sessionID}" state="completed">\n${answer}\n</subagent>`
     const header = `Background output/cancel alias: bg_${output.sessionID}\nContinuation session ID: ${output.sessionID}`
     return {
@@ -329,7 +343,12 @@ export function createNativeTaskRuntime(
             for (const override of overrides()) editor.add(override)
           }),
         )
-        registrations.push(await ctx.session.hook("context", (event) => applyNativeTaskSettings(ctx, event)))
+        registrations.push(
+          await ctx.session.hook("context", async (event) => {
+            const child = await applyNativeTaskSettings(ctx, event)
+            if (child?.owedNotice) foreground.watch(event.sessionID, child.parentSessionID)
+          }),
+        )
       })()
       return installation
     },

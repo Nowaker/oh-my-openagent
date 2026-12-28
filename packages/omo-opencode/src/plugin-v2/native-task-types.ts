@@ -35,6 +35,7 @@ export type NativeTaskContext = Pick<Plugin.Context, "tool" | "location"> & {
   readonly model: Pick<Plugin.Context["model"], "list" | "default">
   readonly agent: Pick<Plugin.Context["agent"], "list">
   readonly permission: Pick<Plugin.Context["permission"], "assert">
+  readonly event: Pick<Plugin.Context["event"], "subscribe">
   readonly app: Plugin.Context["app"] & {
     readonly capabilities?: {
       readonly subagentOptions?: boolean
@@ -46,7 +47,7 @@ export type NativeTaskContext = Pick<Plugin.Context, "tool" | "location"> & {
   }
   readonly session: Pick<
     Plugin.Context["session"],
-    "get" | "list" | "update" | "context" | "interrupt" | "wait" | "instructions"
+    "get" | "list" | "update" | "context" | "interrupt" | "wait" | "instructions" | "synthetic"
   > & {
     readonly messages?: (input: NativeMessagesInput) => Promise<NativeMessagesPage>
     readonly cancelChild?: (input: {
@@ -143,6 +144,8 @@ export const nativeTaskMetadata = z.object({
     )
     .optional(),
   ownMessagesSince: z.string().optional(),
+  /** The message ID of the notice the parent gets if no foreground call returns this child's answer first. */
+  owedNotice: z.string().optional(),
   fork: z.boolean(),
   settings: z
     .object({
@@ -157,6 +160,9 @@ export const nativeTaskMetadata = z.object({
 })
 export type NativeTaskMetadata = z.infer<typeof nativeTaskMetadata>
 export const NATIVE_TASK_METADATA_KEY = "omoNativeTask"
+/** Session metadata as the engine stores it: plain JSON, without undefined fields. */
+export const nativeMetadataJson = (value: unknown) =>
+  z.record(z.string(), z.json()).parse(JSON.parse(JSON.stringify(value)))
 
 export function readNativeTaskMetadata(session: NativeSession, parentSessionID: string): NativeTaskMetadata {
   if (session.parentID !== parentSessionID)

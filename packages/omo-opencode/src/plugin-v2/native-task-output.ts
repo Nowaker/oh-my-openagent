@@ -3,6 +3,7 @@ import type {
   NativeTaskContext,
   NativeToolContext,
   NativeMessage,
+  NativeSession,
   NativeTaskDependencies,
   NativeToolResult,
   NativeJobResult,
@@ -13,6 +14,10 @@ import { waitForNativeTask, withNativeWaitDeadline } from "./native-task-wait"
 export function nativeSessionID(taskID: string): string {
   return taskID.startsWith("bg_") ? taskID.slice(3) : taskID
 }
+
+/** A session keeps its last outcome while it runs again, so an outcome counts only once the session is not active. */
+export const isNativeSessionActive = ({ time }: NativeSession): boolean =>
+  time.busy !== undefined && (time.idle === undefined || time.busy > time.idle)
 
 export async function readNativeTaskMessages(
   ctx: NativeTaskContext,
@@ -84,6 +89,9 @@ function exhaustive(value: never): never {
   throw new NativeTaskError("native-message-variant", "Unrecognized native message variant")
 }
 
+/** background_output waits a minute by default and ten at most, so a reader never blocks its own session for long. */
+const outputWaitMs = (args: NativeOutputArguments): number => Math.min(args.timeout ?? 60000, 600000)
+
 export async function nativeTaskOutput(
   ctx: NativeTaskContext,
   deps: NativeTaskDependencies,
@@ -113,7 +121,7 @@ export async function nativeTaskOutput(
     if (args.block) {
       const waited = await withNativeWaitDeadline(
         (signal) => read({ id: sessionID, parentSessionID: context.sessionID, wait: true, signal }),
-        { signal: context.signal, timeout: args.timeout },
+        { signal: context.signal, timeout: outputWaitMs(args) },
       )
       switch (waited.waitTimedOut) {
         case true:
@@ -150,14 +158,15 @@ export async function nativeTaskOutput(
   }
   const initial = await ctx.session.get({ sessionID })
   const metadata = readNativeTaskMetadata(initial, context.sessionID)
-  const waitTimedOut = args.block ? await waitForNativeTask(ctx, { sessionID, context, timeout: args.timeout }) : false
+  const waitTimedOut = args.block
+    ? await waitForNativeTask(ctx, { sessionID, context, timeout: outputWaitMs(args) })
+    : false
   const session = args.block ? await ctx.session.get({ sessionID }) : initial
   const jobs = args.block && deps.listJobs ? await deps.listJobs(context.sessionID) : initialJobs
   const job = jobs?.find(
     (entry) => entry.id === sessionID && entry.kind === "subagent" && entry.sessionID === context.sessionID,
   )
-  const active =
-    session.time.busy !== undefined && (session.time.idle === undefined || session.time.busy > session.time.idle)
+  const active = isNativeSessionActive(session)
   const status = active
     ? "running"
     : (job?.status ??

@@ -1,5 +1,6 @@
 import { createDelegationPermissionProbes } from "../v2-delegation/permission-scenario"
 import { createDelegationProbes } from "../v2-delegation/scenarios"
+import { createNativeForegroundProbes } from "../v2-delegation/native-foreground"
 import { createNativeLifecycleProbes } from "../v2-delegation/native-lifecycle"
 import { createNativeJobProbes } from "../v2-delegation/native-jobs"
 import { createAllowedLauncherProbes } from "../v2-delegation/native-allowed-launcher"
@@ -44,6 +45,7 @@ export function parityPlan(baselineBundle: string | undefined): ParityPlan {
       createNativePermissionAskProbe(createScenarioHost),
       createNativeRawLauncherProbe(createScenarioHost),
       ...createNativeLifecycleProbes(createScenarioHost),
+      ...createNativeForegroundProbes(createScenarioHost),
       ...createNativeJobProbes(createScenarioHost),
     ],
     rows: [...upstreamRows, ...mustTierRows],
