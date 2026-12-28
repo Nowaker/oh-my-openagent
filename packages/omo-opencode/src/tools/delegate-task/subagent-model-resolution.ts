@@ -27,11 +27,13 @@ export async function resolveSubagentModel(
   agentToUse: string,
   matchedAgent: AgentInfo,
   executorCtx: ExecutorContext,
+  /** `peek` looks only: a round-robin list keeps its turn. `availableModels` is a snapshot the caller already has. */
+  options: { readonly peek?: boolean; readonly availableModels?: Set<string> } = {},
 ): Promise<ResolvedSubagentModel> {
   let categoryModel = undefined
   let fallbackChain = undefined
 
-  const agentConfigKey = getAgentConfigKey(agentToUse)
+  const agentConfigKey = getAgentConfigKey(agentToUse, executorCtx.agentOverrides)
   const agentOverride = findAgentOverride(executorCtx.agentOverrides, agentConfigKey)
   const agentRequirement = AGENT_MODEL_REQUIREMENTS[agentConfigKey]
   const agentCategoryConfig = agentOverride?.category ? executorCtx.userCategories?.[agentOverride.category] : undefined
@@ -42,13 +44,15 @@ export async function resolveSubagentModel(
       : undefined
   const canonicalModels =
     chainConfig?.models_distribution === "round_robin" && chainConfig.models?.length
-      ? [
-          ...distributeTaskModels(
-            chainConfig === agentOverride ? `agent:${agentConfigKey}` : `category:${agentOverride?.category}`,
-            chainConfig.models,
-            "round_robin",
-          ),
-        ]
+      ? options.peek
+        ? [...chainConfig.models]
+        : [
+            ...distributeTaskModels(
+              chainConfig === agentOverride ? `agent:${agentConfigKey}` : `category:${agentOverride?.category}`,
+              chainConfig.models,
+              "round_robin",
+            ),
+          ]
       : undefined
   const firstEntry = canonicalModels?.[0]
   const explicitModel =
@@ -60,7 +64,7 @@ export async function resolveSubagentModel(
     canonicalModels?.slice(1) ?? agentOverride?.fallback_models ?? agentCategoryConfig?.fallback_models,
   )
 
-  const availableModels = await getAvailableModelsForDelegateTask(executorCtx.client)
+  const availableModels = options.availableModels ?? (await getAvailableModelsForDelegateTask(executorCtx.client))
   const normalizedMatchedModel = matchedAgent.model ? normalizeModelFormat(matchedAgent.model) : undefined
   const matchedAgentModelStr = normalizedMatchedModel
     ? `${normalizedMatchedModel.providerID}/${normalizedMatchedModel.modelID}`
@@ -143,5 +147,5 @@ export async function resolveSubagentModel(
     }
   }
 
-  return { categoryModel, fallbackChain }
+  return { categoryModel, fallbackChain, agentCategoryConfig }
 }

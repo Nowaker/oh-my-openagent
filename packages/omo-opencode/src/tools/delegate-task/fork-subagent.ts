@@ -1,7 +1,7 @@
 import type { DelegatedModelConfig, OpencodeClient } from "./types"
 import type { ParentContext } from "./executor-types"
 import { resolvePromptContextFromSessionMessages, resolvePromptModelFromSessionPage } from "../../features/background-agent/compaction-aware-message-resolver"
-import { log } from "../../shared"
+import { isRecord, log, normalizeSDKResponse } from "../../shared"
 import { scanSessionMessagePages } from "../../shared/recent-session-messages"
 
 type PromptContextMessage = Parameters<typeof resolvePromptContextFromSessionMessages>[0][number]
@@ -11,6 +11,28 @@ export const FORK_SUBAGENT_TYPE = "fork"
 
 export function isForkSubagent(subagentType: string | undefined): boolean {
   return subagentType === FORK_SUBAGENT_TYPE
+}
+
+/** The model a session's last turn ran on, by its newest `limit` messages; throws when they cannot be read. */
+export async function readSessionModel(
+  client: OpencodeClient,
+  sessionID: string,
+  limit: number,
+): Promise<ParentContext["model"]> {
+  const response = await client.session.messages({
+    path: { id: sessionID },
+    query: { limit },
+  })
+  if (isRecord(response) && response.error)
+    throw new Error(`The session's messages could not be read: ${JSON.stringify(response.error)}`)
+  const messages = normalizeSDKResponse(response, [] as PromptContextMessage[])
+  const model = resolvePromptContextFromSessionMessages(Array.isArray(messages) ? messages : [], sessionID)?.model
+  if (!model?.providerID || !model.modelID) return undefined
+  return {
+    providerID: model.providerID,
+    modelID: model.modelID,
+    ...(model.variant ? { variant: model.variant } : {}),
+  }
 }
 
 /**

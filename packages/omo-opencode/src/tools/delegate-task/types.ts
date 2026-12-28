@@ -36,6 +36,7 @@ export interface OmoAgentClient {
   }
   readonly config: {
     readonly get: () => Promise<unknown>
+    readonly providers?: () => Promise<unknown>
   }
   readonly model?: {
     readonly list?: () => Promise<unknown>
@@ -56,6 +57,10 @@ export interface OmoAgentClient {
     readonly messages: (
       input: SessionPathInput | (SessionPathInput & { readonly query?: SessionMessagesQuery }),
     ) => Promise<unknown>
+    readonly message?: (input: {
+      readonly path: { readonly id: string; readonly messageID: string }
+      readonly signal?: AbortSignal
+    }) => Promise<unknown>
     readonly prompt?: (input: SessionPromptInput) => Promise<unknown>
     readonly promptAsync?: (input: SessionPromptInput) => Promise<unknown>
     readonly status: (input?: SessionStatusInput) => Promise<unknown>

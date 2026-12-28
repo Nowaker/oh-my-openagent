@@ -1,7 +1,6 @@
 import { describe, expect, mock, test } from "bun:test"
 
 import { earlierMessages, UNFINISHED_STEP_IDLE_MS } from "../../features/background-agent/session-stopped-on-error"
-import { readChildPause } from "../../features/background-agent/child-pause"
 import { waitForCompletion } from "./completion-poller"
 
 function createToolContext(): Parameters<typeof waitForCompletion>[1] {
@@ -124,7 +123,7 @@ describe("waitForCompletion", () => {
   test.each([
     ["a person paused it just as the time ran out", PAUSE, 200_000],
     ["it is in a pause nothing ends", FINAL_PAUSE, 10_000],
-  ])("#given a child whose wait times out when %s #then the error names the child and who paused it", async (_name, paused, stepMs) => {
+  ])("#given a child whose wait times out when %s #then the child is handed to the background, which reports the pause", async (_name, paused, stepMs) => {
     // given
     const status = { type: "idle", paused }
     const context = createContext({
@@ -133,13 +132,10 @@ describe("waitForCompletion", () => {
     })
 
     // when
-    const failure = await withFakeClock(stepMs, () =>
-      waitForCompletion("ses-paused-timeout", createToolContext(), context).then(String, String),
-    )
+    const result = await withFakeClock(stepMs, () => waitForCompletion("ses-paused-timeout", createToolContext(), context))
 
     // then
-    expect(failure).toContain("ses-paused-timeout")
-    expect(failure).toContain(readChildPause(status)?.by ?? "no pause was read")
+    expect(result).toBe("handed-off")
   })
 
   test("#given a child unpaused with an unanswered prompt after an earlier answer #when it is polled #then it is not done until that prompt is answered", async () => {
@@ -220,7 +216,7 @@ describe("waitForCompletion", () => {
     expect(waited).toBeLessThan(UNFINISHED_STEP_IDLE_MS + 10_000)
   })
 
-  test("#given a wait limit no longer than the bound #when the child stays idle on a tool-calls step until it runs out #then the wait still ends as stopped mid-turn", async () => {
+  test("#given a wait limit no longer than the bound #when the child stays idle on a tool-calls step until it runs out #then the child goes on in the background", async () => {
     // given
     const context = createContext({
       status: mock(async () => ({ data: { "ses-short-limit": { type: "idle" } } })),
@@ -229,11 +225,26 @@ describe("waitForCompletion", () => {
 
     // when
     const result = await withFakeClock(1_000, () =>
-      waitForCompletion("ses-short-limit", createToolContext(), context, UNFINISHED_STEP_IDLE_MS).catch(String),
+      waitForCompletion("ses-short-limit", createToolContext(), context, UNFINISHED_STEP_IDLE_MS),
     )
 
     // then
-    expect(result).toBe("stopped-mid-turn")
+    expect(result).toBe("handed-off")
+  })
+
+  test("#given a wait limit #when it runs out just as the child has finished #then its answer is the result", async () => {
+    // given
+    const context = createContext({
+      status: mock(async () => ({ data: { "ses-just-done": { type: "idle" } } })),
+      messages: mock(async () => ({ data: [USER, ANSWER] })),
+    })
+
+    // when
+    const result = await withFakeClock(1_000, () => waitForCompletion("ses-just-done", createToolContext(), context, 2_500))
+
+    // then
+    expect(result).toBe("completed")
+    expect(context.client.session.messages).toHaveBeenCalledTimes(1)
   })
 
   test.each(["reject", "cancel"])("#given a person ended the child's turn at a tool-calls step (%s) #when it is polled #then the wait ends as stopped mid-turn without the bound", async (ended) => {
@@ -356,7 +367,7 @@ describe("waitForCompletion", () => {
       const { run, restore } = runHourLongChild(undefined)
       try {
         // then
-        await expect(run).rejects.toThrow("timed out after 5 minutes")
+        await expect(run).resolves.toBe("handed-off")
       } finally {
         restore()
       }

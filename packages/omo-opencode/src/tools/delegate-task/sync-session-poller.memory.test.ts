@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { SYNC_POLL_SILENT } from "./sync-foreground-handoff"
 import { pollSyncSession } from "./sync-session-poller"
 import { __resetTimingConfig, __setTimingConfig } from "./timing"
 import type { OpencodeClient, ToolContextWithMetadata } from "./types"
@@ -44,7 +45,7 @@ describe("pollSyncSession transcript retention", () => {
       15,
     )
 
-    expect(result).toContain("Poll inactivity timeout reached")
+    expect(result).toBe(SYNC_POLL_SILENT)
     expect(messagesCalls).toBeGreaterThanOrEqual(1)
     expect(messagesCalls).toBeLessThan(statusCalls)
   })

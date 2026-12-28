@@ -29,7 +29,7 @@ import {
 } from "../../shared/runtime-fallback-recovery"
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 import { applySessionPromptParams } from "../../shared/session-prompt-params-helpers"
-import { setSessionTools } from "../../shared/session-tools-store"
+import { getSessionTools, setSessionTools } from "../../shared/session-tools-store"
 import { releaseDelegatedSessionRuntime } from "../../shared/delegated-session-runtime"
 import {
   clearSessionAgent,
@@ -153,6 +153,9 @@ import type {
 
 type OpencodeClient = PluginInput["client"]
 
+/** How long the takeover of a foreground child may wait for the server before the call goes on without it. */
+const ADOPTION_DEADLINE_MS = 5_000
+
 type TaskNotice = {
   readonly task: BackgroundTask & { runId: string }
   readonly result: ReturnType<typeof readTaskNotificationResult> | undefined
@@ -166,8 +169,12 @@ type ExternalTaskInput = {
   readonly agent?: string
   readonly parentAgent?: string
   readonly concurrencyKey?: string
+  /** The model whose slot the child already holds, so none is acquired. It is the task's once this call succeeds. */
+  readonly heldSlot?: string
   readonly startedAt?: Date
   readonly wake?: BackgroundTaskWake
+  /** A foreground call's child, for which a restart needs the record that a launched one gets with its session. */
+  readonly adopted?: true
 }
 
 type DirectChildTurn = {
@@ -659,8 +666,15 @@ export class BackgroundManager {
     }
   }
 
-  async acquireSyncSubagentConcurrency(model: string, taskId?: string): Promise<void> {
-    await this.concurrencyManager.acquire(model, taskId)
+  async acquireSyncSubagentConcurrency(model: string, taskId?: string, signal?: AbortSignal): Promise<void> {
+    await this.concurrencyManager.acquire(model, taskId, signal)
+  }
+
+  /** Who holds the slots a model waits for: the background tasks, and how many slots are held by anything else. */
+  listSlotHolders(model: string): { readonly tasks: readonly BackgroundTask[]; readonly others: number } {
+    const key = this.concurrencyManager.getConcurrencyKey(model)
+    const tasks = [...this.tasks.values()].filter((task) => task.concurrencyKey === key)
+    return { tasks, others: Math.max(0, this.concurrencyManager.getCount(key) - tasks.length) }
   }
 
   releaseSyncSubagentConcurrency(model: string): void {
@@ -1688,13 +1702,12 @@ The fallback retry session is now created and can be inspected directly.
       return existingTask
     }
 
-    const concurrencyKey = input.concurrencyKey
-      ? this.concurrencyManager.getConcurrencyKey(input.concurrencyKey)
-      : undefined
+    const slotModel = input.heldSlot ?? input.concurrencyKey
+    const concurrencyKey = slotModel ? this.concurrencyManager.getConcurrencyKey(slotModel) : undefined
     const concurrencyGroup = concurrencyKey ?? input.agent ?? "task"
 
     // Acquire concurrency slot if a key is provided
-    if (concurrencyKey) {
+    if (concurrencyKey && input.heldSlot === undefined) {
       await this.concurrencyManager.acquire(concurrencyKey)
     }
 
@@ -1722,10 +1735,11 @@ The fallback retry session is now created and can be inspected directly.
     ensureCurrentAttempt(task)
 
     try {
+      if (input.adopted) task.cwd = await this.recordAdoptedChild(task, input.sessionId)
       await this.beginDurableRun(task)
       if (this.shutdownTriggered) throw new TaskRecoveryError(input.sessionId, "owner shutting down")
     } catch (error) {
-      if (concurrencyKey) this.concurrencyManager.release(concurrencyKey)
+      if (concurrencyKey && input.heldSlot === undefined) this.concurrencyManager.release(concurrencyKey)
       throw error
     }
     this.addTask(task)
@@ -1756,10 +1770,10 @@ The fallback retry session is now created and can be inspected directly.
    * notice wakes the parent like any background task's. A session that already has a finished task record (a
    * foreground continuation of a background child) revives that record rather than adding a second one, because
    * session events are matched to the first task holding the session. `startedAt` is when the foreground call
-   * started, so the task's reported duration covers its whole run.
+   * started, so the task's reported duration covers its whole run. A slot the call holds for the child (`heldSlot`, its
+   * model) goes along: once this resolves, the caller must not release it.
    */
   async adoptForegroundSession(input: {
-    taskId: string
     sessionId: string
     parentSessionId: string
     description: string
@@ -1767,29 +1781,45 @@ The fallback retry session is now created and can be inspected directly.
     parentAgent?: string
     wake: BackgroundTaskWake
     startedAt: Date
+    heldSlot?: string
   }): Promise<BackgroundTask> {
     using ownerWork = this.reserveOwnerWork?.()
     if (!this.taskRecovery.owns(input.sessionId)) throw new TaskRecoveryError(input.sessionId, "ownership changed")
     const existing = this.findBySession(input.sessionId)
     if (!existing) {
-      return await this.trackExternalTask(input)
+      return await this.trackExternalTask({ ...input, taskId: `bg_${crypto.randomUUID().slice(0, 8)}`, adopted: true })
     }
-    existing.wake = input.wake
-    if (!TERMINAL_BACKGROUND_TASK_STATUSES.has(existing.status)) return existing
-
+    const alreadyRuns = () => {
+      if (TERMINAL_BACKGROUND_TASK_STATUSES.has(existing.status)) return false
+      existing.wake = input.wake
+      this.takeHeldSlot(existing, input.heldSlot)
+      return true
+    }
+    if (alreadyRuns()) return existing
+    // The finished task must not be removed while the server is asked about its child.
     const completionTimer = this.completionTimers.get(existing.id)
     if (completionTimer) {
       clearTimeout(completionTimer)
       this.completionTimers.delete(existing.id)
     }
+    // Before any change, because it can fail, and then the finished task stays as it is.
+    const cwd = await this.recordAdoptedChild(existing, input.sessionId).catch((error: unknown) => {
+      if (completionTimer && TERMINAL_BACKGROUND_TASK_STATUSES.has(existing.status)) this.scheduleTaskRemoval(existing.id)
+      throw error
+    })
+    if (alreadyRuns()) return existing
+    existing.wake = input.wake
+
     if (existing.parentSessionId !== input.parentSessionId) {
       this.cleanupPendingByParent(existing)
       this.updateTaskParent(existing, input.parentSessionId)
     }
     const runId = crypto.randomUUID()
+    existing.cwd = cwd
     await this.beginDurableRun({ ...existing, runId, startedAt: input.startedAt })
     if (this.shutdownTriggered) throw new TaskRecoveryError(input.sessionId, "owner shutting down")
     this.beginTaskRun(existing, { runId, status: "running", startedAt: input.startedAt })
+    this.takeHeldSlot(existing, input.heldSlot)
     existing.progress = { toolCalls: 0, lastUpdate: new Date() }
     if (input.parentAgent !== undefined) existing.parentAgent = input.parentAgent
     subagentSessions.add(input.sessionId)
@@ -1802,6 +1832,55 @@ The fallback retry session is now created and can be inspected directly.
       sessionID: input.sessionId,
     })
     return existing
+  }
+
+  /**
+   * Writes the ownership record that recovery needs to go on with a child after a restart; `launch` writes it for its own.
+   * Returns the child's directory when it is not this manager's. A server that does not answer in time ends it with an
+   * error, and then nothing is written later either.
+   */
+  private async recordAdoptedChild(task: BackgroundTask, sessionId: string): Promise<string | undefined> {
+    const limit = new AbortController()
+    const late = Promise.withResolvers<never>()
+    limit.signal.addEventListener("abort", () => late.reject(limit.signal.reason), { once: true })
+    const timer = setTimeout(
+      () => limit.abort(new TaskRecoveryError(sessionId, `the server did not answer in ${ADOPTION_DEADLINE_MS} ms`)),
+      ADOPTION_DEADLINE_MS,
+    )
+    try {
+      return await Promise.race([this.writeAdoptedChildRecord(task, sessionId, limit.signal), late.promise])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async writeAdoptedChildRecord(
+    task: BackgroundTask,
+    sessionId: string,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    // A child used again after its runtime was retired has a record without an owner here; `recover` proves whose it is.
+    if (this.taskRecovery.hasRecord(sessionId) && !this.taskRecovery.generation(sessionId)) await this.taskRecovery.recover(sessionId, signal)
+    const { data: child } = await this.client.session.get({ path: { id: sessionId }, signal }).catch((error: unknown) => {
+      log("[background-agent] Could not read an adopted child's session; recording it as this directory's:", { sessionId, error: String(error) })
+      return { data: undefined }
+    })
+    const directory = child?.directory ?? task.cwd ?? this.directory
+    const tools = getSessionTools(sessionId) ?? { ...getAgentToolRestrictions(task.agent), task: false, question: false }
+    // The record names the session the child was created in, which is not the caller for a child continued from elsewhere.
+    await this.taskRecovery.persist({ ...task, sessionId, parentSessionId: child?.parentID ?? task.parentSessionId }, tools, directory, signal)
+    return directory === this.directory ? undefined : directory
+  }
+
+  /** Gives a task the slot a foreground call held for it, or frees that slot if the task has one of its own. */
+  private takeHeldSlot(task: BackgroundTask, model: string | undefined): void {
+    if (model === undefined) return
+    if (task.concurrencyKey) {
+      this.concurrencyManager.release(model)
+      return
+    }
+    task.concurrencyKey = this.concurrencyManager.getConcurrencyKey(model)
+    task.concurrencyGroup = task.concurrencyKey
   }
 
   /**

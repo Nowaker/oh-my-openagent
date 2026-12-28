@@ -14,12 +14,22 @@ import { log, parseModelString } from "../../shared"
 import { executeBackground } from "./background-executor"
 import { executeSync } from "./sync-executor"
 import { resolveCallableAgents } from "./agent-resolver"
+import { readContinuedModel } from "./continued-model"
 import { createOrGetSession } from "./session-creator"
 import { processMessages } from "./message-processor"
 import { waitForCompletion } from "./completion-poller"
 import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
 import { inheritCybersecFallbackChain, inheritCybersecModel, isCybersecModel } from "../../shared/cybersec-inheritance"
+import { keepEngineCatalog } from "../../shared/engine-catalog"
 import { resolveParentContext } from "../delegate-task/parent-context-resolver"
+import {
+  acceptsTaskModelPicks,
+  describeModel,
+  fallbacksAfterPick,
+  resolveTaskModelPick,
+  type TaskModelPickCall,
+  withUnusedPickNote,
+} from "../delegate-task/task-model-default"
 
 function createSyncExecutorDeps(
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor,
@@ -28,8 +38,8 @@ function createSyncExecutorDeps(
 ) {
   return {
     createOrGetSession,
-    waitForCompletion: (...args: Parameters<typeof waitForCompletion>) =>
-      waitForCompletion(args[0], args[1], args[2], args[3] ?? waitTimeoutMs, args[4], args[5], args[6]),
+    waitForCompletion,
+    ...(waitTimeoutMs !== undefined ? { waitLimitMs: waitTimeoutMs } : {}),
     ...(handoff ? { handoff } : {}),
     processMessages,
     setSessionFallbackChain: (sessionID: string, fallbackChain: FallbackEntry[] | undefined) => {
@@ -137,7 +147,7 @@ export function createCallOmoAgent(
   const agentDescriptions = ALLOWED_AGENTS.map((name) => `- ${name}: Specialized agent for ${name} tasks`).join("\n")
   const description = CALL_OMO_AGENT_DESCRIPTION.replace("{agents}", agentDescriptions)
 
-  return tool({
+  const definition = tool({
     description,
     args: {
       description: tool.schema.string().describe("A short (3-5 words) description of the task"),
@@ -151,7 +161,7 @@ export function createCallOmoAgent(
       session_id: tool.schema.string().describe("Existing Task session to continue").optional(),
     },
     async execute(args: CallOmoAgentArgs, toolContext) {
-      const toolCtx = toolContext as ToolContextWithMetadata
+      const toolCtx = toolContext as ToolContextWithMetadata & TaskModelPickCall
       log(`[call_omo_agent] Starting with agent: ${args.subagent_type}, background: ${args.run_in_background}`)
 
       if (typeof args.subagent_type !== "string" || args.subagent_type.trim() === "") {
@@ -168,6 +178,23 @@ export function createCallOmoAgent(
 
       const normalizedAgent = strippedAgentType.toLowerCase()
       args = { ...args, subagent_type: normalizedAgent }
+      const runSync = (
+        fallbackChain: FallbackEntry[] | undefined,
+        model: DelegatedModelConfig | undefined,
+        reservation?: Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>>,
+      ): Promise<string> =>
+        executeSync(
+          args,
+          toolCtx,
+          ctx,
+          createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
+            manager: backgroundManager,
+            ms: foregroundHandoffMs,
+          }),
+          fallbackChain,
+          reservation,
+          model,
+        )
 
       // Check if agent is disabled
       if (
@@ -180,11 +207,17 @@ export function createCallOmoAgent(
         return `Error: session_id is not supported in background mode. Use run_in_background=false to continue an existing session.`
       }
 
+      const read = args.session_id ? await readContinuedModel(ctx.client, args.session_id) : "new"
+      const continued = read === "new" ? undefined : read
+
       const catalog = await ctx.client.config?.providers?.().catch((error: unknown) => {
         log("[call_omo_agent] Could not read configured models", { agent: normalizedAgent, error: String(error) })
         return undefined
       })
+      // A continued session has its model; the catalog only serves its fallbacks.
+      if (!catalog?.data && continued) return await runSync(undefined, continued.model)
       if (!catalog?.data) return `Error: Could not read configured models for agent "${normalizedAgent}".`
+      keepEngineCatalog(ctx.client, catalog)
       const availableModels = new Set(
         catalog.data.providers.flatMap(({ id, models }) => Object.keys(models).map((modelID) => `${id}/${modelID}`)),
       )
@@ -195,55 +228,45 @@ export function createCallOmoAgent(
         agentOverrides,
         userCategories,
       })
-      const { model: resolvedModel, fallbackChain } = await inheritParentCybersec(
-        ctx.client,
-        toolCtx,
-        normalizedAgent,
-        availableModels,
-        resolved,
-      )
-      if (!resolvedModel) {
-        return `Error: No configured model is available for agent "${normalizedAgent}".`
+      if (continued) {
+        // The session keeps its model and effort. The agent's setting only supplies what comes after a failure.
+        const { model, fallbackChain } = await inheritParentCybersec(ctx.client, toolCtx, normalizedAgent, availableModels, {
+          model: continued.model,
+          fallbackChain: continued.model ? fallbacksAfterPick(continued.model, resolved) : resolved.fallbackChain,
+        })
+        return await runSync(fallbackChain, model)
       }
+      const pick = args.session_id
+        ? undefined
+        : await resolveTaskModelPick(toolCtx, { kind: "agent", name: normalizedAgent }, ctx.client)
+      const { model: resolvedModel, fallbackChain } =
+        pick?.kind === "used"
+          ? { model: pick.model, fallbackChain: fallbacksAfterPick(pick.model, resolved) }
+          : await inheritParentCybersec(ctx.client, toolCtx, normalizedAgent, availableModels, resolved)
+      if (!resolvedModel) {
+        return withUnusedPickNote(`Error: No configured model is available for agent "${normalizedAgent}".`, pick)
+      }
+      const noted = (result: string): string => withUnusedPickNote(result, pick, describeModel(resolvedModel))
 
       if (args.run_in_background) {
-        return await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel)
+        return noted(
+          await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel),
+        )
       }
 
       if (!args.session_id) {
         let spawnReservation: Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>> | undefined
         try {
           spawnReservation = await backgroundManager.reserveSubagentSpawn(toolCtx.sessionID)
-          return await executeSync(
-            args,
-            toolCtx,
-            ctx,
-            createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
-              manager: backgroundManager,
-              ms: foregroundHandoffMs,
-            }),
-            fallbackChain,
-            spawnReservation,
-            resolvedModel,
-          )
+          return noted(await runSync(fallbackChain, resolvedModel, spawnReservation))
         } catch (error) {
           spawnReservation?.rollback()
           return `Error: ${error instanceof Error ? error.message : String(error)}`
         }
       }
 
-      return await executeSync(
-        args,
-        toolCtx,
-        ctx,
-        createSyncExecutorDeps(modelFallbackControllerAccessor, syncPollTimeoutMs, {
-          manager: backgroundManager,
-          ms: foregroundHandoffMs,
-        }),
-        fallbackChain,
-        undefined,
-        resolvedModel,
-      )
+      return await runSync(fallbackChain, resolvedModel)
     },
   })
+  return acceptsTaskModelPicks(definition)
 }

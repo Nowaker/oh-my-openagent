@@ -809,8 +809,11 @@ describe("executeSyncTask - cleanup on error paths", () => {
       fetchSyncResult: async () => ({ ok: true as const, textContent: "never read" }),
     }
     const adoptCalls: Array<Record<string, unknown>> = []
+    const releaseSyncSubagentConcurrency = mock(() => {})
     const mockExecutorCtx = {
       manager: {
+        acquireSyncSubagentConcurrency: async () => {},
+        releaseSyncSubagentConcurrency,
         reserveSubagentSpawn: mock(async () => ({
           spawnContext: { rootSessionID: "parent-session", parentDepth: 0, childDepth: 1 },
           descendantCount: 1,
@@ -819,7 +822,7 @@ describe("executeSyncTask - cleanup on error paths", () => {
         })),
         adoptForegroundSession: async (input: Record<string, unknown>) => {
           adoptCalls.push(input)
-          return { id: input.taskId, wake: input.wake }
+          return { id: "bg_adopted", wake: input.wake }
         },
       },
       client: mockClient,
@@ -854,13 +857,14 @@ describe("executeSyncTask - cleanup on error paths", () => {
     // then
     expect(adoptCalls).toHaveLength(1)
     expect(adoptCalls[0]).toMatchObject({
-      taskId: "sync_ses_test",
       sessionId: "ses_test_12345678",
       parentSessionId: "parent-session",
       wake: "each",
     })
     expect(adoptCalls[0]?.startedAt).toBeInstanceOf(Date)
-    expect(result).toContain("background_task_id: sync_ses_test")
+    expect(adoptCalls[0]?.heldSlot).toBe("test-agent")
+    expect(releaseSyncSubagentConcurrency).not.toHaveBeenCalled()
+    expect(result).toContain("background_task_id: bg_adopted")
     expect(abortCalls).toEqual([])
     expect(deleteCalls).toEqual([])
   })

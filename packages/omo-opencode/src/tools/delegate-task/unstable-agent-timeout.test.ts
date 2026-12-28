@@ -17,7 +17,7 @@ describe("executeUnstableAgentTask timeout handling", () => {
     __resetTimingConfig()
   })
 
-  test("returns timeout status instead of success when monitored poll budget is exhausted", async () => {
+  test("hands control back, not a success, when monitored poll budget is exhausted", async () => {
     // #given
     const { executeUnstableAgentTask } = require("./unstable-agent-task")
 
@@ -75,7 +75,7 @@ describe("executeUnstableAgentTask timeout handling", () => {
     )
 
     // #then
-    expect(result).toContain("TIMED OUT")
+    expect(result).toContain("SUPERVISED TASK CONTINUES IN THE BACKGROUND")
     expect(result).not.toContain("SUPERVISED TASK COMPLETED SUCCESSFULLY")
   })
 })

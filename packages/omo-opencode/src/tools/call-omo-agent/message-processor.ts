@@ -1,3 +1,4 @@
+import { answerInTime } from "../delegate-task/answer-in-time"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { z } from "zod"
 import {
@@ -46,8 +47,10 @@ export function readSyncReply(response: unknown, sessionID: string): SyncReply |
 /** What a child held before it is prompted again, or undefined when that cannot be read. */
 export async function readEarlierMessages(sessionID: string, ctx: PluginInput): Promise<EarlierMessages | undefined> {
   try {
-    const result = await ctx.client.session.messages({ path: { id: sessionID }, query: { limit: CHILD_HISTORY_WINDOW } })
-    if (result.error) return undefined
+    const result = await answerInTime(
+      ctx.client.session.messages({ path: { id: sessionID }, query: { limit: CHILD_HISTORY_WINDOW } }),
+    )
+    if (!result || result.error) return undefined
     const messages = normalizeSDKResponse(result, [] as Parameters<typeof earlierMessages>[0], { preferResponseOnMissingData: true })
     return earlierMessages(messages, messages.length < CHILD_HISTORY_WINDOW)
   } catch (error) {
@@ -137,7 +140,10 @@ export async function processMessages(
 }
 
 async function readMessages(sessionID: string, ctx: PluginInput) {
-  const result = await ctx.client.session.messages({ path: { id: sessionID } })
+  const result = await answerInTime(ctx.client.session.messages({ path: { id: sessionID } }))
+  if (!result) {
+    throw new Error(`The child ${sessionID} ended its turn, but its messages could not be read in time. Call again with session_id="${sessionID}" and ask for the result.`)
+  }
   if (result.error) {
     log(`[call_omo_agent] Messages error:`, result.error)
     throw new Error(`Failed to get messages: ${result.error}`)

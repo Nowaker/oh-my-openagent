@@ -55,12 +55,12 @@ export async function resolveSubagentAgentMatch(
     preferResponseOnMissingData: true,
   })
   const hasDemotedPlan = agents.some(isDemotedPlanAgent)
-  const serverPrimaryAgent = findPrimaryAgentMatch(agents, requestedAgent)
-  const serverMatchedAgent = findCallableAgentMatch(agents, requestedAgent)
+  const serverPrimaryAgent = findPrimaryAgentMatch(agents, requestedAgent, executorCtx.agentOverrides)
+  const serverMatchedAgent = findCallableAgentMatch(agents, requestedAgent, executorCtx.agentOverrides)
 
   const mergedAgents =
     executorCtx.claudeCodeAgentsEnabled === false ? agents : mergeWithClaudeCodeAgents(agents, executorCtx.directory)
-  const matchedPrimaryAgent = findPrimaryAgentMatch(mergedAgents, requestedAgent)
+  const matchedPrimaryAgent = findPrimaryAgentMatch(mergedAgents, requestedAgent, executorCtx.agentOverrides)
   const useHiddenPlanFallback = shouldUseHiddenPlanAgent(
     requestedAgent,
     serverPrimaryAgent,
@@ -92,7 +92,7 @@ export async function resolveSubagentAgentMatch(
   }
 
   const usePrimary = options.allowPrimaryAgentDelegation && matchedPrimaryAgent !== undefined
-  let matchedAgent = usePrimary ? matchedPrimaryAgent : findCallableAgentMatch(mergedAgents, requestedAgent)
+  let matchedAgent = usePrimary ? matchedPrimaryAgent : findCallableAgentMatch(mergedAgents, requestedAgent, executorCtx.agentOverrides)
 
   if (useHiddenPlanFallback) {
     matchedAgent = {

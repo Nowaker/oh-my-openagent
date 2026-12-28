@@ -21,7 +21,9 @@ import { applySessionPromptParams } from "../../shared/session-prompt-params-hel
 import { deleteSessionTools, setSessionTools } from "../../shared/session-tools-store"
 import type { BackgroundManager } from "../../features/background-agent"
 import { handOffSyncTask, startForegroundHandoffTimer } from "../delegate-task/sync-foreground-handoff"
-import { waitForCompletion } from "./completion-poller"
+import { SyncResumeStore } from "../delegate-task/sync-resume-store"
+import { formatDuration } from "../delegate-task/time-formatter"
+import { DEFAULT_CALL_OMO_AGENT_WAIT_MS, waitForCompletion } from "./completion-poller"
 import { processMessages, readEarlierMessages, readSyncReply, type SyncReply } from "./message-processor"
 import { createOrGetSession } from "./session-creator"
 import type { CallOmoAgentArgs } from "./types"
@@ -44,6 +46,8 @@ type ExecuteSyncDeps = {
   clearSessionFallbackChain: (sessionID: string) => void
   /** Hands a child still running after `ms` to this manager instead of waiting on (`background_task.foregroundHandoffMs`). */
   handoff?: { readonly manager: BackgroundManager; readonly ms: number | undefined }
+  /** How long the call waits in total, from the moment it sends the prompt (`background_task.syncPollTimeoutMs`); 0 is no limit. */
+  waitLimitMs?: number
 }
 
 type SpawnReservation = {
@@ -59,26 +63,23 @@ const defaultDeps: ExecuteSyncDeps = {
   clearSessionFallbackChain: () => {},
 }
 
-const HANDED_OFF = Symbol("handed-off")
+const STOPPED_WAITING = Symbol("stopped-waiting")
 
-/** Settles with the promise's value, or with HANDED_OFF once the handoff signal fires first. */
-function raceHandoff<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T | typeof HANDED_OFF> {
-  if (!signal) return promise
-  if (signal.aborted) return Promise.resolve(HANDED_OFF)
-  return new Promise((resolve, reject) => {
-    const onAbort = () => resolve(HANDED_OFF)
-    signal.addEventListener("abort", onAbort, { once: true })
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort)
-        resolve(value)
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", onAbort)
-        reject(error)
-      },
-    )
-  })
+/** Settles with the promise's value, or with STOPPED_WAITING once one of the signals aborts first. */
+async function raceSignals<T>(
+  promise: Promise<T>,
+  signals: ReadonlyArray<AbortSignal | undefined>,
+): Promise<T | typeof STOPPED_WAITING> {
+  const active = signals.filter((signal) => signal !== undefined)
+  if (active.some((signal) => signal.aborted)) return STOPPED_WAITING
+  const stopped = Promise.withResolvers<typeof STOPPED_WAITING>()
+  const stop = () => stopped.resolve(STOPPED_WAITING)
+  for (const signal of active) signal.addEventListener("abort", stop, { once: true })
+  try {
+    return await Promise.race([promise, stopped.promise])
+  } finally {
+    for (const signal of active) signal.removeEventListener("abort", stop)
+  }
 }
 
 function buildPromptGenerationParams(model: DelegatedModelConfig | undefined): Record<string, unknown> {
@@ -122,6 +123,15 @@ function promptErrorText(error: unknown): string {
   return JSON.stringify(error)
 }
 
+/** Keeps with the child that its model was picked, for whoever continues it. A call without the record works all the same. */
+function recordPickedModel(record: Omit<Parameters<SyncResumeStore["write"]>[0], "version">): void {
+  try {
+    new SyncResumeStore().write({ version: 1, ...record })
+  } catch (error) {
+    log("[call_omo_agent] Could not record that a child runs on a picked model", { sessionID: record.sessionId, error: String(error) })
+  }
+}
+
 export async function executeSync(
   args: CallOmoAgentArgs,
   toolContext: {
@@ -141,6 +151,8 @@ export async function executeSync(
   let createdSessionForExecution = false
   let appliedFallbackChain = false
   let handedOff = false
+  /** This call's prompt was sent, so the child's turn is this call's to stop. */
+  let prompted = false
   let handoffTimer: ReturnType<typeof startForegroundHandoffTimer> | undefined
 
   try {
@@ -176,6 +188,7 @@ export async function executeSync(
     const promptTools = buildSyncPromptTools(normalizedSubagentType)
     setSessionAgent(sessionID, promptAgent)
     setSessionTools(sessionID, promptTools)
+    if (model?.picked) recordPickedModel({ sessionId: sessionID, agent: promptAgent, model, tools: promptTools })
     registerDelegatedChildSessionBootstrap({
       sessionID,
       promptText: args.prompt,
@@ -186,22 +199,34 @@ export async function executeSync(
     // The sync prompt blocks until the child's turn ends, so the handoff clock has to run while it is in flight.
     const startTime = new Date()
     handoffTimer = startForegroundHandoffTimer(deps.handoff?.ms)
-    const handOff = async (manager: BackgroundManager, activeSessionID: string): Promise<string> => {
-      handedOff = true
+    const handOff = async (activeSessionID: string): Promise<string> => {
+      if (!deps.handoff) {
+        throw new Error(
+          `The child ${activeSessionID} did not finish in ${formatDuration(startTime)}, and there is no background manager to take it over.`,
+        )
+      }
       return await handOffSyncTask({
-        manager,
-        taskId: `call_${activeSessionID.slice(0, 8)}`,
+        manager: deps.handoff.manager,
         sessionID: activeSessionID,
         parentSessionID: toolContext.sessionID,
         parentAgent: toolContext.agent,
         args: { description: args.description },
         agentToUse: normalizedSubagentType,
         startTime,
+        abort: toolContext.abort,
+        leaveRunning: () => {
+          handedOff = true
+        },
       })
     }
+    const waitLimitMs = deps.waitLimitMs ?? DEFAULT_CALL_OMO_AGENT_WAIT_MS
+    // The prompt can block for the child's whole turn, so the limit of the wait has to run while it is in flight, too.
+    const dispatchLimit = startForegroundHandoffTimer(waitLimitMs)
 
     const earlier = session.isNew ? undefined : await readEarlierMessages(sessionID, ctx)
     let syncReply: SyncReply | undefined
+    let stillPrompting = false
+    let calledOff = false
     try {
       if (!hasPrompt(ctx.client.session)) {
         return `Error: Failed to send prompt: prompt is not available on this OpenCode client.\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
@@ -217,6 +242,11 @@ export async function executeSync(
         queueBehavior: "defer",
         // A child created for this call has no earlier turn whose open tool call the prompt could cut into.
         checkToolState: !session.isNew,
+        // The gate reads status and history first. A call that has answered meanwhile must not have its prompt sent later.
+        shouldDispatch: () => !calledOff && !toolContext.abort?.aborted,
+        onDispatchStarted: () => {
+          prompted = true
+        },
         input: {
           path: { id: sessionID },
           body: {
@@ -229,42 +259,57 @@ export async function executeSync(
           },
         },
       })
-      const dispatched = await raceHandoff(promptDispatch, handoffTimer.signal)
-      if (dispatched === HANDED_OFF && deps.handoff) {
+      const dispatched = await raceSignals(promptDispatch, [toolContext.abort, handoffTimer.signal, dispatchLimit.signal])
+      if (dispatched === STOPPED_WAITING) {
+        calledOff = !prompted
         promptDispatch.catch((error: unknown) => {
-          log("[call_omo_agent] Prompt of a handed-off child failed:", { sessionID, error: String(error) })
+          log("[call_omo_agent] Prompt of a child the call no longer waits for failed:", { sessionID, error: String(error) })
         })
-        return await handOff(deps.handoff.manager, sessionID)
-      }
-      const promptResult = dispatched === HANDED_OFF ? await promptDispatch : dispatched
-      const promptMayHaveBeenAccepted =
-        promptResult.status === "failed" && isAmbiguousPostDispatchPromptFailure(promptResult)
-      if (promptResult.status === "failed") {
-        if (promptMayHaveBeenAccepted) {
-          log("[call_omo_agent] Prompt returned an ambiguous error after dispatch; waiting for completion", {
-            sessionID,
-            error: promptResult.error instanceof Error ? promptResult.error.message : String(promptResult.error),
-          })
-        } else {
-          throw promptResult.error
+        if (toolContext.abort?.aborted) {
+          const what = prompted ? "Task aborted." : "Task aborted before its prompt was sent. The child did no work for it."
+          return `${what}\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
         }
+        if (calledOff) {
+          return `Error: The prompt was not sent: the state of session ${sessionID} could not be checked in ${formatDuration(startTime)}. Nothing was started; call again.\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
+        }
+        stillPrompting = true
+      } else {
+        const promptMayHaveBeenAccepted =
+          dispatched.status === "failed" && isAmbiguousPostDispatchPromptFailure(dispatched)
+        if (dispatched.status === "failed") {
+          if (promptMayHaveBeenAccepted) {
+            log("[call_omo_agent] Prompt returned an ambiguous error after dispatch; waiting for completion", {
+              sessionID,
+              error: dispatched.error instanceof Error ? dispatched.error.message : String(dispatched.error),
+            })
+          } else {
+            throw dispatched.error
+          }
+        }
+        if (!promptMayHaveBeenAccepted && !isInternalPromptDispatchAccepted(dispatched)) {
+          throw new Error(`prompt skipped by gate: ${dispatched.status}`)
+        }
+        if (dispatched.status === "dispatched") syncReply = readSyncReply(dispatched.response, sessionID)
       }
-      if (!promptMayHaveBeenAccepted && !isInternalPromptDispatchAccepted(promptResult)) {
-        throw new Error(`prompt skipped by gate: ${promptResult.status}`)
-      }
-      if (promptResult.status === "dispatched") syncReply = readSyncReply(promptResult.response, sessionID)
     } catch (error) {
+      // A refused prompt started nothing here, so a turn the session has is somebody else's.
+      prompted = false
       const errorMessage = promptErrorText(error)
       log(`[call_omo_agent] Prompt error:`, errorMessage)
       if (errorMessage.includes("agent.name") || errorMessage.includes("undefined")) {
         return `Error: Agent "${normalizedSubagentType}" not found. Make sure the agent is registered in your opencode.json or provided by a plugin.\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
       }
       return `Error: Failed to send prompt: ${errorMessage}\n\n<task_metadata>\nsession_id: ${sessionID}\n</task_metadata>`
+    } finally {
+      dispatchLimit.cancel()
     }
+    // At the end of the limit the wait below looks once more, so a child that ends in that moment returns its result.
+    if (stillPrompting && handoffTimer.signal?.aborted) return await handOff(sessionID)
 
     const reused: [] | [EarlierMessages] = earlier ? [earlier] : []
-    const waited = await deps.waitForCompletion(sessionID, toolContext, ctx, undefined, handoffTimer.signal, syncReply, ...reused)
-    if (waited === "handed-off" && deps.handoff) return await handOff(deps.handoff.manager, sessionID)
+    const remainingMs = waitLimitMs === 0 ? 0 : Math.max(1, waitLimitMs - (Date.now() - startTime.getTime()))
+    const waited = await deps.waitForCompletion(sessionID, toolContext, ctx, remainingMs, handoffTimer.signal, syncReply, ...reused)
+    if (waited === "handed-off") return await handOff(sessionID)
 
     const responseText = await deps.processMessages(
       sessionID,
@@ -291,6 +336,14 @@ export async function executeSync(
 
     if (!handedOff && sessionID) {
       clearDelegatedChildSessionBootstrap(sessionID)
+    }
+
+    // A child created for the call is stopped below in any case.
+    if (!handedOff && sessionID && !createdSessionForExecution && prompted && toolContext.abort?.aborted &&
+      typeof ctx.client.session.abort === "function") {
+      void ctx.client.session.abort({ path: { id: sessionID } }).catch((error: unknown) => {
+        log(`[call_omo_agent] Failed to stop the child of an aborted call:`, { sessionID, error: String(error) })
+      })
     }
 
     if (!handedOff && sessionID && createdSessionForExecution) {

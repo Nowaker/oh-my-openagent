@@ -72,7 +72,9 @@ export class ConcurrencyManager {
     return false
   }
 
-  async acquire(model: string, taskId?: string): Promise<void> {
+  /** Waits for a slot. When `signal` aborts first, the wait leaves the queue and rejects, and no slot is taken. */
+  async acquire(model: string, taskId?: string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
     if (this.tryAcquire(model)) {
       return
     }
@@ -80,21 +82,40 @@ export class ConcurrencyManager {
     const key = this.getConcurrencyKey(model)
     return new Promise<void>((resolve, reject) => {
       const queue = this.queues.get(key) ?? []
+      const leave = () => {
+        if (entry.settled) return
+        entry.settled = true
+        this.dropEntry(key, entry)
+        reject(signal?.reason)
+      }
 
       const entry: QueueEntry = {
         taskId,
         resolve: () => {
           if (entry.settled) return
           entry.settled = true
+          signal?.removeEventListener("abort", leave)
           resolve()
         },
-        rawReject: reject,
+        rawReject: (error) => {
+          signal?.removeEventListener("abort", leave)
+          reject(error)
+        },
         settled: false,
       }
 
       queue.push(entry)
       this.queues.set(key, queue)
+      signal?.addEventListener("abort", leave, { once: true })
     })
+  }
+
+  private dropEntry(key: string, entry: QueueEntry): void {
+    const queue = this.queues.get(key)
+    if (!queue) return
+    const index = queue.indexOf(entry)
+    if (index !== -1) queue.splice(index, 1)
+    if (queue.length === 0) this.queues.delete(key)
   }
 
   release(model: string): void {

@@ -2,6 +2,7 @@
 
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { describe, test, expect, mock } from "bun:test"
+import { getActiveReservation } from "@oh-my-opencode/utils/prompt-async-gate/reservations"
 
 type ExecuteSync = typeof import("./sync-executor").executeSync
 
@@ -102,7 +103,7 @@ describe("executeSync", () => {
     const manager = {
       adoptForegroundSession: async (input: Record<string, unknown>) => {
         adoptCalls.push(input)
-        return { id: input.taskId, wake: input.wake }
+        return { id: "bg_adopted", wake: input.wake }
       },
     }
     const deps = {
@@ -125,11 +126,10 @@ describe("executeSync", () => {
     //#then
     expect(adoptCalls).toHaveLength(1)
     expect(adoptCalls[0]).toMatchObject({
-      taskId: "call_ses-test",
       sessionId: "ses-test-123",
       parentSessionId: "parent-session",
     })
-    expect(result).toContain("background_task_id: call_ses-test")
+    expect(result).toContain("background_task_id: bg_adopted")
     expect(abort).not.toHaveBeenCalled()
     expect(deps.processMessages).not.toHaveBeenCalled()
   })
@@ -141,7 +141,7 @@ describe("executeSync", () => {
     const manager = {
       adoptForegroundSession: async (input: Record<string, unknown>) => {
         adoptCalls.push(input)
-        return { id: input.taskId, wake: input.wake }
+        return { id: "bg_adopted", wake: input.wake }
       },
     }
     const deps = {
@@ -178,6 +178,95 @@ describe("executeSync", () => {
     } finally {
       finishTurn?.()
     }
+  })
+
+  describe("#given a prompt that blocks for the child's whole turn", () => {
+    /** Runs the call against a prompt that never returns, and records what happens to the child. */
+    async function callBlocked(input: { limitMs: number; managed?: boolean; isNew?: boolean; abort?: AbortController; abortDuring?: "gate" | "prompt"; stuckGate?: boolean }) {
+      const executeSync = await importExecuteSync()
+      // The prompt never settles, so its session stays reserved and must not be used twice.
+      const sessionID = `ses-blocked-${crypto.randomUUID()}`
+      const adopted: string[] = []
+      const stopped: string[] = []
+      let prompting = false
+      const gate = Promise.withResolvers<void>()
+      if (!input.stuckGate) gate.resolve()
+      const manager = {
+        adoptForegroundSession: async ({ sessionId, wake }: { sessionId: string; wake: string }) => {
+          adopted.push(sessionId)
+          return { id: "bg_adopted", wake }
+        },
+      }
+      const { waitForCompletion } = await import("./completion-poller")
+      const session = {
+        prompt: () => {
+          prompting = true
+          if (input.abortDuring !== "gate") input.abort?.abort()
+          return new Promise(() => {})
+        },
+        abort: async ({ path }: { path: { id: string } }) => {
+          stopped.push(path.id)
+          return {}
+        },
+        status: async () => {
+          if (input.abortDuring === "gate") input.abort?.abort()
+          await gate.promise
+          return { data: prompting ? { [sessionID]: { type: "busy" } } : {} }
+        },
+        messages: async () => ({ data: [] }),
+      }
+      const result = await executeSync(
+        { subagent_type: "explore", description: "long look", prompt: "dig", run_in_background: false },
+        { ...createToolContext(), ...(input.abort ? { abort: input.abort.signal } : {}) },
+        unsafeTestValue({ client: { session } }),
+        {
+          ...createDependencies({
+            createOrGetSession: mock(async () => ({ sessionID, isNew: input.isNew ?? true })),
+          }),
+          waitForCompletion,
+          waitLimitMs: input.limitMs,
+          ...(input.managed === false ? {} : { handoff: { manager: unsafeTestValue(manager), ms: undefined } }),
+        },
+      ).catch((error: Error) => `threw: ${error.message}`)
+      // The gate goes on after the call has answered, and lets go of the session once it has decided.
+      gate.resolve()
+      while ((input.abortDuring === "gate" || input.stuckGate) && getActiveReservation(sessionID)) await new Promise(setImmediate)
+      return { result, adopted, stopped, sessionID, prompting }
+    }
+
+    test("#when the wait's limit passes #then the child moves to the background, without foregroundHandoffMs", async () => {
+      const { result, adopted, stopped, sessionID } = await callBlocked({ limitMs: 5 })
+      expect(result).toContain("moved to the background")
+      expect(adopted).toEqual([sessionID])
+      expect(stopped).toEqual([])
+    })
+
+    test("#when the limit passes and there is no background manager #then the call ends with an error", async () => {
+      const { result, sessionID } = await callBlocked({ limitMs: 5, managed: false })
+      expect(result).toContain(`threw: The child ${sessionID} did not finish`)
+    })
+
+    test("#when the limit passes before the gate lets the prompt go #then nothing is sent or taken over, and the call says so", async () => {
+      const { result, adopted, prompting } = await callBlocked({ limitMs: 5, stuckGate: true })
+      expect(result).toContain("Nothing was started")
+      expect(prompting).toBe(false)
+      expect(adopted).toEqual([])
+    })
+
+    test.each([true, false])("#when the call is aborted #then the child is stopped (created for the call: %s)", async (isNew) => {
+      const { result, adopted, stopped, sessionID } = await callBlocked({ limitMs: 0, isNew, abort: new AbortController() })
+      expect(result).toContain("Task aborted.")
+      expect(adopted).toEqual([])
+      expect(stopped).toEqual([sessionID])
+    })
+
+    test("#when the call is aborted while the gate still checks a used child #then nothing is sent and the child is left alone", async () => {
+      const abort = new AbortController()
+      const { result, stopped, prompting } = await callBlocked({ limitMs: 0, isNew: false, abort, abortDuring: "gate" })
+      expect(result).toContain("aborted before its prompt was sent")
+      expect(prompting).toBe(false)
+      expect(stopped).toEqual([])
+    })
   })
 
   test("sends sync prompt with question and task tools disabled", async () => {
@@ -318,7 +407,7 @@ describe("executeSync", () => {
       "ses-test-456",
       toolContext,
       expect.objectContaining({ client: expect.anything() }),
-      undefined,
+      expect.any(Number),
       undefined,
       undefined,
     )
@@ -771,7 +860,7 @@ describe("executeSync", () => {
       "ses-ambiguous-prompt",
       toolContext,
       expect.objectContaining({ client: expect.anything() }),
-      undefined,
+      expect.any(Number),
       undefined,
       undefined,
     )

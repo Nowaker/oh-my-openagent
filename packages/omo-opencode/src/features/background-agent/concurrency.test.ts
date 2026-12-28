@@ -596,3 +596,34 @@ describe("ConcurrencyManager.tryAcquire", () => {
     await queued
   })
 })
+
+describe("ConcurrencyManager.acquire with a signal", () => {
+  const MODEL = "anthropic/claude-opus-5-5"
+
+  test("an aborted wait leaves the queue, takes no slot and lets the next one through", async () => {
+    const manager = new ConcurrencyManager({ modelConcurrency: { [MODEL]: 1 } })
+    await manager.acquire(MODEL)
+    const abort = new AbortController()
+    const given = manager.acquire(MODEL, undefined, abort.signal)
+    const next = manager.acquire(MODEL)
+    abort.abort(new Error("enough"))
+    await expect(given).rejects.toThrow("enough")
+    expect(manager.getQueueLength(MODEL)).toBe(1)
+
+    manager.release(MODEL)
+    await next
+    expect(manager.getCount(MODEL)).toBe(1)
+    expect(manager.getQueueLength(MODEL)).toBe(0)
+  })
+
+  test("an abort after the slot was given changes nothing", async () => {
+    const manager = new ConcurrencyManager({ modelConcurrency: { [MODEL]: 1 } })
+    await manager.acquire(MODEL)
+    const abort = new AbortController()
+    const waiting = manager.acquire(MODEL, undefined, abort.signal)
+    manager.release(MODEL)
+    abort.abort()
+    await waiting
+    expect(manager.getCount(MODEL)).toBe(1)
+  })
+})

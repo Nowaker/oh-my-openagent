@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 declare const require: (name: string) => any
+import { SYNC_POLL_SILENT } from "./sync-foreground-handoff"
 import { __setTimingConfig, __resetTimingConfig } from "./timing"
 
 function createMockCtx(aborted = false) {
@@ -204,8 +205,8 @@ describe("pollSyncSession", () => {
         50,
       )
 
-      // then: times out (ignores stale error)
-      expect(result).toContain("Poll inactivity timeout reached")
+      // then: the time runs out (ignores stale error)
+      expect(result).toBe(SYNC_POLL_SILENT)
     })
 
     test("detects completion when assistant message has terminal finish reason", async () => {
@@ -564,7 +565,7 @@ describe("pollSyncSession", () => {
   })
 
   describe("timeout handling", () => {
-    test("returns error string on timeout", async () => {
+    test("leaves the child running when the time is up", async () => {
       // given: no terminal finish and short timeout
       const { pollSyncSession } = require("./sync-session-poller")
 
@@ -601,11 +602,9 @@ describe("pollSyncSession", () => {
         1,
       )
 
-      // then: returns timeout error
-      expect(result).toBe(
-        "Poll inactivity timeout reached after 50ms without active OpenCode status for session ses_timeout",
-      )
-      expect(abortCount).toBe(1)
+      // then: the child goes on
+      expect(result).toBe(SYNC_POLL_SILENT)
+      expect(abortCount).toBe(0)
     })
   })
 
@@ -916,7 +915,7 @@ describe("pollSyncSession", () => {
         30,
       )
 
-      expect(result).toContain("Poll inactivity timeout reached")
+      expect(result).toBe(SYNC_POLL_SILENT)
     })
   })
 })

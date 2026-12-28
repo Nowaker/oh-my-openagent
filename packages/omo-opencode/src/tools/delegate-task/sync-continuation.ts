@@ -15,7 +15,12 @@ import { setSessionTools } from "../../shared/session-tools-store"
 import { buildTaskPrompt } from "./prompt-builder"
 import { buildTaskMetadataBlock } from "../../features/tool-metadata-store/task-metadata-contract"
 import { getTaskID } from "./task-id"
-import { SYNC_POLL_HANDED_OFF, handOffSyncTask, startForegroundHandoffTimer } from "./sync-foreground-handoff"
+import {
+  SYNC_POLL_SILENT,
+  handOffSyncTask,
+  isPollHandover,
+  startForegroundHandoffTimer,
+} from "./sync-foreground-handoff"
 import { resolveMetadataModel } from "./resolve-metadata-model"
 import { log } from "../../shared/logger"
 import { formatDeletedSyncSessionError, isSyncSessionDeleted } from "./sync-session-existence"
@@ -150,7 +155,12 @@ export async function executeSyncContinuation(
     const sameSavedModel =
       resumeModel?.providerID === saved?.model?.providerID && resumeModel?.modelID === saved?.model?.modelID
     const modelConfig = resumeModel
-      ? { ...saved?.model, ...resumeModel, variant: sameSavedModel ? saved?.model?.variant : undefined }
+      ? {
+          ...saved?.model,
+          ...resumeModel,
+          variant: sameSavedModel ? saved?.model?.variant : undefined,
+          picked: sameSavedModel ? saved?.model?.picked : undefined,
+        }
       : undefined
     const lowered = applySessionPromptParams(continuationID, modelConfig)
     resumeVariant =
@@ -257,11 +267,14 @@ export async function executeSyncContinuation(
         syncPollTimeoutMs,
       )
       .finally(handoffTimer.cancel)
-    if (pollError === SYNC_POLL_HANDED_OFF) {
-      handedOff = true
-      return handOffSyncTask({
+    if (isPollHandover(pollError)) {
+      return await handOffSyncTask({
         manager: executorCtx.manager,
-        taskId,
+        abort: ctx.abort,
+        leaveRunning: () => {
+          handedOff = true
+        },
+        silent: pollError === SYNC_POLL_SILENT,
         sessionID: continuationID,
         parentSessionID: parentContext.sessionID,
         parentAgent: parentContext.agent,
@@ -334,6 +347,12 @@ ${buildTaskMetadataBlock({
           log(`[task] Failed to abort completed sync continuation session:`, error)
         })
       }
+    }
+    // An abort stops the child also when it came while the child was to move to the background and that failed.
+    if (!handedOff && !handedBackToParent && ctx.abort?.aborted && typeof client.session.abort === "function") {
+      void client.session.abort({ path: { id: continuationID } }).catch((error: unknown) => {
+        log("[task] Failed to abort an aborted sync continuation session:", { sessionID: continuationID, error: String(error) })
+      })
     }
     // Every terminal continuation path must restore the cleanup grace timer,
     // including prompt/poll failures after revival cancelled the old timer.

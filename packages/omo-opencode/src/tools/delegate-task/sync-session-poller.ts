@@ -1,14 +1,15 @@
 import type { ToolContextWithMetadata, OpencodeClient } from "./types"
 import type { SessionMessage } from "./executor-types"
+import { answerInTime } from "./answer-in-time"
 import { getTimingConfig, resolveSyncPollBudgetMs } from "./timing"
 import { getTerminalSessionError, isSessionComplete } from "./sync-session-turns"
 import { log } from "../../shared/logger"
 import { normalizeSDKResponse } from "../../shared"
 import { MIN_SESSION_GONE_POLLS } from "../../features/background-agent/session-existence"
-import { type ChildPause, isFinalPause, pausedAtTimeout, readHoldingPause } from "../../features/background-agent/child-pause"
+import { isFinalPause, readHoldingPause } from "../../features/background-agent/child-pause"
 import { isUnfinishedStep } from "../../features/background-agent/session-stopped-on-error"
 import { formatDeletedSyncSessionError, isSyncSessionDeleted } from "./sync-session-existence"
-import { SYNC_POLL_HANDED_OFF } from "./sync-foreground-handoff"
+import { SYNC_POLL_HANDED_OFF, SYNC_POLL_SILENT } from "./sync-foreground-handoff"
 
 export { isSessionComplete } from "./sync-session-turns"
 
@@ -73,7 +74,10 @@ export async function pollSyncSession(
     hasActiveChildBackgroundTasks?: (sessionID: string) => boolean
     hasPendingParentWake?: (sessionID: string) => boolean
     childWakeGraceMs?: number
-    /** Aborts when the child is to be handed to the background: the poll returns SYNC_POLL_HANDED_OFF and leaves it running. */
+    /**
+     * Aborts when the child is to be handed to the background: the poll returns SYNC_POLL_HANDED_OFF and leaves it running.
+     * After `timeoutMs` without activity it returns SYNC_POLL_SILENT, and leaves it running too.
+     */
     handoffSignal?: AbortSignal
   },
   timeoutMs?: number,
@@ -87,8 +91,6 @@ export async function pollSyncSession(
   let nonActivePollsSinceMessageFetch = 0
   let lastStatusRevision: string | undefined
   let hasFetchedNonActiveMessages = false
-  let timedOut = false
-  let pause: ChildPause | undefined
   let consecutiveDeletedChecks = 0
   let assistantTurnCount = 0
   let lastSeenAssistantId: string | undefined
@@ -124,20 +126,29 @@ export async function pollSyncSession(
     return Date.now() - childSettleStartedAt < childSettleMs
   }
 
+  /** Whether the child ended since the last poll: null or an error as the poll itself returns them, else undefined. */
+  const readEnd = async (): Promise<string | null | undefined> => {
+    try {
+      const read = await answerInTime(
+        Promise.all([client.session.status(), fetchSessionMessages(client, input.sessionID)]),
+      )
+      if (!read) return undefined
+      const statuses = normalizeSDKResponse(read[0], {} as Record<string, { type: string }>)
+      const messages = read[1]
+      if (!hasMessagesAfterAnchor(messages, input.anchorMessageID, input.anchorMessageCount)) return undefined
+      const sessionError = getTerminalSessionError(messages)
+      if (sessionError) return sessionError
+      if (isActiveSessionStatus(statuses[input.sessionID]) || !isSessionComplete(messages)) return undefined
+      return isAwaitingChildContinuation(messages.findLast((m) => m.info?.role === "assistant")?.info?.id) ? undefined : null
+    } catch (error) {
+      log("[task] The last look before the handover failed", { sessionID: input.sessionID, error: String(error) })
+      return undefined
+    }
+  }
+
   log("[task] Starting poll loop", { sessionID: input.sessionID, agentToUse: input.agentToUse, maxTurns })
 
   while (true) {
-    if (input.handoffSignal?.aborted) {
-      log("[task] Poll handing the child to the background", { sessionID: input.sessionID, pollCount })
-      return SYNC_POLL_HANDED_OFF
-    }
-
-    const inactiveElapsedMs = Date.now() - inactiveStart
-    if (inactiveElapsedMs >= maxPollTimeMs) {
-      timedOut = true
-      break
-    }
-
     if (ctx.abort?.aborted) {
       let finalMessages: SessionMessage[] | null = null
       const abortFetchAttempts = 3
@@ -173,6 +184,17 @@ export async function pollSyncSession(
       return `Task aborted.\n\nSession ID: ${input.sessionID}`
     }
 
+    const inactiveElapsedMs = Date.now() - inactiveStart
+    const silent = inactiveElapsedMs >= maxPollTimeMs
+    if (silent || input.handoffSignal?.aborted) {
+      const end = await readEnd()
+      if (end !== undefined) return end
+      // Aborted while that was read: the child is to stop, not to move.
+      if (ctx.abort?.aborted) continue
+      log("[task] Poll handing the child to the background", { sessionID: input.sessionID, pollCount, silent })
+      return silent ? SYNC_POLL_SILENT : SYNC_POLL_HANDED_OFF
+    }
+
     await wait(syncTiming.POLL_INTERVAL_MS)
     pollCount++
 
@@ -187,7 +209,7 @@ export async function pollSyncSession(
       const statusResult = await client.session.status()
       const allStatuses = normalizeSDKResponse(statusResult, {} as Record<string, { type: string }>)
       sessionStatus = allStatuses[input.sessionID] as typeof sessionStatus
-      pause = readHoldingPause(sessionStatus, ctx.sessionID)
+      const pause = readHoldingPause(sessionStatus, ctx.sessionID)
       // A paused child is not inactive: its time starts over when the pause ends. Nothing ends a final pause.
       if (pause && !isFinalPause(pause)) inactiveStart = Date.now()
       statusFetched = true
@@ -324,12 +346,5 @@ export async function pollSyncSession(
     }
   }
 
-  if (timedOut) {
-    log("[task] Poll inactivity timeout reached", { sessionID: input.sessionID, pollCount })
-    abortSyncSession(client, input.sessionID, "poll_timeout")
-  }
-
-  return timedOut
-    ? `Poll inactivity timeout reached after ${maxPollTimeMs}ms without active OpenCode status for session ${input.sessionID}${pause ? `.${pausedAtTimeout(input.sessionID, pause)}` : ""}`
-    : null
+  return null
 }
