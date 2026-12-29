@@ -21,6 +21,9 @@ export interface TrackedTask {
   modelInfo?: ModelFallbackInfo
 }
 
+/** A piece of a toast's message. A TUI that can shorten or hide agent names does so, dropping `before` and `after` with a hidden one. */
+export type ToastPart = string | { agent: string; before?: string; after?: string }
+
 export interface TaskToastOptions {
   title: string
   message: string
