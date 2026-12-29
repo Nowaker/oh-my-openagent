@@ -9,6 +9,7 @@ import type { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-track
 import type { ParentWakePendingQueue } from "./parent-wake-pending-queue"
 import { sendParentWakePrompt } from "./parent-wake-prompt-dispatch"
 import { readSessionRoute } from "./parent-wake-current-route"
+import { latestTurnHasEnded } from "./parent-wake-history-state"
 import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
 import type { ParentWakeSessionInspector } from "./parent-wake-session-inspector"
 import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
@@ -133,7 +134,10 @@ export class ParentWakeFlushRunner {
       return
     }
 
-    if (!forceDispatchAfterActiveDefer && this.hasRecentParentSessionActivity(sessionID)) {
+    // Fresh activity can mean that the idle status is stale and a turn still runs, which a stored notice then reaches.
+    // When the history shows that turn's end there is none, and the notice goes out once, with the turn it starts.
+    if (!forceDispatchAfterActiveDefer && this.hasRecentParentSessionActivity(sessionID) &&
+      !latestTurnHasEnded((await receiptHistory?.())?.messages ?? [])) {
       if (this.deferReplyWakeWhileUnsafe(sessionID, latestWake)) {
         return
       }
