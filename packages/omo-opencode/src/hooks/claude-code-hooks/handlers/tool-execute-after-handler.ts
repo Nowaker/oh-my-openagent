@@ -1,10 +1,9 @@
 import { isPlainRecord } from "@oh-my-opencode/utils"
 import type { PluginInput } from "@opencode-ai/plugin"
-import { loadClaudeHooksConfig } from "../config"
-import { loadPluginExtendedConfig } from "../config-loader"
 import { executePostToolUseHooks, type PostToolUseClient, type PostToolUseContext } from "../post-tool-use"
 import { getToolInput } from "../tool-input-cache"
-import { appendTranscriptEntry, getTranscriptPath } from "../transcript"
+import { getTranscriptPath } from "../transcript"
+import { loadHookConfigsAndRecord } from "../transcript-recording"
 import type { PluginConfig } from "../types"
 import { isHookDisabled, log } from "../../../shared"
 import { normalizeHookText, normalizeHookTextList } from "../hook-text"
@@ -85,20 +84,15 @@ export function createToolExecuteAfterHandler(ctx: PluginInput, config: PluginCo
 
     const cachedInput = getToolInput(input.sessionID, input.tool, input.callID) || {}
 
-    appendTranscriptEntry(input.sessionID, {
+    if (config.disabledHooks === true) return
+    const { claudeConfig, extendedConfig } = await loadHookConfigsAndRecord(config, input.sessionID, {
       type: "tool_result",
-      timestamp: new Date().toISOString(),
       tool_name: input.tool,
       tool_input: cachedInput,
       tool_output: buildTranscriptToolOutput(output.output, output.metadata),
     })
 
-    if (isHookDisabled(config, "PostToolUse")) {
-      return
-    }
-
-    const claudeConfig = await loadClaudeHooksConfig()
-    const extendedConfig = await loadPluginExtendedConfig()
+    if (isHookDisabled(config, "PostToolUse")) return
 
     const postClient: PostToolUseClient = {
       session: {

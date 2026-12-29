@@ -202,32 +202,30 @@ describe("ralph-loop catch fallbacks", () => {
     await expect(result).resolves.toBeUndefined()
   })
 
+  const verificationStartedAt = Date.parse("2026-01-01T00:00:00Z")
+  const verifiedText = `<promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>`
+  const recoveredVerificationSession = {
+    get: async () => ({ data: { id: "ses_oracle", parentID: "session-123", time: { created: verificationStartedAt + 1 } } }),
+    messages: async ({ path }: { path: { id: string } }) => ({
+      data: path.id === "ses_oracle" ? [{
+        info: { role: "assistant", mode: "oracle", sessionID: "ses_oracle" },
+        parts: [{ type: "text", text: verifiedText }],
+      }] : [{
+        info: { role: "assistant" },
+        parts: [{ type: "tool", tool: "task", state: {
+          status: "completed", output: verifiedText, time: { end: verificationStartedAt + 2 },
+          metadata: { sessionId: "ses_oracle" },
+        } }],
+      }],
+    }),
+  }
+
   test("#given recovered verification completion toast throws a non-Error #when parent evidence completes loop #then loop still clears", async () => {
     // given
     let cleared = false
     const ctx = unsafeTestValue<PluginInput>({
       client: {
-        session: {
-          messages: async () => ({
-            data: [
-              {
-                info: { role: "assistant" },
-                parts: [
-                  {
-                    type: "text",
-                    text: [
-                      "Agent: Oracle",
-                      `<promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>`,
-                      "<task_metadata>",
-                      "session_id: ses_oracle",
-                      "</task_metadata>",
-                    ].join("\n"),
-                  },
-                ],
-              },
-            ],
-          }),
-        },
+        session: recoveredVerificationSession,
         tui: {
           showToast: () => {
             throw NON_ERROR_FAILURE
@@ -240,6 +238,7 @@ describe("ralph-loop catch fallbacks", () => {
     await handlePendingVerification(ctx, {
       sessionID: "session-123",
       state: createState({
+        started_at: new Date(verificationStartedAt).toISOString(),
         completion_promise: ULTRAWORK_VERIFICATION_PROMISE,
         verification_pending: true,
       }),
@@ -277,27 +276,7 @@ describe("ralph-loop catch fallbacks", () => {
     })
     const ctx = unsafeTestValue<PluginInput>({
       client: {
-        session: {
-          messages: async () => ({
-            data: [
-              {
-                info: { role: "assistant" },
-                parts: [
-                  {
-                    type: "text",
-                    text: [
-                      "Agent: Oracle",
-                      `<promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>`,
-                      "<task_metadata>",
-                      "session_id: ses_oracle",
-                      "</task_metadata>",
-                    ].join("\n"),
-                  },
-                ],
-              },
-            ],
-          }),
-        },
+        session: recoveredVerificationSession,
         tui,
       },
     })
@@ -306,6 +285,7 @@ describe("ralph-loop catch fallbacks", () => {
     await handlePendingVerification(ctx, {
       sessionID: "session-123",
       state: createState({
+        started_at: new Date(verificationStartedAt).toISOString(),
         completion_promise: ULTRAWORK_VERIFICATION_PROMISE,
         verification_pending: true,
       }),

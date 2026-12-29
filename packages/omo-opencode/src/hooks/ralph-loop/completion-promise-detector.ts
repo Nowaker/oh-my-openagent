@@ -5,10 +5,11 @@ import { HOOK_NAME } from "./constants"
 import { ULTRAWORK_VERIFICATION_PROMISE } from "./constants"
 import { isOracleVerified } from "./oracle-verification-detector"
 import { withTimeout } from "./with-timeout"
+import { extractCompletedSdkToolOutput, type SessionMessagePart } from "./session-tool-output"
 
 interface OpenCodeSessionMessage {
   info?: { role?: string }
-  parts?: Array<{ type: string; text?: string }>
+  parts?: SessionMessagePart[]
 }
 
 interface TranscriptEntry {
@@ -34,7 +35,7 @@ function buildPromisePattern(promise: string): RegExp {
   return new RegExp(`<promise>\\s*${escapeRegex(promise)}\\s*</promise>`, "is")
 }
 
-function shouldInspectSessionMessagePart(partType: string, promise: string, partText: string): boolean {
+function shouldInspectSessionMessagePart(partType: string | undefined, promise: string, partText: string): boolean {
   if (partType === "text") {
     return true
   }
@@ -105,6 +106,7 @@ export async function detectCompletionInSessionMessages(
     apiTimeoutMs: number
     directory: string
     sinceMessageIndex?: number
+    startedAt?: string
   },
 ): Promise<boolean> {
   try {
@@ -144,9 +146,9 @@ export async function detectCompletionInSessionMessages(
       if (!assistant.parts) continue
 
       for (const part of assistant.parts) {
-        const partText = part.text ?? ""
+        const partText = part.type === "tool" ? extractCompletedSdkToolOutput(part, options.startedAt) : part.text
         if (!partText) continue
-        if (!shouldInspectSessionMessagePart(part.type, options.promise, partText)) continue
+        if (!shouldInspectSessionMessagePart(part.type === "tool" ? "tool_result" : part.type, options.promise, partText)) continue
         if (pattern.test(partText)) {
           return true
         }

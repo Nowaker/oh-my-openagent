@@ -1,11 +1,9 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { loadClaudeHooksConfig } from "../config"
-import { loadPluginExtendedConfig } from "../config-loader"
 import { executeUserPromptSubmitHooks, type MessagePart, type UserPromptSubmitContext } from "../user-prompt-submit"
 import type { PluginConfig } from "../types"
 import type { ContextCollector } from "../../../features/context-injector"
 import { isHookDisabled, log } from "../../../shared"
-import { appendTranscriptEntry } from "../transcript"
+import { loadHookConfigsAndRecord } from "../transcript-recording"
 import { sessionFirstMessageProcessed, sessionInterruptState } from "../session-hook-state"
 
 export function createChatMessageHandler(ctx: PluginInput, config: PluginConfig, contextCollector?: ContextCollector) {
@@ -29,15 +27,11 @@ export function createChatMessageHandler(ctx: PluginInput, config: PluginConfig,
       return
     }
 
-    const claudeConfig = await loadClaudeHooksConfig()
-    const extendedConfig = await loadPluginExtendedConfig()
-
     const textParts = output.parts.filter((p) => p.type === "text" && p.text)
     const prompt = textParts.map((p) => p.text ?? "").join("\n")
 
-    appendTranscriptEntry(input.sessionID, {
+    const { claudeConfig, extendedConfig } = await loadHookConfigsAndRecord(config, input.sessionID, {
       type: "user",
-      timestamp: new Date().toISOString(),
       content: prompt,
     })
 

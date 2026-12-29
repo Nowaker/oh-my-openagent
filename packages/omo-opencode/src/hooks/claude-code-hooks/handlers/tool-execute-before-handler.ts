@@ -1,8 +1,6 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { loadClaudeHooksConfig } from "../config"
-import { loadPluginExtendedConfig } from "../config-loader"
 import { executePreToolUseHooks, type PreToolUseContext } from "../pre-tool-use"
-import { appendTranscriptEntry } from "../transcript"
+import { loadHookConfigsAndRecord } from "../transcript-recording"
 import { cacheToolInput } from "../tool-input-cache"
 import type { PluginConfig } from "../types"
 import { getWorkForSession } from "../../../features/boulder-state"
@@ -75,21 +73,16 @@ export function createToolExecuteBeforeHandler(ctx: PluginInput, config: PluginC
       log("todowrite: parsed todos string to array", { sessionID: input.sessionID })
     }
 
-    appendTranscriptEntry(input.sessionID, {
+    cacheToolInput(input.sessionID, input.tool, input.callID, output.args)
+
+    if (config.disabledHooks === true) return
+    const { claudeConfig, extendedConfig } = await loadHookConfigsAndRecord(config, input.sessionID, {
       type: "tool_use",
-      timestamp: new Date().toISOString(),
       tool_name: input.tool,
       tool_input: output.args,
     })
 
-    cacheToolInput(input.sessionID, input.tool, input.callID, output.args)
-
-    if (isHookDisabled(config, "PreToolUse")) {
-      return
-    }
-
-    const claudeConfig = await loadClaudeHooksConfig()
-    const extendedConfig = await loadPluginExtendedConfig()
+    if (isHookDisabled(config, "PreToolUse")) return
 
     const preCtx: PreToolUseContext = {
       sessionId: input.sessionID,

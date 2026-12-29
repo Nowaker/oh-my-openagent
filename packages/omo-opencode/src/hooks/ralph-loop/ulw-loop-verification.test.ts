@@ -218,6 +218,40 @@ describe("ulw-loop verification", () => {
     expect(toastCalls.some((toast) => toast.title === "ULTRAWORK LOOP COMPLETE!")).toBe(true)
   })
 
+  test.each([
+    { agent: "oracle", status: "completed", promise: "VERIFIED", age: 0, completes: true },
+    { agent: "explore", status: "completed", promise: "VERIFIED", age: 0, completes: false },
+    { agent: "oracle", status: "running", promise: "VERIFIED", age: 0, completes: false },
+    { agent: "oracle", status: "completed", promise: "VERIFIED", age: 1, completes: false },
+    { agent: "oracle", status: "completed", promise: "DONE", age: 0, completes: false },
+  ])("fileless SDK completion: $agent $status $promise (age $age)", async ({ agent, status, promise, age, completes }) => {
+    const ctx = createMockPluginInput()
+    const hook = createRalphLoopHook(ctx, { idleSettleMs: 0, getTranscriptPath: () => oracleTranscriptPath })
+    hook.startLoop("session-123", "Build API")
+    const state = requireState(hook.getState())
+    if (promise === ULTRAWORK_VERIFICATION_PROMISE) {
+      writeState(testDir, {
+        ...state,
+        ultrawork: true,
+        completion_promise: promise,
+        verification_pending: true,
+        verification_session_id: "ses-oracle",
+      })
+    }
+    const end = Date.parse(state.started_at) - age
+    const output = `Agent: ${agent}\n\n<promise>${promise}</promise>`
+    ctx.client.session.messages = async () => unsafeTestValue({ data: [{
+      info: { role: "assistant" },
+      parts: [{ type: "tool", tool: "task", state: { status, output, time: { start: end - 1, end } } }],
+    }] })
+
+    expect(existsSync(oracleTranscriptPath)).toBe(false)
+    const sessionID = promise === "DONE" ? "session-123" : "ses-oracle"
+    await hook.event({ event: { type: "session.idle", properties: { sessionID } } })
+
+    expect(hook.getState() === null).toBe(completes)
+  })
+
   test("#given ulw loop is awaiting verification without oracle session #when parent idles again #then loop continues until oracle verifies", async () => {
     const hook = createRalphLoopHook(createMockPluginInput(), {
       idleSettleMs: 0,
@@ -461,7 +495,7 @@ describe("ulw-loop verification", () => {
     expect(toastCalls.some((toast) => toast.title === "ULTRAWORK LOOP COMPLETE!")).toBe(false)
   })
 
-  test("#given parent session emits VERIFIED #when oracle session is not tracked #then ulw loop completes from parent session evidence", async () => {
+  test("#given parent transcript emits VERIFIED #when oracle session is not tracked #then the loop does not complete", async () => {
     const hook = createRalphLoopHook(createMockPluginInput(), {
       idleSettleMs: 0,
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
@@ -480,11 +514,11 @@ describe("ulw-loop verification", () => {
 
     await hook.event({ event: { type: "session.idle", properties: { sessionID: "session-123" } } })
 
-    expect(hook.getState()).toBeNull()
-    expect(toastCalls.some((toast) => toast.title === "ULTRAWORK LOOP COMPLETE!")).toBe(true)
+    expect(hook.getState()?.active).toBe(true)
+    expect(toastCalls.some((toast) => toast.title === "ULTRAWORK LOOP COMPLETE!")).toBe(false)
   })
 
-  test("#given parent session has non-assistant oracle tool result #when oracle session is not tracked #then ulw loop completes from parent session evidence", async () => {
+  test("#given parent session has a legacy oracle-looking tool result #when oracle session is not tracked #then the loop does not complete", async () => {
     const sessionMessages: Record<string, unknown[]> = {
       "session-123": [],
     }
@@ -536,8 +570,8 @@ session_id: ses-oracle
 
     await hook.event({ event: { type: "session.idle", properties: { sessionID: "session-123" } } })
 
-    expect(hook.getState()).toBeNull()
-    expect(toastCalls.some((toast) => toast.title === "ULTRAWORK LOOP COMPLETE!")).toBe(true)
+    expect(hook.getState()?.active).toBe(true)
+    expect(toastCalls.some((toast) => toast.title === "ULTRAWORK LOOP COMPLETE!")).toBe(false)
   })
 
   test("#given parent session has non-assistant oracle-looking text #when oracle session is not tracked #then ulw loop does not complete from spoofed evidence", async () => {

@@ -1,0 +1,168 @@
+import { describe, expect, spyOn, test } from "bun:test"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import type { PluginInput } from "@opencode-ai/plugin"
+import { createClaudeCodeHooksHook } from "../claude-code-hooks-hook"
+import { useEmptyHookConfig } from "./empty-hook-config.fixture"
+import * as claudeSettings from "../config"
+import * as extendedSettings from "../config-loader"
+import { getToolInput } from "../tool-input-cache"
+import type { ClaudeHooksConfig, PluginConfig } from "../types"
+
+const sessionId = "ses_transcript"
+const transcript = `transcripts/${sessionId}.jsonl`
+
+function exerciseHooks(config: PluginConfig = {}) {
+  let messageReads = 0
+  const hook = createClaudeCodeHooksHook({
+    directory: process.cwd(),
+    client: { session: {
+      get: async () => ({ data: {} }),
+      messages: async () => { messageReads++; return { data: [] } },
+    }, tui: { showToast: async () => ({}) } },
+  } as unknown as PluginInput, config)
+  return {
+    hook,
+    messageReads: () => messageReads,
+    async run() {
+      const input = { sessionID: sessionId, tool: "bash", callID: "call_test" }
+      await hook["chat.message"](input, { message: {}, parts: [{ type: "text", text: "fixture prompt" }] })
+      await hook["tool.execute.before"](input, { args: { command: "fixture" } })
+      await hook["tool.execute.after"](input, { title: "fixture", output: "fixture result", metadata: {} })
+    },
+    delete: () => hook.event({ event: { type: "session.deleted", properties: { info: { id: sessionId } } } }),
+  }
+}
+
+describe("Claude hook transcript lifecycle", () => {
+  useEmptyHookConfig()
+
+  test.each([
+    { name: "no hooks", config: {}, settings: {}, extended: {} },
+    { name: "global disable", config: { disabledHooks: true }, settings: { Stop: [{ hooks: [{ type: "command", command: "true" }] }] }, extended: {} },
+    { name: "event disable", config: { disabledHooks: ["Stop"] } satisfies PluginConfig, settings: { Stop: [{ hooks: [{ type: "http", url: "http://localhost" }] }] }, extended: {} },
+    { name: "command disable and blank action", config: {}, settings: { PostToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "true" }, { type: "http", url: " " }] }] }, extended: { PostToolUse: ["^true$"] } },
+  ])("$name neither records nor removes transcripts", async ({ config, settings, extended }) => {
+    writeFileSync("settings.json", JSON.stringify({ hooks: settings }))
+    mkdirSync(".opencode")
+    writeFileSync(".opencode/opencode-cc-plugin.json", JSON.stringify({ disabledHooks: extended }))
+    const fixture = exerciseHooks(config)
+
+    await fixture.run()
+    expect(existsSync("transcripts")).toBe(false)
+    expect(fixture.messageReads()).toBe(0)
+
+    mkdirSync("transcripts")
+    writeFileSync(transcript, "original\n")
+    await fixture.delete()
+    expect(readFileSync(transcript, "utf8")).toBe("original\n")
+  })
+
+  test("Stop receives ordered JSONL and session deletion leaves the persistent transcript intact", async () => {
+    writeFileSync("reader.js", `const input = await Bun.stdin.json(); await Bun.write('received.jsonl', Bun.file(input.transcript_path));`)
+    const command = `${JSON.stringify(process.execPath)} reader.js`
+    writeFileSync("settings.json", JSON.stringify({ hooks: { Stop: [{ matcher: "NotATool", hooks: [{ type: "command", command }] }] } }))
+    const fixture = exerciseHooks()
+
+    await fixture.run()
+    await fixture.hook.event({ event: { type: "session.idle", properties: { sessionID: sessionId } } })
+    const entries = readFileSync("received.jsonl", "utf8").trimEnd().split("\n").map((line) => JSON.parse(line))
+    expect(entries).toMatchObject([
+      { type: "user", content: "fixture prompt" },
+      { type: "tool_use", tool_name: "bash", tool_input: { command: "fixture" } },
+      { type: "tool_result", tool_name: "bash", tool_input: { command: "fixture" }, tool_output: { output: "fixture result" } },
+    ])
+    fixture.hook.releaseSession(sessionId)
+    fixture.hook.dispose()
+    expect(existsSync(transcript)).toBe(true)
+    await fixture.delete()
+    expect(readFileSync(transcript, "utf8")).toBe(readFileSync("received.jsonl", "utf8"))
+  })
+
+  test("unmatched PostToolUse records history without fetching a temporary transcript", async () => {
+    writeFileSync("settings.json", JSON.stringify({ hooks: { PostToolUse: [{ matcher: "Read", hooks: [{ type: "command", command: "true" }] }] } }))
+    const fixture = exerciseHooks()
+    await fixture.run()
+    expect(existsSync(transcript)).toBe(true)
+    expect(fixture.messageReads()).toBe(0)
+  })
+
+  test("parallel tool events append in invocation order even when the second config read finishes first", async () => {
+    const settings: ClaudeHooksConfig = { Stop: [{ matcher: "", hooks: [{ type: "command", command: "true" }] }] }
+    const firstConfig = Promise.withResolvers<ClaudeHooksConfig>()
+    const secondRead = Promise.withResolvers<void>()
+    const claude = spyOn(claudeSettings, "loadClaudeHooksConfig").mockResolvedValue(settings)
+      .mockImplementationOnce(() => firstConfig.promise)
+    const extended = spyOn(extendedSettings, "loadPluginExtendedConfig").mockImplementation(async () => {
+      secondRead.resolve()
+      return null
+    })
+    const { hook } = exerciseHooks()
+    const input = { sessionID: sessionId, tool: "bash", callID: "call_parallel" }
+    const before = hook["tool.execute.before"](input, { args: { command: "first" } })
+    const firstCallEndedAt = new Date().toISOString()
+    await Bun.sleep(5)
+    const after = hook["tool.execute.after"](input, { title: "fixture", output: "second", metadata: {} })
+    try {
+      await secondRead.promise
+      await hook["tool.execute.before"]({ ...input, sessionID: "ses_independent" }, { args: {} })
+      expect(existsSync("transcripts/ses_independent.jsonl")).toBe(true)
+      expect(existsSync(transcript)).toBe(false)
+    } finally {
+      firstConfig.resolve(settings)
+      await Promise.allSettled([before, after])
+      extended.mockRestore()
+      claude.mockRestore()
+    }
+    await Promise.all([before, after])
+    const entries = readFileSync(transcript, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line))
+    expect(entries).toMatchObject([
+      { type: "tool_use", tool_input: { command: "first" } },
+      { type: "tool_result", tool_input: { command: "first" }, tool_output: { output: "second" } },
+    ])
+    expect(entries[0].timestamp <= firstCallEndedAt).toBe(true)
+    expect(entries[0].timestamp < entries[1].timestamp).toBe(true)
+  })
+
+  test.each(["config read", "append"])("a failed %s does not wedge later writes", async (failure) => {
+    const settings: ClaudeHooksConfig = { Stop: [{ matcher: "", hooks: [{ type: "command", command: "true" }] }] }
+    const claude = spyOn(claudeSettings, "loadClaudeHooksConfig").mockResolvedValue(settings)
+    if (failure === "config read") claude.mockRejectedValueOnce(new Error("fixture read failure"))
+    const { hook } = exerciseHooks()
+    const input = { sessionID: sessionId, tool: "bash", callID: "call_failure" }
+    try {
+      const failed = hook["tool.execute.before"](input, { args: { command: 1n } })
+      const next = hook["tool.execute.before"]({ ...input, callID: "call_next" }, { args: { command: "next" } })
+      await expect(failed).rejects.toThrow()
+      await next
+      const entries = readFileSync(transcript, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line))
+      expect(entries).toMatchObject([{ type: "tool_use", tool_input: { command: "next" } }])
+    } finally {
+      hook.dispose()
+      claude.mockRestore()
+    }
+  })
+
+  test("globally disabled tool hooks skip both loaders but normalize and cache tool input", async () => {
+    const claude = spyOn(claudeSettings, "loadClaudeHooksConfig")
+    const extended = spyOn(extendedSettings, "loadPluginExtendedConfig")
+    const { hook } = exerciseHooks({ disabledHooks: true })
+    const input = { sessionID: sessionId, tool: "todowrite", callID: "call_disabled" }
+    const output = { args: { todos: '[{"content":"fixture"}]' } }
+    try {
+      await hook["tool.execute.before"](input, output)
+      expect(output.args).toEqual({ todos: [{ content: "fixture" }] })
+      expect(getToolInput(sessionId, input.tool, input.callID)).toEqual(output.args)
+      await hook["tool.execute.before"](input, output)
+      const result = { title: "fixture", output: "unchanged", metadata: {} }
+      await hook["tool.execute.after"](input, result)
+      expect(result.output).toBe("unchanged")
+      expect(getToolInput(sessionId, input.tool, input.callID)).toBeNull()
+      expect(claude).not.toHaveBeenCalled()
+      expect(extended).not.toHaveBeenCalled()
+    } finally {
+      hook.dispose()
+      extended.mockRestore()
+      claude.mockRestore()
+    }
+  })
+})

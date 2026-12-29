@@ -113,7 +113,9 @@ export async function handleIdleEvent(
     return
   }
 
+  const recoveringUntrackedVerification = state.verification_pending && !verificationSessionID
   if (
+    !recoveringUntrackedVerification &&
     await handleCompletionIfDetected(ctx, options, {
       sessionID,
       state,
@@ -124,7 +126,7 @@ export async function handleIdleEvent(
     return
   }
 
-  if (await stopIfLatestAssistantMadeNoProgress(ctx, options, { sessionID, state })) {
+  if (!recoveringUntrackedVerification && await stopIfLatestAssistantMadeNoProgress(ctx, options, { sessionID, state })) {
     return
   }
 
