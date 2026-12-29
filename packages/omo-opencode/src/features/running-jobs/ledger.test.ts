@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
-import { mayHaveRecordedJobs, openedSession, RunningJobsLedger, sessionFromArgv } from "./ledger"
+import { mayHaveRecordedJobs, OLD_RECEIPT_MAX_AGE_MS, openedSession, RunningJobsLedger, sessionFromArgv } from "./ledger"
 import type { RunningJob } from "./types"
 
 const roots: string[] = []
@@ -184,6 +184,62 @@ describe("RunningJobsLedger", () => {
     next.claimSession("ses_parent")
 
     expect(lost).toEqual([])
+  })
+
+  test("#given files with receipts #when old receipts are dropped #then only a file of a gone process of this host with nothing but old ones goes", () => {
+    const root = scratch()
+    const now = 1_800_000_000_000
+    const wake = (sessionId: string, age: number, notifications = ["sent"]): RunningJob => ({ kind: "wake", id: `wake_${sessionId}`, sessionId,
+      description: "1 undelivered background notice", startedAt: "2026-11-10T00:00:00.000Z", notifications,
+      receipts: [{ notice: "sent", part: { key: "k", text: "sent" }, shouldReply: true, dispatchedAt: now - age }] })
+    const old = OLD_RECEIPT_MAX_AGE_MS + 1
+    const record = (pid: number, jobs: RunningJob[], hostname = "host") => new RunningJobsLedger({ root, pid, hostname, isAlive: () => false,
+      sources: [() => jobs], onLost: () => {} }).flush()
+    record(100, [wake("ses_old", old), wake("ses_young", OLD_RECEIPT_MAX_AGE_MS - 1), wake("ses_unsent", old, ["sent", "never sent"]),
+      wake("ses_with_task", old), { ...task, sessionId: "ses_with_task" }])
+    record(101, [wake("ses_running", old)])
+    record(100, [wake("ses_elsewhere", old)], "another-host")
+    writeFileSync(join(root, "ses_broken.json"), "{not json")
+
+    new RunningJobsLedger({ root, pid: 200, hostname: "host", isAlive: (pid) => pid === 101, now: () => now, sources: [], onLost: () => {} }).dropOldReceipts()
+
+    expect(readdirSync(root).sort()).toEqual(["ses_broken.json", "ses_elsewhere.json", "ses_running.json", "ses_unsent.json", "ses_with_task.json", "ses_young.json"])
+  })
+
+  test("#given a new process writes its own file just before the old one is removed #when old receipts are dropped #then its file stays", () => {
+    const root = scratch()
+    const now = 1_800_000_000_000
+    const old: RunningJob = { kind: "wake", id: "wake_ses_parent", sessionId: "ses_parent", description: "1 undelivered background notice",
+      startedAt: "2026-11-10T00:00:00.000Z", notifications: ["sent"],
+      receipts: [{ notice: "sent", part: { key: "k", text: "sent" }, shouldReply: true, dispatchedAt: now - OLD_RECEIPT_MAX_AGE_MS - 1 }] }
+    ledger(root, { current: [old] }, []).flush()
+    const successor = new RunningJobsLedger({ root, pid: 300, hostname: "host", isAlive: () => false, sources: [() => [task]], onLost: () => {} })
+    const subject = new RunningJobsLedger({ root, pid: 200, hostname: "host", now: () => now, sources: [], onLost: () => {},
+      // Asked after the file was read.
+      isAlive: () => { successor.flush(); return false } })
+
+    subject.dropOldReceipts()
+
+    expect(readdirSync(root)).toEqual(["ses_parent.json"])
+    expect(JSON.parse(readFileSync(subject.path("ses_parent"), "utf8"))).toMatchObject({ owner: { pid: 300 }, jobs: [task] })
+  })
+
+  test("#given files a process claimed before it ended #when another process starts #then each goes back, unless the session has a newer one", () => {
+    const root = scratch()
+    const record = (sessionId: string, description: string) => JSON.stringify({ version: 1, sessionId, owner: { pid: 100, hostname: "host" },
+      updatedAt: "2026-11-10T00:00:00.000Z", jobs: [{ ...task, sessionId, description }] })
+    writeFileSync(join(root, "ses_stranded.json.claimed-150"), record("ses_stranded", "claimed"))
+    writeFileSync(join(root, "ses_newer.json.claimed-150"), record("ses_newer", "claimed"))
+    writeFileSync(join(root, "ses_newer.json"), record("ses_newer", "newer"))
+    writeFileSync(join(root, "ses_claiming.json.claimed-160"), record("ses_claiming", "claimed"))
+    const subject = new RunningJobsLedger({ root, pid: 200, hostname: "host", isAlive: (pid) => pid === 160, sources: [], onLost: () => {} })
+
+    subject.start()
+    subject.shutdown()
+
+    expect(readdirSync(root).sort()).toEqual(["ses_claiming.json.claimed-160", "ses_newer.json", "ses_stranded.json"])
+    expect(readFileSync(join(root, "ses_stranded.json"), "utf8")).toBe(record("ses_stranded", "claimed"))
+    expect(readFileSync(join(root, "ses_newer.json"), "utf8")).toBe(record("ses_newer", "newer"))
   })
 })
 

@@ -1,13 +1,17 @@
 import { hostname as osHostname } from "node:os"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
 import { getDataDir } from "../../shared/data-path"
 import { log } from "../../shared/logger"
+import { tasksIn } from "../background-agent/parent-wake-run-notice"
 import type { RunningJob } from "./types"
 
 export const RUNNING_JOBS_FLUSH_INTERVAL_MS = 1_000
+const OLD_RECEIPTS_START_DELAY_MS = 30_000
+/** A session parked for less than this may still open and check its receipts. A notice older than that helps nobody. */
+export const OLD_RECEIPT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
 
 const RunningJobSchema = z.object({
   kind: z.enum(["task", "monitor", "bash", "wake"]),
@@ -39,6 +43,7 @@ export const RunningJobsRecordSchema = z.object({
 export type RunningJobsRecord = z.infer<typeof RunningJobsRecordSchema>
 
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]+$/
+const CLAIMED_FILE = /^([A-Za-z0-9_-]+\.json)\.claimed-(\d+)$/
 
 export function runningJobsRoot(): string {
   return join(getDataDir(), "omo", "running-jobs")
@@ -99,6 +104,7 @@ export class RunningJobsLedger {
   private readonly recoveries = new Map<string, Promise<void>>()
   private frozen = false
   private timer: ReturnType<typeof setInterval> | undefined
+  private oldReceiptsTimer: ReturnType<typeof setTimeout> | undefined
   private startupClaim: { readonly timer: ReturnType<typeof setTimeout>; readonly hold: Disposable } | undefined
 
   constructor(private readonly deps: RunningJobsLedgerDeps) {}
@@ -123,12 +129,16 @@ export class RunningJobsLedger {
     if (this.timer) return
     this.timer = setInterval(() => this.flush(), RUNNING_JOBS_FLUSH_INTERVAL_MS)
     this.timer.unref?.()
+    this.returnClaimedFiles()
+    this.oldReceiptsTimer = setTimeout(() => this.dropOldReceipts(), OLD_RECEIPTS_START_DELAY_MS)
+    this.oldReceiptsTimer.unref?.()
   }
 
   shutdown(): void {
     this.frozen = true
     if (this.timer) clearInterval(this.timer)
     this.timer = undefined
+    clearTimeout(this.oldReceiptsTimer)
     const startupClaim = this.startupClaim
     this.startupClaim = undefined
     if (startupClaim) {
@@ -246,7 +256,58 @@ export class RunningJobsLedger {
     return join(this.deps.root ?? runningJobsRoot(), `${sessionID}.json`)
   }
 
+  /**
+   * Removes the files that processes of this host left when all they still hold is receipts older than the limit. A
+   * receipt only says that sending was tried, so a notice that never arrived is given up as well; the log names its
+   * tasks. A file that also names a lost job, or a notice that was not sent yet, stays until its session opens.
+   */
+  dropOldReceipts(): void {
+    const root = this.deps.root ?? runningJobsRoot()
+    const sentBefore = (this.deps.now ?? Date.now)() - OLD_RECEIPT_MAX_AGE_MS
+    const isOldReceipt = ({ kind, notifications = [], receipts = [] }: RunningJob) => kind === "wake" && receipts.length > 0 &&
+      receipts.every(({ dispatchedAt }) => dispatchedAt < sentBefore) &&
+      notifications.every((notice) => receipts.some((receipt) => receipt.notice === notice))
+    const host = this.deps.hostname ?? osHostname()
+    const dropped: Record<string, { receipts: number; tasks: string[] }> = {}
+    try {
+      for (const name of readdirSync(root)) {
+        const sessionID = name.endsWith(".json") ? name.slice(0, -".json".length) : ""
+        if (!SAFE_SESSION_ID.test(sessionID)) continue
+        try {
+          const receipts = this.takeLeft(sessionID, ({ owner, jobs }) => owner.hostname === host && jobs.length > 0 && jobs.every(isOldReceipt))
+            .flatMap((job) => job.receipts ?? [])
+          if (receipts.length === 0) continue
+          dropped[sessionID] = { receipts: receipts.length, tasks: [...new Set(receipts.flatMap(({ notice }) => tasksIn(notice).map(({ id }) => id)))] }
+        } catch (error) {
+          log("[running-jobs] Could not check a session's old receipts:", { sessionID, error: String(error) })
+        }
+      }
+    } catch (error) {
+      if (!isMissing(error)) log("[running-jobs] Could not list the jobs files:", { error: String(error) })
+    }
+    if (Object.keys(dropped).length > 0) log("[running-jobs] Gave up receipts older than 14 days, whether or not their notices arrived:", { dropped })
+  }
+
+  /** Puts back what a process claimed and did not get to report or remove before it ended, unless the session has a newer file. */
+  private returnClaimedFiles(): void {
+    const root = this.deps.root ?? runningJobsRoot()
+    try {
+      for (const name of readdirSync(root)) {
+        const [, fileName, pid] = CLAIMED_FILE.exec(name) ?? []
+        if (!fileName || (this.deps.isAlive ?? pidAlive)(Number(pid))) continue
+        this.putBack(join(root, name), join(root, fileName))
+      }
+    } catch (error) {
+      if (!isMissing(error)) log("[running-jobs] Could not return claimed jobs files:", { error: String(error) })
+    }
+  }
+
   private takeLost(sessionID: string): RunningJob[] {
+    return this.takeLeft(sessionID).filter((job) => job.kind !== "task" || job.runId === undefined)
+  }
+
+  /** Takes over what a process that is gone recorded of a session, and removes its file. */
+  private takeLeft(sessionID: string, wanted: (record: RunningJobsRecord) => boolean = () => true): RunningJobsRecord["jobs"] {
     const file = this.path(sessionID)
     let raw: string
     try {
@@ -261,6 +322,7 @@ export class RunningJobsLedger {
     const pid = this.deps.pid ?? process.pid
     const host = this.deps.hostname ?? osHostname()
     if (owner.hostname === host && (owner.pid === pid || (this.deps.isAlive ?? pidAlive)(owner.pid))) return []
+    if (!wanted(parsed.data)) return []
     // Claiming by rename means only one process reports the loss, however many open the session at once.
     const claimedFile = `${file}.claimed-${pid}`
     try {
@@ -269,8 +331,23 @@ export class RunningJobsLedger {
       if (isMissing(error)) return []
       throw error
     }
+    // Another process may have written its own file since the read.
+    if (readFileSync(claimedFile, "utf8") !== raw) {
+      this.putBack(claimedFile, file)
+      return []
+    }
     this.remove(claimedFile)
-    return parsed.data.jobs.filter((job) => job.kind !== "task" || job.runId === undefined)
+    return parsed.data.jobs
+  }
+
+  private putBack(claimedFile: string, file: string): void {
+    try {
+      linkSync(claimedFile, file)
+    } catch (error) {
+      // The owner has written it again meanwhile, and that one is newer.
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error
+    }
+    this.remove(claimedFile)
   }
 
   private write(sessionID: string, jobs: RunningJob[]): void {

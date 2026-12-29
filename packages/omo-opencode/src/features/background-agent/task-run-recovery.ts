@@ -12,6 +12,7 @@ import { historyFloorFromRunStarts } from "./parent-wake-history-floor"
 import { identifyRunWakePart, shownNotice, storedNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import { resumeStoredParentWake } from "./resume-stored-parent-wake"
 import type { UndeliveredParentWake } from "./parent-wake-notifier"
+import type { NoticeSightings } from "./notice-sightings"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 import { readParentWakeSessionMessages } from "./parent-wake-session-inspector"
 import { isOnlyUnreadWake, type ParentWakeSessionMessage } from "./parent-wake-session-message"
@@ -50,6 +51,7 @@ type RecoveryDeps = {
   readonly adopt?: (record: TaskRunRecord) => Promise<boolean>
   /** Lets the retry timer skip the read of a history that has not changed; without it every retry reads. */
   readonly historyChanges?: ParentHistoryChanges
+  readonly sightings?: NoticeSightings
 }
 
 export class TaskRunRecovery {
@@ -367,7 +369,7 @@ export class TaskRunRecovery {
       }
       const old = Date.now() - lastActive > OLD_RESULT_AGE_MS
       const wantsReply = terminal.shouldReply && !old
-      const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false }
+      const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false, sightings: this.deps.sightings }
       const ordinary = reconcileRunNotice(input)
       if (old && ordinary.kind !== "held") {
         // Storing a message makes a pending undo final, so an old result waits until the undo is taken back or made.

@@ -80,6 +80,7 @@ import {
   recordToolCall,
   resolveCircuitBreakerSettings,
 } from "./loop-detector"
+import { NoticeSightings } from "./notice-sightings"
 import { ParentHistoryChanges } from "./parent-wake-history-changes"
 import { terminalRunIDs } from "./parent-wake-run-notice"
 import { ParentWakeNotifier, type ParentWakePromptContext, type UndeliveredParentWake } from "./parent-wake-notifier"
@@ -420,6 +421,7 @@ export class BackgroundManager {
   private notificationQueueByParent: Map<string, Promise<void>> = new Map()
   private readonly parentWakeNotifier: ParentWakeNotifier
   private readonly parentHistoryChanges = new ParentHistoryChanges()
+  private readonly noticeSightings = new NoticeSightings()
   private parentWakeTextDeltaBuffers: Map<string, string> = new Map()
   private observedOutputSessions: Set<string> = new Set()
   /** The run start (taskOutputSince) a resumed or forked child was last seen to have output since. */
@@ -539,6 +541,7 @@ export class BackgroundManager {
         onScheduledFlushSettled: (sessionID) => this.recordScheduledFlushSettled(sessionID),
         reserveOwnerWork: this.reserveOwnerWork,
         historyChanges: this.parentHistoryChanges,
+        sightings: this.noticeSightings,
         isOutdatedNotice: (notice) => this.silentChildren.isOutdated(notice),
       },
       {
@@ -565,6 +568,7 @@ export class BackgroundManager {
       reserveOwnerWork: this.reserveOwnerWork,
       adopt: (record) => this.adoptRecordedRun(record),
       historyChanges: this.parentHistoryChanges,
+      sightings: this.noticeSightings,
     })
     if (this.enableParentSessionNotifications) {
       this.runAdoptionTimer = setTimeout(() => {
