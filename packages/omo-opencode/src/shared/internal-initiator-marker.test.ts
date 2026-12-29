@@ -128,7 +128,7 @@ describe("internal-initiator-marker", () => {
       expect(part.type).toBe("text")
       expect(part.text).toBe(`Continue the loop\n${OMO_INTERNAL_INITIATOR_MARKER}`)
       expect(part.synthetic).toBe(true)
-      expect(part.metadata.compaction_continue).toBe(true)
+      expect(part.metadata).toEqual({ compaction_continue: true, omoDirective: { kind: "continuation" } })
     })
   })
 
@@ -252,11 +252,11 @@ describe("internal-initiator-marker", () => {
 
     test("#given a continuation part wrapped with the noReply marker #when inspecting it #then synthetic and metadata are preserved", () => {
       // given
-      const part = withInternalNoReplyMarker(createInternalAgentContinuationTextPart("recover"))
+      const part = withInternalNoReplyMarker(createInternalAgentContinuationTextPart("recover", "compaction-recovery"))
 
       // then
       expect(part.synthetic).toBe(true)
-      expect(part.metadata).toEqual({ compaction_continue: true })
+      expect(part.metadata).toEqual({ compaction_continue: true, omoDirective: { kind: "compaction-recovery" } })
       expect(hasInternalNoReplyMarker(part.text)).toBe(true)
     })
 
