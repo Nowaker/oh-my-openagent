@@ -27,6 +27,7 @@ async function completionDetectedForState(
         apiTimeoutMs: options.apiTimeoutMs,
         directory: options.directory,
         sinceMessageIndex: undefined,
+        startedAt: state.started_at,
       })
     : await detectCompletionInSessionMessages(ctx, {
         sessionID,
@@ -34,6 +35,7 @@ async function completionDetectedForState(
         apiTimeoutMs: options.apiTimeoutMs,
         directory: options.directory,
         sinceMessageIndex: state.message_count_at_start,
+        startedAt: state.started_at,
       })
 
   return completionViaApi ? "session_messages_api" : null

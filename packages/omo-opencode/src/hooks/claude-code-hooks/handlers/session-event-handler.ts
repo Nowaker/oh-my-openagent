@@ -4,6 +4,8 @@ import { clearClaudeHooksConfigCache, loadClaudeHooksConfig } from "../config"
 import { clearPluginExtendedConfigCache, loadPluginExtendedConfig } from "../config-loader"
 import { executeStopHooks, type StopContext } from "../stop"
 import { clearTranscriptCache, getTranscriptPath, stopTranscriptCacheCleanup } from "../transcript"
+import { hasTranscriptConsumer } from "../transcript-recording"
+import { deleteSessionTranscript } from "../transcript-retention"
 import { clearToolInputCache, stopToolInputCacheCleanup } from "../tool-input-cache"
 import type { PluginConfig } from "../types"
 import { createInternalAgentTextPart, isHookDisabled, log } from "../../../shared"
@@ -51,6 +53,7 @@ export function createSessionEventHandler(ctx: PluginInput, config: PluginConfig
         clearToolInputCache(sessionID)
         contextCollector?.clear(sessionID)
         clearSessionEndHookState(sessionID)
+        if (await hasTranscriptConsumer(config)) deleteSessionTranscript(sessionID)
       }
       return
     }

@@ -127,6 +127,7 @@ export function createPluginInterface(args: {
 
     config: async (config) => {
       await managers.configHandler(config)
+      await hooks.claudeCodeHooks?.initialize()
       for (const agent of Object.values(config.agent ?? {})) {
         if (!agent || typeof agent.prompt !== "string") continue
         const rules: NonNullable<NativePromptContext["toolPermissions"]> = []

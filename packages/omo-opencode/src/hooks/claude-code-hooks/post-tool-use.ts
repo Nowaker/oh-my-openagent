@@ -1,8 +1,9 @@
 import type { PostToolUseInput, PostToolUseOutput, ClaudeHooksConfig } from "./types"
-import { findMatchingHooks, objectToSnakeCase, transformToolName, log } from "../../shared"
+import { objectToSnakeCase, transformToolName } from "../../shared"
 import { dispatchHook, getHookIdentifier } from "./dispatch-hook"
 import { buildTranscriptFromSession, deleteTempTranscript } from "./transcript"
-import { isHookCommandDisabled, type PluginExtendedConfig } from "./config-loader"
+import type { PluginExtendedConfig } from "./config-loader"
+import { transcriptHookActions } from "./transcript-recording"
 import { normalizeHookText } from "./hook-text"
 
 export interface PostToolUseClient {
@@ -47,13 +48,9 @@ export async function executePostToolUseHooks(
   config: ClaudeHooksConfig | null,
   extendedConfig?: PluginExtendedConfig | null,
 ): Promise<PostToolUseResult> {
-  if (!config) {
-    return { block: false }
-  }
-
   const transformedToolName = transformToolName(ctx.toolName)
-  const matchers = findMatchingHooks(config, "PostToolUse", transformedToolName)
-  if (matchers.length === 0) {
+  const actions = transcriptHookActions("PostToolUse", { claude: config, extended: extendedConfig }, transformedToolName)
+  if (actions.length === 0) {
     return { block: false }
   }
 
@@ -92,107 +89,98 @@ export async function executePostToolUseHooks(
 
     const startTime = Date.now()
 
-    for (const matcher of matchers) {
-      if (!matcher.hooks || matcher.hooks.length === 0) continue
-      for (const hook of matcher.hooks) {
-        if (hook.type !== "command" && hook.type !== "http") continue
+    for (const hook of actions) {
+      const hookName = getHookIdentifier(hook)
 
-        const hookName = getHookIdentifier(hook)
-        if (isHookCommandDisabled("PostToolUse", hookName, extendedConfig ?? null)) {
-          log("PostToolUse hook command skipped (disabled by config)", { command: hookName, toolName: ctx.toolName })
-          continue
+      if (!firstHookName) firstHookName = hookName
+
+      const result = await dispatchHook(hook, JSON.stringify(stdinData), ctx.cwd)
+
+      if (result.exitCode === 2) {
+        const stderr = normalizeHookText(result.stderr)
+        if (stderr !== undefined) {
+          warnings.push(`[${hookName}]\n${stderr}`)
         }
+        continue
+      }
 
-        if (!firstHookName) firstHookName = hookName
-
-        const result = await dispatchHook(hook, JSON.stringify(stdinData), ctx.cwd)
-
-        if (result.exitCode === 2) {
-          const stderr = normalizeHookText(result.stderr)
-          if (stderr !== undefined) {
-            warnings.push(`[${hookName}]\n${stderr}`)
-          }
-          continue
-        }
-
-        if (result.exitCode === 0 && result.stdout) {
-          try {
-            const output = JSON.parse(result.stdout || "{}") as PostToolUseOutput
-            const additionalContext = normalizeHookText(output.hookSpecificOutput?.additionalContext)
-            if (output.decision === "block") {
-              return {
-                block: true,
-                reason: normalizeHookText(output.reason) ?? normalizeHookText(result.stderr),
-                message: joinedMessages(messages),
-                warnings: warnings.length > 0 ? warnings : undefined,
-                elapsedMs: Date.now() - startTime,
-                hookName: firstHookName,
-                toolName: transformedToolName,
-                additionalContext,
-                continue: output.continue,
-                stopReason: normalizeHookText(output.stopReason),
-                suppressOutput: output.suppressOutput,
-                systemMessage: normalizeHookText(output.systemMessage),
-              }
-            }
-            if (
-              additionalContext ||
-              output.continue !== undefined ||
-              output.systemMessage ||
-              output.suppressOutput === true ||
-              output.stopReason !== undefined
-            ) {
-              return {
-                block: false,
-                message: joinedMessages(messages),
-                warnings: warnings.length > 0 ? warnings : undefined,
-                elapsedMs: Date.now() - startTime,
-                hookName: firstHookName,
-                toolName: transformedToolName,
-                additionalContext,
-                continue: output.continue,
-                stopReason: normalizeHookText(output.stopReason),
-                suppressOutput: output.suppressOutput,
-                systemMessage: normalizeHookText(output.systemMessage),
-              }
-            }
-          } catch (error) {
-            if (!(error instanceof Error)) {
-              throw error
-            }
-            const stdout = normalizeHookText(result.stdout)
-            if (stdout !== undefined) {
-              messages.push(stdout)
+      if (result.exitCode === 0 && result.stdout) {
+        try {
+          const output = JSON.parse(result.stdout || "{}") as PostToolUseOutput
+          const additionalContext = normalizeHookText(output.hookSpecificOutput?.additionalContext)
+          if (output.decision === "block") {
+            return {
+              block: true,
+              reason: normalizeHookText(output.reason) ?? normalizeHookText(result.stderr),
+              message: joinedMessages(messages),
+              warnings: warnings.length > 0 ? warnings : undefined,
+              elapsedMs: Date.now() - startTime,
+              hookName: firstHookName,
+              toolName: transformedToolName,
+              additionalContext,
+              continue: output.continue,
+              stopReason: normalizeHookText(output.stopReason),
+              suppressOutput: output.suppressOutput,
+              systemMessage: normalizeHookText(output.systemMessage),
             }
           }
-        } else if (result.exitCode !== 0 && result.exitCode !== 2) {
-          try {
-            const output = JSON.parse(result.stdout || "{}") as PostToolUseOutput
-            const additionalContext = normalizeHookText(output.hookSpecificOutput?.additionalContext)
-            if (output.decision === "block") {
-              return {
-                block: true,
-                reason: normalizeHookText(output.reason) ?? normalizeHookText(result.stderr),
-                message: joinedMessages(messages),
-                warnings: warnings.length > 0 ? warnings : undefined,
-                elapsedMs: Date.now() - startTime,
-                hookName: firstHookName,
-                toolName: transformedToolName,
-                additionalContext,
-                continue: output.continue,
-                stopReason: normalizeHookText(output.stopReason),
-                suppressOutput: output.suppressOutput,
-                systemMessage: normalizeHookText(output.systemMessage),
-              }
+          if (
+            additionalContext ||
+            output.continue !== undefined ||
+            output.systemMessage ||
+            output.suppressOutput === true ||
+            output.stopReason !== undefined
+          ) {
+            return {
+              block: false,
+              message: joinedMessages(messages),
+              warnings: warnings.length > 0 ? warnings : undefined,
+              elapsedMs: Date.now() - startTime,
+              hookName: firstHookName,
+              toolName: transformedToolName,
+              additionalContext,
+              continue: output.continue,
+              stopReason: normalizeHookText(output.stopReason),
+              suppressOutput: output.suppressOutput,
+              systemMessage: normalizeHookText(output.systemMessage),
             }
-          } catch (error) {
-            if (!(error instanceof Error)) {
-              throw error
+          }
+        } catch (error) {
+          if (!(error instanceof Error)) {
+            throw error
+          }
+          const stdout = normalizeHookText(result.stdout)
+          if (stdout !== undefined) {
+            messages.push(stdout)
+          }
+        }
+      } else if (result.exitCode !== 0 && result.exitCode !== 2) {
+        try {
+          const output = JSON.parse(result.stdout || "{}") as PostToolUseOutput
+          const additionalContext = normalizeHookText(output.hookSpecificOutput?.additionalContext)
+          if (output.decision === "block") {
+            return {
+              block: true,
+              reason: normalizeHookText(output.reason) ?? normalizeHookText(result.stderr),
+              message: joinedMessages(messages),
+              warnings: warnings.length > 0 ? warnings : undefined,
+              elapsedMs: Date.now() - startTime,
+              hookName: firstHookName,
+              toolName: transformedToolName,
+              additionalContext,
+              continue: output.continue,
+              stopReason: normalizeHookText(output.stopReason),
+              suppressOutput: output.suppressOutput,
+              systemMessage: normalizeHookText(output.systemMessage),
             }
-            const stdout = normalizeHookText(result.stdout)
-            if (stdout !== undefined) {
-              messages.push(stdout)
-            }
+          }
+        } catch (error) {
+          if (!(error instanceof Error)) {
+            throw error
+          }
+          const stdout = normalizeHookText(result.stdout)
+          if (stdout !== undefined) {
+            messages.push(stdout)
           }
         }
       }

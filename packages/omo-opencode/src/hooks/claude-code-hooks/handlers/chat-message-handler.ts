@@ -6,6 +6,7 @@ import type { PluginConfig } from "../types"
 import type { ContextCollector } from "../../../features/context-injector"
 import { isHookDisabled, log } from "../../../shared"
 import { appendTranscriptEntry } from "../transcript"
+import { recordsTranscript } from "../transcript-recording"
 import { sessionFirstMessageProcessed, sessionInterruptState } from "../session-hook-state"
 
 export function createChatMessageHandler(ctx: PluginInput, config: PluginConfig, contextCollector?: ContextCollector) {
@@ -35,11 +36,13 @@ export function createChatMessageHandler(ctx: PluginInput, config: PluginConfig,
     const textParts = output.parts.filter((p) => p.type === "text" && p.text)
     const prompt = textParts.map((p) => p.text ?? "").join("\n")
 
-    appendTranscriptEntry(input.sessionID, {
-      type: "user",
-      timestamp: new Date().toISOString(),
-      content: prompt,
-    })
+    if (recordsTranscript(config, claudeConfig, extendedConfig)) {
+      appendTranscriptEntry(input.sessionID, {
+        type: "user",
+        timestamp: new Date().toISOString(),
+        content: prompt,
+      })
+    }
 
     const messageParts: MessagePart[] = textParts.map((p) => ({
       ...p,

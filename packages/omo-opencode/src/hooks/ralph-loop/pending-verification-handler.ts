@@ -6,12 +6,13 @@ import type { RalphLoopState } from "./types"
 import { handleFailedVerification } from "./verification-failure-handler"
 import { withTimeout } from "./with-timeout"
 import type { IterationCommitExpectation } from "./types"
+import { extractCompletedSdkToolOutput, type SessionMessagePart } from "./session-tool-output"
 
 export const STUCK_VERIFICATION_TIMEOUT_MS = 30 * 60 * 1000
 
 type OpenCodeSessionMessage = {
   info?: { role?: string }
-  parts?: Array<{ type?: string; text?: string }>
+  parts?: SessionMessagePart[]
 }
 
 function collectAssistantText(message: OpenCodeSessionMessage): string {
@@ -33,10 +34,11 @@ function collectAssistantText(message: OpenCodeSessionMessage): string {
 
 async function detectOracleVerificationFromParentSession(
   ctx: PluginInput,
-  parentSessionID: string,
+  state: RalphLoopState & { session_id: string },
   directory: string,
   apiTimeoutMs: number,
 ): Promise<string | undefined> {
+  const parentSessionID = state.session_id
   try {
     const response = await withTimeout(
       ctx.client.session.messages({
@@ -59,6 +61,15 @@ async function detectOracleVerificationFromParentSession(
 
     for (let index = messageArray.length - 1; index >= 0; index -= 1) {
       const message = messageArray[index] as OpenCodeSessionMessage
+
+      if (message.info?.role === "assistant" && index >= (state.message_count_at_start ?? 0)) {
+        for (const part of message.parts ?? []) {
+          const output = extractCompletedSdkToolOutput(part, state.started_at)
+          if (!output || !isOracleVerified(output)) continue
+          const oracleSessionID = extractOracleSessionID(output)
+          if (oracleSessionID) return oracleSessionID
+        }
+      }
 
       const assistantText = collectAssistantText(message)
       if (!isOracleVerified(assistantText)) {
@@ -149,7 +160,7 @@ export async function handlePendingVerification(
     if (!verificationSessionID && state.session_id) {
       const recoveredVerificationSessionID = await detectOracleVerificationFromParentSession(
         ctx,
-        state.session_id,
+        { ...state, session_id: state.session_id },
         directory,
         apiTimeoutMs,
       )
