@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, mock, afterAll } from "bun:test"
 import { preserveModuleMocksForTestFile, restoreModuleMocksForTestFile } from "../../../testing/module-mock-lifecycle"
 import { useEmptyHookConfig } from "./empty-hook-config.fixture"
+import { writeFileSync } from "node:fs"
+import { loadHookConfigs, resetTranscriptRecording } from "../transcript-recording"
 
 type PostToolUseMockResult = {
   block?: boolean
@@ -41,12 +43,15 @@ describe("createToolExecuteAfterHandler", () => {
   useEmptyHookConfig()
 
   beforeEach(() => {
+    resetTranscriptRecording()
     appendTranscriptEntry.mockClear()
     transcriptCalls.length = 0
     postToolUseResult = { warnings: [] }
   })
 
   it("#given diff-heavy metadata #when transcript entry is appended #then it keeps concise output with compact metadata", async () => {
+    writeFileSync("settings.json", JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "true" }] }] } }))
+    await loadHookConfigs({ disabledHooks: ["PostToolUse"] })
     const handler = createToolExecuteAfterHandler(
       {
         client: {

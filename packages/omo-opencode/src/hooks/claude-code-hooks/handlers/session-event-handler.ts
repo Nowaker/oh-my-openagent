@@ -1,9 +1,10 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { ContextCollector } from "../../../features/context-injector"
-import { clearClaudeHooksConfigCache, loadClaudeHooksConfig } from "../config"
-import { clearPluginExtendedConfigCache, loadPluginExtendedConfig } from "../config-loader"
+import { clearClaudeHooksConfigCache } from "../config"
+import { clearPluginExtendedConfigCache } from "../config-loader"
 import { executeStopHooks, type StopContext } from "../stop"
 import { clearTranscriptCache, getTranscriptPath, stopTranscriptCacheCleanup } from "../transcript"
+import { dropBufferedTranscript, loadHookConfigs, resetTranscriptRecording } from "../transcript-recording"
 import { clearToolInputCache, stopToolInputCacheCleanup } from "../tool-input-cache"
 import type { PluginConfig } from "../types"
 import { createInternalAgentTextPart, isHookDisabled, log } from "../../../shared"
@@ -47,6 +48,7 @@ export function createSessionEventHandler(ctx: PluginInput, config: PluginConfig
       const sessionID = resolveSessionEventID(props)
       if (sessionID) {
         parentSessionIdCache.delete(sessionID)
+        dropBufferedTranscript(sessionID)
         clearTranscriptCache(sessionID)
         clearToolInputCache(sessionID)
         contextCollector?.clear(sessionID)
@@ -63,8 +65,7 @@ export function createSessionEventHandler(ctx: PluginInput, config: PluginConfig
     const sessionID = resolveSessionEventID(props)
     if (!sessionID) return
 
-    const claudeConfig = await loadClaudeHooksConfig()
-    const extendedConfig = await loadPluginExtendedConfig()
+    const configs = isHookDisabled(config, "Stop") ? undefined : await loadHookConfigs(config)
 
     const errorStateBefore = sessionErrorState.get(sessionID)
     const endedWithErrorBefore = errorStateBefore?.hasError === true
@@ -89,7 +90,7 @@ export function createSessionEventHandler(ctx: PluginInput, config: PluginConfig
       }
     }
 
-    if (!isHookDisabled(config, "Stop")) {
+    if (configs) {
       const stopCtx: StopContext = {
         sessionId: sessionID,
         parentSessionId,
@@ -97,7 +98,7 @@ export function createSessionEventHandler(ctx: PluginInput, config: PluginConfig
         transcriptPath: getTranscriptPath(sessionID),
       }
 
-      const stopResult = await executeStopHooks(stopCtx, claudeConfig, extendedConfig)
+      const stopResult = await executeStopHooks(stopCtx, configs.claudeConfig, configs.extendedConfig)
 
       const errorStateAfter = sessionErrorState.get(sessionID)
       const endedWithErrorAfter = errorStateAfter?.hasError === true
@@ -153,6 +154,7 @@ export function createSessionEventHandler(ctx: PluginInput, config: PluginConfig
 }
 
 export function disposeSessionEventHandler(contextCollector?: ContextCollector): void {
+  resetTranscriptRecording()
   stopTranscriptCacheCleanup()
   clearClaudeHooksConfigCache()
   clearPluginExtendedConfigCache()

@@ -780,19 +780,16 @@ describe("ralph-loop", () => {
     })
 
     test("should detect completion promise and stop loop", async () => {
-      // given - active loop with transcript containing completion
+      // given - active loop with a new assistant completion message
       const transcriptPath = join(TEST_DIR, "transcript.jsonl")
       const hook = makeHook(createMockPluginInput(), {
         getTranscriptPath: () => transcriptPath,
       })
       hook.startLoop("session-123", "Build something", { completionPromise: "COMPLETE" })
 
-      writeFileSync(
-        transcriptPath,
-        JSON.stringify({ type: "assistant", content: "Task done <promise>COMPLETE</promise>" }) + "\n",
-      )
+      mockSessionMessages = [{ info: { role: "assistant" }, parts: [{ type: "text", text: "Task done <promise>COMPLETE</promise>" }] }]
 
-      // when - session goes idle (transcriptPath now derived from sessionID via getTranscriptPath)
+      // when - session goes idle
       await hook.event({
         event: {
           type: "session.idle",
@@ -881,14 +878,7 @@ describe("ralph-loop", () => {
             sessionID: opts.path.id,
             text: opts.body.parts[0].text,
           })
-          writeFileSync(
-            transcriptPath,
-            JSON.stringify({
-              type: "assistant",
-              timestamp: new Date().toISOString(),
-              content: "Task finished <promise>DONE</promise>",
-            }) + "\n",
-          )
+          mockSessionMessages = [{ info: { role: "assistant" }, parts: [{ type: "text", text: "Task finished <promise>DONE</promise>" }] }]
           return {}
         },
       })
@@ -1398,11 +1388,11 @@ Original task: Build something`
       expect(hook.getState()?.iteration).toBe(2)
     })
 
-    test("should check transcript BEFORE API to optimize performance", async () => {
-      // given - transcript has completion promise
+    test("should ignore transcript-only completion when SDK messages have no promise", async () => {
+      // given - only the transcript has a completion promise
       const transcriptPath = join(TEST_DIR, "transcript.jsonl")
       writeFileSync(transcriptPath, JSON.stringify({ type: "assistant", content: "<promise>DONE</promise>" }) + "\n")
-      mockSessionMessages = [{ info: { role: "assistant" }, parts: [{ type: "text", text: "No promise here" }] }]
+      mockSessionMessages = [{ info: { role: "assistant", finish: "end_turn" }, parts: [{ type: "text", text: "No promise here" }] }]
       const hook = makeHook(createMockPluginInput(), {
         getTranscriptPath: () => transcriptPath,
       })
@@ -1416,21 +1406,19 @@ Original task: Build something`
         },
       })
 
-      // then - should complete via transcript (API not called when transcript succeeds)
-      expect(promptCalls.length).toBe(0)
-      expect(hook.getState()).toBeNull()
-      // API should NOT be called since transcript found completion
-      expect(messagesCalls.length).toBe(1)
+      // then - continues from SDK evidence, without reading the transcript
+      expect(promptCalls.length).toBe(1)
+      expect(hook.getState()?.iteration).toBe(2)
     })
 
     test("should require oracle verification toast for ultrawork completion promise", async () => {
-      // given - hook with ultrawork mode and completion in transcript
+      // given - hook with ultrawork mode and assistant completion
       const transcriptPath = join(TEST_DIR, "transcript.jsonl")
       const hook = makeHook(createMockPluginInput(), {
         getTranscriptPath: () => transcriptPath,
       })
-      writeFileSync(transcriptPath, JSON.stringify({ type: "assistant", content: "<promise>DONE</promise>" }) + "\n")
       hook.startLoop("test-id", "Build API", { ultrawork: true })
+      mockSessionMessages = [{ info: { role: "assistant", finish: "end_turn" }, parts: [{ type: "text", text: "<promise>DONE</promise>" }] }]
 
       // when - idle event triggered
       await hook.event({ event: { type: "session.idle", properties: { sessionID: "test-id" } } })
@@ -1495,8 +1483,8 @@ Original task: Build something`
       const hook = makeHook(createMockPluginInput(), {
         getTranscriptPath: () => transcriptPath,
       })
-      writeFileSync(transcriptPath, JSON.stringify({ type: "assistant", content: "<promise>DONE</promise>" }) + "\n")
       hook.startLoop("test-id", "Build API")
+      mockSessionMessages = [{ info: { role: "assistant" }, parts: [{ type: "text", text: "<promise>DONE</promise>" }] }]
 
       // when - idle event triggered
       await hook.event({ event: { type: "session.idle", properties: { sessionID: "test-id" } } })

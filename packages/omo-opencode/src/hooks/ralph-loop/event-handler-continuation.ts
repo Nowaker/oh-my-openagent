@@ -97,6 +97,7 @@ export async function continueSettledIteration(
       sessionID: input.sessionID,
       state: stateAfterSettle,
       verificationSessionID: undefined,
+      afterRuntimeError: input.afterRuntimeError,
       runtimeErrorRetriedSessions: input.runtimeErrorRetriedSessions,
     })
   ) {
@@ -144,6 +145,7 @@ export async function continueSettledIteration(
         verificationSessionID: stateBeforeCommit.verification_pending
           ? stateBeforeCommit.verification_session_id
           : undefined,
+        afterRuntimeError: input.afterRuntimeError,
         runtimeErrorRetriedSessions: input.runtimeErrorRetriedSessions,
       })
     ) {
