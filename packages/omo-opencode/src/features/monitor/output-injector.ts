@@ -275,6 +275,8 @@ export class MonitorOutputInjector {
     const { source, forceActiveDispatch, sessionIdle, output } = dispatch
     const sessionID = record.parentSessionId
     const content = formatMonitorBatch(record, batch, record.counters)
+    const earlier = await this.settleTimedOutPrompt(record, batch, source)
+    if (earlier !== "send") return earlier === "arrived"
     // A batch that would start a turn goes through the host's queue, which may hold it; a running turn takes it now.
     const sink = (this.deps.hostNoticeSink ?? hostNoticeSink)()
     if (sink && (sessionIdle || this.unansweredHandovers.has(source))) {
@@ -408,6 +410,29 @@ export class MonitorOutputInjector {
     }
   }
 
+  /**
+   * An earlier prompt with this batch that timed out may be stored late. It is looked for before the batch is sent again
+   * by either route, and until its duplicate window is over the batch waits.
+   */
+  private async settleTimedOutPrompt(record: MonitorRecord, batch: OutputBatch, source: string): Promise<"arrived" | "wait" | "send"> {
+    const unconfirmed = this.unconfirmedPrompts.get(source)
+    if (!unconfirmed) return "send"
+    if (await hasStoredMonitorOutput(this.deps.client, this.deps.directory, record.parentSessionId, unconfirmed.output)) {
+      this.trackDelivered(source, unconfirmed.output)
+      log("[monitor] Found the monitor output of a prompt that had timed out:", {
+        sessionID: record.parentSessionId,
+        monitorId: record.id,
+        batchSeq: batch.batchSeq,
+      })
+      return "arrived"
+    }
+    const waitMs = unconfirmed.until - this.now()
+    if (waitMs <= 0) return "send"
+    this.refusedRetries.set(record.id, { attempts: 0, notBefore: unconfirmed.until })
+    this.scheduleFlush(record.id, waitMs)
+    return "wait"
+  }
+
   private async handToHost(
     sink: HostNoticeSink,
     record: MonitorRecord,
@@ -418,21 +443,6 @@ export class MonitorOutputInjector {
     const sessionID = record.parentSessionId
     if (this.cancelledMonitors.has(record.id)) return false
     const fields = { sessionID, monitorId: record.id, batchSeq: batch.batchSeq }
-    const unconfirmed = this.unconfirmedPrompts.get(source)
-    if (unconfirmed) {
-      if (await hasStoredMonitorOutput(this.deps.client, this.deps.directory, sessionID, unconfirmed.output)) {
-        this.trackDelivered(source, unconfirmed.output)
-        log("[monitor] Found the monitor output of a prompt that had timed out:", fields)
-        return true
-      }
-      const waitMs = unconfirmed.until - this.now()
-      if (waitMs > 0) {
-        this.refusedRetries.set(record.id, { attempts: 0, notBefore: unconfirmed.until })
-        this.scheduleFlush(record.id, waitMs)
-        return false
-      }
-      if (this.cancelledMonitors.has(record.id)) return false
-    }
     const dispatchedAt = this.now()
     output.handoffStarted = true
     try {
