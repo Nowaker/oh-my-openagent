@@ -1,18 +1,16 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { loadClaudeHooksConfig } from "../config"
-import { loadPluginExtendedConfig } from "../config-loader"
+import { TranscriptRecording } from "../transcript-recording"
 import { executePreCompactHooks, type PreCompactContext } from "../pre-compact"
 import type { PluginConfig } from "../types"
 import { isHookDisabled, log } from "../../../shared"
 
-export function createPreCompactHandler(ctx: PluginInput, config: PluginConfig) {
+export function createPreCompactHandler(ctx: PluginInput, config: PluginConfig, recording = new TranscriptRecording(config, ctx.directory)) {
   return async (input: { sessionID: string }, output: { context: string[] }): Promise<void> => {
     if (isHookDisabled(config, "PreCompact")) {
       return
     }
 
-    const claudeConfig = await loadClaudeHooksConfig()
-    const extendedConfig = await loadPluginExtendedConfig()
+    const { claudeConfig, extendedConfig } = await recording.loadHookConfigs()
 
     const preCompactCtx: PreCompactContext = {
       sessionId: input.sessionID,

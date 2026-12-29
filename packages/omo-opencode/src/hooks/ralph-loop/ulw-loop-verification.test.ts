@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createRalphLoopHook } from "./index"
@@ -18,6 +18,21 @@ describe("ulw-loop verification", () => {
   let abortCalls: Array<{ id: string }>
   let parentTranscriptPath: string
   let oracleTranscriptPath: string
+  let fixtureMessages: Record<string, unknown[]>
+
+  function seedSdkMessages(path: string, fixture: string): void {
+    const id = path === parentTranscriptPath ? "session-123" : "ses-oracle"
+    fixtureMessages[id] = fixture.trim().split("\n").map((line) => {
+      const entry = JSON.parse(line) as {
+        type: string; timestamp: string; content?: string; tool_output?: string | { output: string }
+      }
+      const output = typeof entry.tool_output === "string" ? entry.tool_output : entry.tool_output?.output
+      const part = entry.type === "tool_result"
+        ? { type: "tool", tool: "task", state: { status: "completed", output, time: { end: Date.parse(entry.timestamp) } } }
+        : { type: "text", text: entry.content }
+      return { info: { role: "assistant", finish: "end_turn" }, parts: [part] }
+    })
+  }
 
   function createMockPluginInput() {
     return unsafeTestValue<Parameters<typeof createRalphLoopHook>[0]>({
@@ -33,7 +48,7 @@ describe("ulw-loop verification", () => {
             })
             return {}
           },
-          messages: async () => ({ data: [] }),
+          messages: async ({ path }: { path: { id: string } }) => ({ data: fixtureMessages[path.id] ?? [] }),
           abort: async (opts: { path: { id: string } }) => {
             abortCalls.push({ id: opts.path.id })
             return {}
@@ -62,6 +77,7 @@ describe("ulw-loop verification", () => {
     promptCalls = []
     toastCalls = []
     abortCalls = []
+    fixtureMessages = {}
     parentTranscriptPath = join(testDir, "transcript-parent.jsonl")
     oracleTranscriptPath = join(testDir, "transcript-oracle.jsonl")
 
@@ -82,11 +98,17 @@ describe("ulw-loop verification", () => {
   test.each([0, 12])("ULW owns deferred verification after %i additional unreadable retries", async (deferrals) => {
     const ctx = createMockPluginInput()
     let readable = false
-    Object.assign(ctx.client.session, { messages: async () => readable ? { data: [] } : { error: { name: "HistoryTimeout" } } })
+    let completionRead = false
+    Object.assign(ctx.client.session, { messages: async () => {
+      if (!completionRead) {
+        completionRead = true
+        return { data: [{ info: { role: "assistant", finish: "end_turn" }, parts: [{ type: "text", text: "<promise>DONE</promise>" }] }] }
+      }
+      return readable ? { data: [] } : { error: { name: "HistoryTimeout" } }
+    } })
     const hook = createRalphLoopHook(ctx, { idleSettleMs: 0, getTranscriptPath: () => parentTranscriptPath })
     const sessionID = "ses_ulw_unknown_history"
-    hook.startLoop(sessionID, "Build API", { ultrawork: true })
-    writeFileSync(parentTranscriptPath, `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "<promise>DONE</promise>" })}\n`)
+    hook.startLoop(sessionID, "Build API", { ultrawork: true, messageCountAtStart: 0 })
     const idle = () => hook.event({ event: { type: "session.idle", properties: { sessionID } } })
     jest.useFakeTimers()
     try {
@@ -119,7 +141,7 @@ describe("ulw-loop verification", () => {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "tool_result", timestamp: new Date().toISOString(), tool_output: { output: "done <promise>DONE</promise>" } })}\n`,
     )
@@ -139,7 +161,7 @@ describe("ulw-loop verification", () => {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -149,7 +171,7 @@ describe("ulw-loop verification", () => {
       ...requireState(hook.getState()),
       verification_session_id: "ses-oracle",
     })
-    writeFileSync(
+    seedSdkMessages(
       oracleTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: `verified <promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>` })}\n`,
     )
@@ -166,7 +188,7 @@ describe("ulw-loop verification", () => {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -176,7 +198,7 @@ describe("ulw-loop verification", () => {
       ...requireState(hook.getState()),
       verification_session_id: "ses-oracle",
     })
-    writeFileSync(
+    seedSdkMessages(
       oracleTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: `verified <promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>` })}\n`,
     )
@@ -193,7 +215,7 @@ describe("ulw-loop verification", () => {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -203,7 +225,7 @@ describe("ulw-loop verification", () => {
       ...requireState(hook.getState()),
       verification_session_id: "ses-oracle",
     })
-    writeFileSync(
+    seedSdkMessages(
       oracleTranscriptPath,
       `${JSON.stringify({
         type: "tool_result",
@@ -218,13 +240,47 @@ describe("ulw-loop verification", () => {
     expect(toastCalls.some((toast) => toast.title === "ULTRAWORK LOOP COMPLETE!")).toBe(true)
   })
 
+  test.each([
+    { agent: "oracle", status: "completed", promise: "VERIFIED", age: 0, completes: true },
+    { agent: "explore", status: "completed", promise: "VERIFIED", age: 0, completes: false },
+    { agent: "oracle", status: "running", promise: "VERIFIED", age: 0, completes: false },
+    { agent: "oracle", status: "completed", promise: "VERIFIED", age: 1, completes: false },
+    { agent: "oracle", status: "completed", promise: "DONE", age: 0, completes: false },
+  ])("fileless SDK completion: $agent $status $promise (age $age)", async ({ agent, status, promise, age, completes }) => {
+    const ctx = createMockPluginInput()
+    const hook = createRalphLoopHook(ctx, { idleSettleMs: 0, getTranscriptPath: () => oracleTranscriptPath })
+    hook.startLoop("session-123", "Build API")
+    const state = requireState(hook.getState())
+    if (promise === ULTRAWORK_VERIFICATION_PROMISE) {
+      writeState(testDir, {
+        ...state,
+        ultrawork: true,
+        completion_promise: promise,
+        verification_pending: true,
+        verification_session_id: "ses-oracle",
+      })
+    }
+    const end = Date.parse(state.started_at) - age
+    const output = `Agent: ${agent}\n\n<promise>${promise}</promise>`
+    ctx.client.session.messages = async () => unsafeTestValue({ data: [{
+      info: { role: "assistant" },
+      parts: [{ type: "tool", tool: "task", state: { status, output, time: { start: end - 1, end } } }],
+    }] })
+
+    expect(existsSync(oracleTranscriptPath)).toBe(false)
+    const sessionID = promise === "DONE" ? "session-123" : "ses-oracle"
+    await hook.event({ event: { type: "session.idle", properties: { sessionID } } })
+
+    expect(hook.getState() === null).toBe(completes)
+  })
+
   test("#given ulw loop is awaiting verification without oracle session #when parent idles again #then loop continues until oracle verifies", async () => {
     const hook = createRalphLoopHook(createMockPluginInput(), {
       idleSettleMs: 0,
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -250,7 +306,7 @@ describe("ulw-loop verification", () => {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -260,7 +316,7 @@ describe("ulw-loop verification", () => {
       ...requireState(hook.getState()),
       verification_session_id: "ses-oracle",
     })
-    writeFileSync(
+    seedSdkMessages(
       oracleTranscriptPath,
       `${JSON.stringify({ type: "tool_result", timestamp: new Date().toISOString(), tool_output: { output: "still checking" } })}\n`,
     )
@@ -291,7 +347,7 @@ describe("ulw-loop verification", () => {
           session: {
             ...createMockPluginInput().client.session,
             messages: async (opts: { path: { id: string } }) => ({
-              data: sessionMessages[opts.path.id] ?? [],
+              data: [...(sessionMessages[opts.path.id] ?? []), ...(fixtureMessages[opts.path.id] ?? [])],
             }),
           },
         },
@@ -302,7 +358,7 @@ describe("ulw-loop verification", () => {
       },
     )
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -312,7 +368,7 @@ describe("ulw-loop verification", () => {
       ...requireState(hook.getState()),
       verification_session_id: "ses-oracle",
     })
-    writeFileSync(
+    seedSdkMessages(
       oracleTranscriptPath,
       `${JSON.stringify({ type: "tool_result", timestamp: new Date().toISOString(), tool_output: { output: "verification failed: missing tests" } })}\n`,
     )
@@ -323,7 +379,7 @@ describe("ulw-loop verification", () => {
     expect(hook.getState()?.completion_promise).toBe("DONE")
     expect(hook.getState()?.verification_pending).toBeUndefined()
     expect(hook.getState()?.verification_session_id).toBeUndefined()
-    expect(hook.getState()?.message_count_at_start).toBe(3)
+    expect(hook.getState()?.message_count_at_start).toBe(4)
     expect(promptCalls).toHaveLength(2)
     expect(promptCalls[1]?.sessionID).toBe("session-123")
     expect(promptCalls[1]?.text).toContain("Build API")
@@ -344,7 +400,7 @@ describe("ulw-loop verification", () => {
   })
 
   test("#given prior transcript completion from older run #when new ulw loop starts #then old completion is ignored", async () => {
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: "2000-01-01T00:00:00.000Z", content: "old <promise>DONE</promise>" })}\n`,
     )
@@ -352,7 +408,7 @@ describe("ulw-loop verification", () => {
       idleSettleMs: 0,
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
-    hook.startLoop("session-123", "Build API", { ultrawork: true })
+    hook.startLoop("session-123", "Build API", { ultrawork: true, messageCountAtStart: 1 })
 
     await hook.event({ event: { type: "session.idle", properties: { sessionID: "session-123" } } })
 
@@ -367,7 +423,7 @@ describe("ulw-loop verification", () => {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -386,7 +442,7 @@ describe("ulw-loop verification", () => {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -406,7 +462,7 @@ describe("ulw-loop verification", () => {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle-old" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -417,7 +473,7 @@ describe("ulw-loop verification", () => {
       verification_session_id: "ses-oracle-old",
     })
     hook.startLoop("session-456", "Ship CLI", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       oracleTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: `verified <promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>` })}\n`,
     )
@@ -436,7 +492,7 @@ describe("ulw-loop verification", () => {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle-old" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -447,7 +503,7 @@ describe("ulw-loop verification", () => {
       verification_session_id: "ses-oracle-old",
     })
     hook.startLoop("session-123", "Restarted task", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       oracleTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: `verified <promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>` })}\n`,
     )
@@ -467,13 +523,13 @@ describe("ulw-loop verification", () => {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
 
     await hook.event({ event: { type: "session.idle", properties: { sessionID: "session-123" } } })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: `verified <promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>` })}\n`,
     )
@@ -497,7 +553,7 @@ describe("ulw-loop verification", () => {
           session: {
             ...baseInput.client.session,
             messages: async (opts: { path: { id: string } }) => ({
-              data: sessionMessages[opts.path.id] ?? [],
+              data: [...(sessionMessages[opts.path.id] ?? []), ...(fixtureMessages[opts.path.id] ?? [])],
             }),
           },
         },
@@ -508,7 +564,7 @@ describe("ulw-loop verification", () => {
       },
     )
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -553,7 +609,7 @@ session_id: ses-oracle
           session: {
             ...baseInput.client.session,
             messages: async (opts: { path: { id: string } }) => ({
-              data: sessionMessages[opts.path.id] ?? [],
+              data: [...(sessionMessages[opts.path.id] ?? []), ...(fixtureMessages[opts.path.id] ?? [])],
             }),
           },
         },
@@ -564,7 +620,7 @@ session_id: ses-oracle
       },
     )
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -607,7 +663,7 @@ session_id: ses-oracle
           session: {
             ...createMockPluginInput().client.session,
             messages: async (opts: { path: { id: string } }) => ({
-              data: sessionMessages[opts.path.id] ?? [],
+              data: [...(sessionMessages[opts.path.id] ?? []), ...(fixtureMessages[opts.path.id] ?? [])],
             }),
           },
         },
@@ -618,7 +674,7 @@ session_id: ses-oracle
       },
     )
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -628,7 +684,7 @@ session_id: ses-oracle
       ...requireState(hook.getState()),
       verification_session_id: "ses-oracle",
     })
-    writeFileSync(
+    seedSdkMessages(
       oracleTranscriptPath,
       `${JSON.stringify({ type: "tool_result", timestamp: new Date().toISOString(), tool_output: { output: "verification failed: missing tests" } })}\n`,
     )
@@ -651,7 +707,7 @@ session_id: ses-oracle
           session: {
             ...createMockPluginInput().client.session,
             messages: async (opts: { path: { id: string } }) => ({
-              data: sessionMessages[opts.path.id] ?? [],
+              data: [...(sessionMessages[opts.path.id] ?? []), ...(fixtureMessages[opts.path.id] ?? [])],
             }),
           },
         },
@@ -662,7 +718,7 @@ session_id: ses-oracle
       },
     )
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
     )
@@ -672,7 +728,7 @@ session_id: ses-oracle
       ...requireState(hook.getState()),
       verification_session_id: "ses-oracle",
     })
-    writeFileSync(
+    seedSdkMessages(
       oracleTranscriptPath,
       `${JSON.stringify({ type: "tool_result", timestamp: new Date().toISOString(), tool_output: { output: "failed" } })}\n`,
     )
@@ -680,10 +736,11 @@ session_id: ses-oracle
     await hook.event({ event: { type: "session.idle", properties: { sessionID: "ses-oracle" } } })
     abortCalls.length = 0
 
-    writeFileSync(
+    seedSdkMessages(
       parentTranscriptPath,
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "fixed it <promise>DONE</promise>" })}\n`,
     )
+    sessionMessages["session-123"].push({})
     writeState(testDir, {
       ...requireState(hook.getState()),
       verification_session_id: "ses-oracle-old",

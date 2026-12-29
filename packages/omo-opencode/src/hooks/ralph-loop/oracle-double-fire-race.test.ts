@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createRalphLoopHook } from "./index"
@@ -95,14 +95,14 @@ describe("ulw-loop oracle double-fire race (Race A)", () => {
 
   test("#given oracle dispatch is in-flight with verification_attempt_id set but verification_session_id undefined #when parent session.idle fires before tool-execute-after stores the oracle session id #then handleFailedVerification must NOT fire prematurely", async () => {
     // given: ULW loop reaches DONE, enters verification_pending state
-    const hook = createRalphLoopHook(createMockPluginInput(), {
+    const ctx = createMockPluginInput()
+    const hook = createRalphLoopHook(ctx, {
       getTranscriptPath: (sessionID) => (sessionID === "ses-oracle" ? oracleTranscriptPath : parentTranscriptPath),
     })
     hook.startLoop("session-123", "Build API", { ultrawork: true })
-    writeFileSync(
-      parentTranscriptPath,
-      `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), content: "done <promise>DONE</promise>" })}\n`,
-    )
+    Object.assign(ctx.client.session, { messages: async () => ({ data: [{
+      info: { role: "assistant", finish: "end_turn" }, parts: [{ type: "text", text: "done <promise>DONE</promise>" }],
+    }] }) })
     await hook.event({ event: { type: "session.idle", properties: { sessionID: "session-123" } } })
 
     // sanity: verification phase started, exactly one verification prompt injected

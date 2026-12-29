@@ -45,7 +45,7 @@ describe("applyHookConfig", () => {
     return tempDir
   }
 
-  test("#given hooksConfigs #when applyHookConfig called #then setPluginHooksConfigs receives process.cwd() to align with loader", () => {
+  test("#given hooksConfigs #when applyHookConfig is called #then it registers the project directory", () => {
     // given
     const pluginComponents = {
       commands: {},
@@ -69,14 +69,14 @@ describe("applyHookConfig", () => {
     }
 
     // when
-    applyHookConfig({ pluginComponents })
+    applyHookConfig({ pluginComponents, directory: process.cwd() })
 
     // then
     expect(mockSetPluginHooksConfigs).toHaveBeenCalledTimes(1)
     expect(mockSetPluginHooksConfigs).toHaveBeenCalledWith(process.cwd(), pluginComponents.hooksConfigs)
   })
 
-  test("#given empty hooksConfigs #when applyHookConfig called #then setPluginHooksConfigs still called with empty array under process.cwd()", () => {
+  test("#given empty hooksConfigs #when applyHookConfig is called #then it clears the project registration", () => {
     // given
     const pluginComponents = {
       commands: {},
@@ -89,14 +89,14 @@ describe("applyHookConfig", () => {
     }
 
     // when
-    applyHookConfig({ pluginComponents })
+    applyHookConfig({ pluginComponents, directory: process.cwd() })
 
     // then
     expect(mockSetPluginHooksConfigs).toHaveBeenCalledTimes(1)
     expect(mockSetPluginHooksConfigs).toHaveBeenCalledWith(process.cwd(), [])
   })
 
-  test("#given process.cwd() changed before apply #when applyHookConfig called #then setPluginHooksConfigs receives the new cwd, never a stale ctx.directory (#4001)", () => {
+  test("#given the process cwd differs #when applyHookConfig is called #then it registers the explicit project directory", () => {
     // given
     const pluginComponents = {
       commands: {},
@@ -118,15 +118,14 @@ describe("applyHookConfig", () => {
       plugins: [{ name: "worktree-plugin", version: "1.0.0" }],
       errors: [],
     }
-    process.chdir(createTempCwd())
-    const expectedCwd = process.cwd()
+    const directory = createTempCwd()
 
     // when
-    applyHookConfig({ pluginComponents })
+    applyHookConfig({ pluginComponents, directory })
 
     // then
     expect(mockSetPluginHooksConfigs).toHaveBeenCalledTimes(1)
-    expect(mockSetPluginHooksConfigs).toHaveBeenCalledWith(expectedCwd, pluginComponents.hooksConfigs)
+    expect(mockSetPluginHooksConfigs).toHaveBeenCalledWith(directory, pluginComponents.hooksConfigs)
   })
 })
 

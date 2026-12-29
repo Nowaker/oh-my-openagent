@@ -1,10 +1,9 @@
 import { isPlainRecord } from "@oh-my-opencode/utils"
 import type { PluginInput } from "@opencode-ai/plugin"
-import { loadClaudeHooksConfig } from "../config"
-import { loadPluginExtendedConfig } from "../config-loader"
 import { executePostToolUseHooks, type PostToolUseClient, type PostToolUseContext } from "../post-tool-use"
 import { getToolInput } from "../tool-input-cache"
-import { appendTranscriptEntry, getTranscriptPath } from "../transcript"
+import { getTranscriptPath } from "../transcript"
+import { TranscriptRecording } from "../transcript-recording"
 import type { PluginConfig } from "../types"
 import { isHookDisabled, log } from "../../../shared"
 import { normalizeHookText, normalizeHookTextList } from "../hook-text"
@@ -74,7 +73,7 @@ function appendHookSections(outputText: string, sections: readonly (string | und
   return [outputText, ...normalizedSections].join("\n\n")
 }
 
-export function createToolExecuteAfterHandler(ctx: PluginInput, config: PluginConfig) {
+export function createToolExecuteAfterHandler(ctx: PluginInput, config: PluginConfig, recording = new TranscriptRecording(config, ctx.directory)) {
   return async (
     input: { tool: string; sessionID: string; callID: string },
     output: { title: string; output: string; metadata: unknown } | undefined,
@@ -85,20 +84,17 @@ export function createToolExecuteAfterHandler(ctx: PluginInput, config: PluginCo
 
     const cachedInput = getToolInput(input.sessionID, input.tool, input.callID) || {}
 
-    appendTranscriptEntry(input.sessionID, {
+    if (config.disabledHooks === true) return
+    const dispatch = !isHookDisabled(config, "PostToolUse")
+    recording.recordHookTranscript({ sessionId: input.sessionID, entry: {
       type: "tool_result",
-      timestamp: new Date().toISOString(),
       tool_name: input.tool,
       tool_input: cachedInput,
       tool_output: buildTranscriptToolOutput(output.output, output.metadata),
-    })
+    } }, dispatch)
 
-    if (isHookDisabled(config, "PostToolUse")) {
-      return
-    }
-
-    const claudeConfig = await loadClaudeHooksConfig()
-    const extendedConfig = await loadPluginExtendedConfig()
+    if (!dispatch) return
+    const { claudeConfig, extendedConfig } = await recording.loadHookConfigs()
 
     const postClient: PostToolUseClient = {
       session: {

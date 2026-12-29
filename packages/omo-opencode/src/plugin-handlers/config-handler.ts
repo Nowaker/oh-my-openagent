@@ -132,7 +132,7 @@ export function createConfigHandler(deps: ConfigHandlerDeps) {
     const pluginComponents = await loadPluginComponents({ pluginConfig })
     const pluginComponentsLoadFailed = pluginComponents.retryableLoadFailure === true
 
-    applyHookConfig({ pluginComponents })
+    applyHookConfig({ pluginComponents, directory: ctx.directory })
 
     const agentCacheKey = createAgentConfigCacheKey(config)
     let agentResult: Record<string, unknown>

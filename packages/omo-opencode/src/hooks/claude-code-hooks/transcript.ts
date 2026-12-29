@@ -6,20 +6,17 @@ import type { TranscriptEntry } from "./types"
 import { transformToolName } from "../../shared/tool-name"
 import { getClaudeConfigDir, log } from "../../shared"
 
-const TRANSCRIPT_DIR = join(getClaudeConfigDir(), "transcripts")
-
-export function getTranscriptPath(sessionId: string): string {
-  return join(TRANSCRIPT_DIR, `${sessionId}.jsonl`)
+export function getTranscriptDirectory(): string {
+  return join(getClaudeConfigDir(), "transcripts")
 }
 
-function ensureTranscriptDir(): void {
-  if (!existsSync(TRANSCRIPT_DIR)) {
-    mkdirSync(TRANSCRIPT_DIR, { recursive: true })
-  }
+export function getTranscriptPath(sessionId: string): string {
+  return join(getTranscriptDirectory(), `${sessionId}.jsonl`)
 }
 
 export function appendTranscriptEntry(sessionId: string, entry: TranscriptEntry): void {
-  ensureTranscriptDir()
+  const directory = getTranscriptDirectory()
+  if (!existsSync(directory)) mkdirSync(directory, { recursive: true })
   const path = getTranscriptPath(sessionId)
   const line = JSON.stringify(entry) + "\n"
   appendFileSync(path, line)

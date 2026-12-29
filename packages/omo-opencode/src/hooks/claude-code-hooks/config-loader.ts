@@ -37,14 +37,6 @@ function getUserConfigPaths(): string[] {
   return getOpenCodeConfigDirs({ binary: "opencode" }).map((dir) => join(dir, "opencode-cc-plugin.json"))
 }
 
-function getProjectConfigPath(): string {
-  return join(process.cwd(), ".opencode", "opencode-cc-plugin.json")
-}
-
-function getCacheKey(): string {
-  return `${process.cwd()}::${getUserConfigPaths().join("|")}`
-}
-
 function getCachedConfig(cacheKey: string): PluginExtendedConfig | undefined {
   const cachedEntry = configCache.get(cacheKey)
   if (!cachedEntry) {
@@ -101,8 +93,8 @@ function mergeDisabledHooks(
   }
 }
 
-export async function loadPluginExtendedConfig(): Promise<PluginExtendedConfig> {
-  const cacheKey = getCacheKey()
+export async function loadPluginExtendedConfig(directory = process.cwd()): Promise<PluginExtendedConfig> {
+  const cacheKey = `${directory}::${getUserConfigPaths().join("|")}`
   const cachedConfig = getCachedConfig(cacheKey)
   if (cachedConfig) {
     return cachedConfig
@@ -120,7 +112,7 @@ export async function loadPluginExtendedConfig(): Promise<PluginExtendedConfig> 
   }
 
   // Project config overrides all user configs
-  const projectConfig = await loadConfigFromPath(getProjectConfigPath())
+  const projectConfig = await loadConfigFromPath(join(directory, ".opencode", "opencode-cc-plugin.json"))
   if (projectConfig?.disabledHooks) {
     mergedDisabledHooks = mergeDisabledHooks(mergedDisabledHooks, projectConfig.disabledHooks)
   }
