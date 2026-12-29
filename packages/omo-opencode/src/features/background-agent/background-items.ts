@@ -7,6 +7,8 @@ export type BackgroundItem = {
   /** The tool that started it. */
   tool: string
   title: string
+  /** The session of a subagent that has begun. */
+  childSessionID?: string
   startedAt: number
   endedAt?: number
   status: "running" | "paused" | "completed" | "failed" | "cancelled"
@@ -26,6 +28,7 @@ const itemOf = (task: BackgroundTask) => ({
   id: task.id,
   tool: "task",
   title: `${task.agent}: ${task.description}`,
+  ...(task.sessionId ? { childSessionID: task.sessionId } : {}),
   startedAt: (task.startedAt ?? task.queuedAt ?? new Date()).getTime(),
 })
 

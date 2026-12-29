@@ -113,9 +113,9 @@ describe("BackgroundManager result wake", () => {
     r.task("bg_elsewhere", { parentSessionId: "ses_other" })
 
     expect(r.list()).toEqual([
-      { id: "bg_default", tool: "task", title: "explore: job bg_default", startedAt: 1_000, status: "running", wake: "turn" },
-      { id: "bg_none", tool: "task", title: "explore: job bg_none", startedAt: 1_000, status: "running", wake: "queue", failureStartsTurn: true },
-      { id: "bg_paused", tool: "task", title: "explore: job bg_paused", startedAt: 1_000, status: "paused", note: "no account left", wake: "turn" },
+      { id: "bg_default", tool: "task", title: "explore: job bg_default", childSessionID: expect.stringMatching(/^ses_bg_default_/), startedAt: 1_000, status: "running", wake: "turn" },
+      { id: "bg_none", tool: "task", title: "explore: job bg_none", childSessionID: expect.stringMatching(/^ses_bg_none_/), startedAt: 1_000, status: "running", wake: "queue", failureStartsTurn: true },
+      { id: "bg_paused", tool: "task", title: "explore: job bg_paused", childSessionID: expect.stringMatching(/^ses_bg_paused_/), startedAt: 1_000, status: "paused", note: "no account left", wake: "turn" },
     ])
     expect(r.set("bg_elsewhere", "queue")).toBeUndefined()
   })
@@ -165,6 +165,21 @@ describe("BackgroundManager result wake", () => {
     await r.end(task)
     await r.flush()
     expect(r.prompts.map(({ noReply }) => noReply)).toEqual([false])
+  })
+
+  test.each(["pending", "running"] as const)("a %s task a person stops ends, and its notice starts a turn only when its switch says so", async (status) => {
+    for (const wake of ["queue", "turn"] as const) {
+      const r = rig()
+      r.task("bg_1", status === "pending" ? { status, sessionId: undefined, startedAt: undefined, queuedAt: new Date(1_000) } : {})
+      r.active.clear()
+      r.set("bg_1", wake)
+      expect(await r.manager.stopBackgroundItem("ses_other", "bg_1")).toBeUndefined()
+      expect(await r.manager.stopBackgroundItem(r.parent, "bg_1")).toBe(true)
+      await r.flush()
+      expect(r.prompts.map(({ noReply }) => noReply)).toEqual([wake === "queue"])
+      expect(r.prompts[0]?.text).toContain("Stopped by the user")
+      expect(await r.manager.stopBackgroundItem(r.parent, "bg_1")).toBeUndefined()
+    }
   })
 
   test("a failing task the agent launched with wake none still starts a turn", async () => {

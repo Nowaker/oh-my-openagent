@@ -52,6 +52,8 @@ export interface MonitorRecord {
   /** Events (stdout lines) delivered to the parent so far. */
   eventsDelivered: number
   endedAt?: Date
+  /** A person ended it, not its source. */
+  stoppedByPerson?: true
   /** The person's choice for the events not offered yet; they start turns unless it says otherwise. */
   wake?: MonitorWake
   /** What the report of the end does, fixed since it was first offered, or that nobody took it. */
@@ -74,6 +76,7 @@ export interface MonitorManager {
   observePart(sessionId: string, part: unknown): void
   listBackgroundItems(sessionId: string): BackgroundItem[]
   setWake(sessionId: string, id: MonitorId, wake: MonitorWake): { wake: MonitorWake; late: boolean } | undefined
+  stopBackgroundItem(sessionId: string, id: MonitorId): Promise<boolean | undefined>
   shutdown(): Promise<void>
 }
 

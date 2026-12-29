@@ -10,10 +10,11 @@ function rig() {
   let heard = Promise.withResolvers<void>()
   const activity = createBackgroundActivity({
     owners: () => [
-      { listBackgroundItems: () => [], setBackgroundWake: () => undefined },
+      { listBackgroundItems: () => [], setBackgroundWake: () => undefined, stopBackgroundItem: async () => undefined },
       {
         listBackgroundItems: () => state.items,
         setBackgroundWake: (_, id, wake) => (id === "bg_1" ? { wake: "turn", late: wake === "queue" } : undefined),
+        stopBackgroundItem: async (_, id) => (id === "bg_1" ? false : undefined),
       },
     ],
     notify: async (sessionID) => {
@@ -53,5 +54,15 @@ test("the owner of an item answers a switch, and an unknown item gets no answer"
   expect(late).toEqual({ wake: "turn", late: true })
   const unknown = {}
   await activity.wake({ sessionID: "ses_1", id: "bg_other", wake: "queue" }, unknown)
+  expect(unknown).toEqual({})
+})
+
+test("the owner of an item answers a stop, and an unknown item gets no answer", async () => {
+  const { activity } = rig()
+  const told = {}
+  await activity.stop({ sessionID: "ses_1", id: "bg_1" }, told)
+  expect(told).toEqual({ ended: false })
+  const unknown = {}
+  await activity.stop({ sessionID: "ses_1", id: "bg_other" }, unknown)
   expect(unknown).toEqual({})
 })

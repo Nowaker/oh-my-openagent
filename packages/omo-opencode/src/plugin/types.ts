@@ -15,6 +15,7 @@ export type PluginInterface = Omit<PluginInstance, "experimental.session.compact
   "experimental.chat.autoSwitch.prepare"?: PrepareAutoSwitch
   "background.list"?: BackgroundActivity["list"]
   "background.wake"?: BackgroundActivity["wake"]
+  "background.stop"?: BackgroundActivity["stop"]
 }
 
 export type ToolsRecord = Record<string, ToolDefinition>

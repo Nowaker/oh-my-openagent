@@ -9,6 +9,8 @@ export type BackgroundItemOwner = {
   readonly listBackgroundItems: (sessionID: string) => BackgroundItem[]
   /** Undefined for an item it does not run. */
   readonly setBackgroundWake: (sessionID: string, id: string, wake: Wake) => { readonly wake: Wake; readonly late: boolean } | undefined
+  /** Whether nothing of the item runs any more, or undefined for one that it does not run. */
+  readonly stopBackgroundItem: (sessionID: string, id: string) => Promise<boolean | undefined>
 }
 
 /** Changes come in bursts (a task's end alone is several), and one list answers them all. */
@@ -22,6 +24,8 @@ export type BackgroundActivity = {
     input: { readonly sessionID: string; readonly id: string; readonly wake: Wake },
     output: { wake?: Wake; late?: boolean },
   ) => Promise<void>
+  /** opencode's `background.stop` hook, asked for what opencode cannot stop itself. */
+  readonly stop: (input: { readonly sessionID: string; readonly id: string }, output: { ended?: boolean }) => Promise<void>
   /** A session's items may have changed. */
   readonly changed: (sessionID: string) => void
 }
@@ -62,6 +66,14 @@ export function createBackgroundActivity(options: {
         if (!answer) continue
         output.wake = answer.wake
         if (answer.late) output.late = true
+        return
+      }
+    },
+    async stop({ sessionID, id }, output) {
+      for (const owner of options.owners()) {
+        const ended = await owner.stopBackgroundItem(sessionID, id)
+        if (ended === undefined) continue
+        output.ended = ended
         return
       }
     },

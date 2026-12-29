@@ -84,6 +84,7 @@ const monitorManager: MonitorManager = {
   observePart(): void {},
   listBackgroundItems: () => [],
   setWake: () => undefined,
+  stopBackgroundItem: async () => undefined,
   shutdown: monitorShutdown,
 }
 

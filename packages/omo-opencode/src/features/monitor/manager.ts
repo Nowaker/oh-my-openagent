@@ -39,6 +39,9 @@ import type {
 
 export type { MonitorManagerDeps, MonitorManagerOptions }
 
+/** How long a person's stop waits for the process to be gone. It is killed after five seconds. */
+const STOP_WAIT_MS = 10_000
+
 export class MonitorManager implements MonitorManagerContract {
   private readonly monitors = new Map<MonitorId, InternalMonitorState>()
   private readonly monitorsByParentSession = new Map<string, Set<MonitorId>>()
@@ -199,7 +202,7 @@ export class MonitorManager implements MonitorManagerContract {
       if (record.status === "stopped" || record.endOffered === "dropped" || !record.endedAt) return []
       return [{
         ...item,
-        status: record.status === "failed" ? "failed" : "completed",
+        status: record.stoppedByPerson ? "cancelled" : record.status === "failed" ? "failed" : "completed",
         endedAt: record.endedAt.getTime(),
         wake: record.endOffered ?? record.wake ?? "turn",
         ...(record.endOffered ? { wakeFixed: true } : {}),
@@ -216,6 +219,25 @@ export class MonitorManager implements MonitorManagerContract {
     if (record.endOffered) return { wake: record.endOffered, late: record.endOffered !== wake }
     record.wake = wake
     return { wake, late: false }
+  }
+
+  /**
+   * Ends a monitor because a person asked. Unlike `stop`, the agent's own, it is reported as any end is, since the agent
+   * still waits for events. Undefined for one that is not this session's or has ended; false when it still ran after a while.
+   */
+  async stopBackgroundItem(sessionId: string, id: MonitorId): Promise<boolean | undefined> {
+    const state = this.monitors.get(id)
+    if (!state || state.stopped || state.record.parentSessionId !== sessionId) return undefined
+    if (state.record.status !== "running" && state.record.status !== "starting") return undefined
+    state.record.stoppedByPerson = true
+    let timer: TimerHandle | undefined
+    const late = new Promise<false>((resolve) => { timer = this.scheduler.setTimer(() => resolve(false), STOP_WAIT_MS) })
+    state.process.kill("SIGTERM")
+    try {
+      return await Promise.race([state.process.reaped.then(() => true, () => false), late])
+    } finally {
+      if (timer !== undefined) this.scheduler.clearTimer(timer)
+    }
   }
 
   /** A part of a message in a parent: remembers the one that reports a monitor's end. */

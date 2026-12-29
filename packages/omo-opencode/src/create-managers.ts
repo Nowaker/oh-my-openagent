@@ -316,6 +316,7 @@ function taskItems(manager: BackgroundManager): BackgroundItemOwner {
   return {
     listBackgroundItems: (sessionID) => manager.listBackgroundItems(sessionID),
     setBackgroundWake: (sessionID, id, wake) => manager.setResultWake(sessionID, id, wake),
+    stopBackgroundItem: (sessionID, id) => manager.stopBackgroundItem(sessionID, id),
   }
 }
 
@@ -323,5 +324,6 @@ function monitorItems(manager: MonitorManager): BackgroundItemOwner {
   return {
     listBackgroundItems: (sessionID) => manager.listBackgroundItems(sessionID),
     setBackgroundWake: (sessionID, id, wake) => manager.setWake(sessionID, id, wake),
+    stopBackgroundItem: (sessionID, id) => manager.stopBackgroundItem(sessionID, id),
   }
 }

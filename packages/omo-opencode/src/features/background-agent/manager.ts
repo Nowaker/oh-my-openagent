@@ -1543,6 +1543,12 @@ The fallback retry session is now created and can be inspected directly.
     return { wake, late: false }
   }
 
+  /** Stops a task because a person asked. Undefined for one that is not this session's or has ended; false when it could not be stopped. */
+  async stopBackgroundItem(parentSessionID: string, taskId: string): Promise<boolean | undefined> {
+    const task = this.getTasksByParentSession(parentSessionID).find((task) => task.id === taskId && (task.status === "running" || task.status === "pending"))
+    return task && this.cancelTask(task.id, { source: "background.stop", reason: "Stopped by the user" })
+  }
+
   private updateBackgroundTaskMarker(parentSessionID: string): void {
     this.onBackgroundItemsChanged?.(parentSessionID)
     const tasks = this.getTasksByParentSession(parentSessionID)

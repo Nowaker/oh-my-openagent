@@ -91,6 +91,21 @@ test("a queued monitor's events and its end start no turn, and its end is follow
   ])
 })
 
+test("a monitor a person stops is gone, and the agent is told who ended it, without a turn when it is queued", async () => {
+  const r = rig()
+  const { id } = await r.start("sleep 30")
+  r.manager.setWake(parent, id, "queue")
+  expect(await r.manager.stopBackgroundItem("ses_other", id)).toBeUndefined()
+  expect(r.manager.listBackgroundItems(parent)).toMatchObject([{ id, status: "running" }])
+
+  expect(await r.manager.stopBackgroundItem(parent, id)).toBe(true)
+  while (r.prompts.length === 0) await r.next()
+  expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
+  expect(r.prompts[0]?.parts[0]?.text).toContain('Monitor "deploy log" was stopped by the user')
+  expect(r.manager.listBackgroundItems(parent)).toMatchObject([{ id, status: "cancelled", wake: "queue", resultMessageID: "msg_1" }])
+  expect(await r.manager.stopBackgroundItem(parent, id)).toBeUndefined()
+})
+
 test("a switch while the end is offered, after it was refused, and while it is offered again is too late", async () => {
   const h = host()
   const r = rig()
