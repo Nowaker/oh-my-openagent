@@ -189,7 +189,7 @@ test("counts the same parent once through notice preparation, deferral, dispatch
   }
 })
 
-test("a parent that moved to another machine keeps its notice but is no work here, and gets it once when it returns", async () => {
+test("a parent that moved to another machine keeps its notice but is no work here once refused twice, and gets it once when it returns", async () => {
   // given
   let elsewhere = true
   const sent: string[] = []
@@ -210,6 +210,10 @@ test("a parent that moved to another machine keeps its notice but is no work her
     expect(manager.countOwnerWork()).toEqual(waking)
     await awaitWithinTestBudget(refused, "refused parent wake")
     await drainReadyWork()
+    // The ledger is written once a second, so one refusal can come before the notice is on disk.
+    expect(manager.countOwnerWork()).toEqual(waking)
+    await awaitWithinTestBudget(flush(), "second refusal")
+    await drainReadyWork()
 
     // then
     expect(manager.countOwnerWork()).toEqual(idle)
@@ -217,11 +221,19 @@ test("a parent that moved to another machine keeps its notice but is no work her
       { sessionID, notifications: ["an earlier process lost this monitor"], holdReason: "execution-home-elsewhere" },
     ])
 
+    const again = flush()
+    await manager.queueSessionNotice(sessionID, "a newer notice")
+    expect(manager.countOwnerWork()).toEqual(waking)
+    await awaitWithinTestBudget(again, "refusal of the newer notice")
+    await drainReadyWork()
+    expect(manager.countOwnerWork()).toEqual(waking)
+
     const delivered = flush()
     elsewhere = false
     await awaitWithinTestBudget(delivered, "parent wake after its return")
     expect(sent).toHaveLength(1)
     expect(sent[0]).toContain("an earlier process lost this monitor")
+    expect(sent[0]).toContain("a newer notice")
     expect(manager.countOwnerWork()).toEqual(waking)
   } finally {
     await close()
