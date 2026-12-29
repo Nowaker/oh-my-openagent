@@ -110,7 +110,7 @@ export async function handleCompletedBoulderIdle(input: {
         path: { id: sessionID },
         body: {
           agent: atlasAgent,
-          parts: [createInternalAgentContinuationTextPart(prompt)],
+          parts: [createInternalAgentContinuationTextPart(prompt, "boulder-completion")],
         },
         query: { directory: ctx.directory },
       },

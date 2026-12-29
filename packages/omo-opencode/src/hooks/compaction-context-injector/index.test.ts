@@ -179,7 +179,10 @@ describe("createCompactionContextInjector", () => {
       expect(recoveryCall?.body.tools).toEqual({ bash: true })
       expect(recoveryCall?.body.parts[0]?.type).toBe("text")
       expect(recoveryCall?.body.parts[0]?.synthetic).toBe(true)
-      expect(recoveryCall?.body.parts[0]?.metadata).toEqual({ compaction_continue: true })
+      expect(recoveryCall?.body.parts[0]?.metadata).toEqual({
+        compaction_continue: true,
+        omoDirective: { kind: "compaction-recovery" },
+      })
       expect(recoveryCall?.query).toEqual({ directory: "/tmp/test" })
     })
 
@@ -245,7 +248,10 @@ describe("createCompactionContextInjector", () => {
       expect(recoveryCall?.body.tools).toEqual({ bash: true })
       expect(recoveryCall?.body.parts[0]?.type).toBe("text")
       expect(recoveryCall?.body.parts[0]?.synthetic).toBe(true)
-      expect(recoveryCall?.body.parts[0]?.metadata).toEqual({ compaction_continue: true })
+      expect(recoveryCall?.body.parts[0]?.metadata).toEqual({
+        compaction_continue: true,
+        omoDirective: { kind: "compaction-recovery" },
+      })
       expect(recoveryCall?.query).toEqual({ directory: "/tmp/test" })
     })
 

@@ -133,7 +133,7 @@ export async function injectBoulderContinuation(input: {
           ...(launchModel ? { model: launchModel } : {}),
           ...(launchVariant ? { variant: launchVariant } : {}),
           ...(inheritedTools ? { tools: inheritedTools } : {}),
-          parts: [createInternalAgentContinuationTextPart(prompt)],
+          parts: [createInternalAgentContinuationTextPart(prompt, "boulder-continuation")],
         },
         query: { directory: ctx.directory },
       },

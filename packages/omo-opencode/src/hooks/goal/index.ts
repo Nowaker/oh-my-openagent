@@ -205,7 +205,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
         input: {
           path: { id: sessionID },
           body: {
-            parts: [createInternalAgentContinuationTextPart(promptText)],
+            parts: [createInternalAgentContinuationTextPart(promptText, "goal-continuation")],
           },
         },
       })
