@@ -2,6 +2,7 @@ import {
   buildBackgroundTaskNotificationText,
   buildTaskGroupNotificationText,
   type BackgroundTaskNotificationInput,
+  type OpenSiblings,
 } from "./background-task-notification-template"
 import type { BackgroundTask } from "./types"
 
@@ -39,13 +40,14 @@ export class TaskGroupCollector {
   }
 
   /**
-   * Fixes the group's size once its launches are done: children that failed to launch never report. Returns the
-   * combined notice, with the member to deliver it for, when every launched member had already finished.
+   * Fixes the group's size once its launches are done: children that failed to launch never report. When every launched
+   * member had already finished, returns the last one and what builds the combined notice, from the siblings open then:
+   * those its members were reported with may have finished since.
    */
   settleSize(
     groupId: string,
     size: number,
-  ): { readonly task: BackgroundTask; readonly notification: string } | undefined {
+  ): { readonly task: BackgroundTask; readonly notificationWith: (siblings: OpenSiblings) => string } | undefined {
     const group = this.groups.get(groupId)
     if (!group) return undefined
     if (size <= 0) {
@@ -53,10 +55,9 @@ export class TaskGroupCollector {
       return undefined
     }
     group.size = size
-    const released = this.release(groupId, group)
-    return released?.kind === "deliver" && group.lastTask
-      ? { task: group.lastTask, notification: released.notification }
-      : undefined
+    if (group.members.length < size || !group.lastTask) return undefined
+    this.groups.delete(groupId)
+    return { task: group.lastTask, notificationWith: (siblings) => buildTaskGroupNotificationText(groupId, group.members, siblings) }
   }
 
   clear(): void {

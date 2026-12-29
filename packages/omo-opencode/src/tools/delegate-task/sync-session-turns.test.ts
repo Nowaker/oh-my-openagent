@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { formatBackgroundNotice } from "@oh-my-opencode/utils/background-notice"
+import { buildBackgroundTaskNotificationText } from "../../features/background-agent/background-task-notification-template"
+import { identifyRunWakePart, runWakePromptPart } from "../../features/background-agent/parent-wake-run-notice"
 import type { SessionMessage } from "./executor-types"
 import { getTerminalSessionError, isSessionComplete } from "./sync-session-turns"
 
@@ -46,6 +49,24 @@ describe("a foreground child's last turn", () => {
 
     // when, then
     expect(isSessionComplete(messages)).toBe(complete)
+  })
+
+  test.each([
+    ["its first form", buildBackgroundTaskNotificationText({ task: { id: "bg_1", description: "Read", status: "completed" }, duration: "1s", statusText: "COMPLETED",
+      allComplete: false, remainingCount: 0, unconfirmed: [{ id: "bg_2", description: "Look" }] })],
+    ["its short form", formatBackgroundNotice({ call: "background_task", status: "completed", fields: [["id", "bg_1"]], from: "subagent" })],
+  ])("#given a failed last step, then a turnless notice of one of its own tasks in %s while another is open #when the turns are read #then the step's error is reported", (_form, notice) => {
+    // given
+    const messagesWith = (noReply: boolean): SessionMessage[] => [
+      { info: { id: "msg_1", role: "user" }, parts: [{ type: "text", text: "work" }] },
+      { info: { id: "msg_2", role: "assistant", error: { data: { message: "Provider refused" } } }, parts: [] },
+      { info: { id: "msg_3", role: "user" }, parts: [runWakePromptPart(identifyRunWakePart("ses_child", notice), noReply)] },
+    ]
+
+    // when, then
+    expect(getTerminalSessionError(messagesWith(true))).toBe("Provider refused")
+    // One that asks for a reply is a prompt that waits for its turn.
+    expect(getTerminalSessionError(messagesWith(false))).toBeNull()
   })
 
   test.each([["reject", true], ["cancel", true], [undefined, false]])("#given a last tool-calls step stored with ended %s #when the turns are read #then complete is %s", (ended, complete) => {

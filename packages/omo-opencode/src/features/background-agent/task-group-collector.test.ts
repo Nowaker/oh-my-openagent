@@ -111,8 +111,12 @@ describe("TaskGroupCollector", () => {
 
     // then
     expect(ready?.task.id).toBe("bg_b")
-    expect(ready?.notification).toContain("answer of bg_a")
-    expect(ready?.notification).toContain("answer of bg_b")
+    const text = ready?.notificationWith({ allComplete: true, remainingCount: 0 })
+    expect(text).toContain("answer of bg_a")
+    expect(text).toContain("answer of bg_b")
+    // Its members reported while another task was open; what counts is what is open now.
+    expect(text).toContain("[ALL BACKGROUND TASKS COMPLETE]")
+    expect(ready?.notificationWith({ allComplete: false, remainingCount: 0, unconfirmed: [{ id: "bg_new", description: "Later" }] })).toContain("bg_new")
   })
 
   test("#given a task outside any group #when it finishes #then its own notice is delivered", () => {
