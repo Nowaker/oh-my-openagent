@@ -1,6 +1,5 @@
 import { expandPermissionRules, type PermissionRule } from "./permission-actions"
 import { mergeHostPermissionRules } from "./host-permissions"
-import { isNativeSessionActive } from "./native-task-output"
 import type {
   NativeTaskContext,
   NativeTaskBindings,
@@ -26,7 +25,6 @@ export async function persistNativeTaskProgress(
     readonly description: string
     readonly fork: boolean
     readonly previous?: NativeTaskMetadata
-    readonly owedNotice?: string
   },
 ): Promise<void> {
   const child = await ctx.session.get({ sessionID: input.sessionID })
@@ -63,8 +61,6 @@ export async function persistNativeTaskProgress(
     ...(input.plan.fallbackChain === undefined ? {} : { fallbackChain: input.plan.fallbackChain }),
     ...(ownMessagesSince === undefined ? {} : { ownMessagesSince }),
     ...(settings === undefined ? {} : { settings }),
-    // A follow-up joins a child that is still working for a debt; its engine job was started without a notice.
-    owedNotice: input.owedNotice ?? (isNativeSessionActive(child) ? input.previous?.owedNotice : undefined),
   })
   let permissions: PermissionRule[] | undefined
   if (model?.tools) {

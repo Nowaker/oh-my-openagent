@@ -34,6 +34,7 @@ const nativeInput = z.object({
 })
 
 type NativeNoticeInput = Parameters<NativeTaskContext["session"]["synthetic"]>[0]
+type StoredValue = Parameters<NativeTaskContext["storage"]["set"]>[1]
 type NativeCallerEvent = {
   readonly type: string
   readonly data: { readonly sessionID: string; readonly reason?: string }
@@ -41,6 +42,8 @@ type NativeCallerEvent = {
 
 export type NativeTaskFixture = {
   readonly notices: NativeNoticeInput[]
+  /** The plugin's own storage, which outlives a runtime. */
+  readonly storage: Map<string, StoredValue>
   readonly publish: (event: NativeCallerEvent) => void
   readonly ctx: NativeTaskContext
   readonly context: NativeToolContext
@@ -54,7 +57,7 @@ export type NativeTaskFixture = {
   readonly launches: z.infer<typeof nativeInput>[]
   readonly disposals: string[]
   readonly bindings: NativeTaskBindings
-  readonly call: (name: string, args: unknown) => Promise<NativeToolResult>
+  readonly call: (name: string, args: unknown, context?: Partial<NativeToolContext>) => Promise<NativeToolResult>
   readonly applyContext: (event: Parameters<Parameters<NativeTaskContext["session"]["hook"]>[1]>[0]) => Promise<void>
   readonly close: () => Promise<void>
 }
@@ -74,7 +77,10 @@ export async function createNativeTaskFixture(
       settle: (outcome: NonNullable<NativeSession["outcome"]>) => void,
     ) => Promise<void>
     readonly signal?: AbortSignal
+    /** Runs before a notice is admitted, to delay or refuse it. */
+    readonly beforeNotice?: (notice: NativeNoticeInput) => Promise<void>
     readonly onNotice?: (notice: NativeNoticeInput) => void
+    readonly onStorageRemove?: (key: string) => void
     readonly onCancelChild?: () => void
     /** Runs once the bridge has stopped listening for what ended the caller. */
     readonly onEventsClosed?: () => void
@@ -110,6 +116,7 @@ export async function createNativeTaskFixture(
   const launches: z.infer<typeof nativeInput>[] = []
   const disposals: string[] = []
   const notices: NativeNoticeInput[] = []
+  const storage = new Map<string, StoredValue>()
   const subscribers = new Set<(event: NativeCallerEvent) => void>()
   const tools = new Map<string, NativeTool & { readonly id: string }>()
   const transforms = new Set<(editor: ToolEditor) => void>()
@@ -251,6 +258,20 @@ export async function createNativeTaskFixture(
         }
       } as unknown as NativeTaskContext["event"]["subscribe"],
     },
+    storage: {
+      get: async (key) => storage.get(key),
+      set: async (key, value) => {
+        trace.push(`storage.set:${key}`)
+        storage.set(key, value)
+      },
+      remove: async (key) => {
+        storage.delete(key)
+        options.onStorageRemove?.(key)
+      },
+      scan: async ({ prefix }) => ({
+        entries: [...storage].flatMap(([key, value]) => (key.startsWith(prefix) ? [{ key, value }] : [])),
+      }),
+    },
     permission: {
       assert: async (input) => {
         assertions.push(input)
@@ -294,7 +315,7 @@ export async function createNativeTaskFixture(
     session: {
       get: async ({ sessionID }) => {
         const value = sessions.get(sessionID)
-        if (!value) throw new Error(`Missing session ${sessionID}`)
+        if (!value) throw Object.assign(new Error(`Missing session ${sessionID}`), { _tag: "SessionNotFoundError" })
         return value
       },
       list: async () => ({ data: [...sessions.values()], cursor: {} }),
@@ -314,6 +335,7 @@ export async function createNativeTaskFixture(
         return { data: order === "desc" ? data.reverse() : data, cursor: {} }
       },
       wait: async ({ sessionID }, request) => {
+        request?.signal?.throwIfAborted()
         trace.push("native.wait")
         const session = sessions.get(sessionID)
         const content = messages.get(sessionID)
@@ -324,6 +346,7 @@ export async function createNativeTaskFixture(
       },
       interrupt: async () => ({ interrupted: false }),
       synthetic: (async (input: NativeNoticeInput) => {
+        await options.beforeNotice?.(input)
         // The engine treats a repeated message ID as the same notice.
         if (!notices.some((notice) => notice.id === input.id)) notices.push(input)
         options.onNotice?.(input)
@@ -419,6 +442,7 @@ export async function createNativeTaskFixture(
     instructions,
     trace,
     notices,
+    storage,
     publish: (event) => {
       for (const push of subscribers) push(event)
     },
@@ -426,10 +450,10 @@ export async function createNativeTaskFixture(
     launches,
     disposals,
     bindings,
-    call: async (name, args) => {
+    call: async (name, args, overrides) => {
       const tool = tools.get(name)
       if (!tool) throw new Error(`Missing registered native tool ${name}`)
-      const result = await tool.execute(args, context)
+      const result = await tool.execute(args, { ...context, ...overrides })
       if (result.output !== undefined && tool.output === undefined)
         throw new Error("Tool result declared output without an output schema")
       return result

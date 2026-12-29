@@ -8,7 +8,17 @@ import type { createScenarioHost } from "../v2-parity/harness"
 import { created, latestTool, messages, sessionGet, sessions, toolText } from "./assertions"
 import { delegationConfig, prepareDelegationFixture } from "./fixtures"
 
-const modes = ["stop", "stop-handoff", "within-handoff", "restart"] as const
+/** How long each scenario's task waits for its child; undefined waits until the child ends. */
+const handoffs = {
+  stop: undefined,
+  "stop-handoff": 600_000,
+  "within-handoff": 600_000,
+  "past-handoff": 1_000,
+  "stop-past-handoff": 1_000,
+  restart: undefined,
+} as const
+type Mode = keyof typeof handoffs
+const modes = Object.keys(handoffs) as Mode[]
 const registration = z.object({ url: z.string(), pid: z.number() })
 const credential = z.object({ password: z.string() })
 const notice = z.object({ metadata: z.object({ source: z.literal("subagent"), state: z.string() }), text: z.string() })
@@ -26,11 +36,12 @@ export function createNativeForegroundProbes(createHost: typeof createScenarioHo
       const release = Promise.withResolvers<void>()
       let launched = false
       let parentTurns = 0
+      const handedOver = Promise.withResolvers<void>()
       await using host = await createHost(context, {
         id: `foreground-${mode}`,
         omo: {
           ...delegationConfig,
-          background_task: { foregroundHandoffMs: mode.endsWith("-handoff") ? 600_000 : 0 },
+          background_task: { foregroundHandoffMs: handoffs[mode] ?? 0 },
         },
         prepare: (sandbox) => prepareDelegationFixture(sandbox, `foreground-policy-${token}`),
         async handler(request, _index, signal) {
@@ -46,6 +57,10 @@ export function createNativeForegroundProbes(createHost: typeof createScenarioHo
           }
           if (!request.tools?.length) return { kind: "text", text: "Foreground fixture" }
           parentTurns++
+          if (mode === "stop-past-handoff" && parentTurns === 2) {
+            handedOver.resolve()
+            await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }))
+          }
           if (launched) return { kind: "text", text: "The parent went on." }
           launched = true
           return {
@@ -107,6 +122,55 @@ export function createNativeForegroundProbes(createHost: typeof createScenarioHo
         return { status: "pass", detail: "answer returned once within the handoff time" }
       }
 
+      const reportTo = (engine: Engine) =>
+        context.harness.subscribeEvent(
+          context,
+          engine,
+          (event) =>
+            event.type === "session.inbox.enqueued" &&
+            JSON.stringify(event.data).includes(parent) &&
+            JSON.stringify(event.data).includes(answer),
+        )
+
+      if (mode === "past-handoff") {
+        await api(host.engine, `/api/experimental/session/${parent}/wait`, {})
+        const before = await inspect(host.engine)
+        assert.ok(toolText(before.transcript, "task").includes("still working in the background"))
+        assert.equal(before.notices.length, 0, "The child was reported before it finished")
+        await using reported = await reportTo(host.engine)
+        release.resolve()
+        await reported.result
+        await api(host.engine, `/api/experimental/session/${parent}/wait`, {})
+        const { child, notices } = await inspect(host.engine)
+        assert.equal(child["outcome"], "succeeded", "The handover ended the child")
+        assert.equal(notices.length, 1, "The child's end was not reported exactly once")
+        assert.ok(notices[0]?.text.includes(answer))
+        assert.equal(parentTurns, 3, "The notice did not wake the parent exactly once")
+        return { status: "pass", detail: "the wait ran out, the child went on and its end was reported once" }
+      }
+
+      if (mode === "stop-past-handoff") {
+        await handedOver.promise
+        await using stopped = await host.subscribe(
+          (event) => event.type === "session.execution.interrupted" && JSON.stringify(event.data).includes(parent),
+        )
+        await api(host.engine, `/api/session/${parent}/interrupt`, {})
+        await stopped.result
+        await using reported = await reportTo(host.engine)
+        release.resolve()
+        await reported.result
+        const before = await inspect(host.engine)
+        assert.equal(sessionGet.parse(await api(host.engine, `/api/session/${parent}`)).data["outcome"], "interrupted")
+        assert.equal(before.queued, true, "The stopped parent's notice is not waiting for it")
+        // The next prompt is the parent's third turn only if the notice did not start one of its own.
+        await api(host.engine, `/api/session/${parent}/prompt`, { text: `parent-${token}: go on.` })
+        await api(host.engine, `/api/experimental/session/${parent}/wait`, {})
+        const { notices } = await inspect(host.engine)
+        assert.equal(parentTurns, 3, "The notice woke the stopped parent")
+        assert.equal(notices.length, 1, "The parent did not find the notice exactly once")
+        return { status: "pass", detail: "the notice waited for the stopped parent without waking it" }
+      }
+
       if (mode !== "restart") {
         const running = sessions.parse(await api(host.engine, "/api/session")).data.find((s) => s.parentID === parent)
         assert.ok(running)
@@ -134,14 +198,7 @@ export function createNativeForegroundProbes(createHost: typeof createScenarioHo
       // keeps no durable job for a foreground child, so its restart sweep abandons it and there is nothing to report.
       if (!z.object({ metadata: z.object({ subagentNotice: z.string() }) }).safeParse(survivor).success)
         return { status: "skip", detail: "this engine does not continue foreground children after a restart" }
-      await using reported = await context.harness.subscribeEvent(
-        context,
-        engine,
-        (event) =>
-          event.type === "session.inbox.enqueued" &&
-          JSON.stringify(event.data).includes(parent) &&
-          JSON.stringify(event.data).includes(answer),
-      )
+      await using reported = await reportTo(engine)
       release.resolve()
       await reported.result
       await api(engine, `/api/experimental/session/${parent}/wait`, {})

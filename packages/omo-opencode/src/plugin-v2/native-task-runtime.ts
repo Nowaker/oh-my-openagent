@@ -53,7 +53,7 @@ export function createNativeTaskRuntime(
   let installation: Promise<void> | undefined
   let cleanup: Promise<void> | undefined
   const registrations: NativeRegistration[] = []
-  const foreground = createForegroundTasks(ctx)
+  const foreground = createForegroundTasks(ctx, dependencies.foregroundTiming)
   const bindings = (): NativeTaskBindings => {
     if (closed) throw new NativeTaskError("runtime-disposed", "Native task runtime has been disposed")
     if (!config || !managers || !tools)
@@ -107,8 +107,10 @@ export function createNativeTaskRuntime(
     // This bridge reports a foreground child itself, once; see createForegroundTasks.
     const reports = !prepared.background && ctx.app.capabilities?.subagentOptions === true
     const notice = reports ? "none" : options.notice
-    const owedNotice =
-      reports && options.notice === "each" ? `msg_${crypto.randomUUID().replaceAll("-", "")}` : undefined
+    const owed =
+      reports && options.notice === "each"
+        ? { agent: prepared.plan.agent, description: prepared.description }
+        : undefined
     await options.authorize(prepared.plan.agent)
     let progressedSessionID: string | undefined
     let claim: ForegroundClaim | undefined
@@ -133,7 +135,7 @@ export function createNativeTaskRuntime(
         ...context,
         progress: async (update) => {
           if (typeof update.sessionID === "string") {
-            if (!prepared.background) claim = foreground.claim(update.sessionID, context)
+            if (!prepared.background) claim ??= foreground.claim(update.sessionID, context, owed)
             await persistNativeTaskProgress(ctx, {
               sessionID: update.sessionID,
               context,
@@ -142,35 +144,39 @@ export function createNativeTaskRuntime(
               description: prepared.description,
               fork,
               previous,
-              owedNotice,
             })
+            if (claim) await foreground.owe(claim)
             progressedSessionID = update.sessionID
           }
           await context.progress(update)
         },
       },
     )
-    const result = await launching.catch(async (error: unknown) => {
-      if (claim) await foreground.abandon(claim)
-      throw error
-    })
-    const output = nativeSubagentResult.parse(result.output)
-    if (progressedSessionID !== output.sessionID)
-      throw new NativeTaskError(
-        "missing-native-progress",
-        "Native subagent did not await matching durable child progress",
-      )
-    if (args.task_id && output.sessionID !== args.task_id)
-      throw new NativeTaskError("native-child-mismatch", "Native continuation returned a different child session")
+    const { result, output } = await launching
+      .then((result) => {
+        const output = nativeSubagentResult.parse(result.output)
+        if (progressedSessionID !== output.sessionID)
+          throw new NativeTaskError(
+            "missing-native-progress",
+            "Native subagent did not await matching durable child progress",
+          )
+        if (args.task_id && output.sessionID !== args.task_id)
+          throw new NativeTaskError("native-child-mismatch", "Native continuation returned a different child session")
+        return { result, output }
+      })
+      .catch((error: unknown) => {
+        if (claim) foreground.conclude(claim)
+        throw error
+      })
     let answer: string | undefined
     let handover: string | undefined
-    if (claim && output.status === "completed") await foreground.abandon(claim)
+    if (claim && output.status === "completed") foreground.conclude(claim)
     else if (claim) {
       answer = await foreground.answer(
         claim,
         handoffMs === undefined ? undefined : Math.max(0, handoffMs - (performance.now() - started)),
       )
-      if (answer === undefined && owedNotice)
+      if (answer === undefined && owed)
         handover = `The subagent is still working in the background (sessionID: ${output.sessionID}). You will receive one <background-result kind="subagent"> message when it finishes.\nDO NOT sleep, poll for progress, or duplicate this subagent's work.`
     }
     const receipt =
@@ -189,7 +195,7 @@ export function createNativeTaskRuntime(
         typeof content === "string" ? `${header}\n\n${content}` : [{ type: "text", text: header }, ...(content ?? [])],
       metadata: {
         ...result.metadata,
-        ...(answer === undefined ? {} : { status: "completed" }),
+        status: receipt.status,
         sessionID: output.sessionID,
         backgroundTaskId: `bg_${output.sessionID}`,
       },
@@ -346,14 +352,16 @@ export function createNativeTaskRuntime(
         registrations.push(
           await ctx.session.hook("context", async (event) => {
             const child = await applyNativeTaskSettings(ctx, event)
-            if (child?.owedNotice) foreground.watch(event.sessionID, child.parentSessionID)
+            await foreground.step(event.sessionID, child !== undefined)
           }),
         )
+        await foreground.recover()
       })()
       return installation
     },
     cleanup: () => {
       closed = true
+      foreground.dispose()
       cleanup ??= (async () => {
         try {
           await installation

@@ -31,7 +31,7 @@ export type NativeChildCancellation =
   | { readonly status: "requested" }
   | { readonly status: "unsupported"; readonly reason: string }
 
-export type NativeTaskContext = Pick<Plugin.Context, "tool" | "location"> & {
+export type NativeTaskContext = Pick<Plugin.Context, "tool" | "location" | "storage"> & {
   readonly model: Pick<Plugin.Context["model"], "list" | "default">
   readonly agent: Pick<Plugin.Context["agent"], "list">
   readonly permission: Pick<Plugin.Context["permission"], "assert">
@@ -89,6 +89,8 @@ export type NativeTaskDependencies = {
     readonly wait: boolean
     readonly signal: AbortSignal
   }) => Promise<NativeJobResult>
+  /** Overrides how long createForegroundTasks waits for a stop to be confirmed and between attempts to report. */
+  readonly foregroundTiming?: { readonly stopConfirmationMs?: number; readonly reportRetryMs?: readonly number[] }
 }
 
 export type NativeTaskPlan = {
@@ -144,8 +146,6 @@ export const nativeTaskMetadata = z.object({
     )
     .optional(),
   ownMessagesSince: z.string().optional(),
-  /** The message ID of the notice the parent gets if no foreground call returns this child's answer first. */
-  owedNotice: z.string().optional(),
   fork: z.boolean(),
   settings: z
     .object({

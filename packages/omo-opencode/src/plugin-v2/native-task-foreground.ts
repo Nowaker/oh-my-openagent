@@ -1,98 +1,189 @@
+import { scheduler } from "node:timers/promises"
+import { z } from "zod"
 import { log } from "../shared/logger"
 import { isNativeSessionActive, readNativeTaskMessages } from "./native-task-output"
-import type { NativeSession, NativeTaskContext, NativeToolContext } from "./native-task-types"
-import {
-  NATIVE_TASK_METADATA_KEY,
-  NativeTaskError,
-  nativeMetadataJson,
-  readNativeTaskMetadata,
-} from "./native-task-types"
+import type { NativeSession, NativeTaskContext, NativeTaskDependencies, NativeToolContext } from "./native-task-types"
+import { NativeTaskError, readNativeTaskMetadata } from "./native-task-types"
 import { waitForNativeTask } from "./native-task-wait"
 
 type Outcome = { readonly state: "completed" | "error" | "cancelled"; readonly text: string }
+
+/** What one foreground call owes its parent: the child's answer, or the one notice named here. */
+const debtSchema = z.object({
+  notice: z.string(),
+  childID: z.string(),
+  parentID: z.string(),
+  messageID: z.string(),
+  callID: z.string(),
+  agent: z.string(),
+  description: z.string(),
+})
+type Debt = z.infer<typeof debtSchema>
+
 /** One call's hold on its child, taken before the child is admitted so that no stop of the caller is missed. */
 export type ForegroundClaim = {
   readonly sessionID: string
-  readonly owner: symbol
   readonly context: NativeToolContext
   readonly caller: ReturnType<typeof watchCaller>
+  readonly debt?: Debt
 }
+
+const DEBT_PREFIX = "foreground-task/"
+const debtKey = (debt: Debt): string => `${DEBT_PREFIX}${debt.childID}/${debt.notice}`
+
+/** How long an aborted call waits to learn that the user stopped its session. Without that word it was not a stop. */
+const STOP_CONFIRMATION_MS = 60_000
+/** Delays between attempts to report. A debt that outlasts them is picked up when the bridge next starts. */
+const REPORT_RETRY_MS = [1_000, 5_000, 30_000, 120_000]
 
 /**
  * Foreground tasks on an engine that runs every subagent in the background.
  *
  * Such a child starts without an engine notice: the engine would repeat the answer this call returns, and would wake a
- * parent the user just stopped. The child's metadata names the notice its parent is owed instead. That debt is settled
- * once, by the call's own result or by that notice, and outlives the engine: the child's next step picks it up again.
+ * parent the user just stopped. Each call instead stores its own debt before the child is admitted, and clears exactly
+ * that one.
+ *
+ * The rule: one notice too many is fine, none is not. An answer settles its debt only once the engine has stored it as
+ * the call's result, and a notice only once it is admitted. A crash in between repeats the report under the same message
+ * ID, which the engine admits once.
  */
-export function createForegroundTasks(ctx: NativeTaskContext) {
-  // The newest call or watcher that settles each child's debt in this process.
-  const owners = new Map<string, symbol>()
-  const own = (sessionID: string): symbol => {
-    const owner = Symbol(sessionID)
-    owners.set(sessionID, owner)
-    return owner
-  }
-  const release = (sessionID: string, owner: symbol): void => {
-    if (owners.get(sessionID) === owner) owners.delete(sessionID)
+export function createForegroundTasks(ctx: NativeTaskContext, timing: NativeTaskDependencies["foregroundTiming"] = {}) {
+  const closing = new AbortController()
+  // Debts a call or a reporter in this process takes care of, and whether their child took a step meanwhile.
+  const handled = new Map<string, boolean>()
+  // Debts whose call has returned, by the parent whose next step shows whether its result was stored.
+  const answered = new Map<string, Set<Debt>>()
+
+  const clear = async (debt: Debt): Promise<void> => {
+    await ctx.storage.remove(debtKey(debt))
+    handled.delete(debt.notice)
   }
 
-  const report = async (sessionID: string, parentID: string, owner: symbol): Promise<void> => {
-    try {
-      await ctx.session.wait({ sessionID })
-      const child = await ctx.session.get({ sessionID })
-      // A run cut short by a shutdown has no outcome yet. Its debt stays for the engine that finishes it.
-      if (owners.get(sessionID) !== owner || !isFinished(child)) return
-      const task = readNativeTaskMetadata(child, parentID)
-      if (task.owedNotice === undefined) return
-      const outcome = await readOutcome(ctx, child, parentID)
-      await ctx.session.synthetic({
-        id: task.owedNotice,
-        sessionID: parentID,
-        description: task.description,
-        text: `<background-result kind="subagent" sessionID="${sessionID}" state="${outcome.state}" description="${task.description}">\n${outcome.text}\n</background-result>`,
-        metadata: { source: "subagent", childID: sessionID, agent: task.agent, state: outcome.state },
-      })
-      await settleDebt(ctx, sessionID)
-    } catch (error) {
-      log("[v2-bridge] foreground task report failed", { sessionID, error: String(error) })
-    } finally {
-      release(sessionID, owner)
+  const send = async (debt: Debt, outcome: Outcome): Promise<void> => {
+    // The parent may have been deleted, moved, archived or stopped since the call, so it is looked up only now.
+    const parent = await findSession(ctx, debt.parentID)
+    if (!parent) return
+    // A parent the user stopped or put away finds the notice when it next runs, but is not woken by it. As with the
+    // engine's own notices, a stop that the engine is still carrying out at this moment doesn't show yet.
+    const asleep =
+      parent.time.archived !== undefined || (parent.outcome === "interrupted" && !isNativeSessionActive(parent))
+    await ctx.session.synthetic({
+      id: debt.notice,
+      sessionID: parent.id,
+      description: debt.description,
+      text: `<background-result kind="subagent" sessionID="${debt.childID}" state="${outcome.state}" description="${debt.description}">\n${outcome.text}\n</background-result>`,
+      metadata: { source: "subagent", childID: debt.childID, agent: debt.agent, state: outcome.state },
+      ...(asleep ? { resume: false } : {}),
+    })
+  }
+
+  /** Waits for the child and reports its end, unless the call's own result turns out to have been stored. */
+  const report = async (debt: Debt): Promise<void> => {
+    handled.set(debt.notice, false)
+    // Read once, so that a repeated write still reports this end of the child and not a later one.
+    let outcome: Outcome | undefined
+    for (const delay of [0, ...(timing.reportRetryMs ?? REPORT_RETRY_MS)]) {
+      try {
+        if (delay > 0) await scheduler.wait(delay, { signal: closing.signal })
+        if (!outcome) {
+          if (await findSession(ctx, debt.childID))
+            await ctx.session.wait({ sessionID: debt.childID }, { signal: closing.signal })
+          const child = await findSession(ctx, debt.childID)
+          // A run cut short by a shutdown has no outcome yet. Its debt stays for the engine that finishes it.
+          if (child && !isFinished(child)) break
+          if (await isAnswerStored(ctx, debt)) return await clear(debt)
+          outcome = child
+            ? await readOutcome(ctx, child, debt.parentID)
+            : { state: "cancelled", text: "The subagent's session was deleted." }
+        }
+        closing.signal.throwIfAborted()
+        await send(debt, outcome)
+        return await clear(debt)
+      } catch (error) {
+        if (closing.signal.aborted) break
+        log("[v2-bridge] foreground task report failed", { sessionID: debt.childID, error: String(error) })
+      }
     }
+    const stepped = handled.get(debt.notice)
+    handled.delete(debt.notice)
+    if (stepped && !closing.signal.aborted) void report(debt)
   }
 
-  // The call has to return before its session can settle, so the child is stopped after it.
-  const stopLater = ({ sessionID, owner, context, caller }: ForegroundClaim): void => {
-    void stopWithCaller(ctx, caller, { sessionID, parentID: context.sessionID }).finally(() =>
-      release(sessionID, owner),
-    )
+  const watch = (debt: Debt): void => {
+    if (handled.has(debt.notice)) handled.set(debt.notice, true)
+    else void report(debt)
+  }
+
+  const scan = async (prefix: string): Promise<readonly Debt[]> => {
+    const debts: Debt[] = []
+    let after: string | undefined
+    do {
+      const page = await ctx.storage.scan({ prefix, ...(after === undefined ? {} : { after }) })
+      for (const entry of page.entries) {
+        const debt = debtSchema.safeParse(entry.value)
+        if (debt.success) debts.push(debt.data)
+        else log("[v2-bridge] unreadable foreground task debt", { key: entry.key, error: debt.error.message })
+      }
+      after = page.next
+    } while (after !== undefined)
+    return debts
+  }
+
+  // The call has to return before its session can settle, so an aborted call's child is dealt with after it.
+  const stopWithCaller = async ({ sessionID, context, caller, debt }: ForegroundClaim): Promise<void> => {
+    const stopped = await caller.stopped
+    caller.dispose()
+    try {
+      if (stopped) {
+        const result = await ctx.session.cancelChild?.({ sessionID, parentID: context.sessionID })
+        if (result && result.status !== "unsupported") {
+          if (debt) await clear(debt)
+          return
+        }
+      }
+    } catch (error) {
+      log("[v2-bridge] foreground child stop failed", { sessionID, error: String(error) })
+    }
+    if (debt) await report(debt)
+  }
+
+  /** Ends a call that returns a result or an error of its own. */
+  const conclude = (claimed: ForegroundClaim): void => {
+    if (claimed.context.signal.aborted) return void stopWithCaller(claimed)
+    claimed.caller.dispose()
+    if (!claimed.debt) return
+    const debts = answered.get(claimed.debt.parentID) ?? new Set()
+    answered.set(claimed.debt.parentID, debts.add(claimed.debt))
   }
 
   return {
-    claim: (sessionID: string, context: NativeToolContext): ForegroundClaim => ({
-      sessionID,
-      owner: own(sessionID),
-      context,
-      caller: watchCaller(ctx, context),
-    }),
-    /** Ends a claim whose launch the engine completed, refused or lost to an aborted call. */
-    async abandon(claimed: ForegroundClaim): Promise<void> {
-      if (claimed.context.signal.aborted) return stopLater(claimed)
-      claimed.caller.dispose()
-      release(claimed.sessionID, claimed.owner)
-      await settleDebt(ctx, claimed.sessionID).catch((error: unknown) =>
-        log("[v2-bridge] foreground task settlement failed", { sessionID: claimed.sessionID, error: String(error) }),
-      )
+    claim(
+      sessionID: string,
+      context: NativeToolContext,
+      notice?: { readonly agent: string; readonly description: string },
+    ): ForegroundClaim {
+      const caller = watchCaller(ctx, context, closing.signal, timing.stopConfirmationMs ?? STOP_CONFIRMATION_MS)
+      if (!notice) return { sessionID, context, caller }
+      const debt: Debt = {
+        notice: `msg_${crypto.randomUUID().replaceAll("-", "")}`,
+        childID: sessionID,
+        parentID: context.sessionID,
+        messageID: context.messageID,
+        callID: context.id,
+        ...notice,
+      }
+      handled.set(debt.notice, false)
+      return { sessionID, context, caller, debt }
     },
-    /** Resumes reporting for an owed child that runs without a caller, as after an engine restart. */
-    watch(sessionID: string, parentID: string): void {
-      if (!owners.has(sessionID)) void report(sessionID, parentID, own(sessionID))
+    /** Stores what the call owes. The child may be admitted only after this. */
+    async owe({ debt }: ForegroundClaim): Promise<void> {
+      if (debt) await ctx.storage.set(debtKey(debt), debt)
     },
+    conclude,
     /** The child's answer, or undefined once it is handed to the background, where its owed notice reports its end. */
     async answer(claimed: ForegroundClaim, handoffMs: number | undefined): Promise<string | undefined> {
-      const { sessionID, owner, context, caller } = claimed
+      const { sessionID, context, caller, debt } = claimed
       let handedOver = false
-      let stopping = false
       try {
         const elapsed =
           handoffMs === undefined
@@ -101,32 +192,62 @@ export function createForegroundTasks(ctx: NativeTaskContext) {
         const child = await ctx.session.get({ sessionID })
         if (elapsed || !isFinished(child)) {
           handedOver = true
-          void report(sessionID, context.sessionID, owner)
+          caller.dispose()
+          if (debt) void report(debt)
           return undefined
         }
         const outcome = await readOutcome(ctx, child, context.sessionID)
-        await settleDebt(ctx, sessionID)
         if (outcome.state === "completed") return outcome.text
         throw outcome.state === "cancelled"
           ? new NativeTaskError("native-child-cancelled", `Subagent cancelled (sessionID: ${sessionID})`)
           : new NativeTaskError("native-child-failed", `Subagent failed (sessionID: ${sessionID}): ${outcome.text}`)
-      } catch (error) {
-        if (context.signal.aborted) {
-          stopping = true
-          stopLater(claimed)
-        }
-        throw error
       } finally {
-        if (!stopping) {
-          caller.dispose()
-          if (!handedOver) release(sessionID, owner)
-        }
+        if (!handedOver) conclude(claimed)
       }
     },
+    /** A session takes its next step: settles what its earlier calls answered, and reports what it still owes. */
+    async step(sessionID: string, isChild: boolean): Promise<void> {
+      try {
+        const debts = answered.get(sessionID)
+        for (const debt of debts ?? []) {
+          if (await isAnswerStored(ctx, debt)) await clear(debt)
+          else void report(debt)
+          debts?.delete(debt)
+        }
+        if (debts?.size === 0) answered.delete(sessionID)
+        if (isChild) for (const debt of await scan(`${DEBT_PREFIX}${sessionID}/`)) watch(debt)
+      } catch (error) {
+        log("[v2-bridge] foreground task settlement failed", { sessionID, error: String(error) })
+      }
+    },
+    /** Takes up every debt an earlier engine left to a parent that now lives here, finished children included. */
+    async recover(): Promise<void> {
+      try {
+        for (const debt of await scan(DEBT_PREFIX)) {
+          const parent = await findSession(ctx, debt.parentID)
+          if (!parent) await clear(debt)
+          else if (parent.location.directory === ctx.location.directory) watch(debt)
+        }
+      } catch (error) {
+        log("[v2-bridge] foreground task recovery failed", { error: String(error) })
+      }
+    },
+    /** Stops every reporter. Their debts stay stored for the next start. */
+    dispose: (): void => closing.abort(),
   }
 }
 
 const isFinished = (child: NativeSession): boolean => child.outcome !== undefined && !isNativeSessionActive(child)
+
+async function findSession(ctx: NativeTaskContext, sessionID: string): Promise<NativeSession | undefined> {
+  try {
+    return await ctx.session.get({ sessionID })
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "_tag" in error && error._tag === "SessionNotFoundError")
+      return undefined
+    throw error
+  }
+}
 
 async function readOutcome(ctx: NativeTaskContext, child: NativeSession, parentID: string): Promise<Outcome> {
   if (child.outcome === "interrupted") return { state: "cancelled", text: "Subagent cancelled" }
@@ -139,57 +260,57 @@ async function readOutcome(ctx: NativeTaskContext, child: NativeSession, parentI
   return { state: "completed", text: text || "Subagent completed without a text response." }
 }
 
-async function settleDebt(ctx: NativeTaskContext, sessionID: string): Promise<void> {
-  const { metadata } = await ctx.session.get({ sessionID })
-  const task = metadata?.[NATIVE_TASK_METADATA_KEY]
-  if (typeof task !== "object" || task === null || !("owedNotice" in task)) return
-  await ctx.session.update({
-    sessionID,
-    metadata: nativeMetadataJson({ ...metadata, [NATIVE_TASK_METADATA_KEY]: { ...task, owedNotice: undefined } }),
-  })
+/** Whether the engine stored how the child ended as the call's result, and not a handover or an aborted call. */
+async function isAnswerStored(ctx: NativeTaskContext, debt: Debt): Promise<boolean> {
+  let cursor: string | undefined
+  do {
+    const page = await ctx.session.messages?.({
+      sessionID: debt.parentID,
+      limit: 50,
+      ...(cursor ? { cursor } : { order: "desc" as const }),
+    })
+    const message = page?.data.find((entry) => entry.id === debt.messageID)
+    if (message?.type === "assistant") {
+      const call = message.content.find((part) => part.type === "tool" && part.id === debt.callID)
+      if (call?.type !== "tool") return false
+      if (call.state.status === "error") return call.state.error.type !== "aborted"
+      return call.state.status === "completed" && call.state.metadata?.["status"] === "completed"
+    }
+    cursor = page?.cursor.next ?? undefined
+  } while (cursor)
+  return false
 }
 
 /**
- * Tells a stopped caller from an engine that is shutting down. Both abort the call, but only an engine that keeps
- * running goes on to settle the caller's turn or to start its next step.
+ * Tells whether the user stopped the caller's session, which is the only stop the engine names. An abort for any other
+ * reason, such as a shutdown or a reloaded location, leaves the child to run on.
  */
-function watchCaller(ctx: NativeTaskContext, context: NativeToolContext) {
+function watchCaller(ctx: NativeTaskContext, context: NativeToolContext, runtime: AbortSignal, limitMs: number) {
   const closing = new AbortController()
+  let limit: ReturnType<typeof setTimeout> | undefined
+  const aborted = () => {
+    limit = setTimeout(() => closing.abort(), limitMs)
+  }
+  if (context.signal.aborted) aborted()
+  else context.signal.addEventListener("abort", aborted, { once: true })
   const stopped = (async () => {
     const events = ctx.event.subscribe({
-      types: [
-        "session.execution.interrupted",
-        "session.execution.succeeded",
-        "session.execution.failed",
-        "session.step.started",
-      ],
-      signal: closing.signal,
+      types: ["session.execution.interrupted"],
+      signal: AbortSignal.any([closing.signal, runtime]),
     })
-    for await (const event of events) {
-      if (event.data.sessionID !== context.sessionID || !context.signal.aborted) continue
-      return event.type !== "session.execution.interrupted" || event.data.reason !== "shutdown"
-    }
+    for await (const event of events)
+      if (event.data.sessionID === context.sessionID) return event.data.reason === "user"
     return false
   })().catch((error: unknown) => {
     log("[v2-bridge] foreground caller watch failed", { sessionID: context.sessionID, error: String(error) })
     return false
   })
-  return { stopped, dispose: () => closing.abort() }
-}
-
-async function stopWithCaller(
-  ctx: NativeTaskContext,
-  caller: ReturnType<typeof watchCaller>,
-  child: { readonly sessionID: string; readonly parentID: string },
-): Promise<void> {
-  try {
-    if (!(await caller.stopped)) return
-    // The user stopped the parent. Forgive the debt first, so no notice wakes it again.
-    await settleDebt(ctx, child.sessionID)
-    await ctx.session.cancelChild?.(child)
-  } catch (error) {
-    log("[v2-bridge] foreground child stop failed", { sessionID: child.sessionID, error: String(error) })
-  } finally {
-    caller.dispose()
+  return {
+    stopped,
+    dispose: () => {
+      context.signal.removeEventListener("abort", aborted)
+      clearTimeout(limit)
+      closing.abort()
+    },
   }
 }
