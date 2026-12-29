@@ -10,14 +10,16 @@ import type { ExecutorContext } from "./executor-types"
 import { SISYPHUS_JUNIOR_AGENT } from "./sisyphus-junior-agent"
 import type { DelegatedModelConfig, DelegateTaskArgs } from "./types"
 
+type PinnedExecutionContext = Pick<ExecutorContext, "userCategories" | "providerModels">
+
 /**
  * task(category, provider): the provider's category pin replaces every other model source
  * (category model, Junior pin, builtin default, fallback chain). The category still supplies
  * its prompt append, prompt budget and tool permissions.
  */
 export function resolvePinnedCategoryExecution(
-  args: DelegateTaskArgs,
-  executorCtx: ExecutorContext,
+  args: Pick<DelegateTaskArgs, "category">,
+  executorCtx: PinnedExecutionContext,
   provider: ModelProvider,
 ): CategoryResolutionResult {
   const enabledCategories = mergeCategories(executorCtx.userCategories)
@@ -65,7 +67,7 @@ export function resolvePinnedCategoryExecution(
 /** task(subagent_type, provider): the provider's agent pin is the only model source. */
 export function resolvePinnedSubagentModel(
   agentToUse: string,
-  executorCtx: ExecutorContext,
+  executorCtx: PinnedExecutionContext,
   provider: ModelProvider,
 ): { readonly categoryModel: DelegatedModelConfig } | { readonly error: string } {
   const pin = resolveProviderModelPin(executorCtx.providerModels, provider, "agents", getAgentConfigKey(agentToUse))
