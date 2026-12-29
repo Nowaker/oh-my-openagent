@@ -30,6 +30,25 @@ export interface OutputBatch {
   suppressedEvents?: number
 }
 
+/** Batches a session has not been given yet, oldest first. */
+export interface UndeliveredBatches {
+  /** When the oldest was queued, in epoch ms. */
+  queuedAt: number
+  batches: readonly OutputBatch[]
+}
+
+/** The output of a finished monitor that its session has not been given yet. */
+export interface UndeliveredMonitorOutput {
+  id: MonitorId
+  parentSessionId: string
+  label: string
+  outputFile?: string
+  /** When the oldest of it was queued, in epoch ms. */
+  queuedAt: number
+  /** The notices it still owes, oldest first, within a size limit. */
+  notices: string[]
+}
+
 export interface MonitorRecord {
   id: MonitorId
   command: string
@@ -55,6 +74,8 @@ export interface MonitorManager {
   list(sessionId: string): MonitorRecord[]
   /** Every monitor still starting or running, across sessions. */
   listRunning(): MonitorRecord[]
+  /** Every finished monitor whose session has not been given all of its output, across sessions. */
+  listUndelivered(): UndeliveredMonitorOutput[]
   get(id: MonitorId): MonitorRecord | undefined
   getOutput(id: MonitorId, opts: MonitorOutputQuery): MonitorOutputResult
   stopSessionMonitors(sessionId: string): Promise<void>

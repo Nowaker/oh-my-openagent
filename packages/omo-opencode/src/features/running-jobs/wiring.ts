@@ -1,7 +1,7 @@
 import { log } from "../../shared/logger"
 import { recoveryPointerRunID, terminalRunIDs } from "../background-agent/parent-wake-run-notice"
 import { formatLostJobNotice } from "./lost-notice"
-import { openedSession, RunningJobsLedger, type RunningJobsRecord } from "./ledger"
+import { openedSession, RunningJobsLedger, undeliveredOutputId, type RunningJobsRecord } from "./ledger"
 import type { ParentWakeReceipt, RunningJob } from "./types"
 
 /** How long after start a process claims the session it opened: its server must answer before a notice can wake it. */
@@ -41,6 +41,15 @@ type MonitorSource = {
     command: string
     startedAt: Date
     timeoutMs?: number
+    outputFile?: string
+  }>
+  /** Finished monitors with output their session has not been given yet. */
+  listUndelivered?(): ReadonlyArray<{
+    id: string
+    parentSessionId: string
+    label: string
+    queuedAt: number
+    notices: readonly string[]
     outputFile?: string
   }>
 }
@@ -100,6 +109,16 @@ export function createRunningJobsLedger(input: {
       ...(record.timeoutMs !== undefined ? { timeoutMs: record.timeoutMs } : {}),
       ...(record.outputFile ? { outputPath: record.outputFile } : {}),
     }))
+  const monitorOutput = (): RunningJob[] =>
+    (input.monitorManager?.listUndelivered?.() ?? []).map((output) => ({
+      kind: "wake",
+      id: undeliveredOutputId(output.id),
+      sessionId: output.parentSessionId,
+      description: `${output.notices.length} undelivered notice${output.notices.length === 1 ? "" : "s"} of monitor ${JSON.stringify(output.label)}`,
+      startedAt: new Date(output.queuedAt).toISOString(),
+      notifications: output.notices,
+      ...(output.outputFile ? { outputPath: output.outputFile } : {}),
+    }))
   const commands = (): RunningJob[] =>
     input.bashBackgroundManager.listAll().map((record) => ({
       kind: "bash",
@@ -114,7 +133,7 @@ export function createRunningJobsLedger(input: {
 
   const recoverInterruptedTaskRuns = input.backgroundManager.recoverInterruptedTaskRuns?.bind(input.backgroundManager)
   const ledger = new RunningJobsLedger({
-    sources: [tasks, wakes, monitors, commands],
+    sources: [tasks, wakes, monitors, monitorOutput, commands],
     ...(input.root ? { root: input.root } : {}),
     ...(input.pid !== undefined ? { pid: input.pid } : {}),
     ...(input.isAlive ? { isAlive: input.isAlive } : {}),

@@ -10,7 +10,7 @@ import { subagentSessions } from "../claude-code-session-state"
 import { _resetForTesting as resetProcessCleanupForTesting } from "../background-agent/process-cleanup"
 import { MonitorManager, createMonitorManager } from "./manager"
 import type { MonitoredProcess } from "./process"
-import type { MonitorCounters, MonitorRecord, OutputBatch } from "./types"
+import type { MonitorCounters, MonitorRecord, OutputBatch, UndeliveredBatches } from "./types"
 
 type FakeTimerHandle = number
 
@@ -25,6 +25,7 @@ interface FakeInjector {
   queueBatch(record: MonitorRecord, batch: OutputBatch): void
   flushMonitor(monitorId: string): Promise<void>
   cancelMonitor(monitorId: string): void
+  getUndelivered(monitorId: string): UndeliveredBatches | undefined
   whenDrained(monitorId: string): Promise<void>
   queued: Array<{ record: MonitorRecord; batch: OutputBatch }>
   flushed: string[]
@@ -90,6 +91,7 @@ function createFakeInjector(): FakeInjector {
       this.flushed.push(monitorId)
     },
     cancelMonitor() {},
+    getUndelivered: () => undefined,
     async whenDrained() {},
   }
 }
@@ -427,6 +429,7 @@ describe("MonitorManager", () => {
             return {
               queueBatch() {},
               cancelMonitor() {},
+              getUndelivered: () => undefined,
               async whenDrained() {},
               async flushMonitor(monitorId: string) {
                 flushed.push(monitorId)
@@ -457,6 +460,54 @@ describe("MonitorManager", () => {
 
       // then
       expect(flushed).toContain(record.id)
+    })
+
+    test("#when several monitors of a session end with much undelivered output #then together they stay within the session's limit", async () => {
+      // given
+      const exits: Array<() => void> = []
+      const root = mkdtempSync(join(tmpdir(), "monitor-manager-test-"))
+      outputRoots.push(root)
+      const line = "x".repeat(8_000)
+      const batches = Array.from({ length: 20 }, (_, index) => ({
+        monitorId: "any", batchSeq: index + 1, stillRunning: index < 19,
+        lines: [{ stream: "stdout" as const, seq: index + 1, text: line }],
+      }))
+      const manager = new MonitorManager({
+        pluginContext: unsafeTestValue({ client: {}, directory: "/repo" }),
+        deps: {
+          outputRoot: root,
+          spawnMonitoredProcess() {
+            const exited = Promise.withResolvers<{ code: number | null; signal: string | null }>()
+            exits.push(() => exited.resolve({ code: 0, signal: null }))
+            return { kill() {}, exited: exited.promise, reaped: exited.promise.then(() => {}), stdout: createEmptyStream(), stderr: createEmptyStream() }
+          },
+          createInjector: () => ({ ...createFakeInjector(), getUndelivered: () => ({ queuedAt: 5, batches }) }),
+          registerManagerForCleanup: () => {},
+          unregisterManagerForCleanup: () => {},
+          log: () => {},
+        },
+      })
+      const recorded = (sessionId: string) => manager.listUndelivered()
+        .filter((output) => output.parentSessionId === sessionId)
+        .map(({ notices }) => Buffer.byteLength(JSON.stringify(notices)))
+      try {
+        for (const session of ["s1", "s1", "s1", "s2"]) await startMonitor(manager, "loud", session)
+        expect(manager.listUndelivered()).toEqual([])
+
+        // when
+        for (const exit of exits) exit()
+        await drainMicrotasks()
+
+        // then
+        const sizes = recorded("s1")
+        expect(sizes).toHaveLength(3)
+        expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThanOrEqual(128 * 1024)
+        expect(Math.min(...sizes)).toBeGreaterThan(32 * 1024)
+        expect(recorded("s2")[0]).toBeGreaterThan(50 * 1024)
+        expect(recorded("s2")[0]).toBeLessThanOrEqual(64 * 1024)
+      } finally {
+        await manager.shutdown()
+      }
     })
 
     test("#when the process exit rejects #then the manager still flushes the injector for final delivery", async () => {

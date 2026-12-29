@@ -21,7 +21,7 @@ import {
   latestAssistantTurnBlocksMonitorOutput,
 } from "./output-injector-session-inspect"
 import type { DispatchedMonitorOutput, MonitorOutputInjectorDeps, PendingMonitorOutput } from "./output-injector-types"
-import type { MonitorRecord, OutputBatch } from "./types"
+import type { MonitorRecord, OutputBatch, UndeliveredBatches } from "./types"
 
 const SAME_SOURCE_RETRY_MS = 2_000
 /** A refusal can last hours (an undo left open), so the wait between tries doubles up to this. */
@@ -31,7 +31,7 @@ const HOST_NOTICE_TIMEOUT_MS = 180_000
 /** Batches a session that takes none may have waiting; as many as Vibeterm's inbox joins into one message. */
 const MAX_WAITING_BATCHES = 32
 
-type MonitorDispatch = { handoffStarted: boolean }
+type MonitorDispatch = { readonly batch: OutputBatch; handoffStarted: boolean }
 
 export class MonitorOutputInjector {
   private readonly pendingOutputs: Map<string, PendingMonitorOutput> = new Map()
@@ -55,7 +55,7 @@ export class MonitorOutputInjector {
 
   queueBatch(record: MonitorRecord, batch: OutputBatch): void {
     if (this.cancelledMonitors.has(record.id)) return
-    const source = this.createSource(record, batch)
+    const source = this.createSource(record.id, batch)
     if (this.settledSources.has(source)) {
       return
     }
@@ -65,7 +65,7 @@ export class MonitorOutputInjector {
     const pending = this.pendingOutputs.get(record.id)
     if (pending) {
       pending.record = record
-      if (!pending.batches.some((existingBatch) => this.createSource(record, existingBatch) === source)) {
+      if (!pending.batches.some((existingBatch) => this.createSource(record.id, existingBatch) === source)) {
         this.addWaitingBatch(pending, batch)
       }
     } else {
@@ -85,11 +85,21 @@ export class MonitorOutputInjector {
     const suppressedEvents = (last.suppressedEvents ?? 0) + batch.lines.length + (batch.suppressedEvents ?? 0)
     pending.batches[pending.batches.length - 1] = { ...last, suppressedEvents }
     pending.record.eventsDelivered -= batch.lines.length
-    this.queuedAtBySource.delete(this.createSource(pending.record, batch))
+    this.queuedAtBySource.delete(this.createSource(pending.record.id, batch))
   }
 
   getPendingBatches(monitorId: string): OutputBatch[] {
     return [...(this.pendingOutputs.get(monitorId)?.batches ?? [])]
+  }
+
+  /** What the monitor's session has not been given yet, oldest first, the batch being handed over included. */
+  getUndelivered(monitorId: string): UndeliveredBatches | undefined {
+    const pending = this.pendingOutputs.get(monitorId)
+    const handedOver = [...(this.inFlightOutputs.get(monitorId) ?? [])].map(({ batch }) => batch)
+    const batches = [...handedOver, ...(pending?.batches ?? [])]
+    if (this.cancelledMonitors.has(monitorId) || batches.length === 0) return undefined
+    const queuedAt = batches.map((batch) => this.queuedAtBySource.get(this.createSource(monitorId, batch)) ?? this.now())
+    return { queuedAt: Math.min(...queuedAt), batches }
   }
 
   cancelMonitor(monitorId: string): void {
@@ -193,7 +203,7 @@ export class MonitorOutputInjector {
         break
       }
 
-      const source = this.createSource(pending.record, batch)
+      const source = this.createSource(pending.record.id, batch)
       if (this.settledSources.has(source)) {
         pending.batches.shift()
         continue
@@ -211,7 +221,7 @@ export class MonitorOutputInjector {
       this.deleteIfDrained(monitorId, pending)
 
       const inFlight = this.inFlightOutputs.get(monitorId) ?? new Set<MonitorDispatch>()
-      const output = { handoffStarted: false }
+      const output = { batch, handoffStarted: false }
       inFlight.add(output)
       this.inFlightOutputs.set(monitorId, inFlight)
       try {
@@ -248,7 +258,7 @@ export class MonitorOutputInjector {
     const pending = this.pendingOutputs.get(monitorId)
     const next = pending?.batches[0]
     const hostOnly =
-      pending !== undefined && next !== undefined && this.unansweredHandovers.has(this.createSource(pending.record, next))
+      pending !== undefined && next !== undefined && this.unansweredHandovers.has(this.createSource(pending.record.id, next))
     const waitMs = sessionIdle || hostOnly ? (this.refusedRetries.get(monitorId)?.notBefore ?? 0) - this.now() : 0
     if (waitMs <= 0) return false
     this.scheduleFlush(monitorId, waitMs)
@@ -492,7 +502,7 @@ export class MonitorOutputInjector {
 
   private requeueBatch(record: MonitorRecord, batch: OutputBatch): void {
     if (this.cancelledMonitors.has(record.id)) return
-    const source = this.createSource(record, batch)
+    const source = this.createSource(record.id, batch)
     if (this.settledSources.has(source)) {
       return
     }
@@ -502,7 +512,7 @@ export class MonitorOutputInjector {
     const pending = this.pendingOutputs.get(record.id)
     if (pending) {
       pending.record = record
-      if (!pending.batches.some((existingBatch) => this.createSource(record, existingBatch) === source)) {
+      if (!pending.batches.some((existingBatch) => this.createSource(record.id, existingBatch) === source)) {
         pending.batches.unshift(batch)
       }
       return
@@ -520,7 +530,7 @@ export class MonitorOutputInjector {
     if (maxActiveDeferMs === undefined) {
       return false
     }
-    return this.getQueuedAgeMs(this.createSource(record, batch)) >= maxActiveDeferMs
+    return this.getQueuedAgeMs(this.createSource(record.id, batch)) >= maxActiveDeferMs
   }
 
   private rememberQueuedAt(source: string): void {
@@ -574,7 +584,7 @@ export class MonitorOutputInjector {
     this.refusedRetries.delete(monitorId)
   }
 
-  private createSource(record: MonitorRecord, batch: OutputBatch): string {
-    return `monitor-output:${record.id}:batch-${batch.batchSeq}`
+  private createSource(monitorId: string, batch: OutputBatch): string {
+    return `monitor-output:${monitorId}:batch-${batch.batchSeq}`
   }
 }

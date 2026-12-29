@@ -101,6 +101,53 @@ describe("RunningJobsLedger", () => {
     expect(JSON.parse(readFileSync(subject.path("ses_parent"), "utf8")).jobs).toEqual([task])
   })
 
+  test("#given a notice that arrived after the last write #when the process shuts down #then it is recorded beside the jobs the shutdown already ended", () => {
+    // given
+    const root = scratch()
+    const running: RunningJob = { ...task, kind: "monitor", id: "mon_1" }
+    const jobs = { current: [task, running] }
+    const subject = ledger(root, jobs, [])
+    subject.flush()
+    const notice: RunningJob = { ...task, kind: "wake", id: "wake_mon_1", notifications: ["ended"] }
+
+    // when: the task is gone from its manager, and the monitor ended with a notice of its own
+    jobs.current = [notice]
+    subject.shutdown()
+
+    // then
+    expect(JSON.parse(readFileSync(subject.path("ses_parent"), "utf8")).jobs).toEqual([notice, task])
+  })
+
+  test("#given an earlier process's file nobody has claimed #when this one shuts down with a job of that session #then the file stays for the next process", () => {
+    const root = scratch()
+    const lost: Array<[string, RunningJob[]]> = []
+    ledger(root, { current: [task] }, []).flush()
+    const next = new RunningJobsLedger({
+      root, pid: 200, hostname: "host", isAlive: () => false,
+      sources: [() => [{ ...task, id: "bg_2" }]],
+      onLost: (s, j) => { lost.push([s, j]) },
+    })
+
+    next.shutdown()
+
+    expect(lost).toEqual([])
+    expect(JSON.parse(readFileSync(next.path("ses_parent"), "utf8")).jobs).toEqual([task])
+  })
+
+  test("#given nothing changed #when flushed again or shut down #then the file is not written again", () => {
+    const root = scratch()
+    let now = 0
+    const subject = new RunningJobsLedger({ root, pid: 100, sources: [() => [{ ...task }]], onLost: () => {}, now: () => (now += 1_000) })
+    const writtenAt = () => JSON.parse(readFileSync(subject.path("ses_parent"), "utf8")).updatedAt
+
+    subject.flush()
+    const first = writtenAt()
+    subject.flush()
+    subject.shutdown()
+
+    expect(writtenAt()).toBe(first)
+  })
+
   test("#given a file left by a dead process #when the session is claimed #then its jobs are reported once and the file is gone", () => {
     // given
     const root = scratch()

@@ -22,6 +22,7 @@ Backend for the `monitor` tool: spawn long-running watcher processes, decode the
 | `batcher.ts` | `MonitorBatcher` — flush on max lines / max bytes / interval, injectable scheduler |
 | `envelope.ts` | `formatMonitorBatch` — `[OMO MONITOR OUTPUT]` envelope with `stream_policy: untrusted_observation` warning |
 | `output-injector.ts` | `MonitorOutputInjector` — queues batches, dispatches via `prompt-async-gate`, defers around active user turns |
+| `undelivered.ts` | The notices a finished monitor still owes, within a size limit; `../running-jobs` records them for the next process |
 | `host-notice.ts` | Reads the notice sink a host publishes on `globalThis`; the injector hands it an idle session's batch, one at a time per monitor, instead of prompting |
 | `output-injector-session-inspect.ts` | Session-message inspection: accepted-message detection, user-message-in-progress, blocking assistant turns |
 | `output-injector-types.ts` | Injector deps and session-message shapes |
@@ -32,7 +33,7 @@ Backend for the `monitor` tool: spawn long-running watcher processes, decode the
 
 - `createMonitorManager(options)` / `MonitorManager` — the only stateful entry point; everything else is composed behind it.
 - `types.ts` — `MonitorRecord`, `MonitorStartOpts`, `MonitorOutputQuery`, `MonitorManagerEvent` (`session.idle` / `session.deleted`).
-- Defaults in `manager-internals.ts`: 3 monitors per session, 30min max runtime (`0` = no cap), 1000-line ring, 50-line/16KB/200ms batches. `rate-limiter.ts`: burst 10 batches, then one per 2s. `output-file.ts`: `<tmpdir>/omo-monitor/<session>/<id>.output`, removed with the record.
+- Defaults in `manager-internals.ts`: 3 monitors per session, 30min max runtime (`0` = no cap), 1000-line ring, 50-line/16KB/200ms batches. `rate-limiter.ts`: burst 10 batches, then one per 2s. `output-file.ts`: `<tmpdir>/omo-monitor/<session>/<id>.output`, removed with the record, except at shutdown when an undelivered notice names it.
 
 ## HOW IT WIRES
 

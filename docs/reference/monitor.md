@@ -121,6 +121,6 @@ Both gates split the command line the way the shell does, at `;`, `|`, `&`, `&&`
 ## Limitations
 
 - No stdin, no PTY, no interactive commands.
-- No persistence or recovery across plugin reloads. State is in memory only.
+- No recovery of a running monitor across plugin reloads: the session is told it was lost. Output of a finished monitor that the session has not read is delivered by the next process.
 - No WebSocket source; pipe one through a command such as `websocat`.
 - No auto-restart.

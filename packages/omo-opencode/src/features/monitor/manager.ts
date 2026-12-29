@@ -24,6 +24,7 @@ import { MonitorRingBuffer } from "./ring-buffer"
 import { MonitorOutputFile, monitorOutputPath, removeMonitorOutputFile } from "./output-file"
 import { MonitorOwnerWork } from "./owner-work"
 import type { MonitoredProcess } from "./process"
+import { undeliveredLimit, undeliveredNotices } from "./undelivered"
 import type {
   MonitorId,
   MonitorManager as MonitorManagerContract,
@@ -33,6 +34,7 @@ import type {
   MonitorRecord,
   MonitorStartOpts,
   MonitorStatus,
+  UndeliveredMonitorOutput,
 } from "./types"
 
 export type { MonitorManagerDeps, MonitorManagerOptions }
@@ -203,6 +205,25 @@ export class MonitorManager implements MonitorManagerContract {
       .map((record) => ({ ...record }))
   }
 
+  listUndelivered(): UndeliveredMonitorOutput[] {
+    const owed = [...this.monitors.values()].flatMap(({ record, injector }) => {
+      if (record.status !== "exited" && record.status !== "failed") return []
+      const undelivered = injector.getUndelivered(record.id)
+      return undelivered ? [{ record, ...undelivered }] : []
+    })
+    return owed.map(({ record, queuedAt, batches }) => {
+      const ofSession = owed.filter((other) => other.record.parentSessionId === record.parentSessionId).length
+      return {
+        id: record.id,
+        parentSessionId: record.parentSessionId,
+        label: record.label,
+        ...(record.outputFile ? { outputFile: record.outputFile } : {}),
+        queuedAt,
+        notices: undeliveredNotices(record, batches, undeliveredLimit(ofSession)),
+      }
+    })
+  }
+
   get(id: MonitorId): MonitorRecord | undefined {
     const record = this.monitors.get(id)?.record
     return record ? { ...record } : undefined
@@ -249,8 +270,10 @@ export class MonitorManager implements MonitorManagerContract {
     }
 
     const ids = [...this.monitors.keys()]
+    // The next process of the session delivers these notices, which name the output file.
+    const undelivered = new Set(this.listUndelivered().map(({ id }) => id))
     const stops = await Promise.allSettled(ids.map((id) => this.stop(id)))
-    for (const id of ids) this.removeMonitor(id)
+    for (const id of ids) this.removeMonitor(id, undelivered.has(id))
     await this.ownerWork.waitForShutdown()
     this.unregisterCleanup(this)
     const failure = stops.find((result) => result.status === "rejected")
@@ -303,7 +326,7 @@ export class MonitorManager implements MonitorManagerContract {
     return status === "stopped" || status === "exited" || status === "failed"
   }
 
-  private removeMonitor(id: MonitorId): void {
+  private removeMonitor(id: MonitorId, keepOutputFile = false): void {
     this.clearScheduledFlush(id)
     const state = this.monitors.get(id)
     this.monitors.delete(id)
@@ -311,7 +334,7 @@ export class MonitorManager implements MonitorManagerContract {
       return
     }
     state.injector.cancelMonitor(id)
-    if (state.record.outputFile) removeMonitorOutputFile(state.record.outputFile)
+    if (state.record.outputFile && !keepOutputFile) removeMonitorOutputFile(state.record.outputFile)
     const ids = this.monitorsByParentSession.get(state.record.parentSessionId)
     if (!ids) {
       return

@@ -61,6 +61,7 @@ describe("createMonitorState rate limit", () => {
         queueBatch: (_record, batch) => queued.push(batch),
         flushMonitor: async () => {},
         cancelMonitor: () => {},
+        getUndelivered: () => undefined,
         whenDrained: async () => {},
       },
       config: DEFAULT_MONITOR_CONFIG,

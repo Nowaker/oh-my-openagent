@@ -76,6 +76,7 @@ const monitorManager: MonitorManager = {
   listRunning(): MonitorRecord[] {
     return []
   },
+  listUndelivered: () => [],
   get(_id: string): MonitorRecord | undefined {
     return undefined
   },

@@ -1,6 +1,6 @@
 import { hostname as osHostname } from "node:os"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
 import { getDataDir } from "../../shared/data-path"
@@ -42,6 +42,11 @@ const SAFE_SESSION_ID = /^[A-Za-z0-9_-]+$/
 
 export function runningJobsRoot(): string {
   return join(getDataDir(), "omo", "running-jobs")
+}
+
+/** The id of the entry for a finished monitor's undelivered output, which replaces the monitor's own entry. */
+export function undeliveredOutputId(monitorId: string): string {
+  return `wake_${monitorId}`
 }
 
 function isMissing(error: unknown): boolean {
@@ -90,8 +95,8 @@ export interface RunningJobsLedgerDeps {
  * Background tasks, monitors and background bash commands run inside the opencode process of the session that started
  * them, so they end with it. This ledger writes one file per session that has unfinished jobs, which is what lets
  * Vibeterm hold a restart of that session's tab, and what the next process of the session reads to tell it which jobs
- * were lost and how to resume them. The file stops changing once the process shuts down, so jobs the shutdown itself
- * ends stay recorded; a killed process leaves its last state.
+ * were lost and how to resume them. The file stops changing once the process shuts down, after a last look for what
+ * came up since the last write, so jobs the shutdown itself ends stay recorded; a killed process leaves its last state.
  */
 export class RunningJobsLedger {
   private readonly written = new Map<string, string>()
@@ -126,6 +131,7 @@ export class RunningJobsLedger {
   }
 
   shutdown(): void {
+    if (!this.frozen) this.recordWhatIsNew()
     this.frozen = true
     if (this.timer) clearInterval(this.timer)
     this.timer = undefined
@@ -137,8 +143,18 @@ export class RunningJobsLedger {
     }
   }
 
-  flush(): void {
-    if (this.frozen) return
+  /** Only adds to the files: a manager that shut down first may have dropped its jobs already. */
+  private recordWhatIsNew(): void {
+    for (const [sessionID, jobs] of this.unfinishedJobs()) {
+      // Claiming an earlier process's file now would report its jobs to a manager that is shutting down.
+      if (!this.claimed.has(sessionID) && existsSync(this.path(sessionID))) continue
+      const ids = new Set(jobs.map(({ id }) => id))
+      const recorded: RunningJob[] = JSON.parse(this.written.get(sessionID) ?? "[]")
+      this.record(sessionID, [...jobs, ...recorded.filter(({ id }) => !ids.has(id) && !ids.has(undeliveredOutputId(id)))])
+    }
+  }
+
+  private unfinishedJobs(): Map<string, RunningJob[]> {
     const bySession = new Map<string, RunningJob[]>()
     for (const source of this.deps.sources) {
       let jobs: RunningJob[]
@@ -153,13 +169,23 @@ export class RunningJobsLedger {
         bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])
       }
     }
+    return bySession
+  }
+
+  private record(sessionID: string, jobs: RunningJob[]): void {
+    const body = JSON.stringify(jobs)
+    if (this.written.get(sessionID) === body) return
+    this.write(sessionID, jobs)
+    this.written.set(sessionID, body)
+  }
+
+  flush(): void {
+    if (this.frozen) return
+    const bySession = this.unfinishedJobs()
     for (const [sessionID, jobs] of bySession) {
       // Refusal must also prevent replacing the earlier process's unclaimed record.
       if (!this.claimed.has(sessionID) && this.claim(sessionID, false) === false) continue
-      const body = JSON.stringify(jobs)
-      if (this.written.get(sessionID) === body) continue
-      this.write(sessionID, jobs)
-      this.written.set(sessionID, body)
+      this.record(sessionID, jobs)
     }
     for (const sessionID of [...this.written.keys()]) {
       if (bySession.has(sessionID)) continue
