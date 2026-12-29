@@ -91,7 +91,8 @@ export function createForegroundTasks(ctx: NativeTaskContext, timing: NativeTask
           const child = await findSession(ctx, debt.childID)
           // A run cut short by a shutdown has no outcome yet. Its debt stays for the engine that finishes it.
           if (child && !isFinished(child)) break
-          if (await isAnswerStored(ctx, debt)) return await clear(debt)
+          // The engine refuses to read a deleted parent's messages, so whether it still exists comes first.
+          if (!(await findSession(ctx, debt.parentID)) || (await isAnswerStored(ctx, debt))) return await clear(debt)
           outcome = child
             ? await readOutcome(ctx, child, debt.parentID)
             : { state: "cancelled", text: "The subagent's session was deleted." }
@@ -224,9 +225,15 @@ export function createForegroundTasks(ctx: NativeTaskContext, timing: NativeTask
     async recover(): Promise<void> {
       try {
         for (const debt of await scan(DEBT_PREFIX)) {
-          const parent = await findSession(ctx, debt.parentID)
-          if (!parent) await clear(debt)
-          else if (parent.location.directory === ctx.location.directory) watch(debt)
+          try {
+            const parent = await findSession(ctx, debt.parentID)
+            if (!parent) await clear(debt)
+            else if (parent.location.directory === ctx.location.directory) watch(debt)
+          } catch (error) {
+            // One failed lookup must not cost the other debts their report; this one's reporter tries it again.
+            log("[v2-bridge] foreground task debt lookup failed", { sessionID: debt.childID, error: String(error) })
+            watch(debt)
+          }
         }
       } catch (error) {
         log("[v2-bridge] foreground task recovery failed", { error: String(error) })
@@ -239,11 +246,14 @@ export function createForegroundTasks(ctx: NativeTaskContext, timing: NativeTask
 
 const isFinished = (child: NativeSession): boolean => child.outcome !== undefined && !isNativeSessionActive(child)
 
+/** How engines name a missing session to plugins: the public API's tag since v2.6, the internal one before. */
+const MISSING_SESSION_TAGS: readonly unknown[] = ["SessionNotFoundError", "Session.NotFoundError"]
+
 async function findSession(ctx: NativeTaskContext, sessionID: string): Promise<NativeSession | undefined> {
   try {
     return await ctx.session.get({ sessionID })
   } catch (error) {
-    if (typeof error === "object" && error !== null && "_tag" in error && error._tag === "SessionNotFoundError")
+    if (typeof error === "object" && error !== null && "_tag" in error && MISSING_SESSION_TAGS.includes(error._tag))
       return undefined
     throw error
   }

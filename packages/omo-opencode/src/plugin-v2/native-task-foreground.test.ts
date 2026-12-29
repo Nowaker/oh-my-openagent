@@ -326,6 +326,57 @@ describe("foreground task on a background-only engine", () => {
     }
   })
 
+  test.each([
+    { name: "whose parent was deleted", tag: "SessionNotFoundError", failures: 0 },
+    { name: "whose parent was deleted on an engine before v2.6", tag: "Session.NotFoundError", failures: 0 },
+    { name: "whose parent could not be read at first", tag: "SessionNotFoundError", failures: 1 },
+  ])("a debt $name does not keep the next one from being reported", async ({ tag, failures }) => {
+    const cleared = Promise.withResolvers<void>()
+    let removals = 0
+    let refusals = failures
+    const fixture = await createNativeTaskFixture({
+      status: "running",
+      missingSessionTag: tag,
+      onWait: async (current, _signal, settle) => {
+        if (current.session.outcome) return
+        current.messages.push(answer("answer before the crash"))
+        settle("succeeded")
+      },
+      onStorageRemove: () => {
+        if (++removals === 2) cleared.resolve()
+      },
+    })
+    let restarted: Awaited<ReturnType<typeof restart>> | undefined
+    try {
+      await fixture.call("task", foreground)
+      const owed = debts(fixture)[0]
+      const own = [...fixture.storage]
+      fixture.storage.clear()
+      fixture.storage.set("foreground-task/ses_gone_child/msg_gone", {
+        ...owed,
+        notice: "msg_gone",
+        childID: "ses_gone_child",
+        parentID: "ses_gone",
+      })
+      for (const [key, value] of own) fixture.storage.set(key, value)
+      const get = fixture.ctx.session.get
+      Object.assign(fixture.ctx.session, {
+        get: async (...input: Parameters<typeof get>) => {
+          if (input[0].sessionID === "ses_gone" && refusals-- > 0) throw new Error("database is locked")
+          return get(...input)
+        },
+      })
+      restarted = await restart(fixture)
+      await cleared.promise
+      expect(fixture.notices).toHaveLength(1)
+      expect(fixture.notices[0]).toMatchObject({ id: owed?.notice, sessionID: parent })
+      expect(debts(fixture)).toEqual([])
+    } finally {
+      await restarted?.cleanup()
+      await fixture.close()
+    }
+  })
+
   test("repeats a notice the engine refused, under the same ID", async () => {
     const cleared = Promise.withResolvers<void>()
     const attempts: (string | null | undefined)[] = []
