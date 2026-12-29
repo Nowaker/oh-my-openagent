@@ -13,7 +13,7 @@ afterEach(() => {
 
 function createBackgroundManager(
   config?: { defaultConcurrency?: number },
-  abortSession: () => Promise<unknown> = async () => ({ data: true }),
+  abortSession: (input: { path: { id: string } }) => Promise<unknown> = async () => ({ data: true }),
 ): BackgroundManager {
   const directory = tmpdir()
   const client = { session: {} as PluginInput["client"]["session"] } as PluginInput["client"]
@@ -127,7 +127,7 @@ describe("BackgroundManager.cancelTask cleanup", () => {
     expect(manager.getTask(task.id)?.sessionId).toBe(task.sessionId)
   })
 
-  test("#given running task abort returns SDK error #when cancelTask runs #then cancellation fails and task stays running", async () => {
+  test("#given running task abort returns SDK error #when cancelTask runs #then the task is cancelled and its child still stopping", async () => {
     // given
     const manager = createBackgroundManager(undefined, async () => ({ error: { message: "session still active" } }))
     const task = createMockTask({
@@ -146,15 +146,19 @@ describe("BackgroundManager.cancelTask cleanup", () => {
     })
 
     // then
-    expect(cancelled).toBe(false)
-    expect(task.status).toBe("running")
-    expect(getTaskMap(manager).get(task.id)).toBe(task)
-    expect(getPendingByParent(manager).get(task.parentSessionId)).toEqual(new Set([task.id]))
+    expect(cancelled).toBe(true)
+    expect(task.status).toBe("cancelled")
+    expect(task.childAbort).toBe("open")
+    expect(getPendingByParent(manager).get(task.parentSessionId)).toBeUndefined()
   })
 
-  test("#given the run ledger cannot be written #when cancelTask runs #then it reports the cancel before it throws", async () => {
+  test("#given the run ledger cannot be written #when cancelTask runs #then the task is cancelled and its child aborted all the same", async () => {
     // given
-    const manager = createBackgroundManager()
+    const aborted: string[] = []
+    const manager = createBackgroundManager(undefined, async ({ path }) => {
+      aborted.push(path.id)
+      return { data: true }
+    })
     const task = createMockTask({ id: "task-ledger", parentSessionId: "parent-ledger", sessionId: "session-ledger" })
     getTaskMap(manager).set(task.id, task)
     Reflect.set(Reflect.get(manager, "taskRunRecovery") as object, "discard", () => {
@@ -163,28 +167,15 @@ describe("BackgroundManager.cancelTask cleanup", () => {
     const reported: string[] = []
 
     // when
-    const cancelling = manager.cancelTask(task.id, {
+    const cancelled = await manager.cancelTask(task.id, {
       skipNotification: true,
       onCancelled: () => reported.push(task.status),
     })
 
     // then
-    await expect(cancelling).rejects.toThrow("ledger is read-only")
+    expect(cancelled).toBe(true)
     expect(reported).toEqual(["cancelled"])
-  })
-
-  test("#given running task abort returns SDK error #when cancelTask runs #then it reports no cancel", async () => {
-    // given
-    const manager = createBackgroundManager(undefined, async () => ({ error: { message: "session still active" } }))
-    const task = createMockTask({ id: "task-refused", parentSessionId: "parent-refused", sessionId: "session-refused" })
-    getTaskMap(manager).set(task.id, task)
-    const reported: string[] = []
-
-    // when
-    await manager.cancelTask(task.id, { skipNotification: true, onCancelled: () => reported.push(task.status) })
-
-    // then
-    expect(reported).toEqual([])
+    expect(aborted).toEqual(["session-ledger"])
   })
 
   test("#given a running task #when cancelTask called with skipNotification=false #then task is also eventually removed", async () => {

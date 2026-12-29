@@ -60,7 +60,7 @@ export class ParentReceiptHistory {
   }
 
   /** This wake is owed a reminder, at once or from a time on: the reads that send it need not wait any longer than that. */
-  allowLook(sessionID: string, wake: PendingParentWake, from = 0): void {
+  allowLook(sessionID: string, wake: PendingParentWake, from = Date.now()): void {
     const looks = this.farLooks.get(sessionID)
     const keys = [...(wake.retainedReplyReceipts ?? []).map(({ part }) => part.key),
       ...wake.notifications.flatMap((notice) => [identifyRunWakePart(sessionID, notice).key, reminderLook(sessionID, notice)])]
@@ -82,7 +82,7 @@ export class ParentReceiptHistory {
     const looks = this.farLooks.get(sessionID) ?? new Map<string, FarLook>()
     const notices = new Set(wake?.notifications)
     // What nobody asked for in a day after it was due is over. A read knows only its own parts, not all that still wait.
-    for (const [key, { againAt }] of looks) if (Date.now() - againAt > FAR_LOOK_MAX_WAIT_MS && againAt > 0) looks.delete(key)
+    for (const [key, { againAt }] of looks) if (Date.now() - againAt > FAR_LOOK_MAX_WAIT_MS) looks.delete(key)
     const isDue = (key: string) => Date.now() >= (looks.get(key)?.againAt ?? 0)
     const isOld = (sentAt = Infinity) => Date.now() - sentAt > OLD_RESULT_AGE_MS
     const sentAtOf = (notice: string) => dispatchedTracker.firstSentAt(sessionID, notice, retained)

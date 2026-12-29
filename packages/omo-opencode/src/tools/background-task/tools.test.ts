@@ -430,6 +430,36 @@ describe("background_cancel", () => {
     expect(output).toContain("Task cancelled successfully")
   })
 
+  test.each([
+    ["open", "is being repeated"],
+    ["given up", "none is tried any more"],
+  ] as const)("says that the child of a cancelled task has not stopped (%s)", async (childAbort, text) => {
+    // #given
+    const task = createTask({ status: "running" })
+    const manager = unsafeTestValue<BackgroundManager>({
+      getTask: (id: string) => (id === task.id ? task : undefined),
+      getAllDescendantTasks: () => [task],
+      cancelTask: async () => {
+        task.status = "cancelled"
+        task.childAbort = childAbort
+        return true
+      },
+    })
+    const client = { session: { abort: async () => ({}) } } as BackgroundCancelClient
+    const tool = createBackgroundCancel(manager, client)
+
+    // #when
+    const single = await tool.execute({ taskId: task.id }, mockContext)
+    task.status = "running"
+    const all = await tool.execute({ all: true }, mockContext)
+
+    // #then
+    for (const output of [single, all]) {
+      expect(output).toContain("cancelled")
+      expect(output).toContain(text)
+    }
+  })
+
   test("reports an error when manager cannot cancel a running task", async () => {
     // #given
     const task = createTask({ status: "running" })
