@@ -1,7 +1,7 @@
 /// <reference types="bun-types" />
 
 import { afterEach, describe, expect, mock, test } from "bun:test"
-import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -335,7 +335,7 @@ describe("MonitorManager", () => {
   })
 
   describe("#given a started monitor", () => {
-    test("#when it is started #then its output file exists under the session, and shutdown removes it", async () => {
+    test("#when it is started #then its output file exists under the session, and goes with its record", async () => {
       // given
       const { manager, outputRoot } = createManagerHarness()
 
@@ -345,8 +345,42 @@ describe("MonitorManager", () => {
       // then
       expect(record.outputFile).toBe(join(outputRoot, "omo-monitor", "s-out", `${record.id}.output`))
       expect(existsSync(record.outputFile!)).toBe(true)
+      await manager.stop(record.id)
       await manager.shutdown()
       expect(existsSync(join(outputRoot, "omo-monitor"))).toBe(false)
+    })
+
+    test("#when shutdown cuts it off #then its output file stays with everything it printed, for the notice that it was lost", async () => {
+      // given
+      const outputRoot = mkdtempSync(join(tmpdir(), "monitor-manager-test-"))
+      outputRoots.push(outputRoot)
+      const killed = Promise.withResolvers<{ code: number | null; signal: string | null }>()
+      const printed = Promise.withResolvers<void>()
+      const manager = new MonitorManager({
+        pluginContext: unsafeTestValue({ client: {}, directory: "/repo" }),
+        deps: {
+          outputRoot,
+          spawnMonitoredProcess: () => ({
+            kill: () => killed.resolve({ code: null, signal: "SIGTERM" }),
+            exited: killed.promise,
+            reaped: killed.promise.then(() => {}),
+            stdout: new ReadableStream({ start: (controller) => controller.enqueue(new TextEncoder().encode("step 1\n")) }),
+            stderr: createEmptyStream(),
+          }),
+          createInjector: () => ({ ...createFakeInjector(), queueBatch: () => printed.resolve() }),
+          registerManagerForCleanup: () => {},
+          unregisterManagerForCleanup: () => {},
+          log: () => {},
+        },
+      })
+      const record = await startMonitor(manager, "tail-log", "s-out")
+      await printed.promise
+
+      // when
+      await manager.shutdown()
+
+      // then
+      expect(readFileSync(record.outputFile!, "utf8")).toBe("step 1\n")
     })
 
     test("#when a timeout above the configured cap is asked for #then the cap applies, and 0 means until the source ends", async () => {

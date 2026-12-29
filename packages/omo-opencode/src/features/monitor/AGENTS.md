@@ -33,7 +33,7 @@ Backend for the `monitor` tool: spawn long-running watcher processes, decode the
 
 - `createMonitorManager(options)` / `MonitorManager` — the only stateful entry point; everything else is composed behind it.
 - `types.ts` — `MonitorRecord`, `MonitorStartOpts`, `MonitorOutputQuery`, `MonitorManagerEvent` (`session.idle` / `session.deleted`).
-- Defaults in `manager-internals.ts`: 3 monitors per session, 30min max runtime (`0` = no cap), 1000-line ring, 50-line/16KB/200ms batches. `rate-limiter.ts`: burst 10 batches, then one per 2s. `output-file.ts`: `<tmpdir>/omo-monitor/<session>/<id>.output`, removed with the record, except at shutdown when an undelivered notice names it.
+- Defaults in `manager-internals.ts`: 3 monitors per session, 30min max runtime (`0` = no cap), 1000-line ring, 50-line/16KB/200ms batches. `rate-limiter.ts`: burst 10 batches, then one per 2s. `output-file.ts`: `<tmpdir>/omo-monitor/<session>/<id>.output`, removed with the record, except at shutdown when the next process will name it: the monitor still ran or owed output.
 
 ## HOW IT WIRES
 

@@ -270,10 +270,10 @@ export class MonitorManager implements MonitorManagerContract {
     }
 
     const ids = [...this.monitors.keys()]
-    // The next process of the session delivers these notices, which name the output file.
-    const undelivered = new Set(this.listUndelivered().map(({ id }) => id))
+    // The next process of the session tells it what these printed or that they were lost, and names the output file.
+    const reportedNext = new Set([...this.listRunning(), ...this.listUndelivered()].map(({ id }) => id))
     const stops = await Promise.allSettled(ids.map((id) => this.stop(id)))
-    for (const id of ids) this.removeMonitor(id, undelivered.has(id))
+    for (const id of ids) this.removeMonitor(id, reportedNext.has(id))
     await this.ownerWork.waitForShutdown()
     this.unregisterCleanup(this)
     const failure = stops.find((result) => result.status === "rejected")
