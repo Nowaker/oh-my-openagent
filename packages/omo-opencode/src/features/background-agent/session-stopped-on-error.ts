@@ -47,15 +47,16 @@ export type EndedEarly = "reject" | "cancel"
 const PERSON_ABORT_REQUESTERS: ReadonlySet<unknown> = new Set(["tui", "tui-revert"])
 
 /**
- * Whether a person ended the turn at this step. The engine stores it as `ended` between two steps, and as the sender of
- * the abort error of a step that was cut off. An engine that stores neither leaves it unknown.
+ * Whether a person ended the turn at this step. The engine stores it as `ended` between two steps, and as `endsTurn` in
+ * the abort error of a step that was cut off. An older engine has only the sender there, which leaves a stop through the
+ * API unknown, as does an abort whose sender goes on with the turn.
  */
 export function endedEarly(info: { readonly ended?: unknown; readonly error?: unknown } | undefined): EndedEarly | undefined {
   const ended = info?.ended
   if (ended === "reject" || ended === "cancel") return ended
   const error = info?.error
   if (!isRecord(error) || error.name !== "MessageAbortedError" || !isRecord(error.data)) return undefined
-  return PERSON_ABORT_REQUESTERS.has(error.data.requester) ? "cancel" : undefined
+  return error.data.endsTurn === true || PERSON_ABORT_REQUESTERS.has(error.data.requester) ? "cancel" : undefined
 }
 
 /** How a person ended the last turn of these messages, if one did. */
