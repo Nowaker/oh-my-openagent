@@ -33,6 +33,7 @@ const sent = (text: string | undefined, mark: unknown): NoticeCase["part"] => ({
 
 const EXIT = head("call: vibeterm_bash_exit", "status: failed, exit code 5", "id: bash_1", "vibeterm: mini", "delivery_id: dlv_1")
 const EXIT_SHOWN = head("call: vibeterm_bash_exit", "status: failed, exit code 5", "id: bash_1")
+const STOPPED = head("call: vibeterm_bash_stopped", "status: stopped by a signal", "id: bash_1", "continue: kill -CONT 4242")
 const TICKET = "profile_override: e00aa110-ef06-49d3-bbdd-15e16bd8fc70"
 
 const entries = (block: string) => block.split(/\r?\n/).flatMap((line) => {
@@ -84,6 +85,7 @@ export const NOTICE_CASES: readonly NoticeCase[] = [
   { name: "delivered, every line shown", is: "delivered", part: delivered(`${EXIT}${BODY}`, EXIT) },
   { name: "delivered, nothing but its head", is: "delivered", part: delivered(EXIT_SHOWN, EXIT) },
   { name: "delivered, with a profile ticket", is: "delivered", part: delivered(`${EXIT_SHOWN.replace("\n", `\n${TICKET}\n`)}${BODY}`, EXIT.replace("\n", `\n${TICKET}\n`)) },
+  { name: "delivered, for a command that a signal stopped", is: "delivered", part: delivered(STOPPED, STOPPED) },
   { name: "delivered, for a task", is: "delivered", part: delivered(`${TASK_SHOWN}${BODY}`, TASK_SHOWN) },
 
   { name: "the text changed after the record was written", is: "none", part: delivered(`${EXIT_SHOWN}${BODY}`, EXIT, { modelText: `${EXIT_SHOWN}\n\n---\n\nfailed` }) },

@@ -15,7 +15,7 @@ const OPEN = "[vibeterm_metadata]"
 const CLOSE = "[/vibeterm_metadata]"
 const SEPARATOR = "\n\n---\n\n"
 
-const CALLS = ["background_task", "background_reminder", "vibeterm_monitor_event", "vibeterm_bash_exit", "vibeterm_bash_lines"]
+const CALLS = ["background_task", "background_reminder", "vibeterm_monitor_event", "vibeterm_bash_exit", "vibeterm_bash_lines", "vibeterm_bash_stopped"]
 
 const HEAD = /^\[vibeterm_metadata\]\n([\s\S]*?)\n\[\/vibeterm_metadata\](?=\n|$)/
 /** How a stored notice begins: `status:` right below `call:` tells it from the older blocks with the same calls. */

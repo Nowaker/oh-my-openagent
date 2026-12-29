@@ -6,7 +6,7 @@ import { NOTICE_CASES } from "./background-notice-cases"
 
 // A byte copy of Vibeterm's `_lib/background-notice/cases.ts`. A change starts there and is copied here whole, this hash
 // with it.
-const CANONICAL = "54a98fcc41f23365f7628e5eedce219819d312421875f242bc1d3baca5d3ae7c"
+const CANONICAL = "6a82db105ac71ff18ee6ce1da5b3154e9649ad09df8ba914165cb93a4a9d96bb"
 
 test("background-notice-cases.ts is the canonical copy", () => {
   const bytes = readFileSync(new URL("./background-notice-cases.ts", import.meta.url))
