@@ -16,6 +16,9 @@ const HEADERS: Record<RunningJob["kind"], string> = {
   wake: "[BACKGROUND NOTICE UNDELIVERED]",
 }
 
+/** The wrapper of an earlier replay, whatever its preamble said then. */
+const UNDELIVERED_WRAPPER = /^(?:<system-reminder>\n\[BACKGROUND NOTICE UNDELIVERED\]\n[^\n]*\n<\/system-reminder>\n)+/
+
 function age(startedAt: string, now: number): string {
   const ms = now - Date.parse(startedAt)
   if (!Number.isFinite(ms) || ms < 0) return ""
@@ -67,7 +70,8 @@ export function formatLostJobNotice(job: RunningJob, now: number = Date.now()): 
       HEADERS.wake,
       UNDELIVERED_NOTIFICATION_PREAMBLE,
       "</system-reminder>",
-      ...notices,
+      // One replayed before and still owed at the next restart already has it.
+      ...notices.map((notice) => notice.replace(UNDELIVERED_WRAPPER, "")),
     ].join("\n")
   }
   return [

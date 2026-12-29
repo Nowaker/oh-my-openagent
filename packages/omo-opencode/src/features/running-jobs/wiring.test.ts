@@ -186,6 +186,34 @@ describe("createRunningJobsLedger", () => {
     expect(notices[0]?.[1]).toContain(notice)
   })
 
+  test("a notice still owed after several restarts carries the undelivered header once", async () => {
+    // given
+    const root = mkdtempSync(join(tmpdir(), "omo-repeated-restarts-"))
+    roots.push(root)
+    const undelivered = "[BACKGROUND NOTICE UNDELIVERED]"
+    let owed = ["Monitor \"ticks\" ended", "Child session paused"]
+
+    for (let restart = 1; restart <= 3; restart++) {
+      const common = { root, argv: [], isAlive: () => false, bashBackgroundManager: { listAll: () => [] } }
+      createRunningJobsLedger({ ...common, pid: process.pid + restart, backgroundManager: {
+        listUnfinishedTasks: () => [], queueSessionNotice: async () => {},
+        listUndeliveredParentWakes: () => [{ sessionID: "ses_away", notifications: owed }],
+      } }).flush()
+      const replayed: string[] = []
+
+      // when
+      await createRunningJobsLedger({ ...common, pid: process.pid + restart + 1, backgroundManager: {
+        listUnfinishedTasks: () => [], queueSessionNotice: async (_id, notice) => { replayed.push(notice) },
+      } }).claimSession("ses_away")
+
+      // then
+      expect(replayed).toHaveLength(1)
+      expect(replayed[0]?.split(undelivered)).toHaveLength(2)
+      expect(replayed[0]).toEndWith("</system-reminder>\nMonitor \"ticks\" ended\nChild session paused" + (restart > 1 ? "\nA newer notice" : ""))
+      owed = restart === 1 ? [...replayed, "A newer notice"] : replayed
+    }
+  })
+
   test("a mixed wake restores its keyed legacy receipt instead of replaying the notice", async () => {
     const root = mkdtempSync(join(tmpdir(), "omo-mixed-wake-wiring-"))
     roots.push(root)
