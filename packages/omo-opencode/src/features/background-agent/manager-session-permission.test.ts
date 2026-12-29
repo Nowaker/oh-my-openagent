@@ -373,6 +373,7 @@ describe("BackgroundManager child session directory", () => {
         body: {
           unsettled: "exclude",
           history: "context",
+          route: "omo:subagent-fork",
           parentID: "ses_parent",
           title: "Review diff (@sisyphus fork)",
           permission: sessionPermission,
