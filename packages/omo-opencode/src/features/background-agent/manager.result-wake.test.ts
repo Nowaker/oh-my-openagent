@@ -9,7 +9,13 @@ import { TaskRunStore } from "../running-jobs/task-run-store"
 import { BackgroundManager } from "./manager"
 import type { BackgroundTask } from "./types"
 
-type Part = { readonly type: string; readonly text?: string; readonly metadata?: Record<string, unknown> }
+type Part = { readonly type: string; readonly text?: string; readonly metadata?: Record<string, unknown>
+  readonly tool?: string; readonly state?: Record<string, unknown> }
+type Message = {
+  readonly info: { readonly id: string; readonly sessionID: string; readonly role: string; readonly parentID?: string
+    readonly time: { readonly created: number; readonly completed?: number }; readonly error?: Record<string, unknown> }
+  readonly parts: Part[]
+}
 type Prompt = { readonly noReply: boolean; readonly text: string }
 
 const disposals: Array<() => Promise<void> | void> = []
@@ -21,7 +27,7 @@ afterEach(async () => {
 function rig() {
   const directory = mkdtempSync(join(tmpdir(), "omo-result-wake-"))
   const parent = `ses_parent_${basename(directory)}`
-  const messages: Array<{ info: { id: string; sessionID: string; role: string; time: { created: number } }; parts: Part[] }> = []
+  const messages: Message[] = []
   const prompts: Prompt[] = []
   const active = new Set<string>()
   const changed: string[] = []
@@ -81,6 +87,17 @@ function rig() {
     list: () => manager.listBackgroundItems(parent),
     set: (id: string, wake: "turn" | "queue") => manager.setResultWake(parent, id, wake),
     refuseOnce: () => { refuse = true },
+    /** What opencode stores when a person stops a turn while its bash command runs. */
+    stop: () => {
+      const created = Date.now() - 60_000
+      messages.push(
+        { info: { id: "msg_asked", sessionID: parent, role: "user", time: { created } }, parts: [{ type: "text", text: "start it and wait" }] },
+        { info: { id: "msg_stopped", sessionID: parent, role: "assistant", parentID: "msg_asked", time: { created: created + 1, completed: created + 2 },
+          error: { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } } },
+        parts: [{ type: "step-start" }, { type: "tool", tool: "bash", state: { status: "completed", input: { command: "sleep 110" },
+          output: "(no output)\n\n<shell_metadata>\nUser aborted the command\n</shell_metadata>", time: { start: created + 1, end: created + 2 } } }] },
+      )
+    },
     whileSending: (run: () => void) => {
       beforeSend = () => { beforeSend = undefined; run() }
     },
@@ -118,6 +135,36 @@ describe("BackgroundManager result wake", () => {
     expect(r.prompts[0]?.text).toContain("bg_1")
     // opencode leaves it out once the model has read the message.
     expect(r.list()).toMatchObject([{ id: "bg_1", wake: "queue", resultMessageID: "msg_1" }])
+  })
+
+  // Seen on 2026-12-29: a person stopped the turn, and its subtask's notice started a new one 95 seconds later.
+  test.each(["before", "after"] as const)("a task queued %s the person stopped the turn starts none when it ends, also not later", async (when) => {
+    const r = rig()
+    const task = r.task("bg_1")
+    if (when === "before") r.set("bg_1", "queue")
+    r.stop()
+    if (when === "after") expect(r.set("bg_1", "queue")).toEqual({ wake: "queue", late: false })
+    expect(r.list()).toMatchObject([{ id: "bg_1", status: "running", wake: "queue" }])
+
+    await r.end(task)
+    await r.flush()
+    // A stored notice that is still owed a reply gets a second message, which starts a turn, from a later check.
+    await r.flush()
+    await r.flush()
+
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
+    expect(r.manager["hasUndeliveredParentWake"](r.parent)).toBe(false)
+    expect(r.list()).toMatchObject([{ id: "bg_1", wake: "queue", wakeFixed: true, resultMessageID: "msg_3" }])
+  })
+
+  test("a stop alone switches nothing: the result of a task nobody queued starts a turn", async () => {
+    const r = rig()
+    const task = r.task("bg_1")
+    r.stop()
+    expect(r.list()).toMatchObject([{ id: "bg_1", wake: "turn" }])
+    await r.end(task)
+    await r.flush()
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([false])
   })
 
   test("a failing task the agent launched with wake none still starts a turn", async () => {
