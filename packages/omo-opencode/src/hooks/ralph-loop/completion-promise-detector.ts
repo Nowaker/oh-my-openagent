@@ -5,14 +5,16 @@ import { HOOK_NAME } from "./constants"
 import { ULTRAWORK_VERIFICATION_PROMISE } from "./constants"
 import { isOracleVerified } from "./oracle-verification-detector"
 import { withTimeout } from "./with-timeout"
+import { extractCompletedSdkToolOutput, isVerificationOutputTool, type SessionMessagePart } from "./session-tool-output"
 
 interface OpenCodeSessionMessage {
   info?: { role?: string }
-  parts?: Array<{ type: string; text?: string }>
+  parts?: SessionMessagePart[]
 }
 
 interface TranscriptEntry {
   type?: string
+  tool_name?: string
   timestamp?: string
   content?: string
   tool_output?: { output?: string } | string
@@ -34,28 +36,16 @@ function buildPromisePattern(promise: string): RegExp {
   return new RegExp(`<promise>\\s*${escapeRegex(promise)}\\s*</promise>`, "is")
 }
 
-function shouldInspectSessionMessagePart(partType: string, promise: string, partText: string): boolean {
+function matchesCompletion(partType: string | undefined, promise: string, partText: string, pattern: RegExp): boolean {
   if (partType === "text") {
-    return true
+    return pattern.test(partText)
   }
 
   if (partType !== "tool_result") {
     return false
   }
 
-  return promise === ULTRAWORK_VERIFICATION_PROMISE && isOracleVerified(partText)
-}
-
-function shouldInspectTranscriptEntry(entry: TranscriptEntry, promise: string, entryText: string): boolean {
-  if (entry.type === "assistant" || entry.type === "text") {
-    return true
-  }
-
-  if (entry.type !== "tool_result") {
-    return false
-  }
-
-  return promise === ULTRAWORK_VERIFICATION_PROMISE && isOracleVerified(entryText)
+  return promise === ULTRAWORK_VERIFICATION_PROMISE && isOracleVerified(partText) && pattern.test(partText)
 }
 
 export function detectCompletionInTranscript(
@@ -79,8 +69,8 @@ export function detectCompletionInTranscript(
         if (startedAt && entry.timestamp && entry.timestamp < startedAt) continue
         const entryText = extractTranscriptEntryText(entry)
         if (!entryText) continue
-        if (!shouldInspectTranscriptEntry(entry, promise, entryText)) continue
-        if (pattern.test(entryText)) return true
+        if (entry.type === "tool_result" && entry.tool_name !== undefined && !isVerificationOutputTool(entry.tool_name)) continue
+        if (matchesCompletion(entry.type === "assistant" ? "text" : entry.type, promise, entryText, pattern)) return true
       } catch (error) {
         if (!(error instanceof Error)) {
           throw error
@@ -105,6 +95,7 @@ export async function detectCompletionInSessionMessages(
     apiTimeoutMs: number
     directory: string
     sinceMessageIndex?: number
+    toolOutputSince?: string
   },
 ): Promise<boolean> {
   try {
@@ -128,6 +119,16 @@ export async function detectCompletionInSessionMessages(
         ? responseData
         : []
 
+    const pattern = buildPromisePattern(options.promise)
+    if (options.toolOutputSince !== undefined && options.promise === ULTRAWORK_VERIFICATION_PROMISE) {
+      for (const message of messageArray as OpenCodeSessionMessage[]) {
+        for (const part of message.parts ?? []) {
+          const output = extractCompletedSdkToolOutput(part, options.toolOutputSince)
+          if (output && matchesCompletion("tool_result", options.promise, output, pattern)) return true
+        }
+      }
+    }
+
     const scopedMessages =
       typeof options.sinceMessageIndex === "number" && options.sinceMessageIndex >= 0
         ? messageArray.slice(Math.min(options.sinceMessageIndex, messageArray.length))
@@ -138,16 +139,14 @@ export async function detectCompletionInSessionMessages(
     )
     if (assistantMessages.length === 0) return false
 
-    const pattern = buildPromisePattern(options.promise)
     for (let index = assistantMessages.length - 1; index >= 0; index -= 1) {
       const assistant = assistantMessages[index]
       if (!assistant.parts) continue
 
       for (const part of assistant.parts) {
-        const partText = part.text ?? ""
+        const partText = part.text
         if (!partText) continue
-        if (!shouldInspectSessionMessagePart(part.type, options.promise, partText)) continue
-        if (pattern.test(partText)) {
+        if (matchesCompletion(part.type, options.promise, partText, pattern)) {
           return true
         }
       }

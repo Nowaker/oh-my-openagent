@@ -2,7 +2,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import { log } from "../../shared/logger"
 import { HOOK_NAME } from "./constants"
 import { handleDetectedCompletion } from "./completion-handler"
-import { detectCompletionInSessionMessages, detectCompletionInTranscript } from "./completion-promise-detector"
+import { detectCompletionInSessionMessages } from "./completion-promise-detector"
 import type { RalphLoopState } from "./types"
 import type { RalphLoopEventHandlerOptions } from "./event-handler-types"
 
@@ -12,13 +12,8 @@ async function completionDetectedForState(
   sessionID: string,
   state: RalphLoopState,
   verificationSessionID: string | undefined,
-): Promise<"transcript_file" | "session_messages_api" | null> {
-  const completionSessionID = verificationSessionID ?? sessionID
-  const transcriptPath = completionSessionID ? options.getTranscriptPath(completionSessionID) : undefined
-  const completionViaTranscript = completionSessionID
-    ? detectCompletionInTranscript(transcriptPath, state.completion_promise, state.started_at)
-    : false
-  if (completionViaTranscript) return "transcript_file"
+  afterRuntimeError: boolean | undefined,
+): Promise<"session_messages_api" | null> {
 
   const completionViaApi = verificationSessionID
     ? await detectCompletionInSessionMessages(ctx, {
@@ -27,6 +22,7 @@ async function completionDetectedForState(
         apiTimeoutMs: options.apiTimeoutMs,
         directory: options.directory,
         sinceMessageIndex: undefined,
+        toolOutputSince: afterRuntimeError ? undefined : state.started_at,
       })
     : await detectCompletionInSessionMessages(ctx, {
         sessionID,
@@ -34,6 +30,7 @@ async function completionDetectedForState(
         apiTimeoutMs: options.apiTimeoutMs,
         directory: options.directory,
         sinceMessageIndex: state.message_count_at_start,
+        toolOutputSince: afterRuntimeError ? undefined : state.started_at,
       })
 
   return completionViaApi ? "session_messages_api" : null
@@ -46,6 +43,7 @@ export async function handleCompletionIfDetected(
     readonly sessionID: string
     readonly state: RalphLoopState
     readonly verificationSessionID: string | undefined
+    readonly afterRuntimeError?: boolean
     readonly runtimeErrorRetriedSessions: Map<string, number>
   },
 ): Promise<boolean> {
@@ -55,6 +53,7 @@ export async function handleCompletionIfDetected(
     input.sessionID,
     input.state,
     input.verificationSessionID,
+    input.afterRuntimeError,
   )
   if (!detectedVia) return false
 

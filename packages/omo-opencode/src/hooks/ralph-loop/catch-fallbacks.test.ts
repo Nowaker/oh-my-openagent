@@ -202,32 +202,27 @@ describe("ralph-loop catch fallbacks", () => {
     await expect(result).resolves.toBeUndefined()
   })
 
+  const recoveredVerificationSession = {
+    messages: async () => ({
+      data: [{
+        info: { role: "assistant" },
+        parts: [{ type: "text", text: [
+          "Agent: Oracle",
+          `<promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>`,
+          "<task_metadata>",
+          "session_id: ses_oracle",
+          "</task_metadata>",
+        ].join("\n") }],
+      }],
+    }),
+  }
+
   test("#given recovered verification completion toast throws a non-Error #when parent evidence completes loop #then loop still clears", async () => {
     // given
     let cleared = false
     const ctx = unsafeTestValue<PluginInput>({
       client: {
-        session: {
-          messages: async () => ({
-            data: [
-              {
-                info: { role: "assistant" },
-                parts: [
-                  {
-                    type: "text",
-                    text: [
-                      "Agent: Oracle",
-                      `<promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>`,
-                      "<task_metadata>",
-                      "session_id: ses_oracle",
-                      "</task_metadata>",
-                    ].join("\n"),
-                  },
-                ],
-              },
-            ],
-          }),
-        },
+        session: recoveredVerificationSession,
         tui: {
           showToast: () => {
             throw NON_ERROR_FAILURE
@@ -277,27 +272,7 @@ describe("ralph-loop catch fallbacks", () => {
     })
     const ctx = unsafeTestValue<PluginInput>({
       client: {
-        session: {
-          messages: async () => ({
-            data: [
-              {
-                info: { role: "assistant" },
-                parts: [
-                  {
-                    type: "text",
-                    text: [
-                      "Agent: Oracle",
-                      `<promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>`,
-                      "<task_metadata>",
-                      "session_id: ses_oracle",
-                      "</task_metadata>",
-                    ].join("\n"),
-                  },
-                ],
-              },
-            ],
-          }),
-        },
+        session: recoveredVerificationSession,
         tui,
       },
     })

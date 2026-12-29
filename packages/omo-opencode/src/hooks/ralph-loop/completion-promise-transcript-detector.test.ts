@@ -3,7 +3,8 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { detectCompletionInTranscript } from "./completion-promise-detector"
+import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { detectCompletionInSessionMessages, detectCompletionInTranscript } from "./completion-promise-detector"
 
 const temporaryDirectories: string[] = []
 
@@ -22,6 +23,38 @@ afterEach(() => {
 })
 
 describe("detectCompletionInTranscript", () => {
+  const startedAt = "2026-03-28T10:00:00.000Z"
+  const oracle = "Agent: Oracle\n\n<promise>VERIFIED</promise>"
+  test.each([
+    { name: "Oracle at cutoff", tool: "task", output: oracle, offset: 0, expected: true },
+    { name: "category fallback", tool: "task", output: oracle.replace("Oracle", "gate-verifier"), offset: 1, expected: true },
+    { name: "continued child", tool: "task", output: `${oracle}\n<task_metadata>\nsession_id: ses_continued\n</task_metadata>`, offset: 1, expected: true },
+    { name: "background Oracle result", tool: "background_output", output: oracle, offset: 1, expected: true },
+    { name: "call_omo_agent", tool: "call_omo_agent", output: oracle, offset: 1, expected: true },
+    { name: "bare background verdict", tool: "background_output", output: "<promise>VERIFIED</promise>", offset: 1, expected: false },
+    { name: "old report read during loop", tool: "read", output: oracle, offset: 1, expected: false },
+    { name: "old report found by grep", tool: "grep", output: oracle, offset: 1, expected: false },
+    { name: "tool finished before loop", tool: "task", output: oracle, offset: -1, expected: false },
+  ])("matches file and SDK verdicts for $name", async ({ tool, output, offset, expected }) => {
+    const end = Date.parse(startedAt) + offset
+    const transcriptPath = createTranscriptFile([JSON.stringify({
+      type: "tool_result", tool_name: tool, timestamp: new Date(end).toISOString(), tool_output: output,
+    })])
+    const legacyVerdict = detectCompletionInTranscript(transcriptPath, "VERIFIED", startedAt)
+    rmSync(transcriptPath)
+
+    const sdkVerdict = await detectCompletionInSessionMessages(unsafeTestValue({
+      client: { session: { messages: async () => ({ data: [{
+        info: { role: "assistant" },
+        parts: [{ type: "tool", tool, state: { status: "completed", output, time: { end } } }],
+      }] }) } },
+    }), {
+      sessionID: "parent", promise: "VERIFIED", apiTimeoutMs: 1000,
+      directory: temporaryDirectories.at(-1)!, sinceMessageIndex: 1, toolOutputSince: startedAt,
+    })
+    expect(legacyVerdict).toBe(expected)
+    expect(sdkVerdict).toBe(legacyVerdict)
+  })
   describe("#given transcript entries after loop start", () => {
     test("#when assistant content includes explicit DONE promise #then should detect completion", () => {
       // #given
