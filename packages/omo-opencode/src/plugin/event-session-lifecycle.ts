@@ -13,7 +13,7 @@ import {
   restoreBackgroundOutputConsumption,
 } from "../shared/background-output-consumption"
 import { resetMessageCursor } from "../shared"
-import { clearSessionModel, setRunningModel, setSessionModel } from "../shared/session-model-state"
+import { clearSessionModel, endRunningStep, setRunningModel, setSessionModel } from "../shared/session-model-state"
 import { clearSessionPromptParams } from "../shared/session-prompt-params-state"
 import { deleteSessionTools } from "../shared/session-tools-store"
 import { dispatchOpenClawEvent } from "../openclaw/runtime-dispatch"
@@ -179,10 +179,12 @@ export function handleMessageUpdatedSessionState(args: {
   const isCompactionMessage = agent ? isCompactionAgent(agent) : false
   const providerID = info?.providerID as string | undefined
   const modelID = info?.modelID as string | undefined
+  const messageID = info?.id as string | undefined
 
-  if (sessionID && role === "assistant" && providerID && modelID && !isCompactionMessage) {
+  if (sessionID && messageID && role === "assistant" && providerID && modelID && !isCompactionMessage) {
     const time = info?.time as { completed?: number } | undefined
-    if (time?.completed === undefined) setRunningModel(sessionID, { providerID, modelID })
+    if (time?.completed === undefined) setRunningModel(sessionID, messageID, { providerID, modelID })
+    else endRunningStep(sessionID, messageID)
   }
   if (sessionID && role === "user") {
     if (agent && !isCompactionMessage) {

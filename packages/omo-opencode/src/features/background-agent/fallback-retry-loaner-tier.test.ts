@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import * as engineModels from "../../shared/engine-models"
 import type { FallbackEntry } from "../../shared/model-requirements"
-import { clearSessionModel, setRunningModel, setSessionModel } from "../../shared/session-model-state"
+import { clearSessionModel, type SessionModel, setRunningModel, setSessionModel } from "../../shared/session-model-state"
 import type { ConcurrencyManager } from "./concurrency"
 import type { OpencodeClient, QueueItem } from "./constants"
 import { tryFallbackRetry } from "./fallback-retry-handler"
@@ -103,7 +103,7 @@ describe("a background child's fallback retry", () => {
 
   test.each([
     ["was prompted on plain", setSessionModel],
-    ["was switched to plain within its turn", setRunningModel],
+    ["was switched to plain within its turn", (id: string, model: SessionModel) => setRunningModel(id, "msg_step", model)],
   ])("leaves the tier with a parent that %s while the child ran, and the new child knows", async (_how, moveParent) => {
     setSessionModel("ses_parent", { providerID: "openai-unrestricted", modelID: "parent-model" })
     const before = await retry({ parent: "openai-unrestricted", child: "openai-unrestricted", chain: followed, engine: ENGINE })

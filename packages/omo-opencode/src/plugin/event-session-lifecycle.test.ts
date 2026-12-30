@@ -191,15 +191,38 @@ describe("what a session runs on now", () => {
   it("is its running step's model, which a provider switch sets apart from its prompt's", () => {
     update({ role: "user", ...on("openai-unrestricted") })
     expect(getCurrentModel(sessionID)).toEqual(on("openai-unrestricted"))
-    update({ role: "assistant", ...on("anthropic"), time: { created: 1 } })
+    update({ id: "msg_1", role: "assistant", ...on("anthropic"), time: { created: 1 } })
     expect(getCurrentModel(sessionID)).toEqual(on("anthropic"))
     expect(getSessionModel(sessionID)).toEqual(on("openai-unrestricted"))
 
+    update({ id: "msg_1", role: "assistant", ...on("anthropic"), time: { created: 1, completed: 2 } })
+    expect(getCurrentModel(sessionID)).toEqual(on("anthropic"))
     update({ role: "user", ...on("openai") })
-    update({ role: "assistant", ...on("anthropic"), time: { created: 1, completed: 2 } })
-    update({ role: "assistant", agent: "compaction", ...on("google"), time: { created: 3 } })
+    update({ id: "msg_1", role: "assistant", ...on("anthropic"), time: { created: 1, completed: 2 } })
+    update({ id: "msg_2", role: "assistant", agent: "compaction", ...on("google"), time: { created: 3 } })
     expect(getCurrentModel(sessionID)).toEqual(on("openai"))
     clearSessionModel(sessionID)
     expect(getCurrentModel(sessionID)).toBeUndefined()
+  })
+
+  it("does not change with a prompt that waits for the running step, until that step has ended", () => {
+    const step = (id: string, providerID: string, completed?: number) =>
+      update({ id, role: "assistant", ...on(providerID), time: { created: 1, ...(completed ? { completed } : {}) } })
+    step("msg_1", "openai")
+    update({ role: "user", ...on("openai-unrestricted") })
+    step("msg_1", "openai")
+    expect(getCurrentModel(sessionID)).toEqual(on("openai"))
+    expect(getSessionModel(sessionID)).toEqual(on("openai-unrestricted"))
+    step("msg_1", "openai", 2)
+    expect(getCurrentModel(sessionID)).toEqual(on("openai-unrestricted"))
+
+    // The prompt's own step ran elsewhere, and the step before it never ended.
+    step("msg_2", "openai")
+    update({ role: "user", ...on("openai-unrestricted") })
+    step("msg_3", "anthropic")
+    step("msg_2", "openai", 3)
+    step("msg_3", "anthropic", 4)
+    expect(getCurrentModel(sessionID)).toEqual(on("anthropic"))
+    clearSessionModel(sessionID)
   })
 })

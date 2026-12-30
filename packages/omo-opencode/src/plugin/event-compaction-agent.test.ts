@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test"
 
 import { _resetForTesting, getSessionAgent, updateSessionAgent } from "../features/claude-code-session-state"
-import { clearSessionModel, getSessionModel, setSessionModel } from "../shared/session-model-state"
+import { clearSessionModel, getCurrentModel, getSessionModel, setSessionModel } from "../shared/session-model-state"
 import { clearSessionPromptParams } from "../shared/session-prompt-params-state"
 import { createEventHandler } from "./event"
 
-function createMinimalEventHandler() {
+function createMinimalEventHandler(hook: (input: { event: { properties?: unknown } }) => Promise<void> = async () => {}) {
   return createEventHandler({
     ctx: {} as never,
     pluginConfig: {} as never,
@@ -24,7 +24,7 @@ function createMinimalEventHandler() {
       },
     } as never,
     hooks: {
-      autoUpdateChecker: { event: async () => {} },
+      autoUpdateChecker: { event: hook },
       claudeCodeHooks: { event: async () => {} },
       backgroundNotificationHook: { event: async () => {} },
       sessionNotification: async () => {},
@@ -151,4 +151,25 @@ describe("createEventHandler compaction agent filtering", () => {
       modelID: "gpt-5",
     })
   })
+})
+
+it("a step's event that a hook holds up does not overwrite the model of a newer step", async () => {
+  const sessionID = "ses_held_up_event"
+  const held = Promise.withResolvers<void>()
+  const step = (id: string, providerID: string): Parameters<ReturnType<typeof createEventHandler>>[0] => ({
+    event: {
+      type: "message.updated",
+      properties: { info: { id, sessionID, role: "assistant", agent: "atlas", providerID, modelID: "any", time: { created: 1 } } },
+    } as never,
+  })
+  const older = step("msg_1", "anthropic-unrestricted")
+  const eventHandler = createMinimalEventHandler((input) => (input.event === older.event ? held.promise : Promise.resolve()))
+
+  const holding = eventHandler(older)
+  await eventHandler(step("msg_2", "anthropic"))
+  held.resolve()
+  await holding
+
+  expect(getCurrentModel(sessionID)?.providerID).toBe("anthropic")
+  clearSessionModel(sessionID)
 })

@@ -112,6 +112,15 @@ export function createEventHandler(args: {
   }
 
   return async (input): Promise<void> => {
+    // Before anything is awaited: opencode doesn't wait for one event before it sends the next, so an older one that is
+    // held up by a hook would otherwise overwrite what a newer one said.
+    const state =
+      input.event.type === "message.updated"
+        ? handleMessageUpdatedSessionState({
+            props: input.event.properties as Record<string, unknown> | undefined,
+            noteSessionModel: modelFallbackHandler.setLastKnownModel,
+          })
+        : undefined
     pruneRecentSyntheticIdles({
       recentSyntheticIdles,
       recentRealIdles,
@@ -195,11 +204,7 @@ export function createEventHandler(args: {
       )
     }
 
-    if (event.type === "message.updated") {
-      const state = handleMessageUpdatedSessionState({
-        props,
-        noteSessionModel: modelFallbackHandler.setLastKnownModel,
-      })
+    if (state) {
       if (
         state.sessionID &&
         ((typeof state.info?.finish === "string" && state.info.finish.length > 0) || state.info?.finish === true)
