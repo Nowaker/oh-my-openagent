@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import { formatBackgroundNotice, noticeWire } from "@oh-my-opencode/utils/background-notice"
 import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
-import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedRunNotice } from "./parent-wake-run-notice"
+import { KEYED_FALLBACK_POINTER, presentRunWakeParts } from "./parent-wake-recovery-batch"
+import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 
@@ -57,6 +59,7 @@ describe("a notice whose turn went on under a newer message", () => {
     ["the turn is still running", [...start, step("msg_b", "msg_new", 21, 30)]],
     ["nothing follows a step that ended with stop although it made a tool call", stopWithTool],
     ["the answer failed", [...start, answer("msg_b", "msg_new", 21, { error: { name: "APIError" } })]],
+    ["it arrived while a step ran and only a newer message was answered", [user("msg_ask", -20), step("msg_run", "msg_ask", -10, 5), noticeRow(), user("msg_new", 3), answer("msg_b", "msg_new", 6)]],
     ["nothing replied to the notice", [noticeRow(), user("msg_new", 15), answer("msg_b", "msg_new", 21)]],
     ["the person compacted the session", [...start.slice(0, 2), ...compaction(21, false), user("msg_new", 40), answer("msg_b", "msg_new", 41)]],
     ["a later message set off the compaction", [...start.slice(0, 2), user("msg_new", 25), ...compaction(26), user("msg_continue", 40), answer("msg_b", "msg_continue", 41)]],
@@ -64,6 +67,80 @@ describe("a notice whose turn went on under a newer message", () => {
       answer("msg_summary", "msg_compact", 22, { summary: true, error: { name: "APIError" } }), user("msg_continue", 40), answer("msg_b", "msg_continue", 41)]],
   ])("stays owed when %s", (_name, history) => {
     expect(decide(history).kind).not.toBe("settled")
+  })
+
+  test("a notice that was sent and not found is not sent again while older messages were not read", () => {
+    const { key } = identifyRunWakePart(PARENT, NOTICE)
+    const input = { sessionID: PARENT, notice: NOTICE, wantsReply: true, noReply: false, tracked: false }
+
+    expect(reconcileRunNotice({ ...input, history: { messages: [], complete: true, unproven: new Set([key]) } })).toEqual({ kind: "held", reason: "receipt-history-incomplete" })
+    expect(reconcileRunNotice({ ...input, history: { messages: [], complete: true, unproven: new Set(["another"]) } }).kind).toBe("send")
+  })
+
+  test("a hidden reminder counts as read only while its batch's visible list names it", () => {
+    const other = noticeOf("0c7d2b1e-3c55-4a8f-9d55-0b1f4ee2a9a1")
+    const pointer = identifyRunWakePart(PARENT, NOTICE, recoveryPointerText(RUN))
+    const batch = (...notices: string[]) => presentRunWakeParts(notices.map((notice) => ({ notice,
+      part: identifyRunWakePart(PARENT, notice, terminalRunIDs(notice).map(recoveryPointerText).join("\n\n")) })), false)
+    const stateOf = (parts: ReturnType<typeof batch>) => storedRunNotice(pointer, [user("msg_notice", 0, parts.map((part, index) => ({ ...part, id: `prt_${index}` }))),
+      answer("msg_a", "msg_notice", 10)])
+    const own = batch(NOTICE), both = batch(NOTICE, other)
+    const hidden = own.filter(({ ignored }) => ignored), listOfOther = batch(other).filter(({ ignored }) => !ignored)
+
+    expect(stateOf(own)).toBe("consumed")
+    expect(stateOf(both)).toBe("consumed")
+    expect(stateOf(hidden)).toBe("conflicting")
+    expect(stateOf([...hidden, ...listOfOther])).toBe("conflicting")
+  })
+
+  test("a hidden reminder of a notice with a short head counts as read only while the list names its task", () => {
+    const short = (id: string) => formatBackgroundNotice({ call: "background_reminder", status: "still running", fields: [["id", id]], from: "none" })
+    const pointer = (notice: string) => identifyRunWakePart(PARENT, notice, KEYED_FALLBACK_POINTER)
+    const [a, b] = [short("bg_a"), short("bg_b")]
+    const batch = presentRunWakeParts([a, b].map((notice) => ({ notice, part: pointer(notice) })), false)
+    const stateOf = (notice: string, without = "nothing") => storedRunNotice(pointer(notice), [user("msg_notice", 0, batch.map((part, index) => ({ ...part, id: `prt_${index}`,
+      text: part.ignored ? part.text : part.text.split("\n").filter((line) => !line.includes(without)).join("\n") }))), answer("msg_a", "msg_notice", 10)], undefined, notice)
+
+    expect([a, b].map((notice) => stateOf(notice))).toEqual(["consumed", "consumed"])
+    expect([a, b].map((notice) => stateOf(notice, '"bg_a"'))).toEqual(["conflicting", "consumed"])
+  })
+
+  test("a hidden reminder that names no run counts as read only while the list names its own task", () => {
+    const legacy = (task: string) => `<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<task-id>${task}</task-id>\n<summary>Read</summary>\n</system-reminder>`
+    const [a, b, other] = [legacy("bg_a"), legacy("bg_b"), "<system-reminder>\n[MONITOR]\nThe build is through.\n</system-reminder>"] as const
+    const pointer = (notice: string) => identifyRunWakePart(PARENT, notice, KEYED_FALLBACK_POINTER)
+    const batch = presentRunWakeParts([a, b, other].map((notice) => ({ notice, part: pointer(notice) })), false)
+    const stateOf = (notice: string, without?: string, told: string | undefined = notice) => storedRunNotice(pointer(notice),
+      [user("msg_notice", 0, batch.map((part, index) => ({ ...part, id: `prt_${index}`, text: part.ignored || !without ? part.text
+        : part.text.split("\n").filter((line) => !line.includes(without)).join("\n") }))), answer("msg_a", "msg_notice", 10)], undefined, told)
+
+    expect([a, b, other].map((notice) => stateOf(notice))).toEqual(["consumed", "consumed", "consumed"])
+    expect([a, b, other].map((notice) => stateOf(notice, '"bg_a"'))).toEqual(["conflicting", "consumed", "consumed"])
+    expect([a, b, other].map((notice) => stateOf(notice, "For results without"))).toEqual(["consumed", "consumed", "conflicting"])
+    expect(storedRunNotice(pointer(a), [user("msg_notice", 0, batch.map((part, index) => ({ ...part, id: `prt_${index}` })))])).toBe("conflicting")
+  })
+
+  test("a list in the short form shows the reminders whose runs, tasks or missing name it has", () => {
+    const task = "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n<task-id>bg_a</task-id>\n</system-reminder>"
+    const nameless = "<system-reminder>\n[MONITOR]\nThe build is through.\n</system-reminder>"
+    const byRun = identifyRunWakePart(PARENT, NOTICE, recoveryPointerText(RUN))
+    const list = (...fields: [string, string][]) => {
+      const wire = noticeWire(formatBackgroundNotice({ call: "background_reminder", status: "not acted on yet", fields: fields.map(([key, value]) => [key, value, Infinity]), from: "none" }))
+      return { type: "text" as const, text: wire?.text ?? "", metadata: { backgroundNotice: wire?.mark } }
+    }
+    const stateOf = (identity: typeof byRun, notice: string, visible: ReturnType<typeof list>) => storedRunNotice(identity, [user("msg_notice", 0,
+      [{ ...runWakePromptPart(identity, false), ignored: true, synthetic: true }, visible].map((part, index) => ({ ...part, id: `prt_${index}` }))),
+      answer("msg_a", "msg_notice", 10)], undefined, notice)
+    const other = "0c7d2b1e-3c55-4a8f-9d55-0b1f4ee2a9a1"
+    const byTask = identifyRunWakePart(PARENT, task, KEYED_FALLBACK_POINTER), unnamed = identifyRunWakePart(PARENT, nameless, KEYED_FALLBACK_POINTER)
+    const whole = list(["run", `${other} ${RUN}`], ["tasks", "bg_b bg_a"], ["unnamed", "a result without an ID"])
+
+    expect(whole.text).not.toContain(RUN)
+    expect([stateOf(byRun, NOTICE, whole), stateOf(byTask, task, whole), stateOf(unnamed, nameless, whole)]).toEqual(["consumed", "consumed", "consumed"])
+    expect(stateOf(byRun, NOTICE, list(["run", other], ["tasks", "bg_b"]))).toBe("conflicting")
+    expect(stateOf(byTask, task, list(["tasks", "bg_ab bg_b"]))).toBe("conflicting")
+    expect(stateOf(unnamed, nameless, list(["tasks", "bg_a"]))).toBe("conflicting")
+    expect(stateOf(byTask, task, { ...whole, text: whole.text.replace("bg_b", "bg_c") })).toBe("conflicting")
   })
 
   test("a stored notice with changed content stays a conflict", () => {

@@ -33,7 +33,10 @@ interface SessionHydrationState {
 
 interface TranscriptHydrationClient {
   readonly session: {
-    readonly messages: (args: { readonly path: { readonly id: string } }) => Promise<{ readonly data?: unknown }>
+    readonly messages: (args: {
+      readonly path: { readonly id: string }
+      readonly query: { readonly limit: number }
+    }) => Promise<{ readonly data?: unknown }>
   }
 }
 
@@ -112,6 +115,7 @@ async function fetchTranscriptRelativePaths(
   const relativePaths = new Set<string>()
   const response = await client.session.messages({
     path: { id: sessionID },
+    query: { limit: HYDRATION_MAX_MESSAGES },
   })
   const data = Array.isArray(response.data) ? response.data : []
   const start = Math.max(0, data.length - HYDRATION_MAX_MESSAGES)

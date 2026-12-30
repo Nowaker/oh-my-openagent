@@ -152,6 +152,41 @@ describe("BackgroundManager.cancelTask cleanup", () => {
     expect(getPendingByParent(manager).get(task.parentSessionId)).toEqual(new Set([task.id]))
   })
 
+  test("#given the run ledger cannot be written #when cancelTask runs #then it reports the cancel before it throws", async () => {
+    // given
+    const manager = createBackgroundManager()
+    const task = createMockTask({ id: "task-ledger", parentSessionId: "parent-ledger", sessionId: "session-ledger" })
+    getTaskMap(manager).set(task.id, task)
+    Reflect.set(Reflect.get(manager, "taskRunRecovery") as object, "discard", () => {
+      throw new Error("ledger is read-only")
+    })
+    const reported: string[] = []
+
+    // when
+    const cancelling = manager.cancelTask(task.id, {
+      skipNotification: true,
+      onCancelled: () => reported.push(task.status),
+    })
+
+    // then
+    await expect(cancelling).rejects.toThrow("ledger is read-only")
+    expect(reported).toEqual(["cancelled"])
+  })
+
+  test("#given running task abort returns SDK error #when cancelTask runs #then it reports no cancel", async () => {
+    // given
+    const manager = createBackgroundManager(undefined, async () => ({ error: { message: "session still active" } }))
+    const task = createMockTask({ id: "task-refused", parentSessionId: "parent-refused", sessionId: "session-refused" })
+    getTaskMap(manager).set(task.id, task)
+    const reported: string[] = []
+
+    // when
+    await manager.cancelTask(task.id, { skipNotification: true, onCancelled: () => reported.push(task.status) })
+
+    // then
+    expect(reported).toEqual([])
+  })
+
   test("#given a running task #when cancelTask called with skipNotification=false #then task is also eventually removed", async () => {
     // given
     const manager = createBackgroundManager()

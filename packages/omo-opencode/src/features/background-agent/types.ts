@@ -131,8 +131,16 @@ export interface BackgroundTask {
   unansweredPromptID?: string
   /** Why the child is paused, while `pausedAt` is set. */
   pauseReason?: string
-  /** The `at` of the child's pause the parent was told about; cleared when it was told the child runs again. */
+  /** Consecutive polls on which `answerID` was the child's answer while todos were open and nothing was to prompt it */
+  openTodosWait?: { readonly answerID: string; readonly polls: number }
+  /** What the notice says of the todos that were still open when the current run was completed without them. */
+  openTodosNote?: string
+  /** The `at` of the child's pause the parent was told about; cleared once the pause is gone. */
   pausedAt?: number
+  /** The `pausedAt` of a pause that is gone while the child has not been seen running since; the parent is not told yet. */
+  unpausedFrom?: number
+  /** The `at` of a passing pause (`isPassingPause`) the child has not been seen running since; the parent is not told of it. */
+  passedPause?: number
 }
 
 export interface BackgroundTaskSnapshot {

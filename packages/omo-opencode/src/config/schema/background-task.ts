@@ -17,11 +17,11 @@ export const BackgroundTaskConfigSchema = z.object({
   modelConcurrency: z.record(z.string(), z.number().min(0)).optional(),
   maxDepth: z.number().int().min(1).optional(),
   maxLiveDescendantsPerRoot: z.number().int().min(0).optional(),
-  /** Cancel a running background task that shows no activity for this long, in milliseconds (default: 2700000 = 45 minutes, minimum: 60000 = 1 minute, 0 = never). */
+  /** Tell the parent, once per silence, that a running background task has shown no activity for this long; the task keeps running. In milliseconds (default: 2700000 = 45 minutes, minimum: 60000 = 1 minute, 0 = never). */
   staleTimeoutMs: killLimitMs(60000).optional(),
-  /** Cancel a running background task that has not reported any progress this long after it started, in milliseconds (default: 3600000 = 60 minutes, minimum: 60000 = 1 minute, 0 = never). */
+  /** The same for a running background task that has not reported any progress since it started, in milliseconds (default: 3600000 = 60 minutes, minimum: 60000 = 1 minute, 0 = never). */
   messageStalenessTimeoutMs: killLimitMs(60000).optional(),
-  /** Drop a queued or running background task whose last activity (or start, without progress) is this old, in milliseconds (default: 1800000 = 30 minutes, minimum: 300000 = 5 minutes, 0 = never). Pending parent notifications older than this are dropped with it. */
+  /** Drop a background task that has waited in the queue for this long; tell the parent, once per silence, that a running one has been idle this long without a result and with nothing left that may set it going again. In milliseconds (default: 1800000 = 30 minutes, minimum: 300000 = 5 minutes, 0 = never). Pending parent notifications older than this are dropped with it. */
   taskTtlMs: killLimitMs(300000).optional(),
   /** Timeout for tasks whose session has completely disappeared from the status registry (default: 60000 = 1 minute, minimum: 10000 = 10 seconds). When a session is gone (likely crashed), this shorter timeout is used instead of the normal stale timeout. */
   sessionGoneTimeoutMs: z.number().min(10000).optional(),

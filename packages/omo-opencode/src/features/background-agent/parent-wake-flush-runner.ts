@@ -14,7 +14,7 @@ import type { ParentWakeSessionInspector } from "./parent-wake-session-inspector
 import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
 import type { ParentWakeNotifierDeps } from "./parent-wake-notifier-types"
 import { UnchangedHistory } from "./parent-wake-history-changes"
-import { runNoticesHistoryFloor } from "./parent-wake-history-floor"
+import type { ParentReceiptHistory } from "./parent-receipt-history"
 import { isRunWakeNotice } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 
@@ -23,6 +23,7 @@ type ParentWakeFlushRunnerDeps = {
   readonly pendingQueue: ParentWakePendingQueue
   readonly dispatchedTracker: ParentWakeDispatchedTracker
   readonly sessionInspector: ParentWakeSessionInspector
+  readonly receiptHistory: ParentReceiptHistory
   readonly reconcileReceipts: (sessionID: string) => Promise<void>
   readonly isOpen: () => boolean
   readonly busyParentWakeDelayMs?: number
@@ -71,10 +72,11 @@ export class ParentWakeFlushRunner {
   /** `recheck` marks a flush a timer starts: it may skip the read of a history that has not changed. */
   async flushPendingParentWake(sessionID: string, recheck = false): Promise<void> {
     if (!this.deps.isOpen()) return
+    const { isOutdatedNotice } = this.deps.notifierDeps
+    const pendingWake = this.deps.pendingQueue.getWake(sessionID)
+    if (pendingWake && isOutdatedNotice) this.dropNotices(sessionID, pendingWake, pendingWake.notifications.filter(isOutdatedNotice))
     if (!this.deps.pendingQueue.hasWake(sessionID)) {
-      this.holdReasons.delete(sessionID)
-      this.noticeHolds.delete(sessionID)
-      this.heldRetries.delete(sessionID)
+      this.forgetHolds(sessionID)
       this.newestMessages.delete(sessionID)
       this.clearPendingParentWakeTimer(sessionID)
       await this.deps.reconcileReceipts(sessionID)
@@ -106,9 +108,9 @@ export class ParentWakeFlushRunner {
     const receiptHistory = latestWake.notifications.some(isRunWakeNotice) || latestWake.keyedNotices?.length
       ? readOnce(() => {
         revision = this.unchangedHistory?.beforeRead(sessionID)
-        return this.deps.sessionInspector.loadMessages(sessionID, true, (messages) => latestWake.notifications.every((notice) =>
+        return this.deps.receiptHistory.readForWake(sessionID, latestWake, (messages) => latestWake.notifications.every((notice) =>
           reconcileRunNotice({ sessionID, notice, history: { messages, complete: false }, wantsReply: noticeWantsReply(latestWake, notice),
-            noReply: !noticeWantsReply(latestWake, notice), tracked: false }).kind === "settled"), this.historyFloor(sessionID, latestWake))
+            noReply: !noticeWantsReply(latestWake, notice), tracked: false }).kind === "settled"))
       })
       : undefined
     if (await this.dropAdmittedWakeConsumedByParent(sessionID, latestWake)) {
@@ -224,6 +226,7 @@ export class ParentWakeFlushRunner {
       emptyAssistantTurnRetry,
       toolWaitDecision: finalToolWaitDecision,
       reportAllHeld: ({ history, held, retryAt }) => {
+        if (retryAt !== undefined) this.deps.receiptHistory.allowLook(sessionID, latestWake, retryAt)
         const pending = this.deps.pendingQueue.getWake(sessionID)
         // A notice queued during the dispatch has not been checked yet.
         if (revision === undefined || !history.complete || !pending || pending.shouldReply !== latestWake.shouldReply ||
@@ -356,11 +359,6 @@ export class ParentWakeFlushRunner {
       fingerprint(await this.deps.sessionInspector.loadNewestMessage(sessionID)) === this.newestMessages.get(sessionID)
   }
 
-  /** The pending wake's history read also settles this parent's dispatched run receipts, so its floor covers both. */
-  private historyFloor(sessionID: string, wake: PendingParentWake): number | undefined {
-    return runNoticesHistoryFloor(sessionID, [...wake.notifications, ...this.deps.dispatchedTracker.runWakeNotices(sessionID)])
-  }
-
   private async sendParentWakePrompt(
     sessionID: string,
     latestWake: PendingParentWake,
@@ -425,19 +423,17 @@ export class ParentWakeFlushRunner {
           holds.set(notice, reason)
           this.noticeHolds.set(sessionID, holds)
         },
-        readHistory: () => options.receiptHistory?.() ??
-          this.deps.sessionInspector.loadMessages(sessionID, true, undefined, this.historyFloor(sessionID, latestWake)),
+        readHistory: () => options.receiptHistory?.() ?? this.deps.receiptHistory.readForWake(sessionID, latestWake),
+        allowNextLook: () => this.deps.receiptHistory.allowLook(sessionID, latestWake),
+        readForReminders: (notices) => this.deps.receiptHistory.readForReminders(sessionID, latestWake, notices),
         dropPendingNotices: (settled) => {
-          if (settled.length > 0 && this.deps.pendingQueue.getWake(sessionID) === latestWake && latestWake.notifications === notifications) {
-            const remaining = latestWake.notifications.filter((notice) => !settled.includes(notice))
-            if (remaining.length > 0) {
-              latestWake.notifications = remaining
-              latestWake.shouldReply = remaining.some((notice) => noticeWantsReply(latestWake, notice))
-            } else this.deps.pendingQueue.deleteWake(sessionID)
+          if (this.deps.pendingQueue.getWake(sessionID) === latestWake && latestWake.notifications === notifications) {
+            this.dropNotices(sessionID, latestWake, settled)
           }
         },
         reconcileDispatched: (messages) => {
           for (const wake of this.deps.dispatchedTracker.reconcileRunWakes(sessionID, messages)) {
+            this.deps.receiptHistory.allowLook(sessionID, wake)
             this.requeueWake(sessionID, wake)
             this.schedulePendingParentWakeFlush(sessionID)
           }
@@ -446,12 +442,26 @@ export class ParentWakeFlushRunner {
       })
     } finally {
       this.deps.dispatchedTracker.clearInFlight(sessionID)
-      if (!this.deps.pendingQueue.hasWake(sessionID)) {
-        this.holdReasons.delete(sessionID)
-        this.noticeHolds.delete(sessionID)
-        this.heldRetries.delete(sessionID)
-      }
+      if (!this.deps.pendingQueue.hasWake(sessionID)) this.forgetHolds(sessionID)
     }
+  }
+
+  private forgetHolds(sessionID: string): void {
+    this.holdReasons.delete(sessionID)
+    this.noticeHolds.delete(sessionID)
+    this.heldRetries.delete(sessionID)
+  }
+
+  /** Takes notices out of a pending wake, which goes with its last one. */
+  private dropNotices(sessionID: string, wake: PendingParentWake, dropped: readonly string[]): void {
+    if (dropped.length === 0) return
+    const remaining = wake.notifications.filter((notice) => !dropped.includes(notice))
+    if (remaining.length === 0) {
+      this.deps.pendingQueue.deleteWake(sessionID)
+      return
+    }
+    wake.shouldReply = remaining.some((notice) => noticeWantsReply(wake, notice))
+    wake.notifications = remaining
   }
 
   private reportHold(sessionID: string, reason: string): void {

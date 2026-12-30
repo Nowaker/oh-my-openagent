@@ -6,7 +6,9 @@ const FAILED_REPLY_BACKOFF_MAX_MS = 60 * 60_000
 
 type RunWakeDecision =
   | { readonly kind: "settled" }
-  | { readonly kind: "held"; readonly reason: string; readonly unansweredMessageID?: string; readonly retryAt?: number }
+  | { readonly kind: "held"; readonly reason: string; readonly unansweredMessageID?: string; readonly retryAt?: number
+    /** Only that no earlier reminder is stored further back is left to show. */
+    readonly reminderUnproven?: true }
   | { readonly kind: "send"; readonly part: RunWakePart }
 
 export function reconcileRunNotice(input: {
@@ -21,7 +23,9 @@ export function reconcileRunNotice(input: {
   readonly isTrackedPart?: (key: string) => boolean
   readonly now?: number
 }): RunWakeDecision {
-  const { sessionID, notice, history: { messages, complete }, wantsReply, noReply, tracked } = input
+  const { sessionID, notice, history: { messages, complete, unproven, notices, reminderUnproven }, wantsReply, noReply, tracked } = input
+  // Queued while the history was read: what was read says nothing about it.
+  if (notices?.has(notice) === false) return { kind: "held", reason: "receipt-history-incomplete" }
   const result = identifyRunWakePart(sessionID, notice)
   const evidence: { unansweredMessageID?: string; displacedToolReply?: boolean; failedAt?: number } = {}
   const admission = storedRunNotice(result, messages, evidence)
@@ -34,7 +38,7 @@ export function reconcileRunNotice(input: {
   if (tracked && !input.recoverDisplaced && !displacedToolReply) return { kind: "held", reason: admission === "absent" ? "admission-unconfirmed" : "admitted-awaiting-consumption" }
   if (admission === "absent") {
     if (tracked || input.recoverDisplaced) return { kind: "held", reason: "admission-unconfirmed" }
-    return complete ? { kind: "send", part: result } : { kind: "held", reason: "receipt-history-incomplete" }
+    return complete && !unproven?.has(result.key) ? { kind: "send", part: result } : { kind: "held", reason: "receipt-history-incomplete" }
   }
   if (admission === "unidentified") return { kind: "held", reason: "stored-notice-identity-unverified" }
 
@@ -48,7 +52,7 @@ export function reconcileRunNotice(input: {
     for (let attempt = 0; attempt <= messages.length; attempt++) {
       const pointer = identifyRunWakePart(sessionID, notice, pointerText, attempt)
       const pointerEvidence: { unansweredMessageID?: string; explicitFailure?: boolean; failedAt?: number } = {}
-      const reply = storedRunNotice(pointer, messages, pointerEvidence)
+      const reply = storedRunNotice(pointer, messages, pointerEvidence, notice)
       if (reply !== "absent") evidence.unansweredMessageID = pointerEvidence.unansweredMessageID
       if (reply === "failed-reply") {
         failure = pointerEvidence.failedAt === undefined ? undefined : { at: pointerEvidence.failedAt, count: (failure?.count ?? 0) + 1 }
@@ -66,9 +70,10 @@ export function reconcileRunNotice(input: {
       }
       if (reply === "absent" && input.isTrackedPart?.(pointer.key)) return { kind: "held", reason: "admission-unconfirmed" }
       if (reply === "absent" && !noReply && canSendPointer) {
-        if (!complete) return { kind: "held", reason: "receipt-history-incomplete" }
+        if (!complete || unproven?.has(pointer.key)) return { kind: "held", reason: "receipt-history-incomplete" }
         const retryAt = failure && failedReplyRetryAt(failure, messages, input.now ?? Date.now())
-        return retryAt === undefined ? { kind: "send", part: pointer } : { kind: "held", reason: "failed-reply-backoff", retryAt }
+        if (retryAt !== undefined) return { kind: "held", reason: "failed-reply-backoff", retryAt }
+        return reminderUnproven?.has(notice) ? { kind: "held", reason: "receipt-history-incomplete", reminderUnproven: true } : { kind: "send", part: pointer }
       }
       const lastTurnRow = messages.findLast((row) => {
         const role = row.info?.role ?? row.role

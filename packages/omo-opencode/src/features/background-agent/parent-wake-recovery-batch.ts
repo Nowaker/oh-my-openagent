@@ -1,5 +1,5 @@
 import { createInternalAgentTextPart, withInternalNoReplyMarker } from "../../shared/internal-initiator-marker"
-import { recoveryPointerRunID, runWakePromptPart, type RunWakePart } from "./parent-wake-run-notice"
+import { listEntry, recoveryPointerRunID, runWakePromptPart, tasksIn, type RunWakePart } from "./parent-wake-run-notice"
 
 type PendingPart = { readonly notice: string; readonly part: RunWakePart }
 type PromptPart = ReturnType<typeof createInternalAgentTextPart> & {
@@ -34,11 +34,10 @@ export function presentRunWakeParts(runParts: readonly PendingPart[], noReply: b
     // Keep the old wire receipt intact for history readers, but omit it from the TUI and model input.
     parts.push({ ...prompt, synthetic: true, ignored: true })
     listIndex ??= parts.length
-    const metadata = notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "")
+    const tasks = tasksIn(notice)
     if (isFallback) {
-      const taskIDs = [...metadata.matchAll(/^<task-id>([\w-]+)<\/task-id>\r?$/gm)].flatMap(([, id]) => id ? [id] : [])
-      for (const id of taskIDs) entries.set(`task:${id}`, { kind: "task", id })
-      if (taskIDs.length === 0) entries.set("unidentified", { kind: "unidentified" })
+      for (const { id } of tasks) entries.set(`task:${id}`, { kind: "task", id })
+      if (tasks.length === 0) entries.set("unidentified", { kind: "unidentified" })
       continue
     }
     for (const runID of runIDs) {
@@ -46,20 +45,18 @@ export function presentRunWakeParts(runParts: readonly PendingPart[], noReply: b
       const key = `run:${runID}`
       const entry = entries.get(key)
       const taskIDs = entry?.kind === "run" ? entry.taskIDs : new Set<string>()
-      for (const [, taskID, id] of metadata.matchAll(/^<task-id>([\w-]+)<\/task-id>\r?\n<run-id>([^<>\r\n]+)<\/run-id>\r?$/gm)) {
-        if (taskID && id?.toLowerCase() === runID) taskIDs.add(taskID)
-      }
+      for (const task of tasks) if (task.runs.includes(runID)) taskIDs.add(task.id)
       entries.set(key, { kind: "run", id: runID, taskIDs })
     }
   }
   if (listIndex === undefined) return parts
   const lines = [...entries.values()].map((entry) => {
     switch (entry.kind) {
-      case "task": return `- background_output(task_id="${entry.id}")`
-      case "unidentified": return "- For results without a task or run ID, look for the original background task notification in the conversation history. If it is unavailable, the reminder alone does not identify the task."
+      case "task": return listEntry.task(entry.id)
+      case "unidentified": return listEntry.unnamed
       case "run": {
         const lookups = [...entry.taskIDs].map((id) => `background_output(task_id="${id}")`).join(", ")
-        return `- <resume-run-id>${entry.id}</resume-run-id>${lookups ? `: ${lookups}` : ""}`
+        return `${listEntry.run(entry.id)}${lookups ? `: ${lookups}` : ""}`
       }
       default: return entry satisfies never
     }

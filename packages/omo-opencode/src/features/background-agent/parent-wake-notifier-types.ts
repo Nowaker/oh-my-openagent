@@ -40,6 +40,8 @@ export type ParentWakeNotifierDeps = {
   readonly onPendingWakeRequeued?: (sessionID: string) => void
   readonly onScheduledFlushSettled?: (sessionID: string) => void
   readonly reserveOwnerWork?: ReserveOwnerWork
+  /** Whether a notice that still waits for its parent no longer holds; it is dropped instead of sent. */
+  readonly isOutdatedNotice?: (notice: string) => boolean
   /** Lets receipt timers skip the read of a history that has not changed; without it every check reads. */
   readonly historyChanges?: ParentHistoryChanges
 }

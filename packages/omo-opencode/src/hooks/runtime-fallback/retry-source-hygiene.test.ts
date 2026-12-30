@@ -26,6 +26,14 @@ describe("runtime fallback retry source hygiene", () => {
     expect(getLastUserRetryParts(messages)).toEqual([{ type: "text", text: "real prompt" }])
   })
 
+  test("a background notice sent again keeps the metadata that says it is one", () => {
+    const text = "[vibeterm_metadata]\ncall: background_task\nstatus: completed\n[/vibeterm_metadata]"
+    const metadata = { backgroundNotice: { head: text } }
+    const notice = { data: [{ info: { id: "notice", role: "user" }, parts: [{ type: "text", text, metadata: { ...metadata, omoParentWake: "key" } }] }] }
+    expect(getLastUserRetryParts(notice)).toEqual([{ type: "text", text, metadata }])
+    expect(resolveOriginalUserRetryMetadata(notice).parts).toEqual([{ type: "text", text, metadata }])
+  })
+
   test("retry parts skip a compaction row", () => {
     expect(
       getLastUserRetryParts({

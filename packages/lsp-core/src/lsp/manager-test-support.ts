@@ -1,9 +1,18 @@
 import { LspClient } from "./client.js"
 import { ControlledClock } from "./controlled-clock-test-support.js"
 import { LspManager } from "./manager.js"
+import type { groupMemoryMb } from "./group-memory.js"
+import type { MemoryCheck, ShortageCheck } from "./memory-check.js"
+import type { TimerProvider } from "./timer-provider.js"
 import type { ResolvedServer } from "./types.js"
 
-export const SERVER: ResolvedServer = { id: "typescript", command: ["fake-ts-ls"], extensions: [".ts"], priority: 1 }
+export const SERVER: ResolvedServer = {
+  id: "typescript",
+  command: ["fake-ts-ls"],
+  extensions: [".ts"],
+  priority: 1,
+  leavesNothingHalfWritten: true,
+}
 export const IDLE_TIMEOUT_MS = 1_000
 export const INIT_TIMEOUT_MS = 5_000
 export const REAPER_INTERVAL_MS = 100
@@ -25,10 +34,19 @@ function gate(): Gate {
 class GatedClient extends LspClient {
   readonly started = gate()
   readonly stopped = gate()
+  /** Opens when the manager ends the client to make room for another one. */
+  readonly ending = gate()
   stopCount = 0
+  endAtOnceCount = 0
   private alive = true
 
-  constructor(root: string, holdStart: boolean, holdStop: boolean, server: ResolvedServer = SERVER) {
+  constructor(
+    root: string,
+    holdStart: boolean,
+    holdStop: boolean,
+    server: ResolvedServer,
+    private readonly fakePid: number,
+  ) {
     super(root, server)
     if (!holdStart) this.started.open()
     if (!holdStop) this.stopped.open()
@@ -46,8 +64,30 @@ class GatedClient extends LspClient {
     this.alive = false
   }
 
+  override pid(): number {
+    return this.fakePid
+  }
+
+  override canKillGroup(): boolean {
+    return this.alive
+  }
+
+  override killGroup(): boolean {
+    this.endAtOnceCount += 1
+    this.ending.open()
+    return true
+  }
+
+  override async goneAfterKill(): Promise<void> {
+    await this.stop()
+  }
+
   override isAlive(): boolean {
     return this.alive
+  }
+
+  die(): void {
+    this.alive = false
   }
 
   running(): boolean {
@@ -57,9 +97,16 @@ class GatedClient extends LspClient {
 
 export interface GatedManagerOptions {
   readonly maxResidentClients?: number
+  readonly idleTimeoutMs?: number
   /** Whether the start of the n-th spawned client (0-based) waits for its gate. */
   readonly holdStart?: (index: number) => boolean
   readonly holdStops?: boolean
+  readonly memoryCheck?: MemoryCheck
+  readonly shortageCheck?: ShortageCheck
+  readonly log?: (line: string) => void
+  readonly memoryOf?: typeof groupMemoryMb
+  /** Replaces the clock's setTimeout, for timers that do not fire in time. */
+  readonly setTimeout?: TimerProvider["setTimeout"]
 }
 
 /** A real LspManager over gated fake clients, on a virtual clock that also drives its reaper. */
@@ -68,13 +115,18 @@ export function gatedManager(options: GatedManagerOptions = {}) {
   const clients: GatedClient[] = []
   const manager = new LspManager({
     maxResidentClients: options.maxResidentClients ?? 6,
-    idleTimeoutMs: IDLE_TIMEOUT_MS,
+    idleTimeoutMs: options.idleTimeoutMs ?? IDLE_TIMEOUT_MS,
     initTimeoutMs: INIT_TIMEOUT_MS,
     reaperIntervalMs: REAPER_INTERVAL_MS,
     now: clock.now,
-    timers: clock,
-    clientFactory: (root) => {
-      const client = new GatedClient(root, options.holdStart?.(clients.length) ?? false, options.holdStops ?? false)
+    timers: { ...clock, setTimeout: options.setTimeout ?? clock.setTimeout },
+    ...(options.memoryCheck === undefined ? {} : { memoryCheck: options.memoryCheck }),
+    ...(options.shortageCheck === undefined ? {} : { shortageCheck: options.shortageCheck }),
+    ...(options.log === undefined ? {} : { log: options.log }),
+    memoryOf: options.memoryOf ?? (async () => new Map()),
+    clientFactory: (root, server) => {
+      const holdStart = options.holdStart?.(clients.length) ?? false
+      const client = new GatedClient(root, holdStart, options.holdStops ?? false, server, clients.length + 1)
       clients.push(client)
       return client
     },

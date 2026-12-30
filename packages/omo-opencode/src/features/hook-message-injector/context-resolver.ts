@@ -8,13 +8,14 @@ export async function resolveMessageContext(
   sessionID: string,
   client: OpencodeClient,
   messageDir: string | null,
+  includeFirstAgent = true,
 ): Promise<{ prevMessage: StoredMessage | null; firstMessageAgent: string | null }> {
   if (isSqliteBackend()) {
-    return findMessageContextFromSDK(client, sessionID)
+    return findMessageContextFromSDK(client, sessionID, includeFirstAgent)
   }
 
   return {
     prevMessage: messageDir ? findNearestMessageWithFields(messageDir) : null,
-    firstMessageAgent: messageDir ? findFirstMessageWithAgent(messageDir) : null,
+    firstMessageAgent: messageDir && includeFirstAgent ? findFirstMessageWithAgent(messageDir) : null,
   }
 }

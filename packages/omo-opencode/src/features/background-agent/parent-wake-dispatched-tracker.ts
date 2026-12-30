@@ -1,10 +1,10 @@
 import { log } from "../../shared"
 import { TaskRunStore } from "../running-jobs/task-run-store"
 import { buildOldResultsNotificationText, tasksInNotice, type OldTaskResult } from "./background-task-notification-template"
-import { oldResultStanding } from "./old-result-standing"
+import { oldNoticeStanding, oldResultStanding } from "./old-result-standing"
 import { cloneParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { unrefTimerHandle } from "./parent-wake-timer-handle"
-import { isRunRecoveryPointer, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
+import { identifyRunWakePart, isRunRecoveryPointer, recoveryPointerRunID, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
 
@@ -78,8 +78,17 @@ export class ParentWakeDispatchedTracker {
     return [...this.runWakes.get(sessionID) ?? []].some((wake) => wake.oldReceipt)
   }
 
-  runWakeNotices(sessionID: string): string[] {
-    return [...this.runWakes.get(sessionID) ?? []].flatMap((wake) => wake.notifications)
+  heldReceipts(sessionID: string): ReadonlySet<PendingParentWake> {
+    return new Set(this.runWakes.get(sessionID))
+  }
+
+  /** When the notice itself, not a reminder of it, was first sent, by the receipts held here or kept with its wake. */
+  firstSentAt(sessionID: string, notice: string, retained: readonly ParentWakeReceipt[] = []): number | undefined {
+    const { key } = identifyRunWakePart(sessionID, notice)
+    const held = [...this.runWakes.get(sessionID) ?? []].flatMap(({ dispatchedRunPrompt, dispatchedAt }) =>
+      dispatchedRunPrompt?.key === key && dispatchedAt !== undefined ? [dispatchedAt] : [])
+    const times = [...held, ...retained.filter(({ part }) => part.key === key).map(({ dispatchedAt }) => dispatchedAt)]
+    return times.length > 0 ? Math.min(...times) : undefined
   }
 
   hasRecentRunReplyDispatch(sessionID: string): boolean {
@@ -108,16 +117,22 @@ export class ParentWakeDispatchedTracker {
     this.clearEmptyRunWakes(sessionID, receipts)
   }
 
-  reconcileRunWakes(sessionID: string, history: ParentWakeHistory | undefined, undoPending = false): PendingParentWake[] {
+  /**
+   * `undoPending` is whether the parent has an undo that is not final yet; leave it out when that was not asked. Old
+   * receipts are then left alone: a row such an undo cuts is still in the history, and its receipt must outlive it.
+   */
+  reconcileRunWakes(sessionID: string, history: ParentWakeHistory | undefined, undoPending?: boolean): PendingParentWake[] {
     const receipts = this.runWakes.get(sessionID)
     const retry: PendingParentWake[] = []
     if (!receipts) return retry
     const lost = new Map<string, OldTaskResult>()
     for (const wake of receipts) {
       const part = wake.dispatchedRunPrompt
-      if (!part) continue
+      if (wake.oldReceipt && undoPending) wake.holdReason = "parent-undo-pending"
+      if (!part || history?.receipts?.has(wake) === false) continue
       if (wake.oldReceipt) {
-        const state = history ? storedRunNotice(part, history.messages) : undefined
+        if (undoPending === undefined) continue
+        const state = history ? storedRunNotice(part, history.messages, undefined, wake.notifications[0]) : undefined
         if (!history?.complete || undoPending || state === "conflicting" || state === "unidentified" || !settleOldReceipt(sessionID, wake, history, lost)) {
           wake.holdReason = undoPending ? "parent-undo-pending" : state === "conflicting" ? "stored-notice-conflict"
             : history?.complete ? "stored-notice-identity-unverified" : "receipt-history-incomplete"
@@ -125,8 +140,9 @@ export class ParentWakeDispatchedTracker {
         continue
       }
       const evidence: { displacedToolReply?: boolean } = {}
-      const state = history ? storedRunNotice(part, history.messages, evidence) : undefined
-      const displaced = evidence.displacedToolReply && terminalRunIDs(part.text).length > 0
+      const state = history ? storedRunNotice(part, history.messages, evidence, wake.notifications[0]) : undefined
+      const displaced = evidence.displacedToolReply && !isRunRecoveryPointer(part.text) &&
+        wake.notifications.some((notice) => terminalRunIDs(notice).length > 0)
       if (state === "consumed" || (!wake.shouldReply && (state === "no-reply" || state === "reply" || state === "failed-reply"))) {
         receipts.delete(wake)
       } else if (wake.shouldReply && history?.complete &&
@@ -325,17 +341,28 @@ export class ParentWakeDispatchedTracker {
 function settleOldReceipt(sessionID: string, wake: PendingParentWake, history: ParentWakeHistory, lost: Map<string, OldTaskResult>): boolean {
   const store = new TaskRunStore()
   const runs = wake.notifications.flatMap((notice) => terminalRunIDs(notice).map((runID) => ({ runID, notice })))
-  if (runs.length === 0) return false
+  if (runs.length === 0) return settleOldNotice(sessionID, wake, history)
   for (const { runID, notice } of runs) {
     if (store.read(sessionID, runID)) continue
     const task = tasksInNotice(notice).find(({ runId }) => runId === runID)
-    const standing = oldResultStanding(sessionID, runID, history)
-    if (standing === "unseen" && !task) return false
+    const standing = oldResultStanding(sessionID, runID, history, notice)
+    // The run's record may have gone while the parent was read back to that run only.
+    if (standing === "unseen" && (!task || !history.fromStart)) return false
     if (standing === "unseen" && task) {
       lost.set(runID, { ...task, summary: `${task.summary}, first reported ${new Date(wake.dispatchedAt ?? 0).toISOString()}` })
       continue
     }
     log("[background-agent] Settled an old result without a turn:", { parentSessionID: sessionID, childSessionID: task?.sessionId, runID, reason: standing, record: false })
   }
+  return true
+}
+
+/** An old notice that is no background result has no run to look up. It is settled once its parent has it, and held while that is unproven. */
+function settleOldNotice(sessionID: string, wake: PendingParentWake, history: ParentWakeHistory): boolean {
+  const part = wake.dispatchedRunPrompt
+  if (!part || wake.notifications.some((notice) => recoveryPointerRunID(notice) !== undefined)) return false
+  const standing = oldNoticeStanding(part.key, wake.notifications[0] ?? "", history)
+  if (standing !== "visible" && standing !== "read") return false
+  log("[background-agent] Settled an old notice without a turn:", { parentSessionID: sessionID, reason: standing })
   return true
 }

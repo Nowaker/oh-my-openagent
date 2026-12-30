@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test"
+import { realpathSync } from "node:fs"
 import { join } from "node:path"
 
 import { __resetBunCommandProbeCacheForTests } from "../lsp/bun-project-checks.js"
@@ -45,6 +46,24 @@ describe("lsp_diagnostics on a directory of a Bun project", () => {
     expect(details.totalDiagnostics).toBe(1)
     expect(details.projectCommands).toEqual(["bun check"])
     expect(commandsRun(bun)).toEqual(["check --help", "check --no-pretty .", "lint --help"])
+  })
+
+  it("#given a memory check that refuses #when diagnosed #then bun check never runs and the answer is not a clean one", async () => {
+    const root = createProject({ "bun.lock": "", "src/x.ts": "" })
+    const bun = createFakeBun({ commands: ["check"] })
+    const asked: (readonly string[])[] = []
+    const memoryCheck = async (directory: string, command: readonly string[]) => {
+      asked.push([directory, ...command])
+      return "1.1 GB free"
+    }
+
+    const run = runWithRequestContext(createStandaloneMcpRequestContext({ cwd: root }), () =>
+      executeLspDiagnostics({ filePath: root }, undefined, { resolveBun: () => bun.path, memoryCheck }),
+    )
+
+    await expect(run).rejects.toThrow(/^Not confirmed clean: 1\.1 GB free$/)
+    expect(asked).toEqual([[realpathSync(root), bun.path, "check", "--no-pretty", "."]])
+    expect(commandsRun(bun)).toEqual(["check --help"])
   })
 
   it("#given a bun without lint #when diagnosed #then lint is neither run nor reported", async () => {

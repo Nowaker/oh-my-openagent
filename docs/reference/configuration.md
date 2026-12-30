@@ -508,10 +508,10 @@ Control parallel agent execution and concurrency limits. `background_task` (came
 | `providerConcurrency`       | -         | Per-provider limits (key = provider name)                             |
 | `modelConcurrency`          | -         | Per-model limits (key = `provider/model`). Overrides provider limits. |
 | `maxDepth`                  | -         | Maximum nested subagent depth (min: 1)                                |
-| `staleTimeoutMs`            | `2700000` | Cancel a running background task with no activity for this long (min: 60000, `0`: never) |
-| `messageStalenessTimeoutMs` | `3600000` | Cancel a running background task that never reported progress this long after start (min: 60000, `0`: never) |
-| `taskTtlMs`                 | `1800000` | Drop a queued or running task whose last activity is this old, with its pending notices (min: 300000, `0`: never) |
-| `sessionGoneTimeoutMs`      | `60000`   | Timeout when a task session disappears (min: 10000)                   |
+| `staleTimeoutMs`            | `2700000` | Tell the parent, once per silence, that a running background task has shown no activity for this long. The task keeps running; the parent decides whether to cancel it. Running tools and waits for a permission or an answer do not count (min: 60000, `0`: never) |
+| `messageStalenessTimeoutMs` | `3600000` | The same for a task that has not reported any progress since it started (min: 60000, `0`: never) |
+| `taskTtlMs`                 | `1800000` | Drop a task that has waited in the queue for this long, and pending notices of tasks that old. A running task is never dropped for silence: when a subagent has been idle this long without a result, and nothing is left that may set it going again (a waiting prompt, open todos, a goal, or a subagent, command or monitor of its own), the parent is told once that the task still takes a slot (min: 300000, `0`: never) |
+| `sessionGoneTimeoutMs`      | `60000`   | End a running task without activity for this long once the server says that its session no longer exists. A server that cannot be reached ends nothing (min: 10000) |
 | `taskCleanupDelayMs`        | `600000`  | Delay before terminal task and sync-child runtime state leaves memory; session history is retained (min: 60000) |
 | `syncPollTimeoutMs`         | `1800000` | Abort a foreground (`run_in_background=false`) `task` child after this long without observable activity; a foreground `call_omo_agent` waits at most this long in total, 5 minutes when unset. Time the child spends paused does not count, except in a recovery pause that nothing ends; a `task` child monitored as unstable moves to the background after 2 minutes in one pause (min: 60000, `0`: never) |
 | `syncMaxAssistantTurns`     | `300`     | Abort a foreground `task` child after this many assistant turns, as a runaway loop (`0`: no cap) |
@@ -1168,6 +1168,8 @@ Process hygiene is unconditional and has no config keys: a parent-liveness watch
 ### Runtime Fallback
 
 Auto-switches to backup models on API errors.
+
+On the OpenCode fork (versions with `-vt-`) it has no effect after a failed request: the retry reuses the message ID of the prompt, and the fork never runs a known message ID twice.
 
 **Simple configuration** (enable/disable with defaults):
 

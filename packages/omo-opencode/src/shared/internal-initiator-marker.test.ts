@@ -1,6 +1,7 @@
 /// <reference types="bun-types" />
 
 import { describe, expect, test } from "bun:test"
+import { formatBackgroundNotice, noticeWire } from "@oh-my-opencode/utils/background-notice"
 import {
   createInternalAgentContinuationTextPart,
   createInternalAgentTextPart,
@@ -18,6 +19,26 @@ import {
 } from "./internal-initiator-marker"
 
 describe("internal-initiator-marker", () => {
+  describe("a background notice marked in its metadata", () => {
+    const wire = noticeWire(formatBackgroundNotice({ call: "background_task", status: "completed", from: "subagent", fields: [["id", "bg_1"]] }))
+    const notice = (noReply?: true) => ({ type: "text", text: `${wire?.text}\n\n---\n\noutput\n${OMO_INTERNAL_NOREPLY_MARKER}`,
+      metadata: { backgroundNotice: { ...wire?.mark, ...(noReply && { noReply }) } } })
+
+    test("#given no marker in its text #when classified #then it is internal, and its output cannot say that it wants no reply", () => {
+      expect(isRealUserTextPart(notice())).toBe(false)
+      expect(isSyntheticOrInternalUserMessage({ role: "user", parts: [notice()] })).toBe(true)
+      expect(isTerminalNoReplyUserMessage({ role: "user", parts: [notice()] })).toBe(false)
+      expect(isTerminalNoReplyUserMessage({ role: "user", parts: [notice(true)] })).toBe(true)
+    })
+
+    test("#given a text that was changed since #when classified #then its old mark makes it neither internal nor no-reply", () => {
+      const changed = { ...notice(true), text: "Stop that and look at the build" }
+      expect(isRealUserTextPart(changed)).toBe(true)
+      expect(isRealUserMessage({ role: "user", parts: [changed] })).toBe(true)
+      expect(isTerminalNoReplyUserMessage({ role: "user", parts: [changed] })).toBe(false)
+    })
+  })
+
   describe("createInternalAgentTextPart", () => {
     test("#given clean text #when creating an internal agent text part #then appends exactly one marker", () => {
       // given

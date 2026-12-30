@@ -18,6 +18,10 @@ export async function resolveLatestMessageInfo(
       }),
       [] as MessageWithInfo[],
     )
+  return findLatestMessageInfo(messages)
+}
+
+export function findLatestMessageInfo(messages: MessageWithInfo[]): ResolveLatestMessageInfoResult {
   let encounteredCompaction = false
   let latestMessageWasCompaction = false
 

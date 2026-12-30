@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
+import { createOpencodeClient } from "@opencode-ai/sdk"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { handleDetectedCompletion } from "./completion-handler"
 import { continueIteration } from "./iteration-continuation"
@@ -260,5 +261,69 @@ describe("ralph-loop catch fallbacks", () => {
 
     // then
     expect(cleared).toBe(true)
+  })
+
+  test("#given the real SDK client #when the verified loop completes #then its toast reaches OpenCode", async () => {
+    // given
+    const requests: string[] = []
+    const toastSent = Promise.withResolvers<void>()
+    const { tui } = createOpencodeClient({
+      baseUrl: "http://127.0.0.1:1",
+      fetch: async (request: Request) => {
+        requests.push(`${new URL(request.url).pathname} ${(await request.json()).title}`)
+        toastSent.resolve()
+        return Response.json(true)
+      },
+    })
+    const ctx = unsafeTestValue<PluginInput>({
+      client: {
+        session: {
+          messages: async () => ({
+            data: [
+              {
+                info: { role: "assistant" },
+                parts: [
+                  {
+                    type: "text",
+                    text: [
+                      "Agent: Oracle",
+                      `<promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>`,
+                      "<task_metadata>",
+                      "session_id: ses_oracle",
+                      "</task_metadata>",
+                    ].join("\n"),
+                  },
+                ],
+              },
+            ],
+          }),
+        },
+        tui,
+      },
+    })
+
+    // when
+    await handlePendingVerification(ctx, {
+      sessionID: "session-123",
+      state: createState({
+        completion_promise: ULTRAWORK_VERIFICATION_PROMISE,
+        verification_pending: true,
+      }),
+      matchesParentSession: true,
+      matchesVerificationSession: false,
+      loopState: {
+        restartAfterFailedVerification: () => createState(),
+        clearVerificationState: () => createState(),
+        incrementIteration: () => createState({ iteration: 2 }),
+        clear: () => true,
+        setVerificationSessionID: () => createState({ verification_session_id: "ses_oracle" }),
+      },
+      directory: "/tmp",
+      apiTimeoutMs: 100,
+    })
+
+    // then
+    await toastSent.promise
+    expect(requests).toEqual(["/tui/show-toast ULTRAWORK LOOP COMPLETE!"])
   })
 })

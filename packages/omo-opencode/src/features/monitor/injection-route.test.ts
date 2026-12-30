@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { formatBackgroundNotice, noticeWire } from "@oh-my-opencode/utils/background-notice"
 
 import { HOST_NOTICE_SINK_KEY, hostNoticeSink, type HostNoticeInput, type HostNoticeResult } from "./host-notice"
 import { MonitorOutputInjector } from "./output-injector"
@@ -23,7 +24,7 @@ type DispatchCall = {
 type FakeMessage = {
   role?: string
   time?: { created?: unknown }
-  parts?: Array<{ type?: string; text?: string; synthetic?: boolean; content?: unknown; state?: { status?: unknown } }>
+  parts?: Array<{ type?: string; text?: string; synthetic?: boolean; metadata?: unknown; content?: unknown; state?: { status?: unknown } }>
 }
 
 type ScheduledFlush = {
@@ -789,6 +790,28 @@ describe("MonitorOutputInjector after a mid-turn prompt timed out", () => {
     // then
     expect(offered).toEqual([])
     expect(harness.calls).toHaveLength(1)
+    expect(harness.injector.getPendingBatches(record.id)).toEqual([])
+  })
+
+  const notice = (call: "vibeterm_monitor_event" | "background_task") => formatBackgroundNotice({ call, status: "event", from: "program",
+    fields: [["id", "mon_route"], ["batch", "17"]], body: "matched-17" })
+  const marked = (text: string) => ({ type: "text", text: noticeWire(text)?.text, metadata: { backgroundNotice: noticeWire(text)?.mark } })
+
+  test.each([
+    ["the notice itself, marked as one", marked(notice("vibeterm_monitor_event")), []],
+    ["an example of it that a person pasted", { type: "text", text: notice("vibeterm_monitor_event") }, ["monitor-output:mon_route:batch-17"]],
+    ["another call's notice with the same id and batch", marked(notice("background_task")), ["monitor-output:mon_route:batch-17"]],
+  ])("#given the history holds %s #then only a proven notice of the batch stops it from being offered", async (_what, part, expected) => {
+    // given
+    const { record, harness, offered } = await timedOutThenIdle()
+    harness.setMessages([{ role: "user", time: { created: 1_001 }, parts: [part] }])
+
+    // when
+    harness.setNow(16_000)
+    await harness.scheduledFlushes.at(-1)?.operation()
+
+    // then
+    expect(offered).toEqual(expected)
     expect(harness.injector.getPendingBatches(record.id)).toEqual([])
   })
 

@@ -506,9 +506,9 @@ describe("handleAtlasSessionIdle completion nudge", () => {
       client: {
         session: {
           promptAsync: promptAsyncMock,
-          // Only the read of the last turn asks for a number of messages.
-          messages: async (request: { query?: { limit?: number } }) =>
-            request.query?.limit === undefined || readable ? { data: [] } : { error: { name: "UnknownError" } },
+          // Only the read of the last turn fails; the gate's own read, which carries a signal, does not.
+          messages: async (request: { signal?: AbortSignal }) =>
+            request.signal !== undefined || readable ? { data: [] } : { error: { name: "UnknownError" } },
         },
       },
     })

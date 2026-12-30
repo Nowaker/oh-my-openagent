@@ -3,8 +3,13 @@ import { describe, expect, test } from "bun:test"
 import { OMO_INTERNAL_INITIATOR_MARKER } from "../shared"
 import { createChatHeadersHandler } from "./chat-headers"
 
+const HEAD = "[vibeterm_metadata]\ncall: background_task\nstatus: completed\n[/vibeterm_metadata]"
+
 describe("createChatHeadersHandler", () => {
-  test("sets x-initiator=agent for Copilot internal marker messages", async () => {
+  test.each([
+    ["internal marker messages", { text: `notification\n${OMO_INTERNAL_INITIATOR_MARKER}` }],
+    ["background notices", { text: HEAD, metadata: { backgroundNotice: { head: HEAD } } }],
+  ])("sets x-initiator=agent for Copilot %s", async (_what, part) => {
     const handler = createChatHeadersHandler({
       ctx: {
         client: {
@@ -14,7 +19,7 @@ describe("createChatHeadersHandler", () => {
                 parts: [
                   {
                     type: "text",
-                    text: `notification\n${OMO_INTERNAL_INITIATOR_MARKER}`,
+                    ...part,
                   },
                 ],
               },

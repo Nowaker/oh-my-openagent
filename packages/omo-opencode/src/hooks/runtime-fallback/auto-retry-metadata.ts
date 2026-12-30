@@ -1,11 +1,12 @@
 import { isRecord } from "@oh-my-opencode/utils"
+import { noticeMetadata, type NoticeMark } from "@oh-my-opencode/utils/background-notice"
 import { extractSessionMessages } from "./session-messages"
 import { hasCompactionPart } from "../../shared/compaction-marker"
 import { hasRuntimeFallbackRetryMarker, hasSubstantivePromptText } from "../../shared/runtime-fallback-retry-marker"
 import { log } from "../../shared/logger"
 import { parseStoredPromptOrigin, type PromptOrigin } from "../../shared/prompt-origin"
 
-export type RetryPromptPart = { type: "text"; text: string; id?: string }
+export type RetryPromptPart = { type: "text"; text: string; id?: string; metadata?: { backgroundNotice: NoticeMark } }
 
 type UserRetryPartRecord = Record<string, unknown> & { type: "text"; text: string }
 
@@ -56,6 +57,7 @@ export function resolveOriginalUserRetryMetadata(messagesResponse: unknown): {
       type: "text" as const,
       text: part["text"],
       ...(typeof part["id"] === "string" ? { id: part["id"] } : {}),
+      ...noticeMetadata(part),
     }))
 
   const latestUser = messages?.findLast((message) => message.info?.role === "user")

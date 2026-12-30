@@ -6,7 +6,7 @@ import { createFallbackState, isModelInCooldown, stringifyRuntimeModelWithVarian
 import { buildRetryModelPayload } from "./retry-model-payload"
 import { resolveRuntimeModelSettings } from "./runtime-model-settings"
 import { getSessionAgent } from "../../features/claude-code-session-state"
-import { hasInternalInitiatorMarker } from "../../shared/internal-initiator-marker"
+import { isInternalTextPart } from "../../shared/internal-initiator-marker"
 import {
   hasRuntimeFallbackRetryMarker,
   isRuntimeFallbackRetryTextParts,
@@ -32,7 +32,7 @@ function isHumanPromptParts(parts: unknown): boolean {
     if (typeof part !== "object" || part === null || (part as { type?: unknown }).type !== "text") continue
     const text = (part as { text?: unknown }).text
     if (typeof text !== "string" || text.trim().length === 0) continue
-    if (hasInternalInitiatorMarker(text) || hasRuntimeFallbackRetryMarker(text)) return false
+    if (isInternalTextPart(part) || hasRuntimeFallbackRetryMarker(text)) return false
     // Automated prompts can be marker-less (reissueCompactionContinue sends only metadata.compaction_continue),
     // while human prompts can carry synthetic attachment parts: skip the part, not the whole message.
     if (isAutomatedPromptPart(part)) continue

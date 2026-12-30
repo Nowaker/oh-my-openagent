@@ -76,8 +76,8 @@ function goalHookWithReads(
   const prompts: string[] = []
   /** The retries the hook scheduled, in order; a test runs each one itself. */
   const retries: Array<{ readonly delayMs: number; readonly run: () => Promise<void> }> = []
-  /** The limits the hook read the last turn with; the gate reads without one. */
-  const limits: number[] = []
+  /** The limits the hook read the last turn with. The gate's own reads, which carry a signal, are left out. */
+  const limits: Array<number | undefined> = []
   let reads = 0
   let cancelledRetries = 0
   const ctx = {
@@ -85,9 +85,9 @@ function goalHookWithReads(
     client: {
       session: {
         ...(options.status && { status: async () => ({ data: { s1: options.status?.() } }) }),
-        messages: async (request: { query?: { limit?: number } }) => {
+        messages: async (request: { query?: { limit?: number }; signal?: AbortSignal }) => {
           const limit = request.query?.limit
-          if (limit !== undefined) limits.push(limit)
+          if (request.signal === undefined) limits.push(limit)
           const history = historyAt(reads++, hook)
           return { data: limit === undefined ? history : history.slice(-limit) }
         },

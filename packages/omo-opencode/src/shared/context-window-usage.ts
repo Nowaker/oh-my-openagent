@@ -2,7 +2,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import { resolveActualContextLimit, type ContextLimitModelCacheState } from "./context-limit-resolver"
 import type { ContextWindowUsage, ContextWindowUsageClient } from "./dynamic-truncator-types"
 import { log } from "./logger"
-import { normalizeSDKResponse } from "./normalize-sdk-response"
+import { includesAssistantMessage, readRecentSessionMessages } from "./recent-session-messages"
 
 // Hard ceiling on how long `session.messages()` is allowed to block inside
 // `fetchContextWindowUsage`. Without it, a stuck OpenCode RPC (observed when
@@ -27,7 +27,7 @@ interface AssistantMessageInfo {
 }
 
 interface MessageWrapper {
-  info: { role: string } & Partial<AssistantMessageInfo>
+  info: { id?: string; role: string } & Partial<AssistantMessageInfo>
 }
 
 const usageCacheByClient = new WeakMap<object, Map<string, Map<string, Promise<ContextWindowUsage | null>>>>()
@@ -129,14 +129,10 @@ async function fetchContextWindowUsage(
 ): Promise<ContextWindowUsage | null> {
   const fetchTimeoutMs = contextWindowUsageFetchTimeoutMsForTesting ?? DEFAULT_CONTEXT_WINDOW_USAGE_FETCH_TIMEOUT_MS
   try {
-    const response = await withFetchTimeout(
-      ctx.client.session.messages({
-        path: { id: sessionID },
-      }),
+    const messages = await withFetchTimeout(
+      readRecentSessionMessages<MessageWrapper>(ctx.client, { sessionID }, includesAssistantMessage),
       fetchTimeoutMs,
     )
-
-    const messages = normalizeSDKResponse(response, [] as MessageWrapper[], { preferResponseOnMissingData: true })
 
     const assistantMessages = messages
       .filter((m) => m.info.role === "assistant")

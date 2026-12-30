@@ -1,4 +1,4 @@
-import { hasInternalInitiatorMarker, isRecord } from "../../shared"
+import { isInternalTextPart, isRecord } from "../../shared"
 
 export const SESSION_NEXT_EVENT_PREFIX = "session.next."
 
@@ -11,6 +11,7 @@ export interface MessagePartInfo {
   readonly tool: string | undefined
   readonly text: string | undefined
   readonly synthetic: boolean | undefined
+  readonly metadata?: Record<string, unknown>
   readonly input: Record<string, unknown> | undefined
   readonly state:
     | {
@@ -75,6 +76,7 @@ function buildPartInfo(
       getStringField(fallback, "text") ??
       getStringField(fallback, "delta"),
     synthetic: getBooleanField(source, "synthetic") ?? getBooleanField(fallback, "synthetic"),
+    metadata: getRecordField(source, "metadata"),
     input: getRecordField(source, "input") ?? getRecordField(fallback, "input"),
     state: resolveState(source) ?? resolveState(fallback),
     field: getStringField(source, "field") ?? getStringField(fallback, "field"),
@@ -183,5 +185,5 @@ export function isInternalInitiatorTextPart(partInfo: MessagePartInfo | undefine
   if (partInfo.type !== "text" && partInfo.field !== "text") return false
 
   const text = partInfo.text ?? partInfo.delta
-  return typeof text === "string" && hasInternalInitiatorMarker(text)
+  return isInternalTextPart({ type: "text", text, metadata: partInfo.metadata })
 }

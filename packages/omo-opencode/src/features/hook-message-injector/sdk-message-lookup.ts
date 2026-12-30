@@ -1,6 +1,6 @@
 import { isCompactionMessage } from "../../shared/compaction-marker"
 import { log } from "../../shared/logger"
-import { normalizeSDKResponse } from "../../shared/normalize-sdk-response"
+import { readOldestSessionValue, scanSessionMessagePages } from "../../shared/recent-session-messages"
 import type { StoredMessage, ToolPermission } from "./types"
 
 export type OpencodeClient = {
@@ -15,6 +15,7 @@ export type OpencodeClient = {
 export interface SDKMessage {
   readonly id?: string
   readonly info?: {
+    readonly id?: string
     readonly agent?: string
     readonly model?: {
       readonly providerID?: string
@@ -55,41 +56,7 @@ function convertSDKMessageToStoredMessage(msg: SDKMessage): StoredMessage | null
   }
 }
 
-/**
- * How many of the newest messages `findNearestMessageWithFieldsFromSDK` reads
- * before it falls back to the whole session. Every assistant turn carries an
- * agent and a model, so the answer is almost always in the last few messages,
- * while a long-lived session's full history runs to tens of MB: 83 MB and
- * 3-10 s per fetch was measured on a 6,600-message coordinator session, paid
- * twice per tool call by Atlas's orchestrator check.
- */
-export const NEAREST_MESSAGE_RECENT_WINDOW = 50
-
-export async function fetchSDKMessages(
-  client: OpencodeClient,
-  sessionID: string,
-  options: { readonly limit?: number } = {},
-): Promise<SDKMessage[] | null> {
-  try {
-    const response = await client.session.messages(
-      options.limit === undefined
-        ? { path: { id: sessionID } }
-        : { path: { id: sessionID }, query: { limit: options.limit } },
-    )
-    const emptyMessages: SDKMessage[] = []
-    const normalized = normalizeSDKResponse(response, emptyMessages, { preferResponseOnMissingData: true })
-    return Array.isArray(normalized) ? normalized : emptyMessages
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error)
-    log("[hook-message-injector] SDK message fetch failed", {
-      sessionID,
-      error: errorMessage,
-    })
-  }
-  return null
-}
-
-function newestFirst(messages: readonly SDKMessage[]): { readonly stored: StoredMessage | null }[] {
+function newestFirst(messages: readonly SDKMessage[]) {
   return messages
     .map((message) => ({
       stored: convertSDKMessageToStoredMessage(message),
@@ -99,34 +66,42 @@ function newestFirst(messages: readonly SDKMessage[]): { readonly stored: Stored
     .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
 }
 
-function findNewestCompleteMessage(
-  sortedMessages: readonly { readonly stored: StoredMessage | null }[],
-): StoredMessage | null {
-  for (const message of sortedMessages) {
-    const stored = message.stored
-    if (stored?.agent && stored.model?.providerID && stored.model?.modelID) {
-      return stored
-    }
-  }
-  return null
+function findNewestCompleteMessage(sortedMessages: ReturnType<typeof newestFirst>) {
+  return sortedMessages.find(({ stored }) => stored?.agent && stored.model?.providerID && stored.model?.modelID)
 }
 
-export function findNearestMessageWithFieldsFromMessages(messages: readonly SDKMessage[]): StoredMessage | null {
-  const sortedMessages = newestFirst(messages)
+export function findNewestUsefulSDKMessage(messages: readonly SDKMessage[]) {
+  return newestFirst(messages).find(({ stored }) => stored?.agent || stored?.model)
+}
 
-  const complete = findNewestCompleteMessage(sortedMessages)
-  if (complete) {
-    return complete
-  }
+export async function readNearestSDKContext(client: OpencodeClient, sessionID: string, caller: string) {
+  let complete: ReturnType<typeof newestFirst>[number] | undefined
+  let partial: typeof complete
+  let completeHistory: SDKMessage[] | undefined
+  const precedes = (left: NonNullable<typeof complete>, right: typeof complete): boolean =>
+    right === undefined || left.createdAt > right.createdAt ||
+    (left.createdAt === right.createdAt && left.id.localeCompare(right.id) >= 0)
 
-  for (const message of sortedMessages) {
-    const stored = message.stored
-    if (stored?.agent || (stored?.model?.providerID && stored?.model?.modelID)) {
-      return stored
+  await scanSessionMessagePages<SDKMessage>(client, { sessionID, caller }, (page, { atEnd, firstPage }) => {
+    if (firstPage) {
+      complete = undefined
+      partial = undefined
+      completeHistory = atEnd ? page : undefined
     }
-  }
+    const sorted = newestFirst(page)
+    const full = findNewestCompleteMessage(sorted)
+    const useful = sorted.find(({ stored }) => stored?.agent || stored?.model)
+    if (full && precedes(full, complete)) complete = full
+    if (useful && precedes(useful, partial)) partial = useful
+    if (complete && complete.createdAt > (page[0]?.info?.time?.created ?? Number.NEGATIVE_INFINITY)) return "stop"
+  })
 
-  return null
+  return { prevMessage: complete?.stored ?? partial?.stored ?? null, completeHistory }
+}
+
+export async function readFirstSDKAgent(client: OpencodeClient, sessionID: string, caller: string): Promise<string | null> {
+  return await readOldestSessionValue<SDKMessage, string>(client, { sessionID, caller },
+    (messages) => findFirstMessageWithAgentFromMessages(messages) ?? undefined) ?? null
 }
 
 export function findFirstMessageWithAgentFromMessages(messages: readonly SDKMessage[]): string | null {
@@ -153,25 +128,22 @@ export async function findNearestMessageWithFieldsFromSDK(
   client: OpencodeClient,
   sessionID: string,
 ): Promise<StoredMessage | null> {
-  // The newest message carrying both an agent and a model wins outright, so
-  // finding one in the newest window gives exactly the full-history answer.
-  // Only a window without one needs the whole session: the partial-field
-  // fallback must see every message to pick the same one it always did.
-  const recent = await fetchSDKMessages(client, sessionID, { limit: NEAREST_MESSAGE_RECENT_WINDOW })
-  if (recent) {
-    const complete = findNewestCompleteMessage(newestFirst(recent))
-    if (complete) {
-      return complete
-    }
+  try {
+    return (await readNearestSDKContext(client, sessionID, "findNearestMessageWithFieldsFromSDK")).prevMessage
+  } catch (error) {
+    log("[findNearestMessageWithFieldsFromSDK] SDK message fetch failed", { sessionID, error: String(error) })
+    return null
   }
-  const messages = await fetchSDKMessages(client, sessionID)
-  return messages ? findNearestMessageWithFieldsFromMessages(messages) : null
 }
 
 export async function findFirstMessageWithAgentFromSDK(
   client: OpencodeClient,
   sessionID: string,
 ): Promise<string | null> {
-  const messages = await fetchSDKMessages(client, sessionID)
-  return messages ? findFirstMessageWithAgentFromMessages(messages) : null
+  try {
+    return await readFirstSDKAgent(client, sessionID, "findFirstMessageWithAgentFromSDK")
+  } catch (error) {
+    log("[findFirstMessageWithAgentFromSDK] SDK message fetch failed", { sessionID, error: String(error) })
+    return null
+  }
 }

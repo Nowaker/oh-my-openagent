@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { unsafeTestValue } from "../../../../test-support/unsafe-test-value"
 import { createPluginInterface } from "../plugin-interface"
+import { readAutoSwitchContext } from "./auto-switch"
 import { clearSessionAgent, getSessionAgent, updateSessionAgent } from "../features/claude-code-session-state"
 import { ContextCollector, createContextInjectorMessagesTransformHook } from "../features/context-injector"
 import { getAgentDisplayName } from "../shared/agent-display-names"
@@ -138,6 +139,50 @@ test.each(["medium", "high", "xhigh", "max"])(
     }
   },
 )
+
+test.each([
+  ["the pinned versions", "claude-opus-5-6", "gpt-6.2-sol"],
+  ["later versions of both families", "claude-opus-6", "gpt-7-sol"],
+])("allows both directions at %s, and refuses a version that is not registered", async (_name, opus, sol) => {
+  const api = createOwner()
+  const sisyphus = { ...source, modelID: opus }
+  const hephaestus = { ...target, modelID: sol, variant: "medium" }
+  await api.config?.({
+    agent: { [sisyphus.agent]: configuredAgent(sisyphus), [hephaestus.agent]: configuredAgent(hephaestus) },
+  })
+
+  expect(await prepareFor(api, { ...prepare, source: sisyphus, target: hephaestus })).toBe("allow")
+  expect(await prepareFor(api, { ...prepare, source: hephaestus, target: sisyphus })).toBe("allow")
+  const staleOpus = { ...sisyphus, modelID: "claude-opus-5-5" }
+  const staleSol = { ...hephaestus, modelID: "gpt-6.1-sol" }
+  expect(await prepareFor(api, { ...prepare, source: hephaestus, target: staleOpus })).toBe("deny")
+  expect(await prepareFor(api, { ...prepare, source: sisyphus, target: staleSol })).toBe("deny")
+})
+
+test.each([
+  ["a Claude model that is not Opus", "claude-sonnet-5-6"],
+  ["a longer name that starts like Opus", "claude-opus-5-6-custom"],
+  ["a profile-pinned Opus", "seat/claude-opus-5-6"],
+])("refuses %s even when it is Sisyphus's registered pin, and reads no context from it", async (_name, modelID) => {
+  const api = createOwner()
+  const sisyphus = { ...source, modelID }
+  await api.config?.({ agent: { [source.agent]: configuredAgent(sisyphus), [target.agent]: configuredAgent(target) } })
+
+  expect(await prepareFor(api, { ...prepare, source: sisyphus })).toBe("deny")
+  expect(await prepareFor(api, { ...prepare, source: target, target: sisyphus })).toBe("deny")
+  expect(readAutoSwitchContext({ autoSwitch: { version: 1, preferred: target, effective: sisyphus } })).toBeUndefined()
+})
+
+test("reads the context of a switch between any versions of the two families, and of no other model", () => {
+  const context = (preferred: typeof source, effective: typeof source) =>
+    readAutoSwitchContext({ autoSwitch: { version: 1, preferred, effective } })
+  const opus = { ...source, modelID: "claude-opus-5-6" }
+  expect(context(opus, target)?.effective).toEqual(target)
+  expect(context(target, opus)?.effective).toEqual(opus)
+  for (const modelID of ["gpt-6.3-astra", "gpt-6.2-sol-fast", "gpt-6.2-solar", "seat/gpt-6.2-sol"]) {
+    expect(context(opus, { ...target, modelID })).toBeUndefined()
+  }
+})
 
 test("refuses sessions with unqualified pending context without consuming it or disabling a sibling session", async () => {
   const collector = new ContextCollector()

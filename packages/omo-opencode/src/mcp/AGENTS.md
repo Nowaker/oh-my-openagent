@@ -25,6 +25,7 @@ Tier 1 of the three-tier MCP system. Built-ins are created by `createBuiltinMcps
 - OpenCode supplies exactly three ordered project config paths to the standalone MCP translator: `<cwd>/.opencode/lsp.json`, `<cwd>/.omo/lsp.json`, and `<cwd>/.omo/lsp-client.json`.
 - The user-level inputs are OpenCode config paths: `$XDG_CONFIG_HOME/opencode/lsp.json` for server config and `$XDG_CONFIG_HOME/opencode/lsp-install-decisions.json` for install decisions. The MCP context advertises `installDecisionTool: true`.
 - The shared daemon runtime is configured only through `OMO_LSP_DAEMON_DIR`, or the paired `OMO_LSP_DAEMON_CLI` plus `OMO_LSP_DAEMON_VERSION` override. Source mode runs `packages/lsp-daemon/src/cli.ts` with Bun and sets the paired override; dist mode resolves the public `@code-yeongyu/lsp-daemon/cli` export rather than deep-running generated daemon files.
+- `OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND`, when OpenCode's environment has it, is passed on in the entry; see `packages/lsp-tools-mcp/README.md`.
 
 ## THREE-TIER SYSTEM
 

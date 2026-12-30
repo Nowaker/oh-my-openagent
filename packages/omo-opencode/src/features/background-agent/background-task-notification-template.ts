@@ -1,3 +1,4 @@
+import { isBackgroundNotice, noticeJobs } from "@oh-my-opencode/utils/background-notice"
 import { type EndedEarly, endedEarlyNote } from "./session-stopped-on-error"
 import type { BackgroundTaskAttempt, BackgroundTaskStatus } from "./types"
 
@@ -11,6 +12,8 @@ export interface BackgroundTaskNotificationTask {
   status: BackgroundTaskStatus
   error?: string
   attempts?: BackgroundTaskAttempt[]
+  /** What to say of todos the child left open when it ended its turn. */
+  openTodosNote?: string
 }
 
 /** The child's final answer, already cut to the notification cap. */
@@ -87,6 +90,22 @@ export interface BackgroundTaskNotificationInput {
   grouped?: boolean
 }
 
+const MAX_NAMED_TODOS = 5
+const MAX_TODO_LENGTH = 200
+
+/** What a notice says of the todos a child left open, given in the child's words. */
+export function openTodosNote(todos: readonly string[] | "unreadable"): string {
+  if (todos === "unreadable") {
+    return "The child ended its turn, and nothing set it going again. The todo list could not be read, so some of it may still be open: check that its result is complete."
+  }
+  const named = todos.slice(0, MAX_NAMED_TODOS).map((todo) => {
+    const line = todo.replace(/\s+/g, " ").trim()
+    return `"${line.length > MAX_TODO_LENGTH ? `${line.slice(0, MAX_TODO_LENGTH - 1)}…` : line}"`
+  })
+  const more = todos.length > MAX_NAMED_TODOS ? ` and ${todos.length - MAX_NAMED_TODOS} more` : ""
+  return `The child ended its turn with ${todos.length} open todo${todos.length === 1 ? "" : "s"}, and nothing set it going again: ${named.join(", ")}${more}. It may have finished without ticking them off, or something is missing: compare them with its result.`
+}
+
 function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
   const { task, duration, statusText, result, usage, answeredPrompts = 0 } = input
   const status = statusText.toLowerCase()
@@ -102,6 +121,7 @@ function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
       ? [`<note>The child answered ${answeredPrompts} prompts in this run, and the result is only its answer to the last one. Read the others with background_output(task_id="${task.id}", full_session=true).</note>`]
       : []),
     ...(result?.ended ? [`<note>${endedEarlyNote(result.ended)}</note>`] : []),
+    ...(task.openTodosNote ? [`<note>${task.openTodosNote}</note>`] : []),
     `<usage>${formatUsage(duration, usage)}</usage>`,
   ]
 }
@@ -130,6 +150,9 @@ export interface OldTaskResult {
 
 export const OLD_RESULTS_LIST_LINE = "These background tasks ended over a day ago, and you may not have seen their results. Read the ones you still need; nothing is required for the rest."
 
+/** How such a list opens in the form of `utils/background-notice`. */
+export const OLD_RESULTS_STATUS = "ended over a day ago, you may not have seen the results"
+
 /** Results an earlier process left, as one list. The run IDs let recovery settle every run by this one notice. */
 export function buildOldResultsNotificationText(results: readonly OldTaskResult[]): string {
   const entries = results.map((result) => `<task-notification>
@@ -150,6 +173,10 @@ const TASK_FIELDS = /^<task-id>([\w-]+)<\/task-id>\r?\n<run-id>([^<>\r\n]+)<\/ru
 
 /** The tasks a stored notice names, for a run whose own record is gone. */
 export function tasksInNotice(notice: string): OldTaskResult[] {
+  if (isBackgroundNotice(notice)) {
+    return noticeJobs(notice).flatMap(({ id, runs, fields }) => runs.map((runId) => ({ taskId: id, runId,
+      ...(fields.session ? { sessionId: fields.session } : {}), summary: fields.task ?? id })))
+  }
   return [...notice.replace(/<(result|error)>[\s\S]*?<\/\1>/g, "").matchAll(TASK_FIELDS)].flatMap(([, taskId, runId, sessionId, summary]) =>
     taskId && runId && summary !== undefined ? [{ taskId, runId: runId.toLowerCase(), ...(sessionId ? { sessionId } : {}), summary }] : [])
 }

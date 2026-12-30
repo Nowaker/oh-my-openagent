@@ -5,6 +5,7 @@ import {
   hideBackgroundCompactions,
   isBackgroundCompacted,
 } from "./background-compaction"
+import { scanSessionMessagePages } from "./recent-session-messages"
 
 const sessionID = "ses_background"
 const prompt = { info: { id: "msg_1", role: "user" }, parts: [{ type: "text", text: "go" }] }
@@ -65,7 +66,7 @@ function engine(history: readonly Row[], failFrom = Infinity) {
         const end =
           query.before === undefined ? history.length : history.findIndex((row) => row.info.id === query.before)
         const start = query.limit === undefined ? 0 : Math.max(0, end - query.limit)
-        const headers = start > 0 ? { "x-next-cursor": history[start]?.info.id ?? "" } : undefined
+        const headers = start > 0 ? { "x-next-cursor": history[start]?.info.id ?? "" } : { "x-total-count": String(history.length) }
         return { data: history.slice(start, end), error: undefined, response: new Response(null, { headers }) }
       },
     },
@@ -77,11 +78,23 @@ function engine(history: readonly Row[], failFrom = Infinity) {
     })
     return { ids: idsOf(data), error, cursor: response.headers.get("x-next-cursor") }
   }
-  return { asked, read }
+  return { asked, client, read }
 }
 
 describe("a limited page that held a background compaction", () => {
   const [a, b, c, d] = ["a", "b", "c", "d"].map(plain) as [Row, Row, Row, Row]
+
+  test("an unresolved lookup reaches the raw total without loading full history or seeing hidden rows", async () => {
+    const tail = Array.from({ length: 55 }, (_, index) => plain(`row-${index}`))
+    const { asked, client } = engine([a, ...tail.slice(0, 10), ...pair("hidden"), ...tail.slice(10)])
+    const seen: string[] = []
+    const outcome = await scanSessionMessagePages<Row>(client, { sessionID, caller: "test" }, (page) => {
+      seen.unshift(...idsOf(page))
+    })
+    expect(outcome).toBe("end")
+    expect(asked).toEqual([{ limit: 50 }, { limit: 2, before: "row-7" }, { limit: 50, before: "row-5" }])
+    expect(seen).toEqual(idsOf([a, ...tail]))
+  })
 
   test.each([
     { name: "limit 1, the pair newest", history: [a, b, ...pair("p")], limit: 1, ids: ["b"], cursor: "b" },

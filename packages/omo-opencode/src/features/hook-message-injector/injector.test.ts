@@ -321,6 +321,21 @@ describe("findNearestMessageWithFields JSON backend ordering", () => {
 })
 
 describe("findFirstMessageWithAgentFromSDK", () => {
+  it("stops at the first proven oldest page with a non-compaction agent", async () => {
+    const rows = Array.from({ length: 600 }, (_, index) => ({
+      info: { id: `msg_${index}`, time: { created: index }, agent: index === 1 ? "plan" : "build" },
+      parts: index === 0 ? [{ type: "compaction" }] : [],
+    }))
+    const messages = vi.fn(async ({ query }: { query?: { limit?: number; order?: string } }) => ({
+      data: query?.order === "asc" ? rows.slice(0, query.limit) : rows,
+      response: { headers: new Headers({
+        "x-next-cursor": "cursor-oldest", link: '<http://localhost/messages?after=cursor-oldest>; rel="next"',
+      }) },
+    }))
+    expect(await findFirstMessageWithAgentFromSDK({ session: { messages } }, "ses_123")).toBe("plan")
+    expect(messages.mock.calls).toEqual([[{ path: { id: "ses_123" }, query: { limit: 50, order: "asc" } }]])
+  })
+
   it("returns agent from first message", async () => {
     const mockClient = createMockClient([{ info: { agent: "first-agent" } }, { info: { agent: "second-agent" } }])
 
@@ -439,6 +454,56 @@ describe("findMessageContextFromSDK", () => {
       firstMessageAgent: "first-agent",
     })
     expect(messagesMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])("uses only the necessary ends of a long session (first agent: %s)", async (includeFirstAgent) => {
+    const rows = Array.from({ length: 1_000 }, (_, index) => ({
+      info: {
+        id: `msg_${index}`,
+        time: { created: index },
+        ...(index === 58 && { agent: "first-agent" }),
+        ...(index === 939 && { agent: "latest-agent", providerID: "openai", modelID: "gpt-5" }),
+      },
+    }))
+    const requests: Array<{ limit?: number; before?: string; after?: string; order?: string } | undefined> = []
+    const messages = async ({ query }: { query?: NonNullable<(typeof requests)[number]> }) => {
+      requests.push(query)
+      if (!query?.limit) return { data: rows }
+      if (query.order === "asc" || query.after) {
+        const start = query.after ? rows.findIndex(({ info }) => info.id === query.after) + 1 : 0
+        const end = start + query.limit
+        return { data: rows.slice(start, end), response: { headers: new Headers({
+          "x-next-cursor": `msg_${end - 1}`, link: `<http://localhost/messages?after=msg_${end - 1}>; rel="next"`,
+        }) } }
+      }
+      const end = query.before ? rows.findIndex(({ info }) => info.id === query.before) : rows.length
+      const start = end - query.limit
+      return { data: rows.slice(start, end), response: { headers: new Headers({ "x-next-cursor": `msg_${start}` }) } }
+    }
+
+    const result = await findMessageContextFromSDK({ session: { messages } }, "ses_123", includeFirstAgent)
+    expect(result).toEqual({
+      prevMessage: { agent: "latest-agent", model: { providerID: "openai", modelID: "gpt-5" }, tools: undefined },
+      firstMessageAgent: includeFirstAgent ? "first-agent" : null,
+    })
+    expect(requests).toEqual([
+      { limit: 50 }, { limit: 50, before: "msg_950" },
+      ...(includeFirstAgent ? [{ limit: 50, order: "asc" }, { limit: 50, after: "msg_49" }] : []),
+    ])
+  })
+
+  it("keeps newest context when oldest-first and the first-agent fallback both fail", async () => {
+    const data = Array.from({ length: 50 }, (_, index) => ({
+      info: { id: `msg_${index}`, time: { created: index }, agent: "build", providerID: "openai", modelID: "gpt-5" },
+    }))
+    const messages = async ({ query }: { query?: { limit?: number; order?: string } }) => {
+      if (!query || query.order) throw new Error("first-agent lookup failed")
+      return { data }
+    }
+    expect(await findMessageContextFromSDK({ session: { messages } }, "ses_123")).toEqual({
+      prevMessage: { agent: "build", model: { providerID: "openai", modelID: "gpt-5" }, tools: undefined },
+      firstMessageAgent: null,
+    })
   })
 })
 

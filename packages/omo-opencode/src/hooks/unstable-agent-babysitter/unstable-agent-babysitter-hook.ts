@@ -1,6 +1,7 @@
 import type { BackgroundManager } from "../../features/background-agent"
 import { getMainSessionID, getSessionAgent } from "../../features/claude-code-session-state"
 import { log } from "../../shared/logger"
+import { readRecentSessionMessages } from "../../shared/recent-session-messages"
 import {
   createInternalAgentTextPart,
   isAmbiguousPostDispatchPromptFailure,
@@ -32,7 +33,10 @@ type BabysitterContext = {
   directory: string
   client: {
     session: {
-      messages: (args: { path: { id: string } }) => Promise<{ data?: unknown } | unknown[]>
+      messages: (args: {
+        path: { id: string }
+        query?: { directory?: string; limit?: number; before?: string }
+      }) => Promise<{ data?: unknown } | unknown[]>
       promptAsync: (args: {
         path: { id: string }
         body: {
@@ -134,10 +138,11 @@ async function latestMainSessionUserMessageIsInProgress(
   now: number,
 ): Promise<boolean> {
   try {
-    const messagesResp = await ctx.client.session.messages({
-      path: { id: sessionID },
-    })
-    const messages = extractMessages(messagesResp)
+    const messages = await readRecentSessionMessages<{ info?: { id?: string; role?: string } }>(
+      ctx.client,
+      { sessionID },
+      (recent) => recent.some(({ info }) => info?.role === "user" || info?.role === "assistant"),
+    )
     for (let index = messages.length - 1; index >= 0; index--) {
       const message = messages[index]
       const role = getMessageInfo(message)?.role

@@ -9,6 +9,17 @@ import { isRecord } from "@oh-my-opencode/utils"
  */
 
 type HistoryMessage = { readonly info?: unknown; readonly parts?: unknown }
+const rawPageSizes = new WeakMap<object, number>()
+
+export function rawSessionMessagePageSize(response: unknown, visibleSize: number): number {
+  return typeof response === "object" && response !== null ? rawPageSizes.get(response) ?? visibleSize : visibleSize
+}
+
+function filteredResponse(response: unknown, rows: readonly unknown[], rawSize: number): object {
+  const filtered = isRecord(response) && !Array.isArray(response) ? { ...response, data: rows } : rows
+  rawPageSizes.set(filtered, rawSize)
+  return filtered
+}
 
 function partsOf(message: HistoryMessage): readonly unknown[] {
   return Array.isArray(message.parts) ? message.parts : []
@@ -68,9 +79,13 @@ async function readWithoutPairs(read: (args: unknown[]) => Promise<unknown>, arg
   const markers = new Set<unknown>()
   let kept = withoutBackgroundCompactions(page, markers)
   if (kept === page) return first
+  let rawSize = rawSessionMessagePageSize(first, page.length)
 
   const [options, ...rest] = args
   const query = isRecord(options) && isRecord(options["query"]) ? options["query"] : {}
+  if (query["order"] === "asc" || query["after"] !== undefined) {
+    return filteredResponse(first, kept, rawSize)
+  }
   const limit = typeof query["limit"] === "number" ? query["limit"] : 0
   let last = first
   while (kept.length < limit) {
@@ -81,9 +96,10 @@ async function readWithoutPairs(read: (args: unknown[]) => Promise<unknown>, arg
     const older = messagesIn(last)
     // A page that is only partly there would pass for the start of the history; a failed read does not.
     if (older === undefined) return last
+    rawSize += rawSessionMessagePageSize(last, older.length)
     kept = [...withoutBackgroundCompactions(older, markers), ...kept]
   }
-  return isRecord(last) && !Array.isArray(last) ? { ...last, data: kept } : kept
+  return filteredResponse(last, kept, rawSize)
 }
 
 /** `client` with `session.messages` leaving background compactions out, so no reader has to know about them. */

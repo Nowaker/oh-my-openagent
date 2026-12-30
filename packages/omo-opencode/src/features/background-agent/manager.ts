@@ -2,7 +2,7 @@ import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundTaskConfig, TmuxConfig } from "../../config/schema"
 import type { ModelFallbackControllerAccessor } from "../../hooks/model-fallback"
-import { dispatchInternalPrompt, type InternalPromptDispatchArgs, type PromptAsyncGateResult } from "../../hooks/shared/prompt-async-gate"
+import { dispatchInternalPrompt, hasPendingInternalPrompt, type InternalPromptDispatchArgs, type PromptAsyncGateResult } from "../../hooks/shared/prompt-async-gate"
 import { isSessionActive as isOpenCodeSessionActive } from "../../hooks/shared/session-idle-settle"
 import { resolveDispatchClient } from "../../shared/live-server-route"
 import {
@@ -50,7 +50,7 @@ import {
   startAttempt,
 } from "./attempt-lifecycle"
 import { readTaskNotificationResult } from "./task-notification-result"
-import { buildBackgroundTaskNotificationText, type BackgroundTaskNotificationInput } from "./background-task-notification-template"
+import { buildBackgroundTaskNotificationText, openTodosNote, type BackgroundTaskNotificationInput } from "./background-task-notification-template"
 import { TaskGroupCollector } from "./task-group-collector"
 import { writeBackgroundTaskMarker } from "./background-task-marker"
 import {
@@ -58,10 +58,10 @@ import {
   resolvePromptContextFromSessionMessages,
 } from "./compaction-aware-message-resolver"
 import { ConcurrencyManager } from "./concurrency"
-import { DEFAULT_STALE_TIMEOUT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
+import { GIVEN_UP_RUN_KEPT_MS, POLLING_INTERVAL_MS, type QueueItem, RUN_ADOPTION_START_DELAY_MS, TASK_CLEANUP_DELAY_MS, TASK_TTL_MS } from "./constants"
 import { readDirectChildPrompt } from "./direct-child-turn"
 import { formatDuration } from "./duration-formatter"
-import { childPausedNotice, childResumedNotice, isFinalPause, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
+import { childPausedNotice, childResumedNotice, isFinalPause, isPassingPause, notResumedError, OUTCOME_UNKNOWN_ERROR, readStoredPark, UNSENDABLE_ERROR, readChildPause } from "./child-pause"
 import {
   extractErrorMessage,
   extractErrorName,
@@ -89,6 +89,7 @@ import { isFailureParentWake, type PendingParentWake } from "./parent-wake-dedup
 import { registerManagerForCleanup, unregisterManagerForCleanup } from "./process-cleanup"
 import { removeTaskToastTracking } from "./remove-task-toast-tracking"
 import { MIN_SESSION_GONE_POLLS, verifySessionExists as verifySessionStillExists } from "./session-existence"
+import { createSilentChildWatch, type SilentChildObservation } from "./silent-child"
 import { taskOutputSince } from "./task-output-since"
 import { isAbortError } from "../../shared/is-abort-error"
 import {
@@ -96,13 +97,16 @@ import {
   CHILD_HISTORY_WINDOW,
   earlierMessages,
   endedEarly,
+  idleProgress,
   isCompaction,
   isOpenToolCall,
   isUnfinishedStep,
+  lastAnswer,
   type LastTurn,
   messagesOfRun,
   MIN_ERRORED_IDLE_POLLS,
   readLastTurn,
+  OPEN_TODOS_IDLE_POLLS,
   UNANSWERED_PROMPT_IDLE_POLLS,
 } from "./session-stopped-on-error"
 import { handleSessionIdleBackgroundEvent } from "./session-idle-event-handler"
@@ -129,7 +133,7 @@ import {
 import { TaskHistory } from "./task-history"
 import { TaskRecovery } from "./task-recovery"
 import { TaskRunRecovery } from "./task-run-recovery"
-import { openedSession } from "../running-jobs/ledger"
+import { mayHaveRecordedJobs, openedSession } from "../running-jobs/ledger"
 import type { TaskRunRecord } from "../running-jobs/task-run-store"
 import { TaskRecoveryError } from "./task-recovery-store"
 import { checkAndInterruptStaleTasks, pruneStaleTasksAndNotifications, type SessionStatusMap } from "./task-poller"
@@ -177,8 +181,22 @@ type DirectChildTurn = {
   idleObserved?: boolean
 }
 
-/** A prompt to a child that ended, or that it ended without answering. `waited` marks one its history showed waiting. */
-type DirectPrompt = { readonly created: number; readonly waited?: { readonly text?: string } }
+/**
+ * A prompt to a child that ended, or that it ended without answering. `waited` marks one its history showed waiting, and
+ * `cutOff` one whose turn was given up, with its last step then.
+ */
+type DirectPrompt = { readonly created: number; readonly waited?: { readonly text?: string }; readonly cutOff?: { readonly at: number; readonly finished: boolean } }
+
+/** Whether a step says that a turn given up at `cutOff` goes on: a later one, or that one once it finishes. Stored again as it was, it does not. */
+function goesOnAfter(cutOff: NonNullable<DirectPrompt["cutOff"]>, step: Record<string, unknown>): boolean {
+  const time = isRecord(step.time) ? step.time : {}
+  if (typeof time.created !== "number" || time.created < cutOff.at) return false
+  return time.created > cutOff.at || (!cutOff.finished && isFinishedStep(step) && !isAbortError(step.error))
+}
+
+function isFinishedStep(step: { readonly finish?: unknown; readonly time?: unknown }): boolean {
+  return (step.finish ?? (isRecord(step.time) ? step.time.completed : undefined) ?? undefined) !== undefined
+}
 
 type ResumeTaskSnapshot = {
   run: Pick<
@@ -365,6 +383,10 @@ export interface BackgroundManagerConfig {
   enableParentSessionNotifications?: boolean
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor
   log?: typeof log
+  /** Whether a session has a monitor or a background command of its own running; this manager knows only its tasks. */
+  readonly hasRunningCommand?: (sessionID: string) => boolean
+  /** Whether a session has a goal that will prompt it again. */
+  readonly hasActiveGoal?: (sessionID: string) => boolean
   readonly reserveOwnerWork?: () => Disposable
   /** What `listBackgroundItems` answers for this parent may have changed. */
   readonly onBackgroundItemsChanged?: (parentSessionID: string) => void
@@ -431,6 +453,10 @@ export class BackgroundManager {
    * reads a child whose pause is announced only for these.
    */
   private readonly pausedTurnUnread = new WeakSet<BackgroundTask>()
+  private readonly silentChildren: ReturnType<typeof createSilentChildWatch>
+  private readonly hasActiveGoal: (sessionID: string) => boolean
+  /** Whether a session has a subagent, a result on its way, a command or a monitor of its own, which will prompt it again. */
+  private readonly hasOwnWork: (sessionID: string) => boolean
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
   private rootDescendantCounts: Map<string, number>
   private preStartDescendantReservations: Set<string>
@@ -438,8 +464,6 @@ export class BackgroundManager {
   private modelFallbackControllerAccessor?: ModelFallbackControllerAccessor
   private logger: typeof log
   private loggedSessionStatusUnavailable = false
-  /** When the poll's status read began failing, until it succeeds again. */
-  private statusUnreadableSince: number | undefined
   readonly taskHistory = new TaskHistory()
   private cachedCircuitBreakerSettings?: CircuitBreakerSettings
   private readonly scheduledFlushSettledCounts = new Map<string, number>()
@@ -496,6 +520,20 @@ export class BackgroundManager {
     this.directory = pluginContext.directory
     this.concurrencyManager = new ConcurrencyManager(options.config)
     this.config = options.config
+    this.hasActiveGoal = options.hasActiveGoal ?? (() => false)
+    this.hasOwnWork = (sessionID) =>
+      this.hasActiveChildTasks(sessionID) ||
+      this.hasPendingParentWake(sessionID) ||
+      options.hasRunningCommand?.(sessionID) === true
+    this.silentChildren = createSilentChildWatch({
+      client: this.client,
+      directory: this.directory,
+      config: this.config,
+      tasks: () => this.tasks.values(),
+      hasOwnWork: this.hasOwnWork,
+      readStatuses: (signal) => this.readSessionStatuses(signal),
+      prepareNotice: (task, signal) => this.prepareChildStateNotice(task, task.wake !== "none", signal),
+    })
     this.tmuxEnabled = options?.tmuxConfig?.enabled ?? false
     this.onSubagentSessionCreated = options?.onSubagentSessionCreated
     this.onSubagentSessionDeleted = options?.onSubagentSessionDeleted
@@ -516,6 +554,7 @@ export class BackgroundManager {
         onScheduledFlushSettled: (sessionID) => this.recordScheduledFlushSettled(sessionID),
         reserveOwnerWork: this.reserveOwnerWork,
         historyChanges: this.parentHistoryChanges,
+        isOutdatedNotice: (notice) => this.silentChildren.isOutdated(notice),
       },
       {
         pendingRetryMs: PENDING_PARENT_WAKE_RETRY_MS,
@@ -1901,6 +1940,7 @@ The fallback retry session is now created and can be inspected directly.
     task.runOutputSince = run.startedAt?.getTime() ?? Date.now()
     task.earlierMessages = undefined
     task.answeredPrompts = undefined
+    task.openTodosNote = undefined
     this.wholeHistories.delete(task)
     task.completedAt = undefined
     task.error = undefined
@@ -1910,6 +1950,9 @@ The fallback retry session is now created and can be inspected directly.
     task.attemptCount = 0
     task.retryNotification = undefined
     task.currentAttemptID = undefined
+    task.pausedAt = undefined
+    task.unpausedFrom = undefined
+    task.passedPause = undefined
     // A new run waits on its own errors and prompts, not on the counts the previous run ended with.
     resetTurnWaits(task)
     ensureCurrentAttempt(task)
@@ -2379,32 +2422,55 @@ The fallback retry session is now created and can be inspected directly.
   }
 
   private async checkSessionTodos(sessionID: string): Promise<boolean> {
+    const openTodos = await this.readOpenTodos(sessionID)
+    // Unreadable ones count as open: the poll reads them again.
+    return openTodos === "unreadable" || openTodos.length > 0
+  }
+
+  /** What a session's todos that are neither completed nor cancelled say. */
+  private async readOpenTodos(sessionID: string): Promise<readonly string[] | "unreadable"> {
     const observedIncompleteTodos = this.observedIncompleteTodosBySession.get(sessionID)
-    if (observedIncompleteTodos === false) {
-      return false
+    if (observedIncompleteTodos === false || typeof this.client.session.todo !== "function") {
+      return []
     }
 
     try {
       const response = await this.client.session.todo({
         path: { id: sessionID },
       })
+      if (isRecord(response) && response.error) throw response.error
       const todos = normalizeSDKResponse(response, [] as Todo[], { preferResponseOnMissingData: true })
       if (!todos || todos.length === 0) {
         this.observedIncompleteTodosBySession.set(sessionID, false)
-        return false
+        return []
       }
 
       const incomplete = todos.filter((t) => t.status !== "completed" && t.status !== "cancelled")
-      const hasIncompleteTodos = incomplete.length > 0
-      this.observedIncompleteTodosBySession.set(sessionID, hasIncompleteTodos)
-      return hasIncompleteTodos
+      this.observedIncompleteTodosBySession.set(sessionID, incomplete.length > 0)
+      return incomplete.map((t) => t.content)
     } catch (error) {
       log("[background-agent] Failed to check session todos:", {
         sessionID,
         error,
       })
-      return false
+      return "unreadable"
     }
+  }
+
+  /** Whether something this process knows of is to prompt the child again. */
+  private willBePrompted(sessionID: string): boolean {
+    return this.hasOwnWork(sessionID) || this.hasActiveGoal(sessionID) || hasPendingInternalPrompt(sessionID)
+  }
+
+  /** Reads anew whether the child is idle, unpaused and still at this answer. False when that cannot be told. */
+  private async stillStandsAt(task: BackgroundTask, sessionID: string, answerID: string): Promise<boolean> {
+    const statuses = await this.readSessionStatuses()
+    if (!statuses) return false
+    const status = statuses[sessionID]
+    if (readChildPause(status) || (status && status.type !== "idle")) return false
+    // Last, because a prompt is stored before the child turns busy.
+    const history = await this.readChildHistory(sessionID)
+    return history !== "unreadable" && lastAnswer(history.messages, { apart: this.directPrompts.get(task) })?.id === answerID
   }
 
   private markSessionOutputObserved(sessionID: string): void {
@@ -2509,8 +2575,10 @@ The fallback retry session is now created and can be inspected directly.
 
     // One answer at a time: the run it starts also reports an answer that arrives while it is being confirmed.
     if (info.role !== "assistant" || typeof info.parentID !== "string" || this.directChildTurns.has(task)) return
-    const prompt = this.forgetAnsweredPrompts(task, info.parentID)
-    if (!prompt) return
+    const prompt = this.directPrompts.get(task)?.get(info.parentID)
+    if (!prompt || (prompt.cutOff && !goesOnAfter(prompt.cutOff, info))) return
+    // The prompt of a turn that was given up stays remembered until its next run has begun, should this attempt not get there.
+    if (!prompt.cutOff) this.forgetAnsweredPrompts(task, info.parentID)
     const candidate = { messageID: info.parentID, startedAt: new Date(prompt.created), previousRunId: task.runId, prompt }
     this.directChildTurns.set(task, candidate)
     void this.confirmDirectChildTurn(task, sessionID, candidate)
@@ -2593,7 +2661,13 @@ The fallback retry session is now created and can be inspected directly.
         task.runId !== candidate.previousRunId || !this.canObserveDirectChildTurn(task, sessionID)) return
 
     const runId = crypto.randomUUID()
-    await this.beginDurableRun({ ...task, runId, startedAt: candidate.startedAt, resultWake: undefined })
+    try {
+      await this.beginDurableRun({ ...task, runId, startedAt: candidate.startedAt, resultWake: undefined })
+    } catch (error) {
+      if (!candidate.prompt.cutOff) throw error
+      // Its parent was told that the turn did not go on, so the run is followed also without a record that outlives this process.
+      log("[background-agent] Could not record the run of a turn that goes on after all:", { sessionID, error })
+    }
     if (
       this.directChildTurns.get(task) !== candidate ||
       task.runId !== candidate.previousRunId ||
@@ -3043,10 +3117,56 @@ The fallback retry session is now created and can be inspected directly.
     }
   }
 
+  /**
+   * Ends a run whose child's pause is gone although nothing took its turn up after `step`. Status, history and work of its
+   * own are read again first: a change or a failed read leaves the run open and starts its wait over. The run's prompt is
+   * remembered before those reads, so a next step seen while they run keeps the run open, and one that comes after the end
+   * is tracked as the child's next run. The child is idle and not aborted: that could only hit a prompt that has just arrived.
+   */
+  private async interruptNotResumed(
+    task: BackgroundTask, sessionID: string, pausedAt: number, seen: ChildHistory, step: ChildHistoryMessage, isCurrent: () => boolean,
+  ): Promise<void> {
+    const promptID = step.info?.parentID
+    const at = step.info?.time?.created ?? 0
+    const prompt: DirectPrompt = {
+      created: seen.messages.find((message) => message.info?.id === promptID)?.info?.time?.created ?? at,
+      waited: {},
+      cutOff: { at, finished: isFinishedStep(step.info ?? {}) },
+    }
+    if (promptID !== undefined) this.rememberDirectPrompt(task, promptID, prompt)
+    const wentOn = await this.sawNotResumedGoOn(task, sessionID, seen)
+    // Without a prompt to remember, a late answer could not be told from another one.
+    const remembered = promptID !== undefined && this.directPrompts.get(task)?.get(promptID) === prompt
+    if (isCurrent() && remembered && wentOn === undefined) {
+      await this.interruptTaskFromAsyncPromptFailure(task, notResumedError(pausedAt), "unpaused child that did not go on", { abort: false })
+      return
+    }
+    if (remembered) this.directPrompts.get(task)?.delete(promptID)
+    if (!isCurrent()) return
+    resetTurnWaits(task)
+    log("[background-agent] An unpaused child that did not go on is not given up, its wait starts over:", {
+      taskId: task.id, sessionID, reason: wentOn ?? "its next step was stored",
+    })
+  }
+
+  /** What says that a child that stayed idle may go on after all, read anew, the history after the status; undefined when nothing does. */
+  private async sawNotResumedGoOn(task: BackgroundTask, sessionID: string, seen: ChildHistory): Promise<string | undefined> {
+    const statuses = await this.readSessionStatuses()
+    if (!statuses) return "its status could not be read"
+    const status = statuses[sessionID]
+    if (status && isActiveSessionStatus(status.type)) return "it runs"
+    if (readChildPause(status, task.parentSessionId)) return "it is paused again"
+    const history = await this.readChildHistory(sessionID)
+    if (history === "unreadable") return "its history could not be read"
+    if (idleProgress(history.messages).mark !== idleProgress(seen.messages).mark) return "its history changed"
+    return this.hasOwnWork(sessionID) ? "it has work of its own" : undefined
+  }
+
   private async interruptTaskFromAsyncPromptFailure(
     task: BackgroundTask,
     errorMessage: string,
     reason: string,
+    { abort = true }: { readonly abort?: boolean } = {},
   ): Promise<void> {
     if (task.sessionId && this.resumeHandoffs.has(task.sessionId)) return
     // Reserve a notification-preparation slot for the parent BEFORE flipping the
@@ -3105,7 +3225,7 @@ The fallback retry session is now created and can be inspected directly.
     if (task.sessionId) {
       clearDelegatedChildSessionBootstrap(task.sessionId)
       SessionCategoryRegistry.remove(task.sessionId)
-      await this.abortSessionWithLogging(task.sessionId, `${reason} cleanup`)
+      if (abort) await this.abortSessionWithLogging(task.sessionId, `${reason} cleanup`)
     }
 
     this.updateBackgroundTaskMarker(notice.task.parentSessionId)
@@ -3356,11 +3476,21 @@ The task was re-queued on a fallback model after a retryable failure.
     }
   }
 
-  /** Tells the parent its child was paused or runs again: not a result, so it never counts toward completion. */
-  private async queueChildPauseNotice(task: BackgroundTask, notification: string, shouldReply: boolean): Promise<void> {
-    if (!this.enableParentSessionNotifications) return
-    const parentPromptContext = await this.resolveParentWakePromptContext(task)
-    this.queuePendingParentWake(task.parentSessionId, notification, parentPromptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS)
+  /** Tells the parent that its child was paused, runs again or is silent: not a result, so it never counts toward completion. */
+  private async queueChildStateNotice(task: BackgroundTask, notification: string, shouldReply: boolean): Promise<void> {
+    const queue = await this.prepareChildStateNotice(task, shouldReply)
+    queue(notification)
+  }
+
+  private async prepareChildStateNotice(
+    task: BackgroundTask,
+    shouldReply: boolean,
+    signal?: AbortSignal,
+  ): Promise<(notification: string) => void> {
+    if (!this.enableParentSessionNotifications) return () => {}
+    const parentPromptContext = await this.resolveParentWakePromptContext(task, signal)
+    return (notification) =>
+      this.queuePendingParentWake(task.parentSessionId, notification, parentPromptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS)
   }
 
   markForNotification(task: BackgroundTask): void {
@@ -3647,6 +3777,15 @@ The task was re-queued on a fallback model after a retryable failure.
       const task = this.tasks.get(taskId)
       if (!task) return
 
+      // A turn given up as not resumed may still go on, after another pause for example, and only a known task reports its answer.
+      const givenUp = task.status === "interrupt" && [...(this.directPrompts.get(task)?.values() ?? [])].some(({ cutOff }) => cutOff !== undefined)
+      const kept = givenUp && Date.now() - (task.completedAt?.getTime() ?? 0) < GIVEN_UP_RUN_KEPT_MS
+      // Nor is a task dropped while an answer is being taken up as its next run.
+      if (kept || this.directChildTurns.has(task)) {
+        this.scheduleTaskRemoval(taskId, rescheduleCount)
+        return
+      }
+
       // A sync waiter is still polling this session; its detach re-arms removal.
       if (task.sessionId && this.syncAttachedSessions.has(task.sessionId)) return
 
@@ -3685,7 +3824,14 @@ The task was re-queued on a fallback model after a retryable failure.
 
   async cancelTask(
     taskId: string,
-    options?: { source?: string; reason?: string; abortSession?: boolean; skipNotification?: boolean },
+    options?: {
+      source?: string
+      reason?: string
+      abortSession?: boolean
+      skipNotification?: boolean
+      /** Runs once the task is cancelled for good, also when the cleanup after it then fails. */
+      onCancelled?: () => void
+    },
   ): Promise<boolean> {
     const task = this.tasks.get(taskId)
     if (task?.sessionId && this.resumeHandoffs.has(task.sessionId)) return false
@@ -3734,6 +3880,7 @@ The task was re-queued on a fallback model after a retryable failure.
         task.error = reason
       }
     }
+    options?.onCancelled?.()
     // A cancelled task takes no more runs: an answer to a prompt it was waiting on must not start one.
     this.directPrompts.delete(task)
     this.directChildTurns.delete(task)
@@ -3900,11 +4047,15 @@ The task was re-queued on a fallback model after a retryable failure.
   /**
    * Safely complete a task with race condition protection.
    * Returns true if task was successfully completed, false if already completed by another path.
+   *
+   * `openTodos` completes it on an answer that left todos open, as of when that answer ended: its result is what the child
+   * had written by then, and a prompt from then on is a run of its own. The child itself is left alone, neither aborted
+   * nor closed, because something may have set it going again since it was last looked at.
    */
   private async tryCompleteTask(
     task: BackgroundTask,
     source: string,
-    options: { readonly promptWaiting?: boolean } = {},
+    options: { readonly promptWaiting?: boolean; readonly openTodos?: { readonly answeredAt: Date; readonly note: string } } = {},
   ): Promise<boolean> {
     if (task.sessionId && this.resumeHandoffs.has(task.sessionId)) return false
     if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) return false
@@ -3931,6 +4082,12 @@ The task was re-queued on a fallback model after a retryable failure.
       } else {
         task.status = "completed"
         task.completedAt = new Date()
+      }
+      if (options.openTodos) {
+        task.completedAt = options.openTodos.answeredAt
+        task.openTodosNote = options.openTodos.note
+        const attempt = getCurrentAttempt(task)
+        if (attempt) attempt.completedAt = task.completedAt
       }
       this.taskHistory.record(task.parentSessionId, {
         id: task.id,
@@ -3965,7 +4122,7 @@ The task was re-queued on a fallback model after a retryable failure.
       }
 
       const sessionID = notice.task.sessionId
-      if (sessionID) {
+      if (sessionID && !options.openTodos) {
         subagentSessions.delete(sessionID)
         clearSessionAgent(sessionID)
         clearDelegatedChildSessionBootstrap(sessionID)
@@ -4100,6 +4257,7 @@ The task was re-queued on a fallback model after a retryable failure.
         description: task.description,
         status: task.status,
         error: task.error,
+        openTodosNote: task.openTodosNote,
         attempts: task.attempts?.filter((attempt) => !attempt.runId || attempt.runId === task.runId),
       },
       duration,
@@ -4224,6 +4382,7 @@ The task was re-queued on a fallback model after a retryable failure.
 
   private async resolveParentWakePromptContext(
     task: Pick<BackgroundTask, "id" | "parentSessionId" | "parentAgent" | "parentTools">,
+    signal?: AbortSignal,
   ): Promise<ParentWakePromptContext> {
     let agent: string | undefined = task.parentAgent
     let model: { providerID: string; modelID: string } | undefined
@@ -4234,7 +4393,7 @@ The task was re-queued on a fallback model after a retryable failure.
       const abort = new AbortController()
       const deadline = setTimeout(() => abort.abort(), 5_000)
       const messagesResp = await this.client.session.messages({
-        path: { id: task.parentSessionId }, query: { directory: this.directory, limit: 32 }, signal: abort.signal,
+        path: { id: task.parentSessionId }, query: { directory: this.directory, limit: 32 }, signal: signal ?? abort.signal,
       }).finally(() => clearTimeout(deadline))
       const messages = normalizeSDKResponse(
         messagesResp,
@@ -4363,9 +4522,9 @@ The task was re-queued on a fallback model after a retryable failure.
     return false
   }
 
-  private pruneStaleTasksAndNotifications(allStatuses?: SessionStatusMap, holdPaused?: (task: BackgroundTask) => boolean): void {
+  private pruneStaleTasksAndNotifications(allStatuses?: SessionStatusMap): void {
     pruneStaleTasksAndNotifications({
-      holdPaused,
+      owns: (sessionID) => this.taskRecovery.owns(sessionID),
       tasks: this.tasks,
       notifications: this.notifications,
       taskTtlMs: this.config?.taskTtlMs,
@@ -4443,9 +4602,8 @@ The task was re-queued on a fallback model after a retryable failure.
     })
   }
 
-  private async checkAndInterruptStaleTasks(allStatuses: SessionStatusMap | undefined, holdPaused?: (task: BackgroundTask) => boolean): Promise<void> {
+  private async checkAndInterruptStaleTasks(allStatuses: SessionStatusMap | undefined): Promise<void> {
     await checkAndInterruptStaleTasks({
-      holdPaused,
       tasks: Array.from(this.tasks.values()).filter((task) =>
         (!task.sessionId || !this.resumeHandoffs.has(task.sessionId)) && this.taskRecovery.owns(task.sessionId)),
       client: this.client,
@@ -4520,55 +4678,35 @@ The task was re-queued on a fallback model after a retryable failure.
     })
   }
 
+  /** Every session's status, or undefined when it cannot be read: an empty map would show every child idle and unpaused. */
+  private async readSessionStatuses(signal?: AbortSignal): Promise<SessionStatusMap | undefined> {
+    let error: unknown = "session.status unavailable"
+    if (typeof this.client?.session?.status === "function") {
+      try {
+        const result = await (signal ? this.client.session.status({ signal }) : this.client.session.status())
+        if (!isRecord(result) || !result.error) return normalizeSDKResponse(result, {})
+        error = result.error
+      } catch (thrown) {
+        error = thrown
+      }
+    }
+    if (!this.loggedSessionStatusUnavailable) {
+      log("[background-agent] Unable to read session statuses:", { error })
+      this.loggedSessionStatusUnavailable = true
+    }
+    return undefined
+  }
+
   private async pollRunningTasks(): Promise<void> {
     if (this.pollingInFlight) return
     this.pollingInFlight = true
     try {
-      let allStatuses: SessionStatusMap | undefined
-      const sessionStatusMethod = this.client?.session?.status
-      if (typeof sessionStatusMethod !== "function") {
-        if (!this.loggedSessionStatusUnavailable) {
-          log("[background-agent] Unable to poll session statuses:", {
-            reason: "session.status unavailable",
-          })
-          this.loggedSessionStatusUnavailable = true
-        }
-      } else {
-        try {
-          const statusResult = await this.client.session.status()
-          // An error response is as unreadable as a throw: an empty map would show every child idle and unpaused.
-          if (isRecord(statusResult) && statusResult.error) {
-            if (!this.loggedSessionStatusUnavailable) {
-              log("[background-agent] Error polling session statuses:", { error: statusResult.error })
-              this.loggedSessionStatusUnavailable = true
-            }
-          } else {
-            allStatuses = normalizeSDKResponse(statusResult, {})
-          }
-        } catch (error) {
-          if (!this.loggedSessionStatusUnavailable) {
-            log("[background-agent] Error polling session statuses:", { error })
-            this.loggedSessionStatusUnavailable = true
-          }
-        }
-      }
+      const allStatuses = await this.readSessionStatuses()
+      this.pruneStaleTasksAndNotifications(allStatuses)
 
-      if (allStatuses === undefined) this.statusUnreadableSince ??= Date.now()
-      else this.statusUnreadableSince = undefined
-      // The inactivity timeouts below run before the loop that sees a child unpaused and restarts its activity clock, so
-      // they leave a child last seen paused to it. Two exceptions, which they end: a status unreadable for longer than the
-      // stale timeout, with their notice, and a child this process no longer owns, which the loop never looks at. Its
-      // notice is left to the process that owns it.
-      const unreadableSince = this.statusUnreadableSince
-      const holdPaused = (task: BackgroundTask): boolean =>
-        unreadableSince === undefined
-          ? this.taskRecovery.owns(task.sessionId)
-          : Date.now() - unreadableSince < (this.config?.staleTimeoutMs || DEFAULT_STALE_TIMEOUT_MS)
+      await this.checkAndInterruptStaleTasks(allStatuses)
 
-      this.pruneStaleTasksAndNotifications(allStatuses, holdPaused)
-
-      await this.checkAndInterruptStaleTasks(allStatuses, holdPaused)
-
+      const observations: SilentChildObservation[] = []
       for (const task of this.tasks.values()) {
         if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) continue
         if (task.status !== "running") continue
@@ -4580,6 +4718,10 @@ The task was re-queued on a fallback model after a retryable failure.
         const isCurrent = () => !this.resumeHandoffs.has(sessionID) && task.status === "running" && task.sessionId === sessionID &&
           task.runId === runId && task.currentAttemptID === attemptID && this.taskRecovery.owns(sessionID)
         if (!isCurrent()) continue
+        let observed: Pick<SilentChildObservation, "status" | "mayGoOn"> | undefined
+        // Any poll that does not count towards this wait ends it.
+        const { openTodosWait } = task
+        task.openTodosWait = undefined
 
         try {
           // Without statuses nothing below can be decided: a pause, a resume or an idle child all look alike.
@@ -4593,6 +4735,11 @@ The task was re-queued on a fallback model after a retryable failure.
               // run or can no longer be sent as it was. The run ends here, as its only notice.
               const fallback = pause.action === "relaunch" ? UNSENDABLE_ERROR : OUTCOME_UNKNOWN_ERROR
               await this.failCrashedTask(task, pause.reason ?? fallback)
+              continue
+            }
+            // Over in a moment, and nothing for the parent to act on. One left behind is announced like any other.
+            if (isPassingPause(pause)) {
+              task.passedPause = pause.at
               continue
             }
             const announced = task.pausedAt === pause.at
@@ -4614,17 +4761,24 @@ The task was re-queued on a fallback model after a retryable failure.
               }
               if (announced) continue
               task.pausedAt = pause.at
+              task.unpausedFrom = undefined
+              task.passedPause = undefined
               task.pauseReason = pause.reason ?? `paused by ${pause.by}`
-              await this.queueChildPauseNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady: answered !== undefined }), task.wake !== "none")
+              await this.queueChildStateNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady: answered !== undefined }), task.wake !== "none")
             }
             continue
           }
           if (task.pausedAt !== undefined && !pause) {
-            const { pausedAt } = task
+            task.unpausedFrom = task.pausedAt
             task.pausedAt = undefined
             task.pauseReason = undefined
             task.progress = { ...(task.progress ?? { toolCalls: 0 }), lastUpdate: new Date() }
-            await this.queueChildPauseNotice(task, childResumedNotice(task, pausedAt), false)
+          }
+          // A pause that is gone does not say that the child runs: it may start late, or nothing may take its turn up.
+          if (task.unpausedFrom !== undefined && sessionStatus && isActiveSessionStatus(sessionStatus.type)) {
+            const { unpausedFrom } = task
+            task.unpausedFrom = undefined
+            await this.queueChildStateNotice(task, childResumedNotice(task, unpausedFrom), false)
             if (!isCurrent()) continue
           }
           // Handle retry before checking running state
@@ -4643,7 +4797,9 @@ The task was re-queued on a fallback model after a retryable failure.
           // Only skip completion when session status is actively running.
           // Unknown or terminal statuses (like "interrupted") fall through to completion.
           if (sessionStatus && isActiveSessionStatus(sessionStatus.type)) {
+            task.passedPause = undefined
             resetTurnWaits(task)
+            observed = { status: sessionStatus }
             log("[background-agent] Session still running, relying on event-based progress:", {
               taskId: task.id,
               sessionID,
@@ -4680,6 +4836,7 @@ The task was re-queued on a fallback model after a retryable failure.
             this.unsettledTurnSessions.add(sessionID)
             continue
           }
+          observed = { status: { type: "idle" }, mayGoOn: true }
           const hasValidOutput = await this.validateSessionHasOutput(sessionID, taskOutputSince(task), history)
           if (!isCurrent()) continue
           if (!hasValidOutput) {
@@ -4720,6 +4877,9 @@ The task was re-queued on a fallback model after a retryable failure.
               continue
             }
             log("[background-agent] Polling idle/gone but no valid output yet, waiting:", task.id)
+            // Without a result, and nothing is left that would prompt it again. Only a todo list that was read says so.
+            if (settled !== "wait" && !(await this.checkSessionTodos(sessionID)) &&
+              this.observedIncompleteTodosBySession.get(sessionID) === false && !this.hasActiveGoal(sessionID)) observed = { status: { type: "idle" } }
             continue
           }
 
@@ -4728,6 +4888,13 @@ The task was re-queued on a fallback model after a retryable failure.
           const lastTurn = readLastTurn(history.messages, { ignoreAborts: true, apart: this.directPrompts.get(task) })
           const turn = settleLastTurn(task, lastTurn)
           if (turn === "wait") continue
+          // Nothing went on from the step the pause cut the turn off at. With a prompt behind it, the run settles as any other.
+          const cutOff = lastTurn?.kind === "unfinished" ? history.messages.find(({ info }) => info?.id === lastTurn.id) : undefined
+          const liftedPause = task.unpausedFrom ?? task.passedPause
+          if (liftedPause !== undefined && cutOff) {
+            await this.interruptNotResumed(task, sessionID, liftedPause, history, cutOff, isCurrent)
+            continue
+          }
           if (turn?.kind === "errored") {
             log("[background-agent] Session stopped on an error after some output and was not resumed, marking task as error:", {
               taskId: task.id,
@@ -4740,10 +4907,22 @@ The task was re-queued on a fallback model after a retryable failure.
           }
 
           // Nothing takes up the todos of a turn a person ended: the todo reminder leaves it alone too.
-          const hasIncompleteTodos = !turn?.ended && (await this.checkSessionTodos(sessionID))
+          const openTodos = turn?.ended ? [] : await this.readOpenTodos(sessionID)
           if (!isCurrent()) continue
-          if (hasIncompleteTodos) {
+          if (openTodos === "unreadable" || openTodos.length > 0) {
             log("[background-agent] Task has incomplete todos via polling, waiting:", task.id)
+            // A team member is prompted by its team.
+            const answer = task.teamRunId === undefined ? lastAnswer(history.messages, { apart: this.directPrompts.get(task) }) : undefined
+            if (!answer || this.willBePrompted(sessionID)) continue
+            const polls = openTodosWait?.answerID === answer.id ? openTodosWait.polls + 1 : 1
+            // Another instance's jobs are on disk, so they are looked up only once the wait would end; they start it over.
+            if (polls >= OPEN_TODOS_IDLE_POLLS && mayHaveRecordedJobs(sessionID)) continue
+            task.openTodosWait = { answerID: answer.id, polls }
+            if (polls < OPEN_TODOS_IDLE_POLLS || !(await this.stillStandsAt(task, sessionID, answer.id))) continue
+            if (!isCurrent() || this.willBePrompted(sessionID)) continue
+            await this.tryCompleteTask(task, "an answer whose open todos nothing took up", {
+              openTodos: { answeredAt: answer.endedAt, note: openTodosNote(openTodos) },
+            })
             continue
           }
 
@@ -4751,8 +4930,14 @@ The task was re-queued on a fallback model after a retryable failure.
           await this.tryCompleteTask(task, completionSource, { promptWaiting: lastTurn?.kind === "waiting" })
         } catch (error) {
           log("[background-agent] Poll error for task:", { taskId: task.id, error })
+        } finally {
+          if (observed && task.teamRunId === undefined) {
+            observations.push({ task, sessionID, ...observed, isCurrent: () => this.tasks.get(task.id) === task && isCurrent() })
+          }
         }
       }
+      // Last, so that nothing here can hold up a completion or an error.
+      for (const observation of observations) this.silentChildren.observe(observation)
 
       if (!this.hasRunningTasks()) {
         this.stopPolling()
@@ -4779,6 +4964,7 @@ The task was re-queued on a fallback model after a retryable failure.
   private async shutdownOwnedWork(abortRunningSessions: boolean): Promise<void> {
     clearTimeout(this.runAdoptionTimer)
     this.taskRunRecovery.close()
+    this.silentChildren.close()
     this.parentWakeNotifier.stopDelivery()
     this.sessionRuntimeRetirementHandler = undefined
     log("[background-agent] Shutting down BackgroundManager")

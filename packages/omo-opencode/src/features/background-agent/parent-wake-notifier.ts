@@ -6,7 +6,7 @@ import { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import { ParentWakeFlushRunner } from "./parent-wake-flush-runner"
 import { OLD_RESULT_AGE_MS } from "./constants"
 import { UnchangedHistory } from "./parent-wake-history-changes"
-import { runNoticesHistoryFloor } from "./parent-wake-history-floor"
+import { ParentReceiptHistory } from "./parent-receipt-history"
 import { ParentWakePendingQueue } from "./parent-wake-pending-queue"
 import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
 import { ParentWakeSessionInspector } from "./parent-wake-session-inspector"
@@ -27,6 +27,7 @@ export class ParentWakeNotifier {
   private readonly pendingQueue: ParentWakePendingQueue
   private readonly dispatchedTracker: ParentWakeDispatchedTracker
   private readonly sessionInspector: ParentWakeSessionInspector
+  private readonly receiptHistory: ParentReceiptHistory
   private readonly flushRunner: ParentWakeFlushRunner
   private readonly onPendingWakeRequeued?: (sessionID: string) => void
   private readonly receiptChecks = new Map<string, Promise<void>>()
@@ -69,11 +70,14 @@ export class ParentWakeNotifier {
       userMessageInProgressWindowMs: options.userMessageInProgressWindowMs,
       parentSessionActivityInProgressWindowMs: options.parentSessionActivityInProgressWindowMs,
     })
+    this.receiptHistory = new ParentReceiptHistory({ dispatchedTracker: this.dispatchedTracker,
+      sessionInspector: this.sessionInspector })
     this.flushRunner = new ParentWakeFlushRunner({
       notifierDeps: deps,
       pendingQueue: this.pendingQueue,
       dispatchedTracker: this.dispatchedTracker,
       sessionInspector: this.sessionInspector,
+      receiptHistory: this.receiptHistory,
       reconcileReceipts: (sessionID) => this.reconcileReceipts(sessionID),
       isOpen: () => !this.closed,
       retryMs: options.pendingRetryMs,
@@ -120,12 +124,12 @@ export class ParentWakeNotifier {
     if (this.closed || !this.hasRunReceipts(sessionID)) return Promise.resolve()
     const current = this.receiptChecks.get(sessionID)
     if (current) return current
-    const since = runNoticesHistoryFloor(sessionID, this.dispatchedTracker.runWakeNotices(sessionID))
     const before = this.dispatchedTracker.receiptState(sessionID)
     let retried = false
     const revision = this.unchangedHistory?.beforeRead(sessionID)
-    const pass = this.sessionInspector.loadMessages(sessionID, true, undefined, since).then(async (messages) => {
-      const undoPending = this.dispatchedTracker.hasOldReceipts(sessionID) && await this.sessionInspector.hasPendingUndo(sessionID)
+    const undoIsPending = async () => this.dispatchedTracker.hasOldReceipts(sessionID) && await this.sessionInspector.hasPendingUndo(sessionID)
+    const pass = undoIsPending().then((pending) => this.receiptHistory.readForReceipts(sessionID, pending)).then(async (messages) => {
+      const undoPending = await undoIsPending()
       if (this.closed) return
       retried = this.acceptReceiptRetries(sessionID, messages, undoPending)
       const state = this.dispatchedTracker.receiptState(sessionID)
@@ -136,6 +140,7 @@ export class ParentWakeNotifier {
     }).finally(() => {
       this.receiptChecks.delete(sessionID)
       if (this.closed) return
+      if (!this.hasRunReceipts(sessionID) && !this.pendingQueue.hasWake(sessionID)) this.receiptHistory.forget(sessionID)
       this.dispatchedTracker.noteReceiptCheck(sessionID, retried || this.dispatchedTracker.receiptState(sessionID) !== before)
       this.dispatchedTracker.ensureRunWakeTimer(sessionID)
     })
@@ -146,6 +151,7 @@ export class ParentWakeNotifier {
   private acceptReceiptRetries(sessionID: string, messages: Awaited<ReturnType<ParentWakeSessionInspector["loadMessages"]>>, undoPending: boolean): boolean {
     const retries = this.dispatchedTracker.reconcileRunWakes(sessionID, messages, undoPending)
     for (const wake of retries) {
+      this.receiptHistory.allowLook(sessionID, wake)
       this.requeueWake(sessionID, wake)
       this.schedulePendingParentWakeFlush(sessionID)
     }
