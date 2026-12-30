@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { hostname } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
@@ -20,6 +20,7 @@ import type { OutputLine } from "./types"
  *                runs a monitor that ends with this process, as ever.
  *   remarks.json the shell's: where words of its own are in what it hands on of the output, written before they are.
  *   result.json  the shell's: how it ended.
+ *   let-go.json  Vibeterm's: it put the idle tab away and ended the monitor for that, so nothing waits for its end.
  *   notice.json  Vibeterm's: the session was told of the end when it moved.
  *
  * Nothing is kept unless Vibeterm's collector says that it looks after this directory: it holds the time limit and
@@ -196,6 +197,10 @@ export class MonitorJob {
       if (error instanceof Error && "code" in error) return false
       throw error
     }
+  }
+
+  wasLetGo(): boolean {
+    return this.kept && existsSync(join(this.dir, "let-go.json"))
   }
 
   /** The exit code on record, as whoever follows the command would end with. */

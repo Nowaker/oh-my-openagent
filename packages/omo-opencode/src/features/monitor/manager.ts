@@ -334,7 +334,7 @@ export class MonitorManager implements MonitorManagerContract {
     const earlier = job.info()
     /* What this process knew of it itself, before it lost the command. */
     const previous = this.monitors.get(id)
-    const wake = earlier?.wake ?? previous?.record.wake
+    const wake = job.wasLetGo() ? "queue" : earlier?.wake ?? previous?.record.wake
     let outputFile: MonitorOutputFile | undefined
     let injector: MonitorInjector | undefined
     try {

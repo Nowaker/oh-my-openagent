@@ -151,6 +151,8 @@ function machine(options: { swept?: boolean } = {}) {
       chmodSync(dir, 0o500)
       return () => chmodSync(dir, 0o700)
     },
+    /** What Vibeterm writes when it puts the idle tab away and ends the monitor for that. */
+    letGo: () => write("let-go.json", { at: 1 }),
     /** What Vibeterm writes once a session move told the end. */
     toldByMove: () => write("notice.json", { outcome: "handed-over", at: 1 }),
     change: (change: object) => writeFileSync(join(dir, "job.json"), JSON.stringify({ ...job(), ...change })),
@@ -461,6 +463,26 @@ describe("a monitor's record", () => {
     // then
     expect(only.lines()).toEqual(["line 1", "line 2", "line 3"])
     expect(it.job()).toMatchObject({ lines: { sequence: 3, bytes: "line 1\nline 2\nline 3\n".length } })
+  })
+
+  test("#given a monitor that Vibeterm ended with its idle tab #when the session opens again #then its end waits for the next message", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    await first.manager.shutdown()
+    it.letGo()
+    it.result({ exitCode: 143 })
+
+    // when
+    const next = it.opencode()
+    await next.manager.adoptSession("ses_1")
+    next.end(143)
+    await next.batches(1)
+
+    // then
+    expect(next.told).toMatchObject([{ batch: { stillRunning: false }, record: { wake: "queue" } }])
   })
 
   test("#given a record that cannot be read #when a person stops the monitor #then the stop is on record all the same, before its process hears of it", async () => {
