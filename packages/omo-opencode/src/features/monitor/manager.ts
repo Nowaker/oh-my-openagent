@@ -51,7 +51,7 @@ const ADOPT_RETRY_MAX_MS = 60_000
 /**
  * The session is told that a monitor failed, and its command is stopped, after this many tries in a row and this long
  * since the first: Vibeterm's shell, which follows it, can be broken for some minutes while Vibeterm is being updated, and
- * a machine that sleeps lets time pass without a try.
+ * a machine that sleeps lets time pass without a try. A command that is known to have ended needs no such patience.
  */
 const TAKE_UPS_MAX = 8
 const TAKE_UPS_MS = 30 * 60_000
@@ -128,6 +128,7 @@ export class MonitorManager implements MonitorManagerContract {
         this.logger("[monitor] Could not take up a monitor an earlier process left running", { sessionId, monitorId: job.id, error })
       }
     }
+    if (!waiting) this.countUnreadable(sessionId)
     this.forgetSettledElsewhere(sessionId)
     if (this.isAnyLeft(sessionId)) this.adoptLater(sessionId)
     else this.stopAdopting(sessionId)
@@ -141,6 +142,19 @@ export class MonitorManager implements MonitorManagerContract {
   private isFollowed(id: MonitorId): boolean {
     const state = this.monitors.get(id)
     return state !== undefined && !state.unfollowed
+  }
+
+  /** One whose record cannot be read cannot be claimed either: that is a failed try like any other. */
+  private countUnreadable(sessionId: string): void {
+    for (const id of [...(this.monitorsByParentSession.get(sessionId) ?? [])]) {
+      const state = this.monitors.get(id)
+      if (!state?.unfollowed || state.job.info() !== undefined || state.job.isSettled()) continue
+      this.takeUpFailed(id)
+      if (!this.isUnreachable(state.job)) continue
+      const { command, label, parentSessionId, mode, timeoutMs, startedAt } = state.record
+      this.run({ id, opts: { command, label, parentSessionId, mode }, timeoutMs, startedAt: startedAt.getTime(), filter: { matches: () => false }, job: state.job },
+        { command, unreachable: true, attach: [], maxRuntimeMs: Number.POSITIVE_INFINITY })
+    }
   }
 
   /** Another process took one up that this one had lost, and told its end. */
@@ -174,9 +188,9 @@ export class MonitorManager implements MonitorManagerContract {
     return failed
   }
 
-  private isUnreachable(id: MonitorId): boolean {
-    const tries = this.takeUps.get(id)
-    return tries !== undefined && tries.failed >= TAKE_UPS_MAX && this.scheduler.now() - tries.since >= TAKE_UPS_MS
+  private isUnreachable(job: MonitorJob): boolean {
+    const tries = this.takeUps.get(job.id)
+    return tries !== undefined && tries.failed >= TAKE_UPS_MAX && (job.ended() || this.scheduler.now() - tries.since >= TAKE_UPS_MS)
   }
 
   /**
@@ -216,7 +230,7 @@ export class MonitorManager implements MonitorManagerContract {
     if (this.endedSessions.has(info.sessionID) || job.isFinished(info)) return job.release()
     const { filter } = createMonitorFilter(info.notify[0], { patternMaxLength: this.config.pattern_max_length })
     // The session is told that it failed, and what still runs of it is stopped as after any end.
-    const unreachable = this.isUnreachable(job.id)
+    const unreachable = this.isUnreachable(job)
     if (!filter && !unreachable) {
       job.release()
       throw new Error("its pattern is not accepted any more")
@@ -305,6 +319,9 @@ export class MonitorManager implements MonitorManagerContract {
   }): InternalMonitorState {
     const { id, opts, timeoutMs, startedAt, job, monitoredProcess, filter, work } = input
     const earlier = job.info()
+    /* What this process knew of it itself, before it lost the command. */
+    const previous = this.monitors.get(id)
+    const wake = earlier?.wake ?? previous?.record.wake
     let outputFile: MonitorOutputFile | undefined
     let injector: MonitorInjector | undefined
     try {
@@ -314,7 +331,7 @@ export class MonitorManager implements MonitorManagerContract {
         batchMaxBytes: this.config.batch_max_bytes,
         flushIntervalMs: this.config.flush_interval_ms,
         scheduler: this.scheduler,
-        startAfter: earlier?.lines.sequence ?? 0,
+        startAfter: Math.max(earlier?.lines.sequence ?? 0, previous?.batcher.lastSequence ?? 0),
       })
       outputFile = new MonitorOutputFile(monitorOutputPath(opts.parentSessionId, id, this.options.deps?.outputRoot))
       const record: MonitorRecord = {
@@ -328,8 +345,8 @@ export class MonitorManager implements MonitorManagerContract {
         counters: ring.getCounters(),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         outputFile: outputFile.path,
-        eventsDelivered: earlier?.eventsDelivered ?? 0,
-        ...(earlier?.wake ? { wake: earlier.wake } : {}),
+        eventsDelivered: earlier?.eventsDelivered ?? previous?.record.eventsDelivered ?? 0,
+        ...(wake ? { wake } : {}),
         ...(earlier?.stoppedByPerson ? { stoppedByPerson: true } : {}),
       }
       injector = createMonitorInjector(

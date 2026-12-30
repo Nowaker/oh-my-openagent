@@ -104,6 +104,11 @@ export class MonitorBatcher {
     this.flushNow()
   }
 
+  /** The number of the last batch made. */
+  get lastSequence(): number {
+    return this.batchSeq
+  }
+
   pendingCount(): number {
     return this.lines.length
   }

@@ -585,11 +585,11 @@ describe("a monitor's record", () => {
   })
 
   test.each([
-    ["cannot be started", true, {}, { status: "failed" }],
-    ["starts and dies at once", false, {}, { status: "failed" }],
-    ["cannot be started, and the command has ended", true, { exitCode: 3 }, { status: "exited", exitCode: 3 }],
-    ["cannot be started, and the collector stopped the command at its time limit", true, { stopReason: "timeout" }, { status: "exited", signal: "SIGALRM" }],
-  ])("#given a command whose follower %s #when that lasts for half an hour #then the session is told what is known of its end, once", async (_case, throws, result, record) => {
+    ["cannot be started", true, {}, { status: "failed" }, [30, 32]],
+    ["starts and dies at once", false, {}, { status: "failed" }, [30, 32]],
+    ["cannot be started, and the command has ended", true, { exitCode: 3 }, { status: "exited", exitCode: 3 }, [4, 6]],
+    ["cannot be started, and the collector stopped the command at its time limit", true, { stopReason: "timeout" }, { status: "exited", signal: "SIGALRM" }, [4, 6]],
+  ] as const)("#given a command whose follower %s #when that lasts #then the session is told what is known of its end, once, and soon when that is known", async (_case, throws, result, record, [atLeast, atMost]) => {
     // given
     const it = machine()
     const first = it.opencode()
@@ -614,8 +614,8 @@ describe("a monitor's record", () => {
 
     // then
     expect(next.told).toMatchObject([{ batch: { stillRunning: false }, record }])
-    expect((it.now() - from) / 60_000).toBeWithin(30, 32)
-    expect(tries).toBeGreaterThan(8)
+    expect((it.now() - from) / 60_000).toBeWithin(atLeast, atMost)
+    expect(tries).toBeGreaterThanOrEqual(8)
     expect(next.waits()).toEqual([])
     expect(existsSync(it.dir) ? it.job() : FINISHED).toMatchObject(FINISHED)
   })
@@ -662,6 +662,31 @@ describe("a monitor's record", () => {
 
     // then
     expect(only.spawned).toHaveLength(2)
+  })
+
+  test("#given a command nobody follows at the moment #when its record can never be read again #then the session is told that the monitor failed, under a number that is new to it", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+    only.print("line 1\nline 2\n")
+    await only.batches(2)
+    only.end(1)
+    await new Promise(setImmediate)
+    const from = it.now()
+
+    // when
+    chmodSync(join(it.dir, "job.json"), 0o000)
+    while (only.told.length === 2 && it.now() - from < 3_600_000) {
+      await only.wait(only.waits()[0]!)
+      await new Promise(setImmediate)
+    }
+
+    // then
+    expect(only.told.slice(2)).toMatchObject([{ batch: { stillRunning: false, batchSeq: 3 }, record: { status: "failed", label: "log" } }])
+    expect((it.now() - from) / 60_000).toBeWithin(30, 32)
+    expect(only.waits()).toEqual([])
   })
 
   test("#given a take-up that fails while it is set up #when the command goes on #then its output file stays", async () => {
