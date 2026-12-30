@@ -1316,6 +1316,7 @@ The fallback retry session is now created and can be inspected directly.
       fallbackChain: input.fallbackChain,
       category: input.category,
       providerPin: input.providerPin,
+      parentProviderID: input.parentModel?.providerID,
       system: input.skillContent,
       tools: launchTools,
       modelFallbackControllerAccessor: this.modelFallbackControllerAccessor,
@@ -1392,6 +1393,7 @@ The fallback retry session is now created and can be inspected directly.
               fallbackChain: input.fallbackChain,
               category: input.category,
               providerPin: input.providerPin,
+              parentProviderID: input.parentModel?.providerID,
               system: input.skillContent,
               tools: fallbackTools,
               modelFallbackControllerAccessor: this.modelFallbackControllerAccessor,
@@ -2039,7 +2041,10 @@ The fallback retry session is now created and can be inspected directly.
     const runId = crypto.randomUUID()
     const placed = await input.place?.(existingTask)
     // The slot follows the model: a child moved to another provider waits with that provider's children.
-    const route = placed && { ...placed, concurrencyGroup: this.getRawConcurrencyKeyFromTask({ ...existingTask, ...placed }) }
+    const route = placed && {
+      ...placed,
+      ...(placed.model ? { concurrencyGroup: this.getRawConcurrencyKeyFromTask({ ...existingTask, ...placed }) } : {}),
+    }
     await this.taskRecovery.persist({ ...existingTask, ...route, runId }, resumeTools, existingTask.cwd ?? this.directory)
     const resumeGeneration = this.taskRecovery.generation(existingTask.sessionId)
     const before = await this.readChildMessages(existingTask.sessionId, CHILD_HISTORY_WINDOW)

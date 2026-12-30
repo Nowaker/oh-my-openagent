@@ -11,8 +11,8 @@ import { getAgentConfigKey } from "../../shared/agent-display-names"
 import { subagentSessions } from "../../features/claude-code-session-state"
 import { listedByEngine } from "../../shared/engine-models"
 import { parseModelString } from "../../shared/model-string-parser"
-import { loanerTier, plainProvider, providerOnTier } from "../../shared/provider-inheritance"
-import { getSessionModel } from "../../shared/session-model-state"
+import { inheritProviderFallbackChain, loanerTier, plainProvider, providerOnTier } from "../../shared/provider-inheritance"
+import { getParentProvider } from "../../shared/session-model-state"
 
 /**
  * Returns fallback model strings for the runtime-fallback system.
@@ -40,18 +40,19 @@ export function getRawFallbackModels(
   pluginConfig: OhMyOpenCodeConfig | undefined,
 ): (string | FallbackModelObject)[] | undefined {
   if (!pluginConfig) return undefined
-  return onChildTier(sessionID, getRawFallbackModelsForSession(sessionID, agent, pluginConfig))
+  return onParentTier(sessionID, getRawFallbackModelsForSession(sessionID, agent, pluginConfig))
 }
 
 /**
- * The config names plain providers. A child that runs on a loaner tier falls back on that tier, to each model the engine
- * lists there; a child that stayed plain keeps plain fallbacks.
+ * The config names plain providers. A child's fallbacks run on the tier its parent runs on, for each model the engine
+ * lists there, whatever tier the child itself is on: nobody picked them. A child whose parent is unknown here, as after
+ * a restart, keeps plain ones.
  */
-function onChildTier(
+function onParentTier(
   sessionID: string,
   models: (string | FallbackModelObject)[] | undefined,
 ): (string | FallbackModelObject)[] | undefined {
-  const tier = subagentSessions.has(sessionID) ? loanerTier(getSessionModel(sessionID)?.providerID) : undefined
+  const tier = subagentSessions.has(sessionID) ? loanerTier(getParentProvider(sessionID)) : undefined
   if (tier === undefined) return models
   const place = (model: string): string => {
     const parsed = parseModelString(model)
@@ -90,8 +91,14 @@ function getRawFallbackModelsForSession(
         : undefined)
   const bootstrap = distribution === "round_robin" ? getDelegatedChildSessionBootstrap(sessionID) : undefined
   if (bootstrap) {
+    const parentProviderID = getParentProvider(sessionID)
+    const chain = inheritProviderFallbackChain(
+      parentProviderID === undefined ? undefined : { providerID: parentProviderID, modelID: "" },
+      bootstrap.fallbackChain,
+      { sessionID, agent, listed: listedByEngine },
+    )
     return (
-      bootstrap.fallbackChain?.flatMap(({ providers, model, ...settings }) =>
+      chain?.flatMap(({ providers, model, inheritedTier: _inheritedTier, ...settings }) =>
         providers.map((provider) => ({ ...settings, model: `${provider}/${model}` })),
       ) ?? []
     )

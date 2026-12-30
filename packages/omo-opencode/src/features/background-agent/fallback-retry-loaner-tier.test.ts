@@ -68,7 +68,7 @@ describe("a background child's fallback retry", () => {
     const chain = [{ providers: ["anthropic"], model: "claude-opus-5-5" }]
     const onTier = await retry({ parent: "openai-unrestricted", child: "openai-unrestricted", chain, engine: ENGINE })
     expect(onTier.model).toBe("anthropic-unrestricted/claude-opus-5-5")
-    expect(onTier.task.fallbackChain).toEqual([{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5" }])
+    expect(onTier.task.fallbackChain).toEqual([{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5", inheritedTier: "unrestricted" }])
     const cybersec = await retry({ parent: "anthropic-cybersec", child: "openai", chain, engine: ENGINE })
     expect(cybersec.model).toBe("anthropic-cybersec/claude-opus-5-5")
   })
@@ -76,6 +76,23 @@ describe("a background child's fallback retry", () => {
   test("a tier entry stays usable while the engine's list is not known yet", async () => {
     const chain = [{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5" }]
     const { model } = await retry({ parent: "openai-unrestricted", child: "openai-unrestricted", chain, engine: undefined })
+    expect(model).toBe("anthropic-unrestricted/claude-opus-5-5")
+  })
+
+  test.each([
+    ["to plain accounts", "openai", "anthropic"],
+    ["to another tier", "openai-prioritized", "anthropic-prioritized"],
+    ["not on to a cybersec route by way of the tier's name", "google", "anthropic"],
+  ])("an entry that only followed the parent onto a tier leaves it with the parent, %s", async (_where, parent, provider) => {
+    const chain = [{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5", inheritedTier: "unrestricted" }]
+    const engine = { ...ENGINE, "anthropic-prioritized": ["claude-opus-5-5"] }
+    const { model } = await retry({ parent, child: "openai-unrestricted", chain, engine })
+    expect(model).toBe(`${provider}/claude-opus-5-5`)
+  })
+
+  test("an entry whose tier somebody configured stays under a plain parent", async () => {
+    const chain = [{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5" }]
+    const { model } = await retry({ parent: "openai", child: "openai", chain, engine: ENGINE })
     expect(model).toBe("anthropic-unrestricted/claude-opus-5-5")
   })
 

@@ -53,7 +53,7 @@ export async function readContinuedModel(
       ...model,
       // Without a variant OpenCode would apply the agent's own, so the model's default is asked for by name.
       variant: model.variant ?? "default",
-      ...(runsOnPickedModel(sessionID, model) ? { picked: true as const } : {}),
+      ...(runsOnPickedModel(sessionID, model) === true ? { picked: true as const } : {}),
     },
   }
 }

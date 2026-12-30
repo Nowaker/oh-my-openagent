@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
@@ -9,6 +10,7 @@ import type { ConcurrencyManager } from "../../features/background-agent/concurr
 import type { TaskRecovery } from "../../features/background-agent/task-recovery"
 import { TaskRecoveryStore } from "../../features/background-agent/task-recovery-store"
 import type { BackgroundTask } from "../../features/background-agent/types"
+import { getDataDir } from "../../shared/data-path"
 import * as logger from "../../shared/logger"
 import { isSyntheticOrInternalOnlyTextParts, OMO_INTERNAL_INITIATOR_MARKER } from "../../shared/internal-initiator-marker"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
@@ -54,6 +56,12 @@ interface Child {
   readonly agentOverrides?: ExecutorContext["agentOverrides"]
   /** The provider a person picked the child's model on, as its launch recorded it. */
   readonly picked?: string
+  /** Set when that record is there and cannot be read. */
+  readonly brokenRecord?: true
+  /** A child the foreground handed over: its background task knows no model. */
+  readonly adopted?: true
+  /** The tier the child's fallbacks were put on by an earlier parent. */
+  readonly chainTier?: string
   /** Whether the engine takes a route for one turn; stock opencode does not. */
   readonly oneTurnRoutes?: boolean
 }
@@ -149,12 +157,23 @@ function createManager(child: Child, defaultConcurrency = 5) {
     tasksByParentSession: Map<string, Set<string>>
     concurrencyManager: ConcurrencyManager
   }>(manager)
+  if (child.brokenRecord) {
+    new SyncResumeStore().write({ version: 1, sessionId: sessionID, agent: "explore", tools: {} })
+    const path = join(getDataDir(), "omo", "sync-resume", `${createHash("sha256").update(sessionID).digest("hex")}.json`)
+    writeFileSync(path, "{")
+    cleanups.push(() => rmSync(path))
+  }
   const model = modelOn(child.current)
   const task: BackgroundTask = {
     id: `bg_${sessionID}`, sessionId: sessionID, agent: "explore", status: "completed", description: "tier child", prompt: "original",
-    parentSessionId: "ses_parent", parentMessageId: "msg_old", completedAt: new Date(), model: { ...model, variant: "high" }, cwd: "/tmp",
+    parentSessionId: "ses_parent", parentMessageId: "msg_old", completedAt: new Date(), ...(child.adopted ? {} : { model: { ...model, variant: "high" } }), cwd: "/tmp",
     concurrencyGroup: `${model.providerID}/${model.modelID}`,
-    fallbackChain: [{ providers: [child.current], model: model.modelID }, { providers: ["google"], model: "gemini-4" }],
+    fallbackChain: [
+      child.chainTier
+        ? { providers: [`openai-${child.chainTier}`], model: SOL, inheritedTier: child.chainTier }
+        : { providers: [child.current], model: model.modelID },
+      { providers: ["google"], model: "gemini-4" },
+    ],
   }
   internals.tasks.set(task.id, task)
   internals.tasksByParentSession.set(task.parentSessionId, new Set([task.id]))
@@ -335,6 +354,56 @@ test("a background continuation still counts as OMO's own prompt, with and witho
   expect(isSyntheticOrInternalOnlyTextParts(paired.bodies[0]?.parts)).toBe(true)
 })
 
+describe("a background continuation of a child on a picked model", () => {
+  const picked: Child = { parent: "openai-unrestricted", picked: "openai", current: "openai", first: "openai", stored: "openai" }
+
+  test("keeps the pick of a child that the foreground handed over, and names it", async () => {
+    const { bodies, task } = await background({ ...picked, adopted: true })
+    expect(bodies[0]?.model).toEqual(modelOn("openai"))
+    expect(task.model).toMatchObject({ ...modelOn("openai"), picked: true })
+  })
+
+  test.each([
+    ["its task still names the pick", "openai", true as const],
+    ["its task went along", "openai-prioritized", undefined],
+  ])("goes where a person moved the child since: %s", async (_what, current, onPick) => {
+    for (const parent of ["openai", "openai-unrestricted"]) {
+      const { task, bodies, resume } = createManager({ ...picked, parent, current, stored: "openai-prioritized" })
+      task.model = { ...modelOn(current), ...(onPick ? { picked: onPick } : {}) }
+      await resume()
+      await settle()
+      expect(bodies.map((body) => body.model)).toEqual([modelOn("openai-prioritized")])
+      expect(task.model?.picked).toBeUndefined()
+    }
+  })
+
+  test.each([
+    ["openai", undefined, "openai"],
+    ["openai-prioritized", "prioritized", "openai-prioritized"],
+    ["openai-unrestricted", "unrestricted", "openai-unrestricted"],
+    ["anthropic-cybersec", undefined, "openai"],
+  ])("puts its fallbacks where the parent is now, on %s, and the child stays", async (parent, inheritedTier, provider) => {
+    const { bodies, task, sessionID } = await background({ ...picked, parent, chainTier: "unrestricted" })
+    expect(bodies[0]?.model).toEqual(modelOn("openai"))
+    expect(task.fallbackChain?.[0]).toEqual({ providers: [provider], model: SOL, ...(inheritedTier ? { inheritedTier } : {}) })
+    expect(new TaskRecoveryStore().read(sessionID)?.fallbackChain).toEqual(task.fallbackChain)
+  })
+})
+
+test("a child whose pick record cannot be read stays where it is, and the result says so", async () => {
+  const child: Child = { parent: "openai-unrestricted", brokenRecord: true, current: "openai", first: "openai", stored: "openai" }
+  const { bodies, text } = await background(child)
+  expect(bodies[0]?.model).toEqual(modelOn("openai"))
+  expect(text).toContain("whether a person picked its model could not be read")
+})
+
+test("a child someone else put on a tier keeps no fallbacks on the tier its parent has left", async () => {
+  const child: Child = { parent: "openai", current: "openai-prioritized", first: "openai", stored: "openai-prioritized", chainTier: "unrestricted" }
+  const { bodies, task } = await background(child)
+  expect(bodies[0]?.model).toEqual(modelOn("openai-prioritized"))
+  expect(task.fallbackChain?.[0]).toEqual({ providers: ["openai"], model: SOL })
+})
+
 describe("a background continuation onto another tier", () => {
   const moving: Child = { parent: "openai-unrestricted", current: "openai", first: "openai", stored: "openai" }
 
@@ -344,7 +413,7 @@ describe("a background continuation onto another tier", () => {
     expect(task.model).toMatchObject({ providerID: "openai-unrestricted", modelID: SOL, variant: "high" })
     expect(task.concurrencyGroup).toBe(`openai-unrestricted/${SOL}`)
     expect(task.fallbackChain).toEqual([
-      { providers: ["openai-unrestricted"], model: SOL },
+      { providers: ["openai-unrestricted"], model: SOL, inheritedTier: "unrestricted" },
       { providers: ["google"], model: "gemini-4" },
     ])
     const record = new TaskRecoveryStore().read(sessionID)

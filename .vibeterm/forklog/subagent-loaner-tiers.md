@@ -11,7 +11,9 @@
 
 - The parent's model is read from the message that makes the call, also for cybersec and restricted parents; if that fails, from the session's history as before.
 - A pin that names a tier or any other provider is left alone.
-- A subtask on a model a person picked for its category or agent stays on the provider they picked, at its launch and on every continuation, whatever its parent runs on. Nobody picked its fallbacks, so they follow the parent, and so does the child once it runs on another model than the pick. A cybersec or restricted parent takes no picks at all.
+- A subtask on a model a person picked for its category or agent stays on the provider they picked, at its launch and on every continuation, whatever its parent runs on. The child itself follows the parent once it runs on another model than the pick; a model a person moved it to since counts like any stored one. While the record of the pick cannot be read, the child stays where it is and the result says so. A cybersec or restricted parent takes no picks at all.
+- Nobody picks fallbacks, so they follow the parent's tier in every case, on and off it, also where the child itself stays. Each entry that followed remembers it (`inheritedTier`), which tells it from one whose tier somebody configured: that one is left alone. The runtime fallback goes by the parent's tier too; after a restart it doesn't know the parent until the child's next continuation and keeps plain models.
+- Nothing reaches an unrestricted tier unless a person picked or configured it or the parent runs on it now.
 - A continued child keeps the model and effort of its last turn, also one of `call_omo_agent`; this rule decides only its provider.
 - A model the running engine does not list under the tier stays plain. The log and the start result say so.
 - A continued child follows its parent both ways. It stays if the tier of its stored session model differs from the tier of its first message, because then someone else moved it; if its configured pin names its tier; or if its session or first message cannot be read, which the result says.
@@ -24,6 +26,7 @@ The engine runs a prompt whose text carries OMO's internal marker on the profile
 
 - This covers `task` in the foreground and background, a continued `call_omo_agent` session, and the runtime fallback's retry of any prompt OMO gave a child. Before, a background continuation and the retry of a marked prompt ran on the stored model.
 - A launch keeps its marker and names no one-turn route, because the engine gives a new session its agent and model from it. Notices keep the marker and run on the stored profile.
+- `call_omo_agent` marks its prompts as OMO's own as well; before, a program's text counted as a person's.
 - A background continuation is still OMO's own prompt for OMO's hooks: the mark moved to the part's metadata (`omoInternal`), which `isInternalTextPart` reads beside the text marker.
 - Only an engine that takes prompt origins gets any of this. Stock opencode gets the prompts it got before.
 

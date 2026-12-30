@@ -10,6 +10,8 @@ export type FallbackEntry = {
   top_p?: number
   maxTokens?: number
   thinking?: { type: "enabled" | "disabled"; budgetTokens?: number }
+  /** The loaner tier this entry is on only because the parent session runs there; a provider somebody configured has none. */
+  inheritedTier?: string
 }
 
 export type ModelRequirement = {

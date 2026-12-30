@@ -5,7 +5,7 @@ import { detectAgentFromSession, resolveAgentForSession } from "./agent-resolver
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 import { ProviderPinRegistry } from "../../shared/provider-pin-registry"
 import { subagentSessions } from "../../features/claude-code-session-state"
-import { clearSessionModel, setSessionModel } from "../../shared/session-model-state"
+import { clearSessionModel, setParentProvider, setSessionModel } from "../../shared/session-model-state"
 import { createDelegateTask } from "../../tools/delegate-task/tools"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 
@@ -211,7 +211,7 @@ describe("runtime-fallback fallback-models", () => {
   })
 })
 
-describe("runtime-fallback models of a child on a loaner tier", () => {
+describe("runtime-fallback models of a child whose parent is on a loaner tier", () => {
   const sessionID = "ses_runtime_fallback_tier"
   const pluginConfig = unsafeTestValue({
     agents: {
@@ -272,10 +272,11 @@ describe("runtime-fallback models of a child on a loaner tier", () => {
     clearSessionModel(sessionID)
   })
 
-  test("name the child's tier for listed models, and leave the rest", async () => {
+  test.each(["openai-unrestricted", "openai"])("name the parent's tier for listed models, and leave the rest (child on %s)", async (child) => {
     await launchFromTierParent()
     subagentSessions.add(sessionID)
-    setSessionModel(sessionID, { providerID: "openai-unrestricted", modelID: "gpt-6.2-sol" })
+    setSessionModel(sessionID, { providerID: child, modelID: "gpt-6.2-sol" })
+    setParentProvider(sessionID, "anthropic-unrestricted")
     expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(
       plain.map((model) =>
         model.startsWith("openai/gpt-6.2-sol") ? model.replace("openai/", "openai-unrestricted/")
@@ -283,13 +284,15 @@ describe("runtime-fallback models of a child on a loaner tier", () => {
     )
   })
 
-  test("stay as configured for a plain child and for a session nobody launched", async () => {
+  test("stay as configured under a plain or unknown parent, also for a child picked on a tier, and for a session nobody launched", async () => {
     await launchFromTierParent()
     subagentSessions.add(sessionID)
-    setSessionModel(sessionID, { providerID: "openai", modelID: "gpt-6.2-sol" })
+    setSessionModel(sessionID, { providerID: "openai-unrestricted", modelID: "gpt-6.2-sol" })
+    expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(plain)
+    setParentProvider(sessionID, "openai")
     expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(plain)
     subagentSessions.delete(sessionID)
-    setSessionModel(sessionID, { providerID: "openai-unrestricted", modelID: "gpt-6.2-sol" })
+    setParentProvider(sessionID, "openai-unrestricted")
     expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(plain)
   })
 })

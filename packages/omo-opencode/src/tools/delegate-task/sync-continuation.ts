@@ -177,7 +177,7 @@ export async function executeSyncContinuation(
           ...(stored && !isSavedModel(stored) ? {} : saved?.model),
           ...resumeModel,
           variant: stored ? stored.variant : sameSavedModel ? saved?.model?.variant : undefined,
-          picked: sameSavedModel && !placement.moved ? saved?.model?.picked : undefined,
+          picked: (placement.moved ? isSavedModel(resumeModel) : sameSavedModel) ? saved?.model?.picked : undefined,
         }
       : undefined
     const lowered = applySessionPromptParams(continuationID, modelConfig)

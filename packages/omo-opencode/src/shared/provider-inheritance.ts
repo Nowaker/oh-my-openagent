@@ -105,39 +105,42 @@ export function inheritProviderModel<T extends ModelRef>(
 }
 
 /**
- * The child's fallback chain with every plain provider replaced the same way,
- * entry by entry. An entry whose model is not listed under the target keeps its
- * provider, logged.
+ * The child's fallback chain on the parent's provider or tier, entry by entry. An entry whose model is not listed there
+ * keeps its provider, logged. Nobody picked the tier of an entry that only followed the parent (`inheritedTier`), so it
+ * leaves that tier once the parent has; one whose provider somebody configured stays. An unknown parent changes nothing.
  */
 export function inheritProviderFallbackChain(
   parent: ModelRef | undefined,
   chain: FallbackEntry[] | undefined,
   context: InheritanceContext,
 ): FallbackEntry[] | undefined {
-  if (!chain || !parent || !inheritsProvider(parent)) return chain
-  return replaceProviders(chain, (provider, model) => {
-    const target = inheritedProvider(parent.providerID, provider)
-    if (!target) return provider
-    if (context.listed(model, target)) return target
-    log(`${logPrefix(target)} fallback entry kept on ${provider}: model not listed under ${target}`, {
-      sessionID: context.sessionID,
-      agent: context.agent,
-      model,
+  if (!chain || !parent) return chain
+  const tier = loanerTier(parent.providerID)
+  const placed = chain.map((entry): FallbackEntry => {
+    const own = entry.inheritedTier === undefined || entry.inheritedTier === tier ? entry : withoutInheritedTier(entry)
+    const providers = own.providers.map((provider) => {
+      const target = inheritedProvider(parent.providerID, provider)
+      if (!target) return provider
+      if (context.listed(own.model, target)) return target
+      log(`${logPrefix(target)} fallback entry kept on ${provider}: model not listed under ${target}`, {
+        sessionID: context.sessionID,
+        agent: context.agent,
+        model: own.model,
+      })
+      return provider
     })
-    return provider
+    if (providers.every((provider, index) => provider === own.providers[index])) return own
+    return { ...own, providers: [...new Set(providers)], ...(tier ? { inheritedTier: tier } : {}) }
   })
+  return placed.every((entry, index) => entry === chain[index]) ? chain : placed
 }
 
-/** Each entry with its providers replaced; an entry nothing changes in is kept as it is. */
-export function replaceProviders(
-  chain: FallbackEntry[],
-  replace: (provider: string, model: string) => string,
-): FallbackEntry[] {
-  return chain.map((entry) => {
-    const providers = entry.providers.map((provider) => replace(provider, entry.model))
-    if (providers.every((provider, index) => provider === entry.providers[index])) return entry
-    return { ...entry, providers: [...new Set(providers)] }
-  })
+/** The entry on the plain providers it had before it followed a parent onto a tier. */
+function withoutInheritedTier({ inheritedTier, ...entry }: FallbackEntry): FallbackEntry {
+  const providers = entry.providers.map((provider) =>
+    loanerTier(provider) === inheritedTier ? (plainProvider(provider) ?? provider) : provider,
+  )
+  return { ...entry, providers: [...new Set(providers)] }
 }
 
 /** What the parent is told when `child` could not follow it onto a loaner tier; undefined when it did or had nothing to follow. */

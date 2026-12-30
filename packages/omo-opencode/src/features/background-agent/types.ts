@@ -186,9 +186,9 @@ export interface ResumeInput {
   parentAgent?: string
   parentTools?: Record<string, boolean>
   wake?: BackgroundTaskWake
-  /** Where this run goes, asked once the continuation is accepted; undefined leaves the child's model as it is. */
+  /** Where this run and its fallbacks go, asked once the continuation is accepted; without a model the child keeps its own. */
   readonly place?: (
     child: Pick<BackgroundTask, "agent" | "category" | "model" | "fallbackChain">,
-  ) => Promise<Required<Pick<BackgroundTask, "model">> & Pick<BackgroundTask, "fallbackChain"> | undefined>
+  ) => Promise<Pick<BackgroundTask, "model" | "fallbackChain"> | undefined>
   readonly offerHandoff?: (reserve: () => import("./resume-handoff").ResumeHandoff | undefined) => void
 }

@@ -14,6 +14,7 @@ import {
   clearDelegatedChildSessionBootstrap,
   registerDelegatedChildSessionBootstrap,
 } from "../../shared/delegated-child-session-bootstrap"
+import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import type { FallbackEntry } from "../../shared/model-requirements"
 import type { DelegatedModelConfig } from "../../shared/model-resolution-types"
 import { createPromptOrigin, promptOriginDispatchOptions } from "../../shared/prompt-origin"
@@ -146,6 +147,7 @@ export async function executeSync(
   fallbackChain?: FallbackEntry[],
   spawnReservation?: SpawnReservation,
   model?: DelegatedModelConfig,
+  parentProviderID?: string,
 ): Promise<string> {
   let sessionID: string | undefined
   let createdSessionForExecution = false
@@ -194,6 +196,7 @@ export async function executeSync(
       promptText: args.prompt,
       fallbackChain,
       tools: promptTools,
+      parentProviderID,
     })
 
     // The sync prompt blocks until the child's turn ends, so the handoff clock has to run while it is in flight.
@@ -252,7 +255,8 @@ export async function executeSync(
           body: {
             agent: promptAgent,
             tools: promptTools,
-            parts: [{ type: "text", text: args.prompt }],
+            // Marked as OMO's own words, which no person typed; a continuation carries the mark in its metadata.
+            parts: [createInternalAgentTextPart(args.prompt)],
             ...(model ? { model: { providerID: model.providerID, modelID: model.modelID } } : {}),
             ...(model?.variant ? { variant: model.variant } : {}),
             ...buildPromptGenerationParams(model),

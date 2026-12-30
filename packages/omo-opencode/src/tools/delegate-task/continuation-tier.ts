@@ -8,30 +8,34 @@ import { parseModelString } from "../../shared/model-string-parser"
 import {
   inheritProviderFallbackChain,
   isAccountRoute,
+  inheritsProvider,
   isClaudeOnlyRoute,
   keptPlainNote,
   loanerTier,
   plainProvider,
   providerOnTier,
-  replaceProviders,
   type ModelRef,
 } from "../../shared/provider-inheritance"
 import { isRecord } from "../../shared/record-type-guard"
-import { runsOnPickedModel } from "./picked-model-record"
+import { setParentProvider } from "../../shared/session-model-state"
+import { runsOnPickedModel, sameModel } from "./picked-model-record"
 
 const CHILD_READ_TIMEOUT_MS = 5_000
 
 type StoredModel = ModelRef & { readonly variant?: string }
 type CurrentModel = StoredModel & { readonly picked?: true }
+/** Where the fallbacks of a child go whose parent is on no route they may follow. */
+const PLAIN: ModelRef = { providerID: "anthropic", modelID: "" }
 type PinConfig = Pick<ExecutorContext, "agentOverrides" | "userCategories" | "providerModels">
 
 export interface ContinuationPlacement<T extends StoredModel> {
   /** The model to continue on; the one passed in when nothing moves. */
-  readonly model: T | StoredModel | undefined
-  /** Set when `model` is the child's stored one, whose variant replaces the caller's. */
+  readonly model: T | CurrentModel | undefined
+  /** Set when `model` comes from the session row, whose variant replaces the caller's. */
   readonly stored?: StoredModel
+  /** Whether `model` is another one than the caller passed in, or the caller knew none. */
   readonly moved: boolean
-  /** The child's fallback chain, taken along to where the child goes. */
+  /** The child's fallback chain on the tier its parent runs on now, wherever the child itself stays. */
   readonly placeChain: (chain: FallbackEntry[] | undefined) => FallbackEntry[] | undefined
   /** For the parent: why the child is not where the parent is. */
   readonly note?: string
@@ -55,8 +59,11 @@ export interface ContinuationPlacement<T extends StoredModel> {
  * its stored model, wherever OMO last sent it or would send it by its config.
  *
  * A child on the model a person picked for its row stays where they picked it, whatever its parent runs on
- * (`./picked-model-record`); only its fallbacks follow the parent. Once it runs on another model, such as a fallback,
- * it follows like any other child.
+ * (`./picked-model-record`). Its launch wrote the pick into the session row, so a row that names another model since
+ * is a later choice of a person: the child goes on from there by the rule above. So does one that runs on another
+ * model than the pick, such as a fallback. While the record cannot be read, the child stays where it is.
+ *
+ * Fallbacks are nobody's choice: they follow the parent's tier in every case, on and off it, also where the child stays.
  *
  * What this cannot see:
  * - someone who puts the child back on its first tier leaves no trace, and
@@ -78,46 +85,51 @@ export async function placeContinuation<T extends CurrentModel>(input: {
   readonly pins: PinConfig
 }): Promise<ContinuationPlacement<T>> {
   const { client, sessionID, parent } = input
-  const unchanged = { model: input.current, moved: false, placeChain: (chain: FallbackEntry[] | undefined) => chain }
+  setParentProvider(sessionID, parent?.providerID)
   const row = await readStoredModel(client, sessionID)
   const stored = row === "unreadable" ? undefined : row
-  if (stored && isAccountRoute(stored.providerID)) {
-    const context = isClaudeOnlyRoute(stored.providerID)
-      ? { sessionID, agent: input.agent, listed: await loadEngineModels(client) }
-      : undefined
-    const placeChain = (chain: FallbackEntry[] | undefined) =>
-      context ? inheritProviderFallbackChain(stored, chain, context) : chain
+  const onAccounts = stored !== undefined && isAccountRoute(stored.providerID)
+  // A child on cybersec or restricted accounts has its fallbacks there too. No other child follows a parent onto those.
+  const chainHome = onAccounts && isClaudeOnlyRoute(stored.providerID) ? stored : isClaudeOnlyRoute(parent?.providerID) ? PLAIN : parent
+  const context = { sessionID, agent: input.agent, listed: inheritsProvider(chainHome) ? await loadEngineModels(client) : () => false }
+  const placeChain = (chain: FallbackEntry[] | undefined) => inheritProviderFallbackChain(chainHome, chain, context)
+  if (onAccounts) {
     const { current } = input
-    const sameModel = current?.providerID === stored.providerID && current.modelID === stored.modelID
-    if (sameModel && (stored.variant === undefined || current.variant === stored.variant)) return { ...unchanged, placeChain }
+    const same = current !== undefined && sameModel(current, stored)
+    if (same && (stored.variant === undefined || current.variant === stored.variant)) return { model: current, moved: false, placeChain }
     log("[loaner-tier] continued child sent on its stored route", { sessionID, from: current, to: stored })
     // The same model keeps the settings OMO has for it; another one brings none of them.
-    return { model: sameModel ? { ...current, variant: stored.variant } : stored, stored, moved: true, placeChain }
+    return { model: same ? { ...current, variant: stored.variant } : stored, stored, moved: true, placeChain }
   }
-  if (!parent) return unchanged
-
-  if (input.current && (input.current.picked || runsOnPickedModel(sessionID, input.current))) {
-    if (loanerTier(parent.providerID) === undefined) return unchanged
-    const context = { sessionID, agent: input.agent, listed: await loadEngineModels(client) }
-    return { ...unchanged, placeChain: (chain) => inheritProviderFallbackChain(parent, chain, context) }
+  // Without a model the engine would take the agent's own, so a caller that knows none is given the row's.
+  const onRow = (model: CurrentModel) => ({ model, stored: model, moved: true, placeChain })
+  const last = input.current ?? stored
+  if (!last) return { model: undefined, moved: false, placeChain }
+  const picked = input.current?.picked ?? runsOnPickedModel(sessionID, last)
+  if (picked === true && (!stored || sameModel(stored, last))) {
+    return input.current ? { model: input.current, moved: false, placeChain } : onRow({ ...last, picked: true })
   }
+  const known = picked === true ? undefined : input.current
+  const keep = known || !stored ? { model: known, moved: false, placeChain } : onRow(stored)
+  const current = known ?? stored
+  if (!parent || !current) return keep
 
   const parentTier = loanerTier(parent.providerID)
-  const current = input.current ?? stored
-  const family = current && plainProvider(current.providerID)
-  if (!current || !family) return unchanged
-  if (stored && plainProvider(stored.providerID) === undefined) return unchanged
+  const family = plainProvider(current.providerID)
+  if (!family) return keep
+  if (stored && plainProvider(stored.providerID) === undefined) return keep
 
   const currentTier = loanerTier(current.providerID)
   const stays = (what: string) => {
-    if (currentTier === parentTier) return unchanged
+    if (currentTier === parentTier) return keep
     log("[loaner-tier] continued child stays where it is", { sessionID, provider: current.providerID, reason: what })
     return {
-      ...unchanged,
+      ...keep,
       note: `This child stays on ${current.providerID} instead of following this session to ${providerOnTier(family, parentTier)}: ${what}, so it is unclear whether someone put it there on purpose.`,
     }
   }
   if (row === "unreadable") return stays("its session could not be read")
+  if (picked === "unknown") return stays("the record that says whether a person picked its model could not be read")
 
   let tier = parentTier
   if (stored && loanerTier(stored.providerID) !== parentTier) {
@@ -128,29 +140,20 @@ export async function placeContinuation<T extends CurrentModel>(input: {
   }
 
   const target = providerOnTier(family, tier)
-  if (target === current.providerID) return unchanged
+  if (target === current.providerID) return keep
   const listed = await loadEngineModels(client)
   const providerID = tier === undefined || listed(current.modelID, target) ? target : family
   const note = providerID === target ? undefined : keptPlainNote({ ...current, providerID: family }, target)
   if (providerID === current.providerID) {
     log(`[loaner-tier] continued child kept on ${providerID}: model not listed under ${target}`, { sessionID, model: current.modelID })
-    return { ...unchanged, note }
+    return { ...keep, note }
   }
 
   const move = { sessionID, from: current.providerID, to: providerID }
   if (currentTier !== undefined && loanerTier(providerID) === undefined) log("[loaner-tier] continued child moved off a loaner tier", move)
   else log("[loaner-tier] continued child moved", move)
-  return {
-    model: { ...current, providerID },
-    moved: true,
-    placeChain: (chain) => chain && replaceProviders(chain, (provider, model) => {
-      const plain = plainProvider(provider)
-      if (!plain || loanerTier(provider) !== currentTier) return provider
-      const placed = providerOnTier(plain, loanerTier(providerID))
-      return placed === plain || listed(model, placed) ? placed : plain
-    }),
-    note,
-  }
+  const model = { ...current, providerID }
+  return { model, ...(known ? {} : { stored: model }), moved: true, placeChain, note }
 }
 
 /** Plain and tier providers compare by tier, whatever their family; any other provider is a place of its own. */
@@ -218,13 +221,12 @@ async function readFirstModel(
   }
 }
 
-/** Takes the chain the model-fallback hook holds for the child along with it. */
+/** Puts the chain the model-fallback hook holds for the child where the continuation's fallbacks go. */
 export function placeSessionFallbackChain(
   accessor: ExecutorContext["modelFallbackControllerAccessor"],
   sessionID: string,
-  placement: Pick<ContinuationPlacement<ModelRef>, "moved" | "placeChain">,
+  placement: Pick<ContinuationPlacement<ModelRef>, "placeChain">,
 ): void {
-  if (!placement.moved) return
   const chain = accessor?.getSessionFallbackChain(sessionID)
   if (chain?.length) accessor?.setSessionFallbackChain(sessionID, placement.placeChain(chain))
 }

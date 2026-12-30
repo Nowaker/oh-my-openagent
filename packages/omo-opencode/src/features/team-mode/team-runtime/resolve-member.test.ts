@@ -253,7 +253,7 @@ describe("resolveMember under a lead on a loaner tier", () => {
     const result = await resolveMember(member, ctx, "deep", undefined, lead)
     const model = { providerID: "openai-unrestricted", modelID: "gpt-6.2-sol", variant: "xhigh" }
     expect(result.model).toEqual(model)
-    expect(result.fallbackChain).toEqual([{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5" }])
+    expect(result.fallbackChain).toEqual([{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5", inheritedTier: "unrestricted" }])
     expect(buildSystemContentMock).toHaveBeenLastCalledWith(expect.objectContaining({ model }))
   })
 })

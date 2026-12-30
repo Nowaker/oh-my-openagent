@@ -20,14 +20,11 @@ import { processMessages } from "./message-processor"
 import { waitForCompletion } from "./completion-poller"
 import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
 import { readEngineCatalog } from "../../shared/engine-catalog"
-import { loadEngineModels } from "../../shared/engine-models"
 import { placeLaunch } from "../../shared/launch-placement"
 import {
   isClaudeOnlyRoute,
   loanerTier,
   plainProvider,
-  providerOnTier,
-  replaceProviders,
   withNote,
 } from "../../shared/provider-inheritance"
 import { placeContinuation } from "../delegate-task/continuation-tier"
@@ -117,6 +114,8 @@ type ResolvedRoute = {
   model: DelegatedModelConfig | undefined
   fallbackChain: FallbackEntry[] | undefined
   note?: string
+  /** What the parent of a new child runs on, when that was read. */
+  parent?: { readonly providerID: string; readonly modelID: string }
 }
 
 /** A new child follows its parent's provider and tier (`../../shared/provider-inheritance`). */
@@ -129,7 +128,8 @@ async function placeNew(
   const providers = [resolved.model?.providerID, ...(resolved.fallbackChain ?? []).flatMap((entry) => entry.providers)]
   if (!providers.some((provider) => provider !== undefined && plainProvider(provider) !== undefined)) return resolved
   const { model: parent } = await resolveParentContext(toolCtx, client)
-  return placeLaunch({ client, parent, ...resolved, sessionID: toolCtx.sessionID, agent })
+  const placed = await placeLaunch({ client, parent, ...resolved, sessionID: toolCtx.sessionID, agent })
+  return { ...placed, ...(parent ? { parent } : {}) }
 }
 
 /**
@@ -146,24 +146,13 @@ async function placeContinued(
   pins: { agentOverrides?: AgentOverrides; userCategories?: CategoriesConfig },
 ): Promise<ResolvedRoute> {
   const { model: parent } = await resolveParentContext(toolCtx, client)
-  // Nobody picked the fallbacks of a picked model, so they go where the parent is.
-  const tier = current?.picked ? undefined : loanerTier(current?.providerID)
-  const listed = await loadEngineModels(client)
-  // The setting names plain providers, but the child's fallbacks belong where the child ran last.
-  const onLastTier = (provider: string, model: string): string => {
-    const target = plainProvider(provider) === provider ? providerOnTier(provider, tier) : provider
-    return target === provider || listed(model, target) ? target : provider
-  }
-  const { model } = setting
-  const fallbacks = {
-    model: model && { ...model, providerID: onLastTier(model.providerID, model.modelID) },
-    fallbackChain: setting.fallbackChain && replaceProviders(setting.fallbackChain, onLastTier),
-  }
-  const fallbackChain = current ? fallbacksAfterPick(current, fallbacks) : fallbacks.fallbackChain
   const placement = await placeContinuation({ client, sessionID, parent, current, agent, category: undefined, pins })
+  // The setting names plain providers, so a child that followed its parent onto a tier compares as plain with it.
+  const self = current && !current.picked ? { ...current, providerID: plainProvider(current.providerID) ?? current.providerID } : current
+  const fallbackChain = self ? fallbacksAfterPick(self, setting) : setting.fallbackChain
   // Under a cybersec or restricted parent only a child on a tier or on accounts of its own is placed; any other
   // follows like a new one.
-  if (tier || placement.moved || !isClaudeOnlyRoute(parent?.providerID)) {
+  if (loanerTier(current?.providerID) || placement.moved || !isClaudeOnlyRoute(parent?.providerID)) {
     return { model: placement.model, fallbackChain: placement.placeChain(fallbackChain), note: placement.note }
   }
   return placeLaunch({ client, parent, model: current, fallbackChain, sessionID: toolCtx.sessionID, agent })
@@ -217,6 +206,7 @@ export function createCallOmoAgent(
         fallbackChain: FallbackEntry[] | undefined,
         model: DelegatedModelConfig | undefined,
         reservation?: Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>>,
+        parentProviderID?: string,
       ): Promise<string> =>
         executeSync(
           args,
@@ -229,6 +219,7 @@ export function createCallOmoAgent(
           fallbackChain,
           reservation,
           model,
+          parentProviderID,
         )
 
       // Check if agent is disabled
@@ -269,7 +260,7 @@ export function createCallOmoAgent(
       const pick = args.session_id
         ? undefined
         : await resolveTaskModelPick(toolCtx, { kind: "agent", name: normalizedAgent }, ctx.client)
-      const { model: resolvedModel, fallbackChain, note } = await placeNew(
+      const { model: resolvedModel, fallbackChain, note, parent } = await placeNew(
         ctx.client,
         toolCtx,
         normalizedAgent,
@@ -282,7 +273,7 @@ export function createCallOmoAgent(
 
       if (args.run_in_background) {
         return noted(
-          await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel),
+          await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel, parent),
         )
       }
 
@@ -290,14 +281,14 @@ export function createCallOmoAgent(
         let spawnReservation: Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>> | undefined
         try {
           spawnReservation = await backgroundManager.reserveSubagentSpawn(toolCtx.sessionID)
-          return noted(await runSync(fallbackChain, resolvedModel, spawnReservation))
+          return noted(await runSync(fallbackChain, resolvedModel, spawnReservation, parent?.providerID))
         } catch (error) {
           spawnReservation?.rollback()
           return `Error: ${error instanceof Error ? error.message : String(error)}`
         }
       }
 
-      return await runSync(fallbackChain, resolvedModel)
+      return noted(await runSync(fallbackChain, resolvedModel, undefined, parent?.providerID))
     },
   })
   return acceptsTaskModelPicks(definition)

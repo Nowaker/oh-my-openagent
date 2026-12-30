@@ -52,9 +52,10 @@ export async function executeBackgroundContinuation(
         })
         placementNote = placement.note
         placeSessionFallbackChain(executorCtx.modelFallbackControllerAccessor, taskID, placement)
-        return placement.moved && placement.model
-          ? { model: placement.model, fallbackChain: placement.placeChain(child.fallbackChain) }
-          : undefined
+        return {
+          ...(placement.moved && placement.model ? { model: placement.model } : {}),
+          fallbackChain: placement.placeChain(child.fallbackChain),
+        }
       },
       ...(callId ? { offerHandoff: (reserve: () => ResumeHandoff | undefined) => offerTaskResumeHandoff({
         parentSessionId: parentContext.sessionID, childSessionId: taskID, callId,

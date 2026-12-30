@@ -33,6 +33,7 @@ const fallbackEntrySchema = z.object({
   top_p: z.number().optional(),
   maxTokens: z.number().optional(),
   thinking: thinkingSchema.optional(),
+  inheritedTier: z.string().optional(),
 })
 
 export const TaskRecoverySchema = z

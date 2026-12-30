@@ -3,6 +3,7 @@
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { describe, test, expect, mock } from "bun:test"
 import { getActiveReservation } from "@oh-my-opencode/utils/prompt-async-gate/reservations"
+import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
 import { registerPromptOriginClient } from "../../shared/prompt-origin"
 
 type ExecuteSync = typeof import("./sync-executor").executeSync
@@ -293,7 +294,7 @@ describe("executeSync", () => {
     expect(promptInput?.body.agent).toBe("explore")
     expect(promptInput?.body.tools.question).toBe(false)
     expect(promptInput?.body.tools.task).toBe(false)
-    expect(promptInput?.body.parts).toEqual([{ type: "text", text: "find something" }])
+    expect(promptInput?.body.parts).toEqual([createInternalAgentTextPart("find something")])
   })
 
   test.each([
@@ -314,7 +315,9 @@ describe("executeSync", () => {
       undefined,
       { providerID: "openai", modelID: "gpt-6-luna-fast", variant: "high" },
     )
-    expect(recorder.getCapturedInput()?.body).toMatchObject({ parts: [{ type: "text", text: "dig" }] })
+    // Either way OMO's hooks and the engine can tell it from a person's words.
+    const own = isNew ? createInternalAgentTextPart("dig") : { type: "text", text: "dig", metadata: { omoInternal: true } }
+    expect(recorder.getCapturedInput()?.body.parts).toEqual([own])
     expect((recorder.getCapturedInput()?.body as { promptOptions?: unknown }).promptOptions).toEqual(promptOptions)
   })
 
