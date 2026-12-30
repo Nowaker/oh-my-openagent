@@ -69,8 +69,6 @@ export async function createNativeTaskFixture(
     readonly foregroundHandoffMs?: number
     readonly status?: "running" | "completed"
     readonly childPermissions?: NativeSession["permissions"]
-    /** Runs once the child exists and before its prompt is admitted. */
-    readonly beforeAdmission?: () => Promise<void>
     readonly beforeNativeResult?: () => Promise<void>
     /** Runs while the bridge waits for a child, with its live session and messages to settle. */
     readonly onWait?: (
@@ -161,7 +159,6 @@ export async function createNativeTaskFixture(
       }
       trace.push(`native.created:${id}`)
       await context.progress({ sessionID: id, status: "running" })
-      if (options.beforeAdmission) await options.beforeAdmission()
       trace.push(`native.admitted:${id}`)
       if (!sessions.get(id)?.metadata?.[NATIVE_TASK_METADATA_KEY])
         throw new Error("Native admission did not receive durable OMO metadata")

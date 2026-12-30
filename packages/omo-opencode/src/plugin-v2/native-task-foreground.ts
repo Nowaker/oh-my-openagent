@@ -91,11 +91,10 @@ export function createForegroundTasks(ctx: NativeTaskContext, timing: NativeTask
           const child = await findSession(ctx, debt.childID)
           // The engine refuses to read a deleted parent's messages, so whether it still exists comes first.
           if (!(await findSession(ctx, debt.parentID))) return await clear(debt)
-          if (child && !isFinished(child)) {
-            // A run cut short by a shutdown has no outcome yet. Its debt stays for the engine that finishes it.
-            if (await wasNeverAdmitted(ctx, debt)) await clear(debt)
-            break
-          }
+          // A run cut short by a shutdown has no outcome yet. Its debt stays for the engine that finishes it. The debt
+          // of a child that was never admitted stays too: engines before v2.6 don't mark an admitted child, so one that
+          // has yet to start looks the same.
+          if (child && !isFinished(child)) break
           if (await isAnswerStored(ctx, debt)) return await clear(debt)
           outcome = child
             ? await readOutcome(ctx, child, debt.parentID)
@@ -276,29 +275,6 @@ async function readOutcome(ctx: NativeTaskContext, child: NativeSession, parentI
 
 /** Whether the engine stored how the child ended as the call's result, and not a handover or an aborted call. */
 async function isAnswerStored(ctx: NativeTaskContext, debt: Debt): Promise<boolean> {
-  const state = await readCallState(ctx, debt)
-  if (state?.status === "error") return state.error.type !== "aborted"
-  return state?.status === "completed" && state.metadata?.["status"] === "completed"
-}
-
-/**
- * Whether the call ended before the engine admitted its child, which then never runs and has nothing to report.
- *
- * Missing messages alone don't prove it: an admitted prompt becomes a message only when the child starts. The engine
- * marks the child with its notice choice just before it admits that prompt. The call is read first, because a launch
- * that is still under way could admit the child between the two reads.
- */
-async function wasNeverAdmitted(ctx: NativeTaskContext, debt: Debt): Promise<boolean> {
-  const state = await readCallState(ctx, debt)
-  if (state?.status !== "error" && state?.status !== "completed") return false
-  const child = await ctx.session.get({ sessionID: debt.childID })
-  if (child.metadata?.["subagentNotice"] !== undefined) return false
-  const boundary = readNativeTaskMetadata(child, debt.parentID).ownMessagesSince
-  return (await readNativeTaskMessages(ctx, child.id, boundary)).length === 0
-}
-
-/** The parent's tool call as the engine stored it. */
-async function readCallState(ctx: NativeTaskContext, debt: Debt) {
   let cursor: string | undefined
   do {
     const page = await ctx.session.messages?.({
@@ -309,11 +285,13 @@ async function readCallState(ctx: NativeTaskContext, debt: Debt) {
     const message = page?.data.find((entry) => entry.id === debt.messageID)
     if (message?.type === "assistant") {
       const call = message.content.find((part) => part.type === "tool" && part.id === debt.callID)
-      return call?.type === "tool" ? call.state : undefined
+      if (call?.type !== "tool") return false
+      if (call.state.status === "error") return call.state.error.type !== "aborted"
+      return call.state.status === "completed" && call.state.metadata?.["status"] === "completed"
     }
     cursor = page?.cursor.next ?? undefined
   } while (cursor)
-  return undefined
+  return false
 }
 
 /**
