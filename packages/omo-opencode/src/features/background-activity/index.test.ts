@@ -7,13 +7,18 @@ const item = (id: string, wake: "turn" | "queue" = "turn"): BackgroundItem => ({
 function rig() {
   const state = { items: [item("bg_1")] }
   const told: string[] = []
+  const stops: boolean[] = []
   let heard = Promise.withResolvers<void>()
   const activity = createBackgroundActivity({
     owners: () => [
       { listBackgroundItems: () => [], setBackgroundWake: () => undefined, stopBackgroundItem: async () => undefined },
       {
         listBackgroundItems: () => state.items,
-        setBackgroundWake: (_, id, wake) => (id === "bg_1" ? { wake: "turn", late: wake === "queue" } : undefined),
+        setBackgroundWake: (_, id, wake, stop) => {
+          if (id !== "bg_1") return undefined
+          stops.push(stop)
+          return { wake: "turn", late: wake === "queue" }
+        },
         stopBackgroundItem: async (_, id) => (id === "bg_1" ? false : undefined),
       },
     ],
@@ -27,7 +32,7 @@ function rig() {
     await activity.list({ sessionID: "ses_1" }, output)
     return output.items
   }
-  return { state, told, activity, list, heard: () => heard.promise, rearm: () => (heard = Promise.withResolvers<void>()) }
+  return { state, told, stops, activity, list, heard: () => heard.promise, rearm: () => (heard = Promise.withResolvers<void>()) }
 }
 
 test("opencode is told of a change once it has asked, and once for a burst", async () => {
@@ -48,10 +53,12 @@ test("opencode is told of a change once it has asked, and once for a burst", asy
 })
 
 test("the owner of an item answers a switch, and an unknown item gets no answer", async () => {
-  const { activity } = rig()
+  const { activity, stops } = rig()
   const late = {}
   await activity.wake({ sessionID: "ses_1", id: "bg_1", wake: "queue" }, late)
   expect(late).toEqual({ wake: "turn", late: true })
+  await activity.wake({ sessionID: "ses_1", id: "bg_1", wake: "queue", stop: true }, {})
+  expect(stops).toEqual([false, true])
   const unknown = {}
   await activity.wake({ sessionID: "ses_1", id: "bg_other", wake: "queue" }, unknown)
   expect(unknown).toEqual({})

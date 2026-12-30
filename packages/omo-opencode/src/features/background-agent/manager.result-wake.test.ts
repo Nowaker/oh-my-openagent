@@ -91,6 +91,8 @@ function rig() {
     flush: () => manager["flushPendingParentWake"](parent),
     list: () => manager.listBackgroundItems(parent),
     set: (id: string, wake: "turn" | "queue") => manager.setResultWake(parent, id, wake),
+    /** What opencode says before it stops an item a person named. */
+    stopping: (id: string) => manager.setResultWake(parent, id, "queue", true),
     refuseOnce: () => { refuse = true },
     /** What opencode stores when a person stops a turn while its bash command runs. */
     stop: () => {
@@ -287,6 +289,32 @@ describe("BackgroundManager result wake", () => {
     await r.end(second)
     await r.flush()
     expect(r.prompts.map(({ noReply }) => noReply)).toEqual([false])
+  })
+
+  test("a task a person stops by name reports without a turn, unless they had switched it to start one", async () => {
+    for (const chosen of [false, true]) {
+      const r = rig()
+      const task = r.task("bg_1")
+      if (chosen) r.set("bg_1", "turn")
+      expect(r.stopping("bg_1")).toEqual({ wake: chosen ? "turn" : "queue", late: false })
+      await r.end(task, "fail")
+      await r.flush()
+      expect(r.prompts.map(({ noReply }) => noReply)).toEqual([!chosen])
+    }
+  })
+
+  test("a fan-out group reports without a turn only when a person stopped every member", async () => {
+    for (const every of [true, false]) {
+      const r = rig()
+      r.manager.registerTaskGroup("grp_1", { size: 2, parentSessionId: r.parent })
+      const [first, second] = [r.task("bg_1", { groupId: "grp_1" }), r.task("bg_2", { groupId: "grp_1" })]
+      expect(r.stopping("bg_1")).toEqual({ wake: "turn", late: false })
+      await r.end(first, "fail")
+      if (every) expect(r.stopping("bg_2")).toEqual({ wake: "queue", late: false })
+      await r.end(second)
+      await r.flush()
+      expect(r.prompts.map(({ noReply }) => noReply)).toEqual([every])
+    }
   })
 
   test("a fan-out group reports as one, so a switch of one member is the group's", async () => {

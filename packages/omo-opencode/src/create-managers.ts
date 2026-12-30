@@ -315,7 +315,7 @@ export function createManagers(args: {
 function taskItems(manager: BackgroundManager): BackgroundItemOwner {
   return {
     listBackgroundItems: (sessionID) => manager.listBackgroundItems(sessionID),
-    setBackgroundWake: (sessionID, id, wake) => manager.setResultWake(sessionID, id, wake),
+    setBackgroundWake: (sessionID, id, wake, stop) => manager.setResultWake(sessionID, id, wake, stop),
     stopBackgroundItem: (sessionID, id) => manager.stopBackgroundItem(sessionID, id),
   }
 }
@@ -323,7 +323,7 @@ function taskItems(manager: BackgroundManager): BackgroundItemOwner {
 function monitorItems(manager: MonitorManager): BackgroundItemOwner {
   return {
     listBackgroundItems: (sessionID) => manager.listBackgroundItems(sessionID),
-    setBackgroundWake: (sessionID, id, wake) => manager.setWake(sessionID, id, wake),
+    setBackgroundWake: (sessionID, id, wake, stop) => manager.setWake(sessionID, id, wake, stop),
     stopBackgroundItem: (sessionID, id) => manager.stopBackgroundItem(sessionID, id),
   }
 }

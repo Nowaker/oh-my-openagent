@@ -20,7 +20,7 @@ export type BackgroundItem = {
   failureStartsTurn?: boolean
 }
 
-function resultStartsTurn(task: Pick<BackgroundTask, "wake" | "resultWake">): boolean {
+export function resultStartsTurn(task: Pick<BackgroundTask, "wake" | "resultWake">): boolean {
   return task.resultWake === undefined ? task.wake !== "none" : task.resultWake === "turn"
 }
 

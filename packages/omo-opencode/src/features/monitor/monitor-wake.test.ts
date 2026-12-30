@@ -106,6 +106,21 @@ test("a monitor a person stops is gone, and the agent is told who ended it, with
   expect(await r.manager.stopBackgroundItem(parent, id)).toBeUndefined()
 })
 
+test("a monitor a person stops by name reports without a turn, unless they had switched it to start one", async () => {
+  const r = rig()
+  const quiet = await r.start("sleep 30")
+  expect(r.manager.setWake(parent, quiet.id, "queue", true)).toEqual({ wake: "queue", late: false })
+  await r.manager.stopBackgroundItem(parent, quiet.id)
+  while (r.prompts.length < 1) await r.next()
+
+  const chosen = await r.start("sleep 30")
+  r.manager.setWake(parent, chosen.id, "turn")
+  expect(r.manager.setWake(parent, chosen.id, "queue", true)).toEqual({ wake: "turn", late: false })
+  await r.manager.stopBackgroundItem(parent, chosen.id)
+  while (r.prompts.length < 2) await r.next()
+  expect(r.prompts.map(({ noReply }) => noReply === true)).toEqual([true, false])
+})
+
 test("a switch while the end is offered, after it was refused, and while it is offered again is too late", async () => {
   const h = host()
   const r = rig()

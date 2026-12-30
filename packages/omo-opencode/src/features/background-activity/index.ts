@@ -7,8 +7,8 @@ type Wake = "turn" | "queue"
 /** Something that runs items for a session and delivers their results. */
 export type BackgroundItemOwner = {
   readonly listBackgroundItems: (sessionID: string) => BackgroundItem[]
-  /** Undefined for an item it does not run. */
-  readonly setBackgroundWake: (sessionID: string, id: string, wake: Wake) => { readonly wake: Wake; readonly late: boolean } | undefined
+  /** Undefined for an item it does not run. `stop`: a person is about to stop it, which changes no choice of theirs. */
+  readonly setBackgroundWake: (sessionID: string, id: string, wake: Wake, stop: boolean) => { readonly wake: Wake; readonly late: boolean } | undefined
   /** Whether nothing of the item runs any more, or undefined for one that it does not run. */
   readonly stopBackgroundItem: (sessionID: string, id: string) => Promise<boolean | undefined>
 }
@@ -21,7 +21,7 @@ export type BackgroundActivity = {
   readonly list: (input: { readonly sessionID: string }, output: { items: BackgroundItem[] }) => Promise<void>
   /** opencode's `background.wake` hook. */
   readonly wake: (
-    input: { readonly sessionID: string; readonly id: string; readonly wake: Wake },
+    input: { readonly sessionID: string; readonly id: string; readonly wake: Wake; readonly stop?: boolean },
     output: { wake?: Wake; late?: boolean },
   ) => Promise<void>
   /** opencode's `background.stop` hook, asked for what opencode cannot stop itself. */
@@ -60,9 +60,9 @@ export function createBackgroundActivity(options: {
       shown.set(sessionID, JSON.stringify(listed))
       output.items.push(...listed)
     },
-    async wake({ sessionID, id, wake }, output) {
+    async wake({ sessionID, id, wake, stop }, output) {
       for (const owner of options.owners()) {
-        const answer = owner.setBackgroundWake(sessionID, id, wake)
+        const answer = owner.setBackgroundWake(sessionID, id, wake, stop === true)
         if (!answer) continue
         output.wake = answer.wake
         if (answer.late) output.late = true

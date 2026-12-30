@@ -75,7 +75,7 @@ export interface MonitorManager {
   /** A part of a message in a parent session, which may be the report of a monitor's end. */
   observePart(sessionId: string, part: unknown): void
   listBackgroundItems(sessionId: string): BackgroundItem[]
-  setWake(sessionId: string, id: MonitorId, wake: MonitorWake): { wake: MonitorWake; late: boolean } | undefined
+  setWake(sessionId: string, id: MonitorId, wake: MonitorWake, stop?: boolean): { wake: MonitorWake; late: boolean } | undefined
   stopBackgroundItem(sessionId: string, id: MonitorId): Promise<boolean | undefined>
   shutdown(): Promise<void>
 }

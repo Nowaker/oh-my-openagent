@@ -82,7 +82,7 @@ import {
 } from "./loop-detector"
 import { ParentHistoryChanges } from "./parent-wake-history-changes"
 import { terminalRunIDs } from "./parent-wake-run-notice"
-import { endedItem, runningItem, type BackgroundItem } from "./background-items"
+import { endedItem, resultStartsTurn, runningItem, type BackgroundItem } from "./background-items"
 import { TaskResultTracker } from "./task-result-tracker"
 import { ParentWakeNotifier, type ParentWakePromptContext, type UndeliveredParentWake } from "./parent-wake-notifier"
 import { isFailureParentWake, type PendingParentWake } from "./parent-wake-dedupe"
@@ -377,6 +377,8 @@ export class BackgroundManager {
   private tasks: Map<string, BackgroundTask>
   /** Tasks whose launching call still waits for them. */
   private readonly waitedFor = new Set<string>()
+  /** The runs a person stopped by name. */
+  private readonly stoppedByName = new Set<string>()
   private tasksByParentSession: Map<string, Set<string>>
   private notifications: Map<string, BackgroundTask[]>
   private pendingNotifications: Map<string, string[]>
@@ -1514,13 +1516,13 @@ The fallback retry session is now created and can be inspected directly.
     )
   }
 
-  /** What runs for this session as its background tasks, and the ended ones with the message that holds their result. */
   /** The parent's unfinished tasks, without those a call of its turn waits for: stopping one would cut that turn off. */
   private backgroundTasksOf(parentSessionID: string): BackgroundTask[] {
     return this.getTasksByParentSession(parentSessionID).filter((task) =>
       (task.status === "running" || task.status === "pending") && !this.waitedFor.has(task.id))
   }
 
+  /** What runs for this session as its background tasks, and the ended ones with the message that holds their result. */
   listBackgroundItems(parentSessionID: string): BackgroundItem[] {
     const running = this.backgroundTasksOf(parentSessionID)
     const ended = this.taskResults.list(parentSessionID).flatMap((result) => {
@@ -1534,9 +1536,13 @@ The fallback retry session is now created and can be inspected directly.
     return [...running.map(runningItem), ...ended]
   }
 
-  /** The person's choice for a task's result. Answers with what will happen; undefined when nothing is left to choose. */
-  setResultWake(parentSessionID: string, taskId: string, wake: BackgroundTaskResultWake): { wake: BackgroundTaskResultWake; late: boolean } | undefined {
+  /**
+   * The person's choice for a task's result. Answers with what will happen; undefined when nothing is left to choose. With
+   * `stop` they are about to stop the task, so its result is no news to them, but a choice they made before stays.
+   */
+  setResultWake(parentSessionID: string, taskId: string, wake: BackgroundTaskResultWake, stop = false): { wake: BackgroundTaskResultWake; late: boolean } | undefined {
     const task = this.backgroundTasksOf(parentSessionID).find((task) => task.id === taskId)
+    if (stop && (!task || !this.stopsQuietly(parentSessionID, task))) return task && { wake: resultStartsTurn(task) ? "turn" : "queue", late: false }
     const result = task ? undefined : this.taskResults.list(parentSessionID).findLast((result) => result.task.id === taskId)
     if (!task && !result) return undefined
     if (result?.notice) {
@@ -1556,6 +1562,16 @@ The fallback retry session is now created and can be inspected directly.
       this.taskRunRecovery.setResultWake(member.task, wake)
     }
     return { wake, late: false }
+  }
+
+  /** Whether a task a person is about to stop reports without a turn. A fan-out group's one notice does once they stopped every member. */
+  private stopsQuietly(parentSessionID: string, task: BackgroundTask): boolean {
+    if (task.resultWake !== undefined) return false
+    const run = ({ runId, id }: BackgroundTask) => runId ?? id
+    this.stoppedByName.add(run(task))
+    if (task.groupId === undefined) return true
+    return [...this.getTasksByParentSession(parentSessionID), ...this.taskResults.list(parentSessionID).map(({ task }) => task)]
+      .every((other) => other.groupId !== task.groupId || this.stoppedByName.has(run(other)))
   }
 
   /** Stops a task because a person asked. Undefined for one that is not this session's or has ended; false when it could not be stopped. */

@@ -211,14 +211,17 @@ export class MonitorManager implements MonitorManagerContract {
     })
   }
 
-  /** The person's choice for every event of a monitor not offered yet. Undefined when it has nothing left to say. */
-  setWake(sessionId: string, id: MonitorId, wake: MonitorWake): { wake: MonitorWake; late: boolean } | undefined {
+  /**
+   * The person's choice for every event of a monitor not offered yet. Undefined when it has nothing left to say. With
+   * `stop` they are about to stop it, which leaves a choice they made before alone.
+   */
+  setWake(sessionId: string, id: MonitorId, wake: MonitorWake, stop = false): { wake: MonitorWake; late: boolean } | undefined {
     if (!this.listBackgroundItems(sessionId).some((item) => item.id === id)) return undefined
     const record = this.monitors.get(id)?.record
     if (!record || record.endOffered === "dropped") return undefined
     if (record.endOffered) return { wake: record.endOffered, late: record.endOffered !== wake }
-    record.wake = wake
-    return { wake, late: false }
+    if (!stop || record.wake === undefined) record.wake = wake
+    return { wake: record.wake, late: false }
   }
 
   /**
