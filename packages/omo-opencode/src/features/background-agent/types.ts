@@ -171,6 +171,8 @@ export interface LaunchInput {
   userPermission?: Record<string, "ask" | "allow" | "deny">
   wake?: BackgroundTaskWake
   groupId?: string
+  /** Pending while the launching call waits for the task, which is no background work until then. */
+  waitedFor?: Promise<void>
   /** Create the child as a copy of the parent session (`task(subagent_type: "fork")`) instead of an empty one. */
   forkFromParent?: boolean
 }

@@ -39,6 +39,11 @@ function rig() {
     pluginContext: unsafeTestValue<PluginInput>({
       directory,
       client: { session: {
+        create: async () => {
+          const id = `ses_child_${basename(directory)}`
+          active.add(id)
+          return { data: { id } }
+        },
         get: async ({ path }: { path: { id: string } }) => {
           return { data: { id: path.id, directory } }
         },
@@ -118,6 +123,22 @@ describe("BackgroundManager result wake", () => {
       { id: "bg_paused", tool: "task", title: "explore: job bg_paused", childSessionID: expect.stringMatching(/^ses_bg_paused_/), startedAt: 1_000, status: "paused", note: "no account left", wake: "turn" },
     ])
     expect(r.set("bg_elsewhere", "queue")).toBeUndefined()
+  })
+
+  test("a task its launching call waits for is listed, switched and stopped only once that call has returned", async () => {
+    const r = rig()
+    const waiting = Promise.withResolvers<void>()
+    const { id } = await r.manager.launch({ description: "watched", prompt: "work", agent: "explore", parentSessionId: r.parent,
+      parentMessageId: "msg_0", waitedFor: waiting.promise })
+    expect(r.list()).toEqual([])
+    expect(r.set(id, "queue")).toBeUndefined()
+    expect(await r.manager.stopBackgroundItem(r.parent, id)).toBeUndefined()
+
+    r.changed.length = 0
+    waiting.resolve()
+    await waiting.promise
+    expect(r.list()).toMatchObject([{ id, wake: "turn" }])
+    expect(r.changed).toContain(r.parent)
   })
 
   test.each(["complete", "fail"] as const)("a queued task that ends (%s) starts no turn, and its result is stored and followed until it is read", async (how) => {

@@ -37,6 +37,7 @@ export async function executeUnstableAgentTask(
   const { manager, client, syncPollTimeoutMs, sisyphusAgentConfig } = executorCtx
   let cleanupReason: string | undefined
   let launchedTaskID: string | undefined
+  const waiting = Promise.withResolvers<void>()
 
   try {
     const tddEnabled = sisyphusAgentConfig?.tdd
@@ -56,6 +57,7 @@ export async function executeUnstableAgentTask(
       skillContent: systemContent,
       category: args.category,
       sessionPermission: QUESTION_DENIED_SESSION_PERMISSION,
+      waitedFor: waiting.promise,
     })
     launchedTaskID = task.id
 
@@ -339,5 +341,6 @@ ${taskMetadataBlock}`
     if (cleanupReason) {
       await cancelUnstableAgentTask(manager, launchedTaskID, cleanupReason)
     }
+    waiting.resolve()
   }
 }

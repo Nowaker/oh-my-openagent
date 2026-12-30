@@ -375,6 +375,8 @@ const isQueuedByPerson = ({ resultWake }: BackgroundTask) => resultWake === "que
 
 export class BackgroundManager {
   private tasks: Map<string, BackgroundTask>
+  /** Tasks whose launching call still waits for them. */
+  private readonly waitedFor = new Set<string>()
   private tasksByParentSession: Map<string, Set<string>>
   private notifications: Map<string, BackgroundTask[]>
   private pendingNotifications: Map<string, string[]>
@@ -917,6 +919,13 @@ export class BackgroundManager {
       await this.beginDurableRun(task)
       if (this.shutdownTriggered) throw new TaskRecoveryError(input.parentSessionId, "owner shutting down")
 
+      if (input.waitedFor) {
+        this.waitedFor.add(task.id)
+        void input.waitedFor.then(() => {
+          this.waitedFor.delete(task.id)
+          this.onBackgroundItemsChanged?.(task.parentSessionId)
+        })
+      }
       this.addTask(task)
       this.taskHistory.record(input.parentSessionId, {
         id: task.id,
@@ -1506,8 +1515,14 @@ The fallback retry session is now created and can be inspected directly.
   }
 
   /** What runs for this session as its background tasks, and the ended ones with the message that holds their result. */
+  /** The parent's unfinished tasks, without those a call of its turn waits for: stopping one would cut that turn off. */
+  private backgroundTasksOf(parentSessionID: string): BackgroundTask[] {
+    return this.getTasksByParentSession(parentSessionID).filter((task) =>
+      (task.status === "running" || task.status === "pending") && !this.waitedFor.has(task.id))
+  }
+
   listBackgroundItems(parentSessionID: string): BackgroundItem[] {
-    const running = this.getTasksByParentSession(parentSessionID).filter((task) => task.status === "running" || task.status === "pending")
+    const running = this.backgroundTasksOf(parentSessionID)
     const ended = this.taskResults.list(parentSessionID).flatMap((result) => {
       const { notice, messageID } = result
       if (notice && messageID === undefined && !this.parentWakeNotifier.followsNotice(parentSessionID, notice.text)) {
@@ -1521,7 +1536,7 @@ The fallback retry session is now created and can be inspected directly.
 
   /** The person's choice for a task's result. Answers with what will happen; undefined when nothing is left to choose. */
   setResultWake(parentSessionID: string, taskId: string, wake: BackgroundTaskResultWake): { wake: BackgroundTaskResultWake; late: boolean } | undefined {
-    const task = this.getTasksByParentSession(parentSessionID).find((task) => task.id === taskId && (task.status === "running" || task.status === "pending"))
+    const task = this.backgroundTasksOf(parentSessionID).find((task) => task.id === taskId)
     const result = task ? undefined : this.taskResults.list(parentSessionID).findLast((result) => result.task.id === taskId)
     if (!task && !result) return undefined
     if (result?.notice) {
@@ -1545,7 +1560,7 @@ The fallback retry session is now created and can be inspected directly.
 
   /** Stops a task because a person asked. Undefined for one that is not this session's or has ended; false when it could not be stopped. */
   async stopBackgroundItem(parentSessionID: string, taskId: string): Promise<boolean | undefined> {
-    const task = this.getTasksByParentSession(parentSessionID).find((task) => task.id === taskId && (task.status === "running" || task.status === "pending"))
+    const task = this.backgroundTasksOf(parentSessionID).find((task) => task.id === taskId)
     return task && this.cancelTask(task.id, { source: "background.stop", reason: "Stopped by the user" })
   }
 
