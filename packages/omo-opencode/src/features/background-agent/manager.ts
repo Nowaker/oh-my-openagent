@@ -2661,8 +2661,10 @@ The fallback retry session is now created and can be inspected directly.
         task.runId !== candidate.previousRunId || !this.canObserveDirectChildTurn(task, sessionID)) return
 
     const runId = crypto.randomUUID()
+    // A turn given up too soon is still the work the person chose for; any other prompt begins new work.
+    const resultWake = candidate.prompt.cutOff ? task.resultWake : undefined
     try {
-      await this.beginDurableRun({ ...task, runId, startedAt: candidate.startedAt, resultWake: undefined })
+      await this.beginDurableRun({ ...task, runId, startedAt: candidate.startedAt, resultWake })
     } catch (error) {
       if (!candidate.prompt.cutOff) throw error
       // Its parent was told that the turn did not go on, so the run is followed also without a record that outlives this process.
@@ -2682,6 +2684,7 @@ The fallback retry session is now created and can be inspected directly.
       this.completionTimers.delete(task.id)
     }
     this.beginTaskRun(task, { runId, status: "running", startedAt: candidate.startedAt })
+    task.resultWake = resultWake
     // The answer that started this run was seen before it began.
     task.answeredPrompts = new Set([candidate.messageID])
     // An event that rewrote the prompt's row while its answer was confirmed remembered it again; this run answers it.

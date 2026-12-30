@@ -999,6 +999,25 @@ describe("a child whose pause ended, until it is seen running", () => {
     expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
   })
 
+  test("#given a person queued the result of a run that was then given up #when the child goes on after all #then the late result is queued too", async () => {
+    const sessionID = "ses-late-answer-queued"
+    const { manager, wakes, told, state, task } = await pausedChild(sessionID, cutOff)
+    task.resultWake = "queue"
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await told(2)
+    const reopen = nextRun(manager)
+    state.messages = answered
+    update(manager, sessionID, answered[2]!)
+    await reopen
+    await poll(manager)
+    await told(3)
+    await manager.shutdown()
+
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+    expect(wakes.map((wake) => wake.shouldReply)).toEqual([true, false, false])
+  })
+
   test("#given a run ended because nothing went on #when the child goes on with its first prompt long after, and its old step is only stored again before that #then the late answer reaches the parent once, as a result", async () => {
     const sessionID = "ses-late-answer"
     const { manager, wakes, told, state, task } = await pausedChild(sessionID, cutOff)
