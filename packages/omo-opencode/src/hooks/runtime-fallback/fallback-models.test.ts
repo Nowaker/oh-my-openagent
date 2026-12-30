@@ -4,8 +4,9 @@ import { getFallbackModelsForSession } from "./fallback-models"
 import { detectAgentFromSession, resolveAgentForSession } from "./agent-resolver"
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 import { ProviderPinRegistry } from "../../shared/provider-pin-registry"
+import { clearDelegatedChildSessionBootstrap, registerDelegatedChildSessionBootstrap } from "../../shared/delegated-child-session-bootstrap"
 import { subagentSessions } from "../../features/claude-code-session-state"
-import { clearSessionModel, setParentProvider, setSessionModel } from "../../shared/session-model-state"
+import { clearSessionModel, setParent, setSessionModel } from "../../shared/session-model-state"
 import { createDelegateTask } from "../../tools/delegate-task/tools"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 
@@ -270,13 +271,15 @@ describe("runtime-fallback models of a child whose parent is on a loaner tier", 
   afterEach(() => {
     subagentSessions.delete(sessionID)
     clearSessionModel(sessionID)
+    clearSessionModel("ses_parent")
+    clearDelegatedChildSessionBootstrap(sessionID)
   })
 
   test.each(["openai-unrestricted", "openai"])("name the parent's tier for listed models, and leave the rest (child on %s)", async (child) => {
     await launchFromTierParent()
     subagentSessions.add(sessionID)
     setSessionModel(sessionID, { providerID: child, modelID: "gpt-6.2-sol" })
-    setParentProvider(sessionID, "anthropic-unrestricted")
+    setParent(sessionID, { sessionID: "ses_parent", providerID: "anthropic-unrestricted" })
     expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(
       plain.map((model) =>
         model.startsWith("openai/gpt-6.2-sol") ? model.replace("openai/", "openai-unrestricted/")
@@ -289,10 +292,39 @@ describe("runtime-fallback models of a child whose parent is on a loaner tier", 
     subagentSessions.add(sessionID)
     setSessionModel(sessionID, { providerID: "openai-unrestricted", modelID: "gpt-6.2-sol" })
     expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(plain)
-    setParentProvider(sessionID, "openai")
+    setParent(sessionID, { sessionID: "ses_parent", providerID: "openai" })
     expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(plain)
     subagentSessions.delete(sessionID)
-    setParentProvider(sessionID, "openai-unrestricted")
+    setParent(sessionID, { sessionID: "ses_parent", providerID: "openai-unrestricted" })
     expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(plain)
+  })
+
+  test("leave the tier with the parent while the child still runs", async () => {
+    await launchFromTierParent()
+    subagentSessions.add(sessionID)
+    setParent(sessionID, { sessionID: "ses_parent", providerID: "openai-unrestricted" })
+    expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).not.toEqual(plain)
+    setSessionModel("ses_parent", { providerID: "openai", modelID: "gpt-6.2-sol" })
+    expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(plain)
+  })
+
+  test("of a round-robin category leave it too, and one whose tier somebody configured stays", async () => {
+    await launchFromTierParent()
+    subagentSessions.add(sessionID)
+    registerDelegatedChildSessionBootstrap({
+      sessionID, promptText: "p", category: "quick", parent: { sessionID: "ses_parent", providerID: "openai-unrestricted" },
+      fallbackChain: [
+        { providers: ["anthropic-unrestricted"], model: "claude-opus-5-5", inheritedTier: "unrestricted" },
+        { providers: ["openai-unrestricted"], model: "gpt-6.2-sol" },
+      ],
+    })
+    const roundRobin = unsafeTestValue<typeof pluginConfig>({ categories: { quick: { models_distribution: "round_robin" } } })
+    const models = () => getFallbackModelsForSession(sessionID, undefined, roundRobin)
+    expect(models()).toEqual(["anthropic-unrestricted/claude-opus-5-5", "openai-unrestricted/gpt-6.2-sol"])
+    setSessionModel("ses_parent", { providerID: "openai", modelID: "gpt-6.2-sol" })
+    expect(models()).toEqual(["anthropic/claude-opus-5-5", "openai-unrestricted/gpt-6.2-sol"])
+    clearSessionModel("ses_parent")
+    setParent(sessionID, { sessionID: "ses_parent" })
+    expect(models()).toEqual(["anthropic/claude-opus-5-5", "openai-unrestricted/gpt-6.2-sol"])
   })
 })

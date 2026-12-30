@@ -4,7 +4,7 @@ import { createInternalAgentTextPart } from "./internal-initiator-marker"
 import type { FallbackEntry } from "./model-requirements"
 import { ProviderPinRegistry } from "./provider-pin-registry"
 import { SessionCategoryRegistry } from "./session-category-registry"
-import { setParentProvider } from "./session-model-state"
+import { type ChildParent, setParent } from "./session-model-state"
 
 export type DelegatedChildSessionRetryPart = {
   type: "text"
@@ -44,8 +44,8 @@ export function registerDelegatedChildSessionBootstrap(_args: {
   system?: string
   tools?: Record<string, boolean>
   providerPin?: ModelProvider
-  /** The provider the parent runs on, which decides the tier of the child's fallbacks. */
-  parentProviderID?: string
+  /** Whose provider decides the tier of the child's fallbacks. */
+  parent?: ChildParent
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor
 }): void {
   const retryParts = [createInternalAgentTextPart(_args.promptText)]
@@ -63,7 +63,7 @@ export function registerDelegatedChildSessionBootstrap(_args: {
   if (_args.category) {
     SessionCategoryRegistry.register(_args.sessionID, _args.category)
   }
-  setParentProvider(_args.sessionID, _args.parentProviderID)
+  if (_args.parent) setParent(_args.sessionID, _args.parent)
   if (_args.providerPin) {
     ProviderPinRegistry.register(_args.sessionID, _args.providerPin)
   }

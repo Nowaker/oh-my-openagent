@@ -38,7 +38,7 @@ export async function registerSyncSessionSideEffects(input: {
     fallbackChain: input.fallbackChain,
     category: input.args.category,
     providerPin: input.args.provider,
-    parentProviderID: input.parentContext.model?.providerID,
+    parent: { sessionID: input.parentContext.sessionID, providerID: input.parentContext.model?.providerID },
     system: input.systemContent,
     tools: buildSyncPromptTools(input.agentToUse, userPermission),
     modelFallbackControllerAccessor: input.executorCtx.modelFallbackControllerAccessor,

@@ -28,6 +28,7 @@ import {
   awaitRuntimeFallbackRecoveryDecision,
 } from "../../shared/runtime-fallback-recovery"
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
+import { setParent } from "../../shared/session-model-state"
 import { applySessionPromptParams } from "../../shared/session-prompt-params-helpers"
 import { getSessionTools, setSessionTools } from "../../shared/session-tools-store"
 import { releaseDelegatedSessionRuntime } from "../../shared/delegated-session-runtime"
@@ -1316,7 +1317,7 @@ The fallback retry session is now created and can be inspected directly.
       fallbackChain: input.fallbackChain,
       category: input.category,
       providerPin: input.providerPin,
-      parentProviderID: input.parentModel?.providerID,
+      parent: { sessionID: input.parentSessionId, providerID: input.parentModel?.providerID },
       system: input.skillContent,
       tools: launchTools,
       modelFallbackControllerAccessor: this.modelFallbackControllerAccessor,
@@ -1393,7 +1394,7 @@ The fallback retry session is now created and can be inspected directly.
               fallbackChain: input.fallbackChain,
               category: input.category,
               providerPin: input.providerPin,
-              parentProviderID: input.parentModel?.providerID,
+              parent: { sessionID: input.parentSessionId, providerID: input.parentModel?.providerID },
               system: input.skillContent,
               tools: fallbackTools,
               modelFallbackControllerAccessor: this.modelFallbackControllerAccessor,
@@ -1917,6 +1918,7 @@ The fallback retry session is now created and can be inspected directly.
     ensureCurrentAttempt(task)
     this.addTask(task)
     subagentSessions.add(sessionId)
+    setParent(sessionId, { sessionID: record.parentSessionId })
     setSessionAgent(sessionId, task.agent)
     const pending = this.pendingByParent.get(task.parentSessionId) ?? new Set()
     pending.add(task.id)

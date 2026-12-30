@@ -17,7 +17,7 @@ import {
   type ModelRef,
 } from "../../shared/provider-inheritance"
 import { isRecord } from "../../shared/record-type-guard"
-import { setParentProvider } from "../../shared/session-model-state"
+import { setParent } from "../../shared/session-model-state"
 import { runsOnPickedModel, sameModel } from "./picked-model-record"
 
 const CHILD_READ_TIMEOUT_MS = 5_000
@@ -64,6 +64,7 @@ export interface ContinuationPlacement<T extends StoredModel> {
  * model than the pick, such as a fallback. While the record cannot be read, the child stays where it is.
  *
  * Fallbacks are nobody's choice: they follow the parent's tier in every case, on and off it, also where the child stays.
+ * Under a parent whose model cannot be read they go back to plain, while the child stays and the result says so.
  *
  * What this cannot see:
  * - someone who puts the child back on its first tier leaves no trace, and
@@ -77,6 +78,8 @@ export interface ContinuationPlacement<T extends StoredModel> {
 export async function placeContinuation<T extends CurrentModel>(input: {
   readonly client: Pick<OpencodeClient, "session" | "config">
   readonly sessionID: string
+  readonly parentSessionID: string
+  /** What the parent runs on; undefined when that could not be read. */
   readonly parent: ModelRef | undefined
   /** What the child would continue on if nothing moved it: its last model as far as the caller knows it. */
   readonly current: T | undefined
@@ -85,7 +88,7 @@ export async function placeContinuation<T extends CurrentModel>(input: {
   readonly pins: PinConfig
 }): Promise<ContinuationPlacement<T>> {
   const { client, sessionID, parent } = input
-  setParentProvider(sessionID, parent?.providerID)
+  setParent(sessionID, { sessionID: input.parentSessionID, providerID: parent?.providerID })
   const row = await readStoredModel(client, sessionID)
   const stored = row === "unreadable" ? undefined : row
   const onAccounts = stored !== undefined && isAccountRoute(stored.providerID)
@@ -112,7 +115,12 @@ export async function placeContinuation<T extends CurrentModel>(input: {
   const known = picked === true ? undefined : input.current
   const keep = known || !stored ? { model: known, moved: false, placeChain } : onRow(stored)
   const current = known ?? stored
-  if (!parent || !current) return keep
+  if (!current) return keep
+  if (!parent) {
+    if (loanerTier(current.providerID) === undefined) return keep
+    log("[loaner-tier] continued child stays where it is", { sessionID, provider: current.providerID, reason: "its parent's model is unknown" })
+    return { ...keep, note: `This child stays on ${current.providerID}: what this session runs on could not be read, so it is unclear whether the child still belongs there.` }
+  }
 
   const parentTier = loanerTier(parent.providerID)
   const family = plainProvider(current.providerID)

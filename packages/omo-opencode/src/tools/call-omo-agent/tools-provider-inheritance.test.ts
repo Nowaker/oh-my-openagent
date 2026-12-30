@@ -1,8 +1,13 @@
 /// <reference types="bun-types" />
 
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test"
+import { createHash } from "node:crypto"
+import { rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundManager } from "../../features/background-agent"
+import { getDataDir } from "../../shared/data-path"
+import { getParentProvider } from "../../shared/session-model-state"
 import * as parentContextResolver from "../delegate-task/parent-context-resolver"
 import { SyncResumeStore } from "../delegate-task/sync-resume-store"
 import { clearCallableAgentsCache } from "./agent-resolver"
@@ -104,7 +109,7 @@ describe("call_omo_agent continuing an existing session", () => {
   const SOL = "gpt-6-luna-fast"
 
   async function continueChild(
-    child: { parent: string; first: string | null; stored: string; newest: string; modelID?: string; picked?: true },
+    child: { parent: string; first: string | null; stored: string; newest: string; modelID?: string; picked?: true; brokenRecord?: true; catalog?: false },
     configured = `openai/${SOL}`,
   ) {
     clearCallableAgentsCache()
@@ -114,6 +119,11 @@ describe("call_omo_agent continuing an existing session", () => {
       const model = { providerID: child.newest, modelID, picked: true as const }
       new SyncResumeStore().write({ version: 1, sessionId: sessionID, agent: "explore", tools: {}, model })
     }
+    if (child.brokenRecord) {
+      new SyncResumeStore().write({ version: 1, sessionId: sessionID, agent: "explore", tools: {} })
+      record = join(getDataDir(), "omo", "sync-resume", `${createHash("sha256").update(sessionID).digest("hex")}.json`)
+      writeFileSync(record, "{")
+    }
     const sent: Array<{ model?: unknown }> = []
     const prompt = mock(async (input: { body: { model?: unknown } }) => {
       sent.push(input.body)
@@ -122,6 +132,7 @@ describe("call_omo_agent continuing an existing session", () => {
     const message = (id: string, providerID: string) => ({ info: { id, role: "user", model: { providerID, modelID } }, parts: [] })
     const client = {
       ...ctx.client,
+      ...(child.catalog === false ? { config: { providers: async () => { throw new Error("no catalog") } } } : {}),
       session: {
         get: async () => ({ data: { id: sessionID, directory: "/test", model: { id: modelID, providerID: child.stored } } }),
         message: async () => ({ data: { info: { role: "assistant", providerID: child.parent, modelID: "parent-model" } } }),
@@ -139,12 +150,19 @@ describe("call_omo_agent continuing an existing session", () => {
     const tool = createCallOmoAgent({ ...ctx, client } as unknown as PluginInput, {} as unknown as BackgroundManager, [], {
       explore: { model: configured },
     })
-    await tool.execute(
+    lastResult = await tool.execute(
       { description: "t", prompt: "p", subagent_type: "explore", run_in_background: false, session_id: sessionID },
       { sessionID: "parent", messageID: "msg", agent: "sisyphus", abort: new AbortController().signal } as never,
     )
+    lastParent = getParentProvider(sessionID)
     return sent[0]?.model
   }
+  let record: string | undefined
+  let lastParent: string | undefined
+  afterEach(() => {
+    if (record) rmSync(record)
+    record = undefined
+  })
 
   test.each([
     ["follows its parent onto a tier", { parent: "anthropic-unrestricted", first: "openai", stored: "openai", newest: "openai" }, "openai-unrestricted"],
@@ -158,6 +176,20 @@ describe("call_omo_agent continuing an existing session", () => {
   test("keeps the model of its last turn, whatever its agent is set to now, and only its provider follows", async () => {
     const child = { parent: "anthropic-unrestricted", first: "openai", stored: "openai", newest: "openai" }
     expect(await continueChild(child, "anthropic/claude-sonnet-5-5")).toEqual({ providerID: "openai-unrestricted", modelID: SOL })
+  })
+
+  test("leaves the tier with its parent also while the engine's models cannot be read", async () => {
+    const child = { first: "openai-unrestricted", stored: "openai-unrestricted", newest: "openai-unrestricted", catalog: false as const }
+    expect(await continueChild({ parent: "anthropic", ...child })).toEqual({ providerID: "openai", modelID: SOL })
+    expect(lastParent).toBe("anthropic")
+    expect(await continueChild({ parent: "anthropic-unrestricted", ...child })).toEqual({ providerID: "openai-unrestricted", modelID: SOL })
+    expect(lastParent).toBe("anthropic-unrestricted")
+  })
+
+  test("stays where it is while the record of its pick cannot be read, and the result says so", async () => {
+    const child = { parent: "anthropic-unrestricted", first: "openai", stored: "openai", newest: "openai", brokenRecord: true as const }
+    expect(await continueChild(child)).toEqual({ providerID: "openai", modelID: SOL })
+    expect(String(lastResult)).toContain("whether a person picked its model could not be read")
   })
 
   test("stays where a person picked its model", async () => {

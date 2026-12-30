@@ -12,6 +12,7 @@ import {
 } from "../../shared/model-error-classifier"
 import { engineLists, isInheritedRoute, listedByEngine } from "../../shared/engine-models"
 import { inheritProviderFallbackChain } from "../../shared/provider-inheritance"
+import { getCurrentModel } from "../../shared/session-model-state"
 import { transformModelForProvider } from "../../shared/provider-model-id-transform"
 import { abortWithTimeout } from "./abort-with-timeout"
 import { ensureCurrentAttempt, scheduleRetryAttempt } from "./attempt-lifecycle"
@@ -83,8 +84,9 @@ export async function tryFallbackRetry(args: {
     onRetrying,
   } = args
   const deps = { ...defaultFallbackRetryHandlerDeps, ...args.deps }
-  // The retry is a new child, so an entry that is still plain follows the parent like one.
-  const fallbackChain = inheritProviderFallbackChain(task.parentModel, task.fallbackChain, {
+  // The retry is a new child, so it follows what the parent runs on now, not what it ran on at the launch.
+  const parentModel = getCurrentModel(task.parentSessionId) ?? task.parentModel
+  const fallbackChain = inheritProviderFallbackChain(parentModel, task.fallbackChain, {
     sessionID: task.sessionId ?? task.id,
     agent: task.agent,
     listed: listedByEngine,
@@ -263,7 +265,7 @@ export async function tryFallbackRetry(args: {
     agent: task.agent,
     parentSessionId: task.parentSessionId,
     parentMessageId: task.parentMessageId,
-    parentModel: task.parentModel,
+    parentModel,
     parentAgent: task.parentAgent,
     parentTools: task.parentTools,
     teamRunId: task.teamRunId,

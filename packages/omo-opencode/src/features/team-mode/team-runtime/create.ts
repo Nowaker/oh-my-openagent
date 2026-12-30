@@ -253,6 +253,7 @@ export async function createTeamRun(
               agent: resolvedMember.agentToUse,
               parentSessionId: leadSessionId,
               parentMessageId: options?.parentMessageID ?? `team-create:${runtimeState.teamRunId}:${member.name}`,
+              parentModel: lead.model,
               teamRunId: runtimeState.teamRunId,
               suppressTmuxSpawn: true,
               model: resolvedMember.model,

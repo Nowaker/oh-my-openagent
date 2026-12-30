@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
+import { clearSessionModel, getParentProvider, setSessionModel } from "../../shared/session-model-state"
 import { TaskRunStore } from "../running-jobs/task-run-store"
 import { RUN_ADOPTION_START_DELAY_MS } from "./constants"
 import { BackgroundManager } from "./manager"
@@ -64,10 +65,15 @@ test("#given a recorded run whose owner died while its child is parked #when an 
     await manager["taskRunRecovery"].startup(parent)
     await manager["pollRunningTasks"].call(manager)
     const task = manager.getTask("bg_recorded")
+    const parentBefore = getParentProvider(child)
+    setSessionModel(parent, { providerID: "openai-prioritized", modelID: "gpt-6.2-sol" })
+    const parentAfter = getParentProvider(child)
     await manager.shutdown()
 
     // then
     expect(task).toMatchObject({ id: "bg_recorded", sessionId: child, parentSessionId: parent, runId, status: "running" })
+    // Its fallbacks follow its parent again as soon as that one runs here.
+    expect([parentBefore, parentAfter]).toEqual([undefined, "openai-prioritized"])
     // It runs already, so it is not queued for a concurrency slot, and its end releases none.
     expect(task?.concurrencyKey).toBeUndefined()
     expect(prompts).toEqual([])
@@ -76,6 +82,8 @@ test("#given a recorded run whose owner died while its child is parked #when an 
     expect(wakes[0]).toContain("bg_recorded")
     expect(new TaskRunStore().read(parent, runId)?.terminal).toBeUndefined()
   } finally {
+    clearSessionModel(parent)
+    clearSessionModel(child)
     if (previous === undefined) delete process.env.XDG_DATA_HOME
     else process.env.XDG_DATA_HOME = previous
     rmSync(home, { recursive: true, force: true })

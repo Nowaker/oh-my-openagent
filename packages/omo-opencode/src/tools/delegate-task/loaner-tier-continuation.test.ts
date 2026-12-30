@@ -15,7 +15,7 @@ import * as logger from "../../shared/logger"
 import { isSyntheticOrInternalOnlyTextParts, OMO_INTERNAL_INITIATOR_MARKER } from "../../shared/internal-initiator-marker"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { registerPromptOriginClient } from "../../shared/prompt-origin"
-import { clearSessionModel } from "../../shared/session-model-state"
+import { clearSessionModel, getParentProvider, setParent } from "../../shared/session-model-state"
 import { executeBackgroundContinuation } from "./background-continuation"
 import type { ExecutorContext } from "./executor-types"
 import { executeSyncContinuation } from "./sync-continuation"
@@ -43,8 +43,8 @@ const modelOn = (providerID: string): Model => ({
 })
 
 interface Child {
-  /** The provider the parent's calling message ran on. */
-  readonly parent: string
+  /** The provider the parent's calling message ran on; null when it cannot be read. */
+  readonly parent: string | null
   /** What OMO last sent the child on: its task's model, and in the foreground its newest message. */
   readonly current: string
   /** The provider of the child's first message; null when it cannot be read. */
@@ -126,8 +126,8 @@ const args = (task_id: string, run_in_background: boolean) => ({
   task_id, prompt: "go on", description: "follow up", load_skills: [], run_in_background,
 })
 const context = { sessionID: "ses_parent", messageID: "msg_parent", agent: "sisyphus", abort: new AbortController().signal }
-const parentContext = (providerID: string) => ({
-  sessionID: "ses_parent", messageID: "msg_parent", agent: "sisyphus", model: { providerID, modelID: "parent-model" },
+const parentContext = (providerID: string | null) => ({
+  sessionID: "ses_parent", messageID: "msg_parent", agent: "sisyphus", model: providerID === null ? undefined : { providerID, modelID: "parent-model" },
 })
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve))
 
@@ -247,6 +247,17 @@ describe.each(runs)("a %s task_id continuation follows the parent's tier", (_nam
     const { bodies, text } = await run({ parent: "openai-unrestricted", current: "openai", first: null, stored: "openai" })
     expect(bodies[0]?.model?.providerID).toBe("openai")
     expect(text).toContain("openai-unrestricted")
+  })
+
+  test("under a parent that cannot be read a child on a tier stays, the result says so, and what the parent ran on before is forgotten", async () => {
+    const child: Child = { parent: null, current: "openai-unrestricted", first: "openai-unrestricted", stored: "openai-unrestricted" }
+    setParent(`ses_child_${children + 1}`, { sessionID: "ses_parent", providerID: "openai-unrestricted" })
+    const { bodies, text, sessionID } = await run(child)
+    expect(bodies[0]?.model?.providerID).toBe("openai-unrestricted")
+    expect(text).toContain("This child stays on openai-unrestricted")
+    expect(getParentProvider(sessionID)).toBeUndefined()
+    const plain = await run({ parent: null, current: "openai", first: "openai", stored: "openai" })
+    expect(plain.text).not.toContain("This child stays")
   })
 
   test.each(["anthropic-cybersec", "anthropic-restricted", "anthropic-n-dh-p20"])("a child on %s is never moved", async (providerID) => {
@@ -397,8 +408,8 @@ test("a child whose pick record cannot be read stays where it is, and the result
   expect(text).toContain("whether a person picked its model could not be read")
 })
 
-test("a child someone else put on a tier keeps no fallbacks on the tier its parent has left", async () => {
-  const child: Child = { parent: "openai", current: "openai-prioritized", first: "openai", stored: "openai-prioritized", chainTier: "unrestricted" }
+test.each(["openai", null])("a child someone else put on a tier keeps no fallbacks on the tier its parent has left (parent now on %s)", async (parent) => {
+  const child: Child = { parent, current: "openai-prioritized", first: "openai", stored: "openai-prioritized", chainTier: "unrestricted" }
   const { bodies, task } = await background(child)
   expect(bodies[0]?.model).toEqual(modelOn("openai-prioritized"))
   expect(task.fallbackChain?.[0]).toEqual({ providers: ["openai"], model: SOL })

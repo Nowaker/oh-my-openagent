@@ -152,7 +152,7 @@ describe("createTeamRun", () => {
   test("resolves every member under the model of the message that creates the team", async () => {
     const baseDir = await mkdtemp(path.join(tmpdir(), "team-runtime-lead-model-"))
     temporaryDirectories.push(baseDir)
-    const { manager } = createManager(
+    const { manager, launchMock } = createManager(
       baseDir,
       async () => ({ id: "task-1", sessionId: "session-1", status: "running" }) as BackgroundTask,
     )
@@ -166,6 +166,8 @@ describe("createTeamRun", () => {
       parentMessageID: "msg_lead",
     })
     expect((resolveMemberMock.mock.calls[0] as unknown[])[4]).toMatchObject({ sessionID: "lead-session", model })
+    // A member's fallbacks go by it later.
+    expect(launchMock.mock.calls[0]?.[0]).toMatchObject({ parentSessionId: "lead-session", parentModel: model })
   })
 
   test("#given a new team runtime #when createTeamRun succeeds #then it registers the run for session cleanup", async () => {

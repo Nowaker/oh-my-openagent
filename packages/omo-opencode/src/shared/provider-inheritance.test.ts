@@ -132,14 +132,14 @@ describe.each(["prioritized", "unrestricted"])("parents on the %s loaner tier", 
     ])
   })
 
-  it("give the chain back as it was once the parent is off the tier, and keep it while the parent is unknown", () => {
+  it("give the chain back as it was once the parent is off the tier or unknown", () => {
     const chain = [
       { providers: ["anthropic", "github-copilot"], model: "claude-opus-5-5", variant: "max" },
       { providers: ["openai-prioritized"], model: "gpt-6.2-sol" },
     ]
     const placed = inheritProviderFallbackChain({ providerID: `openai-${tier}`, modelID: "any" }, chain, tierContext)
     expect(inheritProviderFallbackChain({ providerID: "openai", modelID: "any" }, placed, tierContext)).toEqual(chain)
-    expect(inheritProviderFallbackChain(undefined, placed, tierContext)).toBe(placed)
+    expect(inheritProviderFallbackChain(undefined, placed, tierContext)).toEqual(chain)
     const unread = { ...tierContext, listed: () => false }
     expect(inheritProviderFallbackChain({ providerID: `openai-${tier}`, modelID: "any" }, placed, unread)).toBe(placed)
   })

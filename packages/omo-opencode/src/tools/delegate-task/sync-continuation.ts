@@ -162,6 +162,7 @@ export async function executeSyncContinuation(
     const placement = await placeContinuation({
       client,
       sessionID: continuationID,
+      parentSessionID: parentContext.sessionID,
       parent: parentContext.model,
       current: resumeModel && { ...resumeModel, variant: resumeContext.resumeVariant ?? (sameSavedModel ? saved?.model?.variant : undefined) },
       agent: resumeAgent,

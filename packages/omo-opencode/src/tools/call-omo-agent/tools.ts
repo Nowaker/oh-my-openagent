@@ -114,7 +114,7 @@ type ResolvedRoute = {
   model: DelegatedModelConfig | undefined
   fallbackChain: FallbackEntry[] | undefined
   note?: string
-  /** What the parent of a new child runs on, when that was read. */
+  /** What the parent runs on, when that was read. */
   parent?: { readonly providerID: string; readonly modelID: string }
 }
 
@@ -146,16 +146,18 @@ async function placeContinued(
   pins: { agentOverrides?: AgentOverrides; userCategories?: CategoriesConfig },
 ): Promise<ResolvedRoute> {
   const { model: parent } = await resolveParentContext(toolCtx, client)
-  const placement = await placeContinuation({ client, sessionID, parent, current, agent, category: undefined, pins })
+  const placement = await placeContinuation({
+    client, sessionID, parentSessionID: toolCtx.sessionID, parent, current, agent, category: undefined, pins,
+  })
   // The setting names plain providers, so a child that followed its parent onto a tier compares as plain with it.
   const self = current && !current.picked ? { ...current, providerID: plainProvider(current.providerID) ?? current.providerID } : current
   const fallbackChain = self ? fallbacksAfterPick(self, setting) : setting.fallbackChain
   // Under a cybersec or restricted parent only a child on a tier or on accounts of its own is placed; any other
   // follows like a new one.
   if (loanerTier(current?.providerID) || placement.moved || !isClaudeOnlyRoute(parent?.providerID)) {
-    return { model: placement.model, fallbackChain: placement.placeChain(fallbackChain), note: placement.note }
+    return { model: placement.model, fallbackChain: placement.placeChain(fallbackChain), note: placement.note, parent }
   }
-  return placeLaunch({ client, parent, model: current, fallbackChain, sessionID: toolCtx.sessionID, agent })
+  return { ...(await placeLaunch({ client, parent, model: current, fallbackChain, sessionID: toolCtx.sessionID, agent })), parent }
 }
 
 export function createCallOmoAgent(
@@ -237,25 +239,25 @@ export function createCallOmoAgent(
       const continued = read === "new" ? undefined : read
 
       const catalog = await readEngineCatalog(ctx.client)
-      // A continued session has its model; the catalog only serves its fallbacks and tells where it can move.
-      if (!catalog && continued) return await runSync(undefined, continued.model)
-      if (!catalog) return `Error: Could not read configured models for agent "${normalizedAgent}".`
-      const availableModels = new Set(
-        [...catalog].flatMap(([id, models]) => [...models.keys()].map((modelID) => `${id}/${modelID}`)),
-      )
-      const resolved = await resolveModelAndFallbackChain({
-        client: ctx.client,
-        subagentType: normalizedAgent,
-        availableModels,
-        agentOverrides,
-        userCategories,
-      })
+      if (!catalog && !continued) return `Error: Could not read configured models for agent "${normalizedAgent}".`
+      // A continued session has its model. Without the catalog it goes on without fallbacks, and still leaves a tier.
+      const resolved = catalog
+        ? await resolveModelAndFallbackChain({
+            client: ctx.client,
+            subagentType: normalizedAgent,
+            availableModels: new Set(
+              [...catalog].flatMap(([id, models]) => [...models.keys()].map((modelID) => `${id}/${modelID}`)),
+            ),
+            agentOverrides,
+            userCategories,
+          })
+        : { model: undefined, fallbackChain: undefined }
       if (continued && args.session_id) {
         // The session keeps its model and effort. The agent's setting only supplies what comes after a failure.
-        const { model, fallbackChain, note } = await placeContinued(
+        const { model, fallbackChain, note, parent } = await placeContinued(
           ctx.client, toolCtx, normalizedAgent, args.session_id, continued.model, resolved, { agentOverrides, userCategories },
         )
-        return withNote(await runSync(fallbackChain, model), note)
+        return withNote(await runSync(fallbackChain, model, undefined, parent?.providerID), note)
       }
       const pick = args.session_id
         ? undefined

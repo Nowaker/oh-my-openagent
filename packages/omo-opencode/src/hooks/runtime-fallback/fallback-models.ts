@@ -45,8 +45,7 @@ export function getRawFallbackModels(
 
 /**
  * The config names plain providers. A child's fallbacks run on the tier its parent runs on, for each model the engine
- * lists there, whatever tier the child itself is on: nobody picked them. A child whose parent is unknown here, as after
- * a restart, keeps plain ones.
+ * lists there, whatever tier the child itself is on: nobody picked them. A child whose parent is unknown keeps plain ones.
  */
 function onParentTier(
   sessionID: string,

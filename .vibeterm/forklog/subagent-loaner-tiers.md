@@ -12,8 +12,12 @@
 - The parent's model is read from the message that makes the call, also for cybersec and restricted parents; if that fails, from the session's history as before.
 - A pin that names a tier or any other provider is left alone.
 - A subtask on a model a person picked for its category or agent stays on the provider they picked, at its launch and on every continuation, whatever its parent runs on. The child itself follows the parent once it runs on another model than the pick; a model a person moved it to since counts like any stored one. While the record of the pick cannot be read, the child stays where it is and the result says so. A cybersec or restricted parent takes no picks at all.
-- Nobody picks fallbacks, so they follow the parent's tier in every case, on and off it, also where the child itself stays. Each entry that followed remembers it (`inheritedTier`), which tells it from one whose tier somebody configured: that one is left alone. The runtime fallback goes by the parent's tier too; after a restart it doesn't know the parent until the child's next continuation and keeps plain models.
-- Nothing reaches an unrestricted tier unless a person picked or configured it or the parent runs on it now.
+- Nobody picks fallbacks, so they follow the parent's tier in every case, on and off it, also where the child itself stays. Each entry that followed remembers it (`inheritedTier`), which tells it from one whose tier somebody configured: that one is left alone. The runtime fallback goes by the parent's tier too.
+- What the parent runs on is looked up when a fallback is needed, not kept from the launch (`getCurrentModel` in `shared/session-model-state.ts`): the model of its running step, or of a prompt that came after it. The running step counts because the engine can switch a session's provider on its own while its prompt still names the old one. A parent nobody knows anything about, as after a restart until it runs again, counts as plain: tiers its children's fallbacks only followed come off, configured ones stay.
+- Nothing reaches an unrestricted tier unless a person picked or configured it or the parent runs on it now. The exceptions, accepted on Dec 30:
+  - a child whose session, first message or pick record cannot be read stays where it is, and so does one whose parent's model cannot be read. The result says so; its fallbacks don't stay;
+  - a notice runs one turn on the model stored with the session (see the notice gap below);
+  - a child that was already sent off finishes that turn where it was put, also when its parent leaves the tier meanwhile or while it still waits for a slot.
 - A continued child keeps the model and effort of its last turn, also one of `call_omo_agent`; this rule decides only its provider.
 - A model the running engine does not list under the tier stays plain. The log and the start result say so.
 - A continued child follows its parent both ways. It stays if the tier of its stored session model differs from the tier of its first message, because then someone else moved it; if its configured pin names its tier; or if its session or first message cannot be read, which the result says.
@@ -35,13 +39,14 @@ The engine runs a prompt whose text carries OMO's internal marker on the profile
 - Someone who puts a child back on its first tier leaves no trace, so the next continuation moves it with its parent. An unpause that rewrites the child's first message leaves none either.
 - A prompt with a model of its own counts as a deliberate choice, whoever sent it.
 - A background continuation is machine input for the engine. When a person's own prompt waits in the child at the same time, that prompt goes first and the continuation is answered with it, on the person's agent and model instead of its own route (found in the review of the fork's `32662804d5`).
-- While the engine's model catalog cannot be read, a continued `call_omo_agent` session goes on where it ran last, so it doesn't follow its parent for that turn.
+- While the engine's model catalog cannot be read, a continued child still leaves a tier with its parent but doesn't follow it onto one, and a `call_omo_agent` session has no fallbacks for that turn.
 - A forked child's first message is the first of the conversation it copied. If that conversation changed tier before the fork, the child counts as moved by someone else and stays.
 - Notice gap, both directions: a Vibeterm notice or a prompt without a model runs on the model stored with the session, which a continuation does not change. After a continuation moved the child, such a notice still runs one turn where the child was before: on a tier its parent has left, or on plain accounts, where it can park, although its parent is on a tier. The next continuation puts it right. Closing it needs a change in the engine (own follow-up).
 - The runtime fallback and the fallback retry of a background child use the last model list the process got from the engine. Before the first one the runtime fallback keeps its fallbacks plain, and the background retry trusts the entries that were placed at launch.
 - `plugin/event-model-fallback-state.ts` (`model_fallback`, off by default) names the model that just failed in its "continue", and `chat.message` skips the hook that would put the fallback there since upstream's `c580b8f2ce`, so it only tries the failed model again. Found by reading; not changed here.
 - `hooks/runtime-fallback/auto-retry-metadata.ts`: a retry of an input that is no longer the latest user message carries no prompt origin, so an unpause of it onto another model is not saved for the child (P3, not changed).
-- A team member is placed when the team is created. It does not follow a lead that changes tier later.
+- A team member is placed when the team is created. It does not follow a lead that changes tier later; its fallbacks do.
+- A fallback placed on `anthropic-cybersec` or `anthropic-restricted` at launch carries no mark, so a retry can still use it after the parent has left (older than this rule, own follow-up).
 - The recovery record now holds a child's fallbacks. An OMO from before this change refuses a record that has them, so a tab that still runs one cannot take over such a child.
 
 ## To count moves off a tier

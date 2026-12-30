@@ -107,19 +107,19 @@ export function inheritProviderModel<T extends ModelRef>(
 /**
  * The child's fallback chain on the parent's provider or tier, entry by entry. An entry whose model is not listed there
  * keeps its provider, logged. Nobody picked the tier of an entry that only followed the parent (`inheritedTier`), so it
- * leaves that tier once the parent has; one whose provider somebody configured stays. An unknown parent changes nothing.
+ * leaves that tier once the parent has; one whose provider somebody configured stays. An unknown parent counts as plain.
  */
 export function inheritProviderFallbackChain(
   parent: ModelRef | undefined,
   chain: FallbackEntry[] | undefined,
   context: InheritanceContext,
 ): FallbackEntry[] | undefined {
-  if (!chain || !parent) return chain
-  const tier = loanerTier(parent.providerID)
+  if (!chain) return chain
+  const tier = loanerTier(parent?.providerID)
   const placed = chain.map((entry): FallbackEntry => {
     const own = entry.inheritedTier === undefined || entry.inheritedTier === tier ? entry : withoutInheritedTier(entry)
     const providers = own.providers.map((provider) => {
-      const target = inheritedProvider(parent.providerID, provider)
+      const target = parent && inheritedProvider(parent.providerID, provider)
       if (!target) return provider
       if (context.listed(own.model, target)) return target
       log(`${logPrefix(target)} fallback entry kept on ${provider}: model not listed under ${target}`, {

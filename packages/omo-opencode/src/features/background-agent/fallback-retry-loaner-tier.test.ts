@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import * as engineModels from "../../shared/engine-models"
 import type { FallbackEntry } from "../../shared/model-requirements"
+import { clearSessionModel, setRunningModel, setSessionModel } from "../../shared/session-model-state"
 import type { ConcurrencyManager } from "./concurrency"
 import type { OpencodeClient, QueueItem } from "./constants"
 import { tryFallbackRetry } from "./fallback-retry-handler"
@@ -13,16 +14,19 @@ const STALE_CACHE = {
   updatedAt: "2026-12-25T00:00:00.000Z",
 }
 
-afterEach(() => mock.restore())
+afterEach(() => {
+  mock.restore()
+  clearSessionModel("ses_parent")
+})
 
-async function retry(input: { parent: string; child: string; chain: FallbackEntry[]; engine: Record<string, string[]> | undefined }) {
+async function retry(input: { parent: string | undefined; child: string; chain: FallbackEntry[]; engine: Record<string, string[]> | undefined }) {
   const lists = (modelID: string, providerID: string) => input.engine && (input.engine[providerID]?.includes(modelID) ?? false)
   spyOn(engineModels, "engineLists").mockImplementation(lists)
   spyOn(engineModels, "listedByEngine").mockImplementation((modelID, providerID) => lists(modelID, providerID) ?? false)
   const task: BackgroundTask = {
     id: "bg_tier", sessionId: "ses_tier", agent: "explore", status: "running", description: "tier child", prompt: "look",
     parentSessionId: "ses_parent", parentMessageId: "msg_parent",
-    parentModel: { providerID: input.parent, modelID: "parent-model" },
+    ...(input.parent ? { parentModel: { providerID: input.parent, modelID: "parent-model" } } : {}),
     model: { providerID: input.child, modelID: "gpt-6-luna-fast" },
     fallbackChain: input.chain,
   }
@@ -43,7 +47,7 @@ async function retry(input: { parent: string; child: string; chain: FallbackEntr
     },
   })
   const queued = [...queuesByKey.values()].flat()[0]?.input
-  return { retried, task, model: queued?.model && `${queued.model.providerID}/${queued.model.modelID}` }
+  return { retried, task, parent: queued?.parentModel?.providerID, model: queued?.model && `${queued.model.providerID}/${queued.model.modelID}` }
 }
 
 const ENGINE = { "anthropic-unrestricted": ["claude-opus-5-5"], "openai-unrestricted": ["gpt-6.2-sol"], "anthropic-cybersec": ["claude-opus-5-5"] }
@@ -90,9 +94,28 @@ describe("a background child's fallback retry", () => {
     expect(model).toBe(`${provider}/claude-opus-5-5`)
   })
 
-  test("an entry whose tier somebody configured stays under a plain parent", async () => {
+  const followed = [{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5", inheritedTier: "unrestricted" }]
+
+  test("goes to plain when nobody knows the parent's model, as after a restart", async () => {
+    const { model } = await retry({ parent: undefined, child: "openai-unrestricted", chain: followed, engine: ENGINE })
+    expect(model).toBe("anthropic/claude-opus-5-5")
+  })
+
+  test.each([
+    ["was prompted on plain", setSessionModel],
+    ["was switched to plain within its turn", setRunningModel],
+  ])("leaves the tier with a parent that %s while the child ran, and the new child knows", async (_how, moveParent) => {
+    setSessionModel("ses_parent", { providerID: "openai-unrestricted", modelID: "parent-model" })
+    const before = await retry({ parent: "openai-unrestricted", child: "openai-unrestricted", chain: followed, engine: ENGINE })
+    expect(before.model).toBe("anthropic-unrestricted/claude-opus-5-5")
+    moveParent("ses_parent", { providerID: "openai", modelID: "parent-model" })
+    const after = await retry({ parent: "openai-unrestricted", child: "openai-unrestricted", chain: followed, engine: ENGINE })
+    expect(after).toMatchObject({ model: "anthropic/claude-opus-5-5", parent: "openai" })
+  })
+
+  test.each(["openai", undefined])("an entry whose tier somebody configured stays, under a parent on %s", async (parent) => {
     const chain = [{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5" }]
-    const { model } = await retry({ parent: "openai", child: "openai", chain, engine: ENGINE })
+    const { model } = await retry({ parent, child: "openai", chain, engine: ENGINE })
     expect(model).toBe("anthropic-unrestricted/claude-opus-5-5")
   })
 

@@ -44,6 +44,7 @@ export async function executeBackgroundContinuation(
         const placement = await placeContinuation({
           client: executorCtx.client,
           sessionID: taskID,
+          parentSessionID: parentContext.sessionID,
           parent: parentContext.model,
           current: child.model,
           agent: child.agent,

@@ -196,7 +196,7 @@ export async function executeSync(
       promptText: args.prompt,
       fallbackChain,
       tools: promptTools,
-      parentProviderID,
+      parent: { sessionID: toolContext.sessionID, providerID: parentProviderID },
     })
 
     // The sync prompt blocks until the child's turn ends, so the handoff clock has to run while it is in flight.

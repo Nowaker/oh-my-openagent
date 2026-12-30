@@ -4,7 +4,9 @@ import { unsafeTestValue } from "../../../../test-support/unsafe-test-value"
 import { _resetForTesting, getMainSessionID, setMainSession } from "../features/claude-code-session-state"
 import { BTW_SIDE_METADATA_KEY, createBtwSideMetadata } from "../features/btw-side/metadata"
 import { resetBtwSideSessionRegistryForTesting } from "../features/btw-side/server-session-registry"
+import { clearSessionModel, getCurrentModel, getSessionModel } from "../shared/session-model-state"
 import {
+  handleMessageUpdatedSessionState,
   handleSessionCreatedEvent,
   handleSessionDeletedEvent,
   shouldDispatchOpenClawSessionEvent,
@@ -177,5 +179,27 @@ describe("BTW server session lifecycle", () => {
     // then
     expect(sideAllowed).toBe(false)
     expect(parentAllowed).toBe(true)
+  })
+})
+
+describe("what a session runs on now", () => {
+  const sessionID = "ses_running_model"
+  const update = (info: object) =>
+    handleMessageUpdatedSessionState({ props: { info: { sessionID, agent: "sisyphus", ...info } }, noteSessionModel: () => {} })
+  const on = (providerID: string) => ({ providerID, modelID: "any" })
+
+  it("is its running step's model, which a provider switch sets apart from its prompt's", () => {
+    update({ role: "user", ...on("openai-unrestricted") })
+    expect(getCurrentModel(sessionID)).toEqual(on("openai-unrestricted"))
+    update({ role: "assistant", ...on("anthropic"), time: { created: 1 } })
+    expect(getCurrentModel(sessionID)).toEqual(on("anthropic"))
+    expect(getSessionModel(sessionID)).toEqual(on("openai-unrestricted"))
+
+    update({ role: "user", ...on("openai") })
+    update({ role: "assistant", ...on("anthropic"), time: { created: 1, completed: 2 } })
+    update({ role: "assistant", agent: "compaction", ...on("google"), time: { created: 3 } })
+    expect(getCurrentModel(sessionID)).toEqual(on("openai"))
+    clearSessionModel(sessionID)
+    expect(getCurrentModel(sessionID)).toBeUndefined()
   })
 })
