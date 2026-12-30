@@ -46,8 +46,8 @@ function machine(options: { swept?: boolean } = {}) {
     let accepts = true
     let output!: ReadableStreamDefaultController<Uint8Array>
     let handedOver = Promise.resolve()
-    const exit = Promise.withResolvers<{ code: number | null; signal: string | null }>()
-    const reaped = Promise.withResolvers<void>()
+    let exit = Promise.withResolvers<{ code: number | null; signal: string | null }>()
+    let reaped = Promise.withResolvers<void>()
     const manager = new MonitorManager({
       pluginContext: unsafeTestValue({ client: {}, directory: "/repo" }),
       config: { batch_max_lines: 1, max_runtime_ms: 60_000 },
@@ -66,6 +66,8 @@ function machine(options: { swept?: boolean } = {}) {
         spawnMonitoredProcess(input) {
           fails.spawn?.()
           spawned.push(input)
+          exit = Promise.withResolvers()
+          reaped = Promise.withResolvers()
           return {
             kill: () => kills.push(recorded()),
             exited: exit.promise,
@@ -504,7 +506,7 @@ describe("a monitor's record", () => {
     expect(existsSync(it.dir)).toBe(false)
   })
 
-  test("#given an end the session was told of #when the shell was killed before it wrote one down #then the command is the collector's to stop, and no later process tells it again", async () => {
+  test("#given a person's stop the session was told of #when the shell was killed before it wrote the end down #then the command is the collector's to stop, and no later process tells it again", async () => {
     // given
     const it = machine()
     const first = it.opencode()
@@ -512,15 +514,149 @@ describe("a monitor's record", () => {
     it.shellTookIt()
 
     // when
+    const stopped = first.manager.stopBackgroundItem("ses_1", "mon_1")
     first.end(137)
+    expect(await stopped).toBe(false)
     await first.batches(1)
     await new Promise(setImmediate)
 
     // then
     expect(it.job()).toMatchObject({ state: "stopping", stopReason: "cancelled", owner: null })
+    expect(it.job()).not.toHaveProperty("stoppedByPerson")
     const next = it.opencode()
     await next.manager.adoptSession("ses_1")
     expect(next.spawned).toEqual([])
+  })
+
+  test("#given a command that goes on #when what follows it dies #then the session hears of no end, and the monitor is followed again with nothing lost or told twice", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+    only.print("line 1\n")
+    await only.batches(1)
+
+    // when
+    only.end(1)
+    await new Promise(setImmediate)
+
+    // then
+    expect(only.manager.list("ses_1")).toMatchObject([{ id: "mon_1", status: "running" }])
+    expect(it.job()).toMatchObject({ state: "background", owner: null })
+    await only.wait(5_000)
+    expect(only.spawned[1]).toMatchObject({ attach: ["shell", "--attach", it.dir, "--skip", String("line 1\n".length)] })
+    only.print("line 2\n")
+    await only.batches(2)
+    it.result({ exitCode: 0 })
+    only.end(0)
+    await only.batches(3)
+    expect(only.lines()).toEqual(["line 1", "line 2"])
+    expect(only.told.map(({ batch }) => batch.stillRunning)).toEqual([true, true, false])
+    expect(only.told.at(-1)).toMatchObject({ record: { status: "exited", exitCode: 0 } })
+  })
+
+  test("#given a command nobody follows at the moment #when the agent stops it, or its opencode ends #then the command is stopped, or left to the next one", async () => {
+    for (const [end, record] of [
+      [(manager: MonitorManager) => manager.stop("mon_1"), { state: "stopping", stopReason: "cancelled", owner: null }],
+      [(manager: MonitorManager) => manager.shutdown(), { state: "background", owner: null }],
+    ] as const) {
+      // given
+      const it = machine()
+      const only = it.opencode()
+      await only.start()
+      it.shellTookIt()
+      only.end(1)
+      await new Promise(setImmediate)
+
+      // when
+      await end(only.manager)
+      await new Promise(setImmediate)
+
+      // then
+      expect(it.job()).toMatchObject(record)
+      expect(only.told).toEqual([])
+    }
+  })
+
+  test("#given a command that can never be followed again #when enough tries failed #then the session is told that the monitor failed, once", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    await first.manager.shutdown()
+    const next = it.opencode({ spawn: () => { throw new Error("ENOENT") } })
+
+    // when
+    await next.manager.adoptSession("ses_1")
+    for (const ms of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]) await next.wait(ms)
+    expect(next.told).toEqual([])
+    await next.wait(60_000)
+    await next.batches(1)
+    await new Promise(setImmediate)
+
+    // then
+    expect(next.told).toMatchObject([{ batch: { stillRunning: false }, record: { status: "failed" } }])
+    expect(it.job()).toMatchObject({ state: "stopping", stopReason: "cancelled", owner: null })
+    expect(next.waits()).toEqual([])
+  })
+
+  test("#given a session that is deleted #when its monitor is being taken up at that moment #then nobody follows it, and the collector stops it", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    await first.manager.shutdown()
+    const next = it.opencode()
+
+    // when
+    const adopted = next.manager.adoptSession("ses_1")
+    await next.manager.stopSessionMonitors("ses_1")
+    await adopted
+
+    // then
+    expect(next.spawned).toEqual([])
+    expect(it.job()).toMatchObject({ state: "stopping", stopReason: "cancelled", owner: null })
+  })
+
+  test("#given a monitor without a record #when it is stopped while no file can be opened #then its process is told all the same", async () => {
+    // given
+    const it = machine({ swept: false })
+    const only = it.opencode()
+    await only.start()
+    mkdirSync(it.dir, { recursive: true })
+    writeFileSync(join(it.dir, "job.json"), "")
+    writeFileSync(join(it.dir, "handle.json"), "")
+    for (const name of ["job.json", "handle.json"]) chmodSync(join(it.dir, name), 0o000)
+
+    // when
+    await only.manager.stop("mon_1")
+
+    // then
+    expect(only.kills).toHaveLength(1)
+  })
+
+  test("#given a line longer than what is read at once #when its end comes after it was announced #then the next process does not announce it again", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+    const line = `${"x".repeat(20_000)}\n`
+
+    // when
+    only.print(line.slice(0, 15_000))
+    await only.batches(1)
+    expect(it.job().lines.bytes).toBe(0)
+    only.print(line.slice(15_000))
+    only.print(line.slice(0, 15_000))
+    await only.batches(2)
+
+    // then
+    expect(only.lines().map((text) => text.length)).toEqual([8_192, 8_192])
+    expect(it.job().lines.bytes).toBe(line.length)
   })
 
   test("#given a monitor whose time ran out #when its opencode ends before the shell is through #then no later process tells of it again", async () => {
@@ -626,7 +762,7 @@ describe("a monitor's record", () => {
     it.change({ owner: { pid: process.pid, start: `${start.slice(0, start.lastIndexOf(":"))}:1` } })
 
     // when
-    const claim = new MonitorJob("mon_1", dirname(it.dir)).claim()
+    const claim = new MonitorJob("mon_1", dirname(it.dir), true).claim()
     // Its turn begins within a few steps, and then it asks the system about the last owner, which takes longer.
     for (let step = 0; step < 100 && !existsSync(join(it.dir, "claiming")); step++) await Promise.resolve()
     expect(existsSync(join(it.dir, "claiming"))).toBe(true)

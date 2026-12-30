@@ -460,6 +460,45 @@ describe("MonitorManager", () => {
       expect(flushed).toContain(record.id)
     })
 
+    test("#when more monitors ended than are kept #then one whose end the session has not taken stays", async () => {
+      // given
+      let count = 0
+      const accept = new Map<string, () => void>()
+      const manager = new MonitorManager({
+        pluginContext: unsafeTestValue({ client: {}, directory: "/repo" }),
+        config: { max_monitors_per_session: 1 },
+        deps: {
+          randomId: () => `mon_${++count}`,
+          outputRoot: (() => {
+            const root = mkdtempSync(join(tmpdir(), "monitor-manager-test-"))
+            outputRoots.push(root)
+            return root
+          })(),
+          spawnMonitoredProcess: () => ({
+            kill() {}, exited: Promise.resolve({ code: 0, signal: null }), reaped: Promise.resolve(), stdout: createEmptyStream(), stderr: createEmptyStream(),
+          }),
+          createInjector: (_record, _scheduleFlush, onDelivered) => ({
+            queueBatch: (record, batch) => { accept.set(record.id, () => onDelivered(record, batch)) },
+            cancelMonitor() {}, async whenDrained() {}, async flushMonitor() {},
+          }),
+          registerManagerForCleanup: () => {}, unregisterManagerForCleanup: () => {}, log: () => {},
+        },
+      })
+
+      // when
+      for (const command of ["one", "two"]) {
+        await startMonitor(manager, command, "s1")
+        await drainMicrotasks()
+      }
+      expect(manager.list("s1").map(({ id }) => id)).toEqual(["mon_1", "mon_2"])
+      accept.get("mon_1")!()
+      await startMonitor(manager, "three", "s1")
+      await drainMicrotasks()
+
+      // then
+      expect(manager.list("s1").map(({ id }) => id)).toEqual(["mon_2", "mon_3"])
+    })
+
     test("#when the process exit rejects #then the manager still flushes the injector for final delivery", async () => {
       // given
       const { manager, rejectExit, flushed } = createExitHarness()

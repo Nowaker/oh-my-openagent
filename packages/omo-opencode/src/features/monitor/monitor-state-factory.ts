@@ -57,6 +57,7 @@ export function createMonitorState(input: MonitorStateFactoryInput): InternalMon
       ...(outputFile ? { sink: outputFile } : {}),
       stdoutStart: input.job.info()?.lines.bytes ?? 0,
       remarks: () => input.job.remarks(),
+      onLineEnd: (line) => input.job.reached(line),
     },
     {
       stdout: monitoredProcess.stdout,
@@ -115,6 +116,8 @@ export function observeProcessExit(
   logger: typeof log,
   onTerminal: (parentSessionId: string) => void,
   now: () => number = Date.now,
+  /** Whether its command goes on without what followed it, so that nothing has ended. */
+  isLeftBehind: () => boolean = () => false,
 ): void {
   const monitorId = state.record.id
   function finishTerminalOutput(): void {
@@ -147,7 +150,7 @@ export function observeProcessExit(
 
   void state.process.exited.then(
     (result) => {
-      if (state.stopped) return
+      if (state.stopped || isLeftBehind()) return
       state.record.status = "exited"
       state.record.endedAt = new Date(now())
       if (result.code !== null) {
@@ -160,7 +163,7 @@ export function observeProcessExit(
       finishTerminalOutput()
     },
     (error) => {
-      if (state.stopped) return
+      if (state.stopped || isLeftBehind()) return
       state.record.status = "failed"
       state.record.endedAt = new Date(now())
       logger("[monitor] monitored process failed", { monitorId, error })

@@ -38,6 +38,10 @@ export interface InternalMonitorState {
   /** Events the rate limit dropped since the last delivered batch. */
   suppressedEvents: number
   stopped: boolean
+  /** What followed its command is gone and the command is not: it counts as running, and is taken up again. */
+  unfollowed?: boolean
+  /** Its command could not be followed again, which is told as its end. */
+  unreachable?: boolean
   /** What is kept about it for a later process. */
   job: MonitorJob
 }

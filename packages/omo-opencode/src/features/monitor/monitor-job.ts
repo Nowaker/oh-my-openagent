@@ -7,6 +7,7 @@ import { log } from "../../shared"
 import type { OwnerProcess } from "../background-agent/task-recovery-store"
 import { getDataDir } from "../../shared/data-path"
 import { currentVibetermOwner, ownerRuns } from "./monitor-job-owner"
+import type { OutputLine } from "./types"
 
 /**
  * What is kept about one monitor, so its command can outlive this process and a later one takes it up again.
@@ -116,25 +117,31 @@ export class MonitorJob {
   readonly dir: string
   /** The session knows that it ended. */
   told = false
+  /** This process, once it reports the events. */
+  private owner: OwnerProcess | undefined
+  /** The last line the session has. */
+  private lastTold: OutputLine | undefined
 
+  /** `kept`: whether there is a record. Without one no file is looked for: a stop has to work when none can be opened. */
   constructor(
     readonly id: string,
-    private readonly root = monitorJobsRoot(),
+    root = monitorJobsRoot(),
+    private kept = false,
   ) {
     this.dir = join(root, id)
   }
 
   info(): MonitorJobInfo | undefined {
-    return read(join(this.dir, "job.json"), jobSchema)
+    return this.kept ? read(join(this.dir, "job.json"), jobSchema) : undefined
   }
 
   /** How to follow the command, once it can go on without this process. */
   attach(): readonly string[] | undefined {
-    return read(join(this.dir, "handle.json"), handleSchema)?.attach
+    return this.kept ? read(join(this.dir, "handle.json"), handleSchema)?.attach : undefined
   }
 
   remarks(): readonly { readonly from: number; readonly to: number }[] {
-    return read(join(this.dir, "remarks.json"), remarksSchema)?.places ?? []
+    return (this.kept ? read(join(this.dir, "remarks.json"), remarksSchema)?.places : undefined) ?? []
   }
 
   /** Whether the command goes on when this process ends. */
@@ -159,8 +166,13 @@ export class MonitorJob {
     }
   }
 
+  /** Whether the command runs on although what followed it is gone, as far as anything says. */
+  goesOn(): boolean {
+    return this.survives() && !this.ended()
+  }
+
   private canOutliveUs(): boolean {
-    return readOrThrow(join(this.dir, "handle.json"), handleSchema) !== undefined
+    return this.kept && readOrThrow(join(this.dir, "handle.json"), handleSchema) !== undefined
   }
 
   /** Whether some process still has to take it up: its command goes on, or its session has not heard of the end. */
@@ -180,6 +192,8 @@ export class MonitorJob {
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 })
       this.write({ ...info, version: PROTOCOL, state: "background", lines: { sequence: 0, bytes: 0 }, eventsDelivered: 0, machine: machine() })
+      this.kept = true
+      this.owner = info.owner ?? undefined
       return true
     } catch (error) {
       this.logFailure(error)
@@ -192,19 +206,28 @@ export class MonitorJob {
     this.note(({ lines }) => ({ lines: { ...lines, sequence } }))
   }
 
-  /** `bytes`: up to the end of the last line the session has now, in batch `sequence`. */
-  delivered(events: number, bytes: number | undefined, sequence: number, end: boolean): void {
+  /** The session has these lines of batch `sequence`, the last one of the watch at its `end`. */
+  delivered(events: readonly OutputLine[], sequence: number, end: boolean): void {
     this.told ||= end
+    this.lastTold = events.at(-1) ?? this.lastTold
+    const bytes = events.findLast((line) => line.end !== undefined)?.end
     this.note(({ lines, eventsDelivered }) => ({
       lines: { sequence: Math.max(lines.sequence, sequence), bytes: bytes ?? lines.bytes },
-      eventsDelivered: eventsDelivered + events,
+      eventsDelivered: eventsDelivered + events.length,
       ...(end ? FINISHED : {}),
     }))
   }
 
-  /** Lets go of it: another process may take it up, or the collector finish it. */
+  /** A line that was cut, and passed on before it was over, ends here. */
+  reached(line: OutputLine): void {
+    const { end } = line
+    if (line === this.lastTold && end !== undefined) this.note(({ lines }) => ({ lines: { ...lines, bytes: end } }))
+  }
+
+  /** Lets go of it: another process may take it up, or the collector finish it. Not when another one has it by now. */
   release(): void {
-    this.note(() => ({ owner: null, ...(this.told ? FINISHED : {}) }))
+    this.note(({ owner }) =>
+      owner?.pid === this.owner?.pid && owner?.start === this.owner?.start ? { owner: null, ...(this.told ? FINISHED : {}) } : undefined)
   }
 
   switched(wake: NonNullable<MonitorJobInfo["wake"]>): void {
@@ -212,11 +235,12 @@ export class MonitorJob {
   }
 
   /** Writes what a later process goes by. Without it that one repeats something, which is no reason to end this watch. */
-  private note(change: (info: MonitorJobInfo) => Partial<MonitorJobInfo>): void {
+  private note(change: (info: MonitorJobInfo) => Partial<MonitorJobInfo> | undefined): void {
     const info = this.info()
-    if (!info) return
+    const changed = info && change(info)
+    if (!changed) return
     try {
-      this.write({ ...info, ...change(info) })
+      this.write({ ...info, ...changed })
     } catch (error) {
       this.logFailure(error)
     }
@@ -229,6 +253,7 @@ export class MonitorJob {
 
   /** Throws when the command could go on without us and this cannot be written: told to end now, its shell would leave it running. */
   stopping(stopReason: NonNullable<MonitorJobInfo["stopReason"]>, byPerson = false): void {
+    if (!this.kept) return
     try {
       const info = readOrThrow(join(this.dir, "job.json"), jobSchema)
       if (info?.state === "background") this.write({ ...info, state: "stopping", stopReason, ...(byPerson ? { stoppedByPerson: true } : {}) })
@@ -282,6 +307,7 @@ export class MonitorJob {
       if (!info) return undefined
       const claimed = { ...info, owner }
       this.write(claimed)
+      this.owner = owner
       return claimed
     } finally {
       if (isMine()) rmSync(turn, { force: true })
@@ -327,5 +353,5 @@ export function monitorJobsOf(sessionID: string, root = monitorJobsRoot()): Moni
     if (error.code !== "ENOENT") log("[monitor] Could not read the monitors on record", { root, error: error.message })
     return []
   }
-  return ids.map((id) => new MonitorJob(id, root)).filter((job) => job.info()?.sessionID === sessionID)
+  return ids.map((id) => new MonitorJob(id, root, true)).filter((job) => job.info()?.sessionID === sessionID)
 }

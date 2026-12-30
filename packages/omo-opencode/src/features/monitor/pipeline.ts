@@ -18,6 +18,8 @@ interface MonitorPipelineComponents {
   stdoutStart?: number
   /** Where the shell put words of its own into stdout, in bytes from its start. Known before they are printed. */
   remarks?: () => readonly { readonly from: number; readonly to: number }[]
+  /** A matching stdout line that was cut at its limit, and so passed on before it was over, has its `end` now. */
+  onLineEnd?(line: OutputLine): void
 }
 
 /** What every remark of Vibeterm's shell begins with. A command can print the same, so only its place says whose it is. */
@@ -48,6 +50,8 @@ export function createMonitorPipeline(
   let stdoutBytes = components.stdoutStart ?? 0
   /** Where the next line of stdout begins. */
   let lineStart = stdoutBytes
+  /** The matching line that was cut and still goes on. */
+  let cutLine: OutputLine | undefined
 
   /** A line without what the shell added to it, which goes to the end of the line; undefined when that is all of it. */
   function ownText(text: string, start: number, end: number): string | undefined {
@@ -81,14 +85,23 @@ export function createMonitorPipeline(
     const matched = own !== undefined && components.filter.matches(own)
     components.ring.push(outputLine, matched)
     if (matched) {
-      components.batcher.push(own === outputLine.text ? outputLine : { ...outputLine, text: own })
+      const event = own === outputLine.text ? outputLine : { ...outputLine, text: own }
+      if (end === undefined) cutLine = event
+      components.batcher.push(event)
     }
   }
 
+  function endCutLine(end: number): void {
+    lineStart = end
+    if (!cutLine) return
+    cutLine.end = end
+    components.onLineEnd?.(cutLine)
+    cutLine = undefined
+  }
+
+  /** `ends`: that of each line. Only the last one can be without, when it was cut and still goes on. */
   function consumeLineStreamResult(stream: OutputStreamType, result: LineStreamResult, ends: readonly number[] = []): void {
-    // A line cut at its limit, or a binary chunk, has no newline of its own: those count up to the chunk's first one.
-    const exact = ends.length === result.lines.length
-    result.lines.forEach((decodedLine, index) => pushDecodedLine(stream, decodedLine, exact ? ends[index] : ends[0]))
+    result.lines.forEach((decodedLine, index) => pushDecodedLine(stream, decodedLine, ends[index]))
   }
 
   /** Where each line that ends in this chunk ends in the whole of stdout. */
@@ -157,8 +170,15 @@ export function createMonitorPipeline(
           break
         }
 
+        const inCutLine = lineStream.isInCutLine
         const ends = stream === "stdout" ? lineEnds(result.value) : []
-        consumeLineStreamResult(stream, lineStream.feed(result.value), ends)
+        const fed = lineStream.feed(result.value)
+        // A binary chunk is one line, whatever is in it: it counts up to its first newline.
+        if (inCutLine && !fed.lines[0]?.binary) {
+          const end = ends.shift()
+          if (end !== undefined) endCutLine(end)
+        }
+        consumeLineStreamResult(stream, fed, ends)
       }
     } finally {
       readers.delete(reader)

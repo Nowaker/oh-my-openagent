@@ -93,6 +93,11 @@ export class LineStream {
     return this.consumeChunk(chunk)
   }
 
+  /** Whether the line that was cut last still goes on: its end is the next newline, which makes no line of its own. */
+  get isInCutLine(): boolean {
+    return this.truncating
+  }
+
   flush(): LineStreamResult {
     if (this.pending.length === 0) {
       return { lines: [], binarySuppressedBytes: 0 }
