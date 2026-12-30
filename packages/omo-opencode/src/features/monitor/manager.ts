@@ -51,7 +51,7 @@ const ADOPT_RETRY_MAX_MS = 60_000
 /**
  * The session is told that a monitor failed, and its command is stopped, after this many tries in a row and this long
  * since the first: Vibeterm's shell, which follows it, can be broken for some minutes while Vibeterm is being updated, and
- * a machine that sleeps lets time pass without a try. A command that is known to have ended needs no such patience.
+ * a machine that sleeps lets time pass without a try, so the time counts up to the latest failure. A command that is known to have ended needs no such patience.
  */
 const TAKE_UPS_MAX = 8
 const TAKE_UPS_MS = 30 * 60_000
@@ -65,8 +65,8 @@ export class MonitorManager implements MonitorManagerContract {
   private readonly monitorsByParentSession = new Map<string, Set<MonitorId>>()
   private readonly scheduledFlushTimers = new Map<MonitorId, TimerHandle>()
   private readonly adoptRetries = new Map<string, { readonly tries: number; timer: TimerHandle | undefined }>()
-  /** How many tries to follow a command failed one after the other, and when the first one did. */
-  private readonly takeUps = new Map<MonitorId, { readonly failed: number; readonly since: number }>()
+  /** How many tries to follow a command failed one after the other, and when the first and the latest one did. */
+  private readonly takeUps = new Map<MonitorId, { readonly failed: number; readonly since: number; readonly latest: number }>()
   private readonly endedSessions = new Set<string>()
   private readonly config: typeof DEFAULT_MONITOR_CONFIG
   private readonly scheduler: SchedulerDeps
@@ -146,14 +146,19 @@ export class MonitorManager implements MonitorManagerContract {
 
   /** One whose record cannot be read cannot be claimed either: that is a failed try like any other. */
   private countUnreadable(sessionId: string): void {
+    if (this.shutdownPromise) return
     for (const id of [...(this.monitorsByParentSession.get(sessionId) ?? [])]) {
       const state = this.monitors.get(id)
       if (!state?.unfollowed || state.job.info() !== undefined || state.job.isSettled()) continue
       this.takeUpFailed(id)
       if (!this.isUnreachable(state.job)) continue
       const { command, label, parentSessionId, mode, timeoutMs, startedAt } = state.record
-      this.run({ id, opts: { command, label, parentSessionId, mode }, timeoutMs, startedAt: startedAt.getTime(), filter: { matches: () => false }, job: state.job },
-        { command, unreachable: true, attach: [], maxRuntimeMs: Number.POSITIVE_INFINITY })
+      try {
+        this.run({ id, opts: { command, label, parentSessionId, mode }, timeoutMs, startedAt: startedAt.getTime(), filter: { matches: () => false }, job: state.job },
+          { command, unreachable: true, attach: [], maxRuntimeMs: Number.POSITIVE_INFINITY })
+      } catch (error) {
+        this.logger("[monitor] Could not tell that a monitor failed", { sessionId, monitorId: id, error })
+      }
     }
   }
 
@@ -184,13 +189,14 @@ export class MonitorManager implements MonitorManagerContract {
   private takeUpFailed(id: MonitorId): number {
     const last = this.takeUps.get(id)
     const failed = (last?.failed ?? 0) + 1
-    this.takeUps.set(id, { failed, since: last?.since ?? this.scheduler.now() })
+    const latest = this.scheduler.now()
+    this.takeUps.set(id, { failed, since: last?.since ?? latest, latest })
     return failed
   }
 
   private isUnreachable(job: MonitorJob): boolean {
     const tries = this.takeUps.get(job.id)
-    return tries !== undefined && tries.failed >= TAKE_UPS_MAX && (job.ended() || this.scheduler.now() - tries.since >= TAKE_UPS_MS)
+    return tries !== undefined && tries.failed >= TAKE_UPS_MAX && (job.ended() || tries.latest - tries.since >= TAKE_UPS_MS)
   }
 
   /**
@@ -287,6 +293,8 @@ export class MonitorManager implements MonitorManagerContract {
       }
       if (command.attach) job.release()
       else job.settle()
+      // Nobody hears of its end any more, which can be a failure.
+      monitoredProcess?.exited.catch(() => {})
       throw error
     } finally {
       work.observeProcess(monitoredProcess, id)

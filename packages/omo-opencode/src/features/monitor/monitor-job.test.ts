@@ -687,6 +687,57 @@ describe("a monitor's record", () => {
     expect(only.told.slice(2)).toMatchObject([{ batch: { stillRunning: false, batchSeq: 3 }, record: { status: "failed", label: "log" } }])
     expect((it.now() - from) / 60_000).toBeWithin(30, 32)
     expect(only.waits()).toEqual([])
+    // What this process still knew of it is on record as told, so no later one tells it again or uses that number.
+    expect(it.job()).toMatchObject({ ...FINISHED, lines: { sequence: 3 } })
+  })
+
+  test("#given eight failed tries #when the machine sleeps for an hour and a follower works after that #then the monitor goes on", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    await first.manager.shutdown()
+    let broken = true
+    const next = it.opencode({ spawn: () => { if (broken) throw new Error("ENOENT") } })
+    await next.manager.adoptSession("ses_1")
+    for (let tries = 1; tries < 8; tries++) await next.wait(next.waits()[0]!)
+
+    // when
+    it.pass(3_600_000)
+    broken = false
+    await next.wait(next.waits()[0]!)
+
+    // then
+    expect(next.spawned).toHaveLength(1)
+    expect(next.told).toEqual([])
+    expect(next.waits()).toEqual([])
+  })
+
+  test("#given a monitor whose record cannot be read #when telling its failure fails #then that is tried again", async () => {
+    // given
+    const it = machine()
+    let broken = false
+    const only = it.opencode({ injector: () => { if (broken) throw new Error("no injector") } })
+    await only.start()
+    it.shellTookIt()
+    only.end(1)
+    await new Promise(setImmediate)
+    chmodSync(join(it.dir, "job.json"), 0o000)
+
+    // when
+    broken = true
+    for (const from = it.now(); it.now() - from < 40 * 60_000;) {
+      expect(only.waits()).toHaveLength(1)
+      await only.wait(only.waits()[0]!)
+    }
+    expect(only.told).toEqual([])
+    broken = false
+    await only.wait(only.waits()[0]!)
+    await only.batches(1)
+
+    // then
+    expect(only.told).toMatchObject([{ record: { status: "failed" } }])
   })
 
   test("#given a take-up that fails while it is set up #when the command goes on #then its output file stays", async () => {

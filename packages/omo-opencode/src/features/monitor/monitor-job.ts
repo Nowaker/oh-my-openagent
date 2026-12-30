@@ -120,6 +120,8 @@ export class MonitorJob {
   told = false
   /** This process, once it reports the events. */
   private owner: OwnerProcess | undefined
+  /** The record as this process last read or wrote it. */
+  private known: MonitorJobInfo | undefined
   /** The last line the session has. */
   private lastTold: OutputLine | undefined
 
@@ -133,7 +135,9 @@ export class MonitorJob {
   }
 
   info(): MonitorJobInfo | undefined {
-    return this.kept ? read(join(this.dir, "job.json"), jobSchema) : undefined
+    const info = this.kept ? read(join(this.dir, "job.json"), jobSchema) : undefined
+    this.known = info ?? this.known
+    return info
   }
 
   /** How to follow the command, once it can go on without this process. */
@@ -229,11 +233,13 @@ export class MonitorJob {
     this.told ||= end
     this.lastTold = events.at(-1) ?? this.lastTold
     const bytes = events.findLast((line) => line.end !== undefined)?.end
+    // One that cannot be read any more is written anew: a later process that can would tell the end again otherwise.
+    const unread = end && this.info() === undefined && !this.isSettled() ? this.known : undefined
     this.note(({ lines, eventsDelivered }) => ({
       lines: { sequence: Math.max(lines.sequence, sequence), bytes: bytes ?? lines.bytes },
       eventsDelivered: eventsDelivered + events.length,
       ...(end ? FINISHED : {}),
-    }))
+    }), unread)
   }
 
   /** A line that was cut, and passed on before it was over, ends here. */
@@ -253,8 +259,7 @@ export class MonitorJob {
   }
 
   /** Writes what a later process goes by. Without it that one repeats something, which is no reason to end this watch. */
-  private note(change: (info: MonitorJobInfo) => Partial<MonitorJobInfo> | undefined): void {
-    const info = this.info()
+  private note(change: (info: MonitorJobInfo) => Partial<MonitorJobInfo> | undefined, info = this.info()): void {
     const changed = info && change(info)
     if (!changed) return
     try {
@@ -358,6 +363,7 @@ export class MonitorJob {
     const partial = `${file}.${randomUUID()}`
     writeFileSync(partial, JSON.stringify(info), { mode: 0o600, flag: "wx" })
     renameSync(partial, file)
+    this.known = info
   }
 }
 
