@@ -89,8 +89,13 @@ export function createForegroundTasks(ctx: NativeTaskContext, timing: NativeTask
           if (await findSession(ctx, debt.childID))
             await ctx.session.wait({ sessionID: debt.childID }, { signal: closing.signal })
           const child = await findSession(ctx, debt.childID)
-          // A run cut short by a shutdown has no outcome yet. Its debt stays for the engine that finishes it.
-          if (child && !isFinished(child)) break
+          // The engine refuses to read a deleted parent's messages, so whether it still exists comes first.
+          if (!(await findSession(ctx, debt.parentID))) return await clear(debt)
+          if (child && !isFinished(child)) {
+            // A run cut short by a shutdown has no outcome yet. Its debt stays for the engine that finishes it.
+            if (await wasNeverAdmitted(ctx, debt)) await clear(debt)
+            break
+          }
           if (await isAnswerStored(ctx, debt)) return await clear(debt)
           outcome = child
             ? await readOutcome(ctx, child, debt.parentID)
@@ -224,9 +229,15 @@ export function createForegroundTasks(ctx: NativeTaskContext, timing: NativeTask
     async recover(): Promise<void> {
       try {
         for (const debt of await scan(DEBT_PREFIX)) {
-          const parent = await findSession(ctx, debt.parentID)
-          if (!parent) await clear(debt)
-          else if (parent.location.directory === ctx.location.directory) watch(debt)
+          try {
+            const parent = await findSession(ctx, debt.parentID)
+            if (!parent) await clear(debt)
+            else if (parent.location.directory === ctx.location.directory) watch(debt)
+          } catch (error) {
+            // One failed lookup must not cost the other debts their report; this one's reporter tries it again.
+            log("[v2-bridge] foreground task debt lookup failed", { sessionID: debt.childID, error: String(error) })
+            watch(debt)
+          }
         }
       } catch (error) {
         log("[v2-bridge] foreground task recovery failed", { error: String(error) })
@@ -239,11 +250,14 @@ export function createForegroundTasks(ctx: NativeTaskContext, timing: NativeTask
 
 const isFinished = (child: NativeSession): boolean => child.outcome !== undefined && !isNativeSessionActive(child)
 
+/** How engines name a missing session to plugins: the public API's tag since v2.6, the internal one before. */
+const MISSING_SESSION_TAGS: readonly unknown[] = ["SessionNotFoundError", "Session.NotFoundError"]
+
 async function findSession(ctx: NativeTaskContext, sessionID: string): Promise<NativeSession | undefined> {
   try {
     return await ctx.session.get({ sessionID })
   } catch (error) {
-    if (typeof error === "object" && error !== null && "_tag" in error && error._tag === "SessionNotFoundError")
+    if (typeof error === "object" && error !== null && "_tag" in error && MISSING_SESSION_TAGS.includes(error._tag))
       return undefined
     throw error
   }
@@ -262,6 +276,29 @@ async function readOutcome(ctx: NativeTaskContext, child: NativeSession, parentI
 
 /** Whether the engine stored how the child ended as the call's result, and not a handover or an aborted call. */
 async function isAnswerStored(ctx: NativeTaskContext, debt: Debt): Promise<boolean> {
+  const state = await readCallState(ctx, debt)
+  if (state?.status === "error") return state.error.type !== "aborted"
+  return state?.status === "completed" && state.metadata?.["status"] === "completed"
+}
+
+/**
+ * Whether the call ended before the engine admitted its child, which then never runs and has nothing to report.
+ *
+ * Missing messages alone don't prove it: an admitted prompt becomes a message only when the child starts. The engine
+ * marks the child with its notice choice just before it admits that prompt. The call is read first, because a launch
+ * that is still under way could admit the child between the two reads.
+ */
+async function wasNeverAdmitted(ctx: NativeTaskContext, debt: Debt): Promise<boolean> {
+  const state = await readCallState(ctx, debt)
+  if (state?.status !== "error" && state?.status !== "completed") return false
+  const child = await ctx.session.get({ sessionID: debt.childID })
+  if (child.metadata?.["subagentNotice"] !== undefined) return false
+  const boundary = readNativeTaskMetadata(child, debt.parentID).ownMessagesSince
+  return (await readNativeTaskMessages(ctx, child.id, boundary)).length === 0
+}
+
+/** The parent's tool call as the engine stored it. */
+async function readCallState(ctx: NativeTaskContext, debt: Debt) {
   let cursor: string | undefined
   do {
     const page = await ctx.session.messages?.({
@@ -272,13 +309,11 @@ async function isAnswerStored(ctx: NativeTaskContext, debt: Debt): Promise<boole
     const message = page?.data.find((entry) => entry.id === debt.messageID)
     if (message?.type === "assistant") {
       const call = message.content.find((part) => part.type === "tool" && part.id === debt.callID)
-      if (call?.type !== "tool") return false
-      if (call.state.status === "error") return call.state.error.type !== "aborted"
-      return call.state.status === "completed" && call.state.metadata?.["status"] === "completed"
+      return call?.type === "tool" ? call.state : undefined
     }
     cursor = page?.cursor.next ?? undefined
   } while (cursor)
-  return false
+  return undefined
 }
 
 /**

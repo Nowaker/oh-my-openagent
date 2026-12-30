@@ -69,6 +69,8 @@ export async function createNativeTaskFixture(
     readonly foregroundHandoffMs?: number
     readonly status?: "running" | "completed"
     readonly childPermissions?: NativeSession["permissions"]
+    /** Runs once the child exists and before its prompt is admitted. */
+    readonly beforeAdmission?: () => Promise<void>
     readonly beforeNativeResult?: () => Promise<void>
     /** Runs while the bridge waits for a child, with its live session and messages to settle. */
     readonly onWait?: (
@@ -77,6 +79,8 @@ export async function createNativeTaskFixture(
       settle: (outcome: NonNullable<NativeSession["outcome"]>) => void,
     ) => Promise<void>
     readonly signal?: AbortSignal
+    /** How this engine tags a missing session; engines before v2.6 say "Session.NotFoundError". */
+    readonly missingSessionTag?: string
     /** Runs before a notice is admitted, to delay or refuse it. */
     readonly beforeNotice?: (notice: NativeNoticeInput) => Promise<void>
     readonly onNotice?: (notice: NativeNoticeInput) => void
@@ -117,6 +121,10 @@ export async function createNativeTaskFixture(
   const disposals: string[] = []
   const notices: NativeNoticeInput[] = []
   const storage = new Map<string, StoredValue>()
+  const missingSession = (sessionID: string) =>
+    Object.assign(new Error(`Missing session ${sessionID}`), {
+      _tag: options.missingSessionTag ?? "SessionNotFoundError",
+    })
   const subscribers = new Set<(event: NativeCallerEvent) => void>()
   const tools = new Map<string, NativeTool & { readonly id: string }>()
   const transforms = new Set<(editor: ToolEditor) => void>()
@@ -153,6 +161,7 @@ export async function createNativeTaskFixture(
       }
       trace.push(`native.created:${id}`)
       await context.progress({ sessionID: id, status: "running" })
+      if (options.beforeAdmission) await options.beforeAdmission()
       trace.push(`native.admitted:${id}`)
       if (!sessions.get(id)?.metadata?.[NATIVE_TASK_METADATA_KEY])
         throw new Error("Native admission did not receive durable OMO metadata")
@@ -315,7 +324,7 @@ export async function createNativeTaskFixture(
     session: {
       get: async ({ sessionID }) => {
         const value = sessions.get(sessionID)
-        if (!value) throw Object.assign(new Error(`Missing session ${sessionID}`), { _tag: "SessionNotFoundError" })
+        if (!value) throw missingSession(sessionID)
         return value
       },
       list: async () => ({ data: [...sessions.values()], cursor: {} }),
@@ -331,6 +340,7 @@ export async function createNativeTaskFixture(
       },
       context: async ({ sessionID }) => messages.get(sessionID) ?? [],
       messages: async ({ sessionID, order }) => {
+        if (!sessions.has(sessionID)) throw missingSession(sessionID)
         const data = [...(messages.get(sessionID) ?? [])]
         return { data: order === "desc" ? data.reverse() : data, cursor: {} }
       },

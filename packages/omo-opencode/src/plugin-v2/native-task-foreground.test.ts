@@ -50,6 +50,8 @@ const update = (fixture: NativeTaskFixture, sessionID: string, change: Partial<N
 }
 const until = (signal: AbortSignal | undefined) =>
   new Promise<never>((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason)))
+/** Lets a reporter finish its attempt: the fixture answers in microtasks, which all run before the next macrotask. */
+const attempted = () => new Promise<void>((resolve) => setImmediate(resolve))
 /** The next engine loads the bridge anew over the same sessions and storage. */
 const restart = async (fixture: NativeTaskFixture, dependencies?: NativeTaskDependencies) => {
   await fixture.runtime.cleanup()
@@ -307,6 +309,86 @@ describe("foreground task on a background-only engine", () => {
     }
   })
 
+  test.each<{
+    name: string
+    state: Tool["state"] | undefined
+    change: (fixture: NativeTaskFixture) => void
+    kept: boolean
+  }>([
+    { name: "is dropped once the call is stored as ended", state: failed("aborted"), change: () => {}, kept: false },
+    { name: "is kept while the call's result is unknown", state: undefined, change: () => {}, kept: true },
+    {
+      name: "is kept while the launch may still be under way",
+      state: { status: "running", input: {}, metadata: {} },
+      change: () => {},
+      kept: true,
+    },
+    {
+      name: "is kept when the child was admitted but has not started",
+      state: failed("aborted"),
+      change: (fixture) =>
+        update(fixture, child, { metadata: { ...fixture.sessions.get(child)?.metadata, subagentNotice: "none" } }),
+      kept: true,
+    },
+    {
+      name: "is kept when the child's messages can't be read",
+      state: failed("aborted"),
+      change: (fixture) => {
+        const read = fixture.ctx.session.messages
+        let refused = false
+        Object.assign(fixture.ctx.session, {
+          messages: async (input: Parameters<NonNullable<typeof read>>[0]) => {
+            if (input.sessionID === child && !refused) {
+              refused = true
+              throw new Error("database is locked")
+            }
+            return read?.(input)
+          },
+        })
+      },
+      kept: true,
+    },
+  ])("the debt of a child without messages $name", async ({ state, change, kept }) => {
+    const caller = new AbortController()
+    const closed = Promise.withResolvers<void>()
+    const cleared = Promise.withResolvers<void>()
+    const fixture = await createNativeTaskFixture({
+      status: "running",
+      signal: caller.signal,
+      beforeAdmission: async () => {
+        caller.abort(new Error("engine closing"))
+        caller.signal.throwIfAborted()
+      },
+      onEventsClosed: () => closed.resolve(),
+      onStorageRemove: () => cleared.resolve(),
+    })
+    let restarted: Awaited<ReturnType<typeof restart>> | undefined
+    try {
+      await expect(fixture.call("task", foreground)).rejects.toThrow("engine closing")
+      fixture.publish({ type: "session.execution.interrupted", data: { sessionID: parent, reason: "shutdown" } })
+      await closed.promise
+      await attempted()
+      expect(fixture.messages.get(child)).toEqual([])
+      if (state) storeResult(fixture, state)
+      change(fixture)
+      restarted = await restart(fixture, { foregroundTiming: { reportRetryMs: [] } })
+      await attempted()
+      expect(debts(fixture)).toHaveLength(kept ? 1 : 0)
+      expect(fixture.notices).toEqual([])
+      if (!kept) return
+      // A kept debt still reports the child if it runs after all.
+      fixture.messages.get(child)?.push(answer("answer after all"))
+      update(fixture, child, { outcome: "succeeded" })
+      await step(fixture)
+      await cleared.promise
+      expect(fixture.notices).toHaveLength(1)
+      expect(fixture.notices[0]?.text).toContain("answer after all")
+    } finally {
+      await restarted?.cleanup()
+      await fixture.close()
+    }
+  })
+
   test("leaves the debts of a parent that lives elsewhere to the bridge there", async () => {
     const fixture = await createNativeTaskFixture({
       status: "running",
@@ -320,6 +402,57 @@ describe("foreground task on a background-only engine", () => {
       restarted = await restart(fixture)
       expect(fixture.trace.filter((entry) => entry === "native.wait")).toHaveLength(waits)
       expect(debts(fixture)).toHaveLength(1)
+    } finally {
+      await restarted?.cleanup()
+      await fixture.close()
+    }
+  })
+
+  test.each([
+    { name: "whose parent was deleted", tag: "SessionNotFoundError", failures: 0 },
+    { name: "whose parent was deleted on an engine before v2.6", tag: "Session.NotFoundError", failures: 0 },
+    { name: "whose parent could not be read at first", tag: "SessionNotFoundError", failures: 1 },
+  ])("a debt $name does not keep the next one from being reported", async ({ tag, failures }) => {
+    const cleared = Promise.withResolvers<void>()
+    let removals = 0
+    let refusals = failures
+    const fixture = await createNativeTaskFixture({
+      status: "running",
+      missingSessionTag: tag,
+      onWait: async (current, _signal, settle) => {
+        if (current.session.outcome) return
+        current.messages.push(answer("answer before the crash"))
+        settle("succeeded")
+      },
+      onStorageRemove: () => {
+        if (++removals === 2) cleared.resolve()
+      },
+    })
+    let restarted: Awaited<ReturnType<typeof restart>> | undefined
+    try {
+      await fixture.call("task", foreground)
+      const owed = debts(fixture)[0]
+      const own = [...fixture.storage]
+      fixture.storage.clear()
+      fixture.storage.set("foreground-task/ses_gone_child/msg_gone", {
+        ...owed,
+        notice: "msg_gone",
+        childID: "ses_gone_child",
+        parentID: "ses_gone",
+      })
+      for (const [key, value] of own) fixture.storage.set(key, value)
+      const get = fixture.ctx.session.get
+      Object.assign(fixture.ctx.session, {
+        get: async (...input: Parameters<typeof get>) => {
+          if (input[0].sessionID === "ses_gone" && refusals-- > 0) throw new Error("database is locked")
+          return get(...input)
+        },
+      })
+      restarted = await restart(fixture)
+      await cleared.promise
+      expect(fixture.notices).toHaveLength(1)
+      expect(fixture.notices[0]).toMatchObject({ id: owed?.notice, sessionID: parent })
+      expect(debts(fixture)).toEqual([])
     } finally {
       await restarted?.cleanup()
       await fixture.close()
