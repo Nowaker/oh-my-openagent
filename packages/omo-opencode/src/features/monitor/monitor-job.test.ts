@@ -14,7 +14,12 @@ import type { MonitorRecord, OutputBatch } from "./types"
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0)) {
+    // A test that failed can leave it as nobody may write to.
+    const dir = join(root, "monitor-jobs", "mon_1")
+    if (existsSync(dir)) chmodSync(dir, 0o700)
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 /** A record that is only the collector's any more. */
@@ -458,7 +463,25 @@ describe("a monitor's record", () => {
     expect(it.job()).toMatchObject({ lines: { sequence: 3, bytes: "line 1\nline 2\nline 3\n".length } })
   })
 
-  test("#given a record that cannot be read #when a person stops the monitor #then the stop fails, instead of leaving the command running as stopped", async () => {
+  test("#given a record that cannot be read #when a person stops the monitor #then the stop is on record all the same, before its process hears of it", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+
+    // when
+    chmodSync(join(it.dir, "job.json"), 0o000)
+    const stopped = only.manager.stopBackgroundItem("ses_1", "mon_1")
+    only.shellGone()
+    await stopped
+
+    // then
+    expect(only.kills).toEqual(["stopping"])
+    expect(it.job()).toMatchObject({ state: "stopping", stopReason: "cancelled" })
+  })
+
+  test("#given a record that can be neither read nor written #when a person stops the monitor #then the stop fails, instead of leaving the command running as stopped", async () => {
     // given
     const it = machine()
     const only = it.opencode()
@@ -468,13 +491,61 @@ describe("a monitor's record", () => {
 
     // when
     chmodSync(file, 0o000)
+    const restore = it.unwritable()
     await expect(only.manager.stopBackgroundItem("ses_1", "mon_1")).rejects.toThrow()
+    restore()
     chmodSync(file, 0o600)
 
     // then
     expect(only.kills).toEqual([])
     expect(only.manager.listBackgroundItems("ses_1")).toMatchObject([{ id: "mon_1", status: "running" }])
   })
+
+  test("#given a session that is deleted #when the stop of its monitor fails #then the monitor is off the list, and the failure is reported", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+
+    // when
+    const restore = it.unwritable()
+    await expect(only.manager.stopSessionMonitors("ses_1")).rejects.toThrow()
+    restore()
+
+    // then
+    expect(only.manager.list("ses_1")).toEqual([])
+  })
+
+  for (const last of ["a later try", "the end of its opencode"] as const) {
+    test(`#given a session that knows the end of its monitor #when that could not be written down #then ${last} does it, and the next opencode has nothing to tell`, async () => {
+      // given
+      const it = machine()
+      const only = it.opencode()
+      await only.start()
+      it.shellTookIt()
+      it.result({ exitCode: 0 })
+      const restore = it.unwritable()
+      only.end()
+      await only.batches(1)
+      await new Promise(setImmediate)
+      expect(it.job()).toMatchObject({ state: "background" })
+      expect(only.waits()).toEqual([60_000])
+      await only.wait(60_000)
+      expect(only.waits()).toEqual([60_000])
+
+      // when
+      restore()
+      if (last === "a later try") await only.wait(60_000)
+      else await only.manager.shutdown()
+
+      // then
+      expect(only.waits()).toEqual([])
+      const next = it.opencode()
+      await next.manager.adoptSession("ses_1")
+      expect([next.spawned, next.told, next.waits()]).toEqual([[], [], []])
+    })
+  }
 
   test("#given a monitor whose setup fails while its record cannot be written #when it starts #then its process is stopped all the same", async () => {
     // given
@@ -712,6 +783,30 @@ describe("a monitor's record", () => {
     expect(next.spawned).toHaveLength(1)
     expect(next.told).toEqual([])
     expect(next.waits()).toEqual([])
+  })
+
+  test("#given a monitor that is given up #when its record is removed before that is told #then nothing is created again", async () => {
+    // given
+    const it = machine()
+    let givenUp = false
+    const only = it.opencode({ injector: () => { if (givenUp) rmSync(it.dir, { recursive: true, force: true }) } })
+    await only.start()
+    it.shellTookIt()
+    only.end(1)
+    await new Promise(setImmediate)
+    chmodSync(join(it.dir, "job.json"), 0o000)
+    givenUp = true
+
+    // when
+    while (only.told.length === 0) {
+      await only.wait(only.waits()[0]!)
+      await new Promise(setImmediate)
+    }
+
+    // then
+    expect(only.told).toMatchObject([{ record: { status: "failed" } }])
+    expect(existsSync(it.dir)).toBe(false)
+    expect(only.waits()).toEqual([])
   })
 
   test("#given a monitor whose record cannot be read #when telling its failure fails #then that is tried again", async () => {

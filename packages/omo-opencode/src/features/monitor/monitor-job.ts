@@ -188,6 +188,7 @@ export class MonitorJob {
 
   /** Whether the record is gone, or leaves nothing for any process to do. Not when it only cannot be read. */
   isSettled(): boolean {
+    if (!this.kept) return true
     try {
       const info = readOrThrow(join(this.dir, "job.json"), jobSchema)
       return info === undefined || this.isFinished(info)
@@ -242,6 +243,19 @@ export class MonitorJob {
     }), unread)
   }
 
+  /** Writes down again that the session knows the end; false when that still cannot be. Another process that has the monitor by now does it itself. */
+  finish(): boolean {
+    if (this.isSettled()) return true
+    const info = this.info() ?? this.known
+    if (!info || !this.owns(info)) return true
+    this.note(() => FINISHED, info)
+    return this.isSettled()
+  }
+
+  private owns({ owner }: MonitorJobInfo): boolean {
+    return owner?.pid === this.owner?.pid && owner?.start === this.owner?.start
+  }
+
   /** A line that was cut, and passed on before it was over, ends here. */
   reached(line: OutputLine): void {
     const { end } = line
@@ -250,8 +264,7 @@ export class MonitorJob {
 
   /** Lets go of it: another process may take it up, or the collector finish it. Not when another one has it by now. */
   release(): void {
-    this.note(({ owner }) =>
-      owner?.pid === this.owner?.pid && owner?.start === this.owner?.start ? { owner: null, ...(this.told ? FINISHED : {}) } : undefined)
+    this.note((info) => this.owns(info) ? { owner: null, ...(this.told ? FINISHED : {}) } : undefined)
   }
 
   switched(wake: NonNullable<MonitorJobInfo["wake"]>): void {
@@ -278,11 +291,21 @@ export class MonitorJob {
   stopping(stopReason: NonNullable<MonitorJobInfo["stopReason"]>, byPerson = false): void {
     if (!this.kept) return
     try {
-      const info = readOrThrow(join(this.dir, "job.json"), jobSchema)
+      const info = this.toStop()
       if (info?.state === "background") this.write({ ...info, state: "stopping", stopReason, ...(byPerson ? { stoppedByPerson: true } : {}) })
     } catch (error) {
       if (this.canOutliveUs()) throw error
       this.logFailure(error)
+    }
+  }
+
+  /** One that cannot be read is stopped as this process knows it. */
+  private toStop(): MonitorJobInfo | undefined {
+    try {
+      return readOrThrow(join(this.dir, "job.json"), jobSchema)
+    } catch (error) {
+      if (this.known && error instanceof Error && "code" in error) return this.known
+      throw error
     }
   }
 

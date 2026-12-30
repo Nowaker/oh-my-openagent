@@ -41,6 +41,9 @@ import type {
 
 export type { MonitorManagerDeps, MonitorManagerOptions }
 
+/** How long after a record could not be written that is tried again. */
+const FINISH_AGAIN_MS = 60_000
+
 /** How long a person's stop waits for the process to be gone. It is killed after five seconds. */
 const STOP_WAIT_MS = 10_000
 /** The least time a command that is taken up late gets to hand over what it printed, and to say how it ended. */
@@ -65,6 +68,8 @@ export class MonitorManager implements MonitorManagerContract {
   private readonly monitorsByParentSession = new Map<string, Set<MonitorId>>()
   private readonly scheduledFlushTimers = new Map<MonitorId, TimerHandle>()
   private readonly adoptRetries = new Map<string, { readonly tries: number; timer: TimerHandle | undefined }>()
+  /** Monitors whose session knows the end while their record does not say so yet, and when that is tried again. */
+  private readonly unfinished = new Map<MonitorJob, TimerHandle>()
   /** How many tries to follow a command failed one after the other, and when the first and the latest one did. */
   private readonly takeUps = new Map<MonitorId, { readonly failed: number; readonly since: number; readonly latest: number }>()
   private readonly endedSessions = new Set<string>()
@@ -361,7 +366,10 @@ export class MonitorManager implements MonitorManagerContract {
         this.options,
         record,
         (monitorId, delayMs, operation) => this.scheduleFlush(monitorId, delayMs, operation),
-        (_record, batch) => job.delivered(batch.lines, batch.batchSeq, !batch.stillRunning),
+        (_record, batch) => {
+          job.delivered(batch.lines, batch.batchSeq, !batch.stillRunning)
+          if (!batch.stillRunning) this.finish(job)
+        },
       )
       return createMonitorState({
         record, monitoredProcess, filter, ring, batcher, injector,
@@ -387,6 +395,13 @@ export class MonitorManager implements MonitorManagerContract {
       }
       throw error
     }
+  }
+
+  /** Until it is on record that the session knows the end, a later process would take the monitor up and tell more. */
+  private finish(job: MonitorJob): void {
+    if (job.finish()) return void this.unfinished.delete(job)
+    if (this.shutdownPromise) return
+    this.unfinished.set(job, this.scheduler.setTimer(() => this.finish(job), FINISH_AGAIN_MS))
   }
 
   async stop(id: MonitorId): Promise<void> {
@@ -537,15 +552,22 @@ export class MonitorManager implements MonitorManagerContract {
     this.endedSessions.add(sessionId)
     this.stopAdopting(sessionId)
     const ids = [...(this.monitorsByParentSession.get(sessionId) ?? [])]
-    await Promise.all(ids.map((id) => this.stop(id)))
+    const stops = await Promise.allSettled(ids.map((id) => this.stop(id)))
     for (const id of ids) {
       this.removeMonitor(id)
     }
+    const failures = stops.flatMap((stop) => stop.status === "rejected" ? [stop.reason] : [])
     // Those nobody has taken up: the collector ends what is marked so.
     for (const job of monitorJobsOf(sessionId, this.options.deps?.jobsRoot)) {
       const owner = job.info()?.owner
-      if (owner === null || (owner && !(await ownerRuns(owner)))) job.stopping("cancelled")
+      if (owner !== null && (!owner || await ownerRuns(owner))) continue
+      try {
+        job.stopping("cancelled")
+      } catch (error) {
+        failures.push(error)
+      }
     }
+    if (failures.length > 0) throw failures[0]
   }
 
   handleEvent(event: MonitorManagerEvent): void {
@@ -573,6 +595,11 @@ export class MonitorManager implements MonitorManagerContract {
       this.clearScheduledFlush(id)
     }
     for (const sessionId of [...this.adoptRetries.keys()]) this.stopAdopting(sessionId)
+    for (const [job, timer] of this.unfinished) {
+      this.scheduler.clearTimer(timer)
+      job.finish()
+    }
+    this.unfinished.clear()
 
     const ids = [...this.monitors.keys()]
     const stops = await Promise.allSettled(ids.map(async (id) => this.leaveToNext(id) ?? this.stop(id)))
