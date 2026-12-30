@@ -113,7 +113,7 @@ export class MonitorManager implements MonitorManagerContract {
     if (attach === undefined || !info) return
     if (this.shutdownPromise) return job.release()
     // Somebody stopped it, and nothing is to be reported. The collector finishes the stop.
-    if (info.state === "stopping" && info.stopReason === "cancelled") return job.release()
+    if (info.state === "stopping" && info.stopReason === "cancelled" && !info.stoppedByPerson) return job.release()
     const { filter } = createMonitorFilter(info.notify[0], { patternMaxLength: this.config.pattern_max_length })
     if (!filter) {
       job.release()
@@ -206,6 +206,8 @@ export class MonitorManager implements MonitorManagerContract {
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         outputFile: outputFile.path,
         eventsDelivered: earlier?.eventsDelivered ?? 0,
+        ...(earlier?.wake ? { wake: earlier.wake } : {}),
+        ...(earlier?.stoppedByPerson ? { stoppedByPerson: true } : {}),
       }
       injector = createMonitorInjector(
         this.options,
@@ -297,10 +299,15 @@ export class MonitorManager implements MonitorManagerContract {
    */
   setWake(sessionId: string, id: MonitorId, wake: MonitorWake, stop = false): { wake: MonitorWake; late: boolean } | undefined {
     if (!this.listBackgroundItems(sessionId).some((item) => item.id === id)) return undefined
-    const record = this.monitors.get(id)?.record
-    if (!record || record.endOffered === "dropped") return undefined
+    const state = this.monitors.get(id)
+    if (!state) return undefined
+    const { record, job } = state
+    if (record.endOffered === "dropped") return undefined
     if (record.endOffered) return { wake: record.endOffered, late: record.endOffered !== wake }
-    if (!stop || record.wake === undefined) record.wake = wake
+    if (!stop || record.wake === undefined) {
+      record.wake = wake
+      job.switched(wake)
+    }
     return { wake: record.wake, late: false }
   }
 
@@ -313,11 +320,13 @@ export class MonitorManager implements MonitorManagerContract {
     if (!state || state.stopped || state.record.parentSessionId !== sessionId) return undefined
     if (state.record.status !== "running" && state.record.status !== "starting") return undefined
     state.record.stoppedByPerson = true
+    // Before its process is told: it leaves a command running that is not meant to stop.
+    state.job.stopping("cancelled", true)
     let timer: TimerHandle | undefined
     const late = new Promise<false>((resolve) => { timer = this.scheduler.setTimer(() => resolve(false), STOP_WAIT_MS) })
     state.process.kill("SIGTERM")
     try {
-      return await Promise.race([state.process.reaped.then(() => true, () => false), late])
+      return await Promise.race([state.process.reaped.then(() => state.job.ended(), () => false), late])
     } finally {
       if (timer !== undefined) this.scheduler.clearTimer(timer)
     }

@@ -36,6 +36,10 @@ const jobSchema = z.object({
   /** "stopping" is stored before the stop is sent: a shell that is told to end while it says "background" leaves the command running. */
   state: z.enum(["background", "stopping"]),
   stopReason: z.enum(["cancelled", "timeout"]).optional(),
+  /** A person ended it from the list. The session is told of that end, as the agent still waits for events. */
+  stoppedByPerson: z.literal(true).optional(),
+  /** The person's choice for its events. Vibeterm's collector opens no session for one that is queued. */
+  wake: z.enum(["turn", "queue"]).optional(),
   startedAt: z.number(),
   timeoutMs: z.number().nullable(),
   /** The one pattern its events match; the empty one matches every line. */
@@ -126,7 +130,12 @@ export class MonitorJob {
     return result?.stopReason ?? (result?.kind === "lost" ? "lost" : undefined)
   }
 
-  create(info: Omit<MonitorJobInfo, "version" | "state" | "stopReason" | "lines" | "eventsDelivered" | "machine">): void {
+  /** Whether the command is over, as far as anything says. Its shell can end before that. */
+  ended(): boolean {
+    return this.attach() === undefined || read(join(this.dir, "result.json"), resultSchema) !== undefined
+  }
+
+  create(info: Omit<MonitorJobInfo, "version" | "state" | "stopReason" | "stoppedByPerson" | "wake" | "lines" | "eventsDelivered" | "machine">): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 })
     this.write({ ...info, version: PROTOCOL, state: "background", lines: { sequence: 0, bytes: 0 }, eventsDelivered: 0, machine: machine() })
   }
@@ -153,8 +162,12 @@ export class MonitorJob {
     if (info) this.write({ ...info, ...change })
   }
 
-  stopping(stopReason: NonNullable<MonitorJobInfo["stopReason"]>): void {
-    if (this.info()?.state === "background") this.update({ state: "stopping", stopReason })
+  switched(wake: NonNullable<MonitorJobInfo["wake"]>): void {
+    this.update({ wake })
+  }
+
+  stopping(stopReason: NonNullable<MonitorJobInfo["stopReason"]>, byPerson = false): void {
+    if (this.info()?.state === "background") this.update({ state: "stopping", stopReason, ...(byPerson ? { stoppedByPerson: true } : {}) })
   }
 
   /**
@@ -162,7 +175,7 @@ export class MonitorJob {
    * collector finishes the stop from there.
    */
   settle(): void {
-    if (this.attach() !== undefined && read(join(this.dir, "result.json"), resultSchema) === undefined) return
+    if (!this.ended()) return
     rmSync(this.dir, { recursive: true, force: true })
   }
 

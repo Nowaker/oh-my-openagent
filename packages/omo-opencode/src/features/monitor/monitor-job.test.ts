@@ -243,6 +243,70 @@ describe("a monitor's record", () => {
   })
 
   test.each([
+    ["its shell wrote down the end", true],
+    ["its shell was cut off before that", false],
+  ])("#given a person who stops a monitor from the list #when %s #then its command is told to end, and it counts as ended: %p", async (_case, ended) => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+
+    // when
+    const stopped = only.manager.stopBackgroundItem("ses_1", "mon_1")
+    if (ended) it.result({ stopReason: undefined })
+    only.refuse()
+    only.end(143)
+
+    // then
+    expect(only.kills).toEqual(["stopping"])
+    expect(await stopped).toBe(ended)
+    await only.batches(1)
+    expect(only.told).toMatchObject([{ record: { status: "exited", stoppedByPerson: true } }])
+  })
+
+  test("#given a person's stop whose opencode ends before the session heard of it #when the next one takes the monitor up #then it announces the end", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    void first.manager.stopBackgroundItem("ses_1", "mon_1")
+
+    // when
+    await first.manager.shutdown()
+    const next = it.opencode()
+    await next.manager.adoptSession("ses_1")
+    it.result({ exitCode: 143 })
+    next.end(143)
+    await next.batches(1)
+
+    // then
+    expect(next.told).toMatchObject([{ record: { status: "exited", stoppedByPerson: true } }])
+  })
+
+  test("#given a monitor a person switched to queued #when the next opencode takes it up #then it still is, and a stop does not change what they chose", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    first.manager.setWake("ses_1", "mon_1", "queue")
+    expect(it.job()).toMatchObject({ wake: "queue" })
+
+    // when
+    await first.manager.shutdown()
+    const next = it.opencode()
+    await next.manager.adoptSession("ses_1")
+
+    // then
+    expect(next.manager.listBackgroundItems("ses_1")).toMatchObject([{ id: "mon_1", status: "running", wake: "queue" }])
+    next.manager.setWake("ses_1", "mon_1", "turn")
+    expect(next.manager.setWake("ses_1", "mon_1", "queue", true)).toEqual({ wake: "turn", late: false })
+    expect(it.job()).toMatchObject({ wake: "turn" })
+  })
+
+  test.each([
     ["its time ran out meanwhile", { stopReason: "timeout" }, { status: "exited", signal: "SIGALRM" }],
     ["the machine started again", { kind: "lost" }, { status: "failed" }],
   ] as const)("#given a monitor nobody followed #when %s #then the session is told that", async (_case, result, record) => {
