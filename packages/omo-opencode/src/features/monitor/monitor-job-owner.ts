@@ -28,8 +28,14 @@ let current: Promise<OwnerProcess | undefined> | undefined
 export const currentVibetermOwner = (): Promise<OwnerProcess | undefined> =>
   (current ??= startOf(process.pid).then((state) => (typeof state === "object" ? { pid: process.pid, start: state.start } : undefined)))
 
+const bootOf = (start: string): string => start.slice(0, start.lastIndexOf(":"))
+
 /** Also when that cannot be said of a process with its pid. */
 export async function ownerRuns(owner: OwnerProcess): Promise<boolean> {
+  const mine = await currentVibetermOwner()
+  if (mine && bootOf(owner.start) !== bootOf(mine.start)) return false
   const state = await startOf(owner.pid)
-  return state === "unknown" || (typeof state === "object" && state.start === owner.start)
+  // On macOS that is a process of another user, or a dead one: an owner is of this user, whose processes can be read.
+  if (state === "unknown") return !(mine && process.platform === "darwin")
+  return typeof state === "object" && state.start === owner.start
 }

@@ -19,6 +19,7 @@ import { currentVibetermOwner, ownerRuns } from "./monitor-job-owner"
  *                runs a monitor that ends with this process, as ever.
  *   remarks.json the shell's: where words of its own are in what it hands on of the output, written before they are.
  *   result.json  the shell's: how it ended.
+ *   notice.json  Vibeterm's: the session was told of the end when it moved.
  *
  * Nothing is kept unless Vibeterm's collector says that it looks after this directory: it holds the time limit and
  * finishes a stop while nobody follows the command.
@@ -55,6 +56,8 @@ const jobSchema = z.object({
 export type MonitorJobInfo = z.infer<typeof jobSchema>
 
 const handleSchema = z.object({ version: z.literal(PROTOCOL), attach: z.array(z.string()).min(1), stop: z.array(z.string()).min(1) })
+/** Vibeterm's: a session move told the end, with the session's new home or on the way there. */
+const noticeSchema = z.object({ version: z.literal(PROTOCOL), outcome: z.string() })
 const resultSchema = z.object({ version: z.literal(PROTOCOL), kind: z.enum(["exit", "lost"]), stopReason: z.literal("timeout").optional() })
 
 const remarksSchema = z.object({ version: z.literal(PROTOCOL), places: z.array(z.object({ from: z.number(), to: z.number() })) })
@@ -73,12 +76,22 @@ export async function monitorJobOwner(root = monitorJobsRoot()): Promise<OwnerPr
   return swept !== undefined && Date.now() - swept < SWEPT_FRESH_MS ? currentVibetermOwner() : undefined
 }
 
-function read<S extends z.ZodType>(path: string, schema: S): z.output<S> | undefined {
+/** Undefined when there is none. One that is there and cannot be read throws. */
+function readOrThrow<S extends z.ZodType>(path: string, schema: S): z.output<S> | undefined {
   try {
     const parsed = schema.safeParse(JSON.parse(readFileSync(path, "utf8")))
     return parsed.success ? parsed.data : undefined
   } catch (error) {
-    if (error instanceof SyntaxError || (error instanceof Error && "code" in error)) return undefined
+    if (error instanceof SyntaxError || (error instanceof Error && "code" in error && error.code === "ENOENT")) return undefined
+    throw error
+  }
+}
+
+function read<S extends z.ZodType>(path: string, schema: S): z.output<S> | undefined {
+  try {
+    return readOrThrow(path, schema)
+  } catch (error) {
+    if (error instanceof Error && "code" in error) return undefined
     throw error
   }
 }
@@ -91,6 +104,12 @@ function textOf(path: string): string | undefined {
     throw error
   }
 }
+
+/**
+ * On record, a stop nobody has to hear of: no later process takes the monitor up, and Vibeterm's collector ends what still
+ * runs of it and clears the record away. A monitor whose end was told becomes one, whatever ended it.
+ */
+const FINISHED = { state: "stopping", stopReason: "cancelled", stoppedByPerson: undefined } as const
 
 /** Without a record nothing here does anything, and the monitor ends with this process. */
 export class MonitorJob {
@@ -132,51 +151,108 @@ export class MonitorJob {
 
   /** Whether the command is over, as far as anything says. Its shell can end before that. */
   ended(): boolean {
-    return this.attach() === undefined || read(join(this.dir, "result.json"), resultSchema) !== undefined
+    try {
+      return !this.canOutliveUs() || readOrThrow(join(this.dir, "result.json"), resultSchema) !== undefined
+    } catch (error) {
+      if (error instanceof Error && "code" in error) return false
+      throw error
+    }
   }
 
-  create(info: Omit<MonitorJobInfo, "version" | "state" | "stopReason" | "stoppedByPerson" | "wake" | "lines" | "eventsDelivered" | "machine">): void {
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 })
-    this.write({ ...info, version: PROTOCOL, state: "background", lines: { sequence: 0, bytes: 0 }, eventsDelivered: 0, machine: machine() })
+  private canOutliveUs(): boolean {
+    return readOrThrow(join(this.dir, "handle.json"), handleSchema) !== undefined
+  }
+
+  /** Whether some process still has to take it up: its command goes on, or its session has not heard of the end. */
+  waits(): boolean {
+    const info = this.info()
+    return info !== undefined && info.machine === machine() && !this.isFinished(info) && this.attach() !== undefined
+  }
+
+  /** Whether its session has nothing to hear of it any more. */
+  isFinished(info: MonitorJobInfo): boolean {
+    if (info.state === "stopping" && info.stopReason === "cancelled" && !info.stoppedByPerson) return true
+    return read(join(this.dir, "notice.json"), noticeSchema) !== undefined && this.ended()
+  }
+
+  /** False when it cannot be kept, on a full disk for one: the monitor then ends with this process. */
+  create(info: Omit<MonitorJobInfo, "version" | "state" | "stopReason" | "stoppedByPerson" | "wake" | "lines" | "eventsDelivered" | "machine">): boolean {
+    try {
+      mkdirSync(this.dir, { recursive: true, mode: 0o700 })
+      this.write({ ...info, version: PROTOCOL, state: "background", lines: { sequence: 0, bytes: 0 }, eventsDelivered: 0, machine: machine() })
+      return true
+    } catch (error) {
+      this.logFailure(error)
+      this.forget()
+      return false
+    }
   }
 
   queued(sequence: number): void {
-    const info = this.info()
-    if (info) this.write({ ...info, lines: { ...info.lines, sequence } })
+    this.note(({ lines }) => ({ lines: { ...lines, sequence } }))
   }
 
-  /** `bytes`: up to the end of the last line the session has now. */
-  delivered(events: number, bytes: number | undefined, end: boolean): void {
+  /** `bytes`: up to the end of the last line the session has now, in batch `sequence`. */
+  delivered(events: number, bytes: number | undefined, sequence: number, end: boolean): void {
     this.told ||= end
-    const info = this.info()
-    if (!info) return
-    this.write({ ...info, lines: { ...info.lines, bytes: bytes ?? info.lines.bytes }, eventsDelivered: info.eventsDelivered + events })
+    this.note(({ lines, eventsDelivered }) => ({
+      lines: { sequence: Math.max(lines.sequence, sequence), bytes: bytes ?? lines.bytes },
+      eventsDelivered: eventsDelivered + events,
+      ...(end ? FINISHED : {}),
+    }))
   }
 
+  /** Lets go of it: another process may take it up, or the collector finish it. */
   release(): void {
-    this.update({ owner: null })
-  }
-
-  private update(change: Partial<MonitorJobInfo>): void {
-    const info = this.info()
-    if (info) this.write({ ...info, ...change })
+    this.note(() => ({ owner: null, ...(this.told ? FINISHED : {}) }))
   }
 
   switched(wake: NonNullable<MonitorJobInfo["wake"]>): void {
-    this.update({ wake })
+    this.note(() => ({ wake }))
   }
 
+  /** Writes what a later process goes by. Without it that one repeats something, which is no reason to end this watch. */
+  private note(change: (info: MonitorJobInfo) => Partial<MonitorJobInfo>): void {
+    const info = this.info()
+    if (!info) return
+    try {
+      this.write({ ...info, ...change(info) })
+    } catch (error) {
+      this.logFailure(error)
+    }
+  }
+
+  private logFailure(error: unknown): void {
+    if (!(error instanceof Error && "code" in error)) throw error
+    log("[monitor] The record of a monitor could not be changed", { monitorId: this.id, error: error.message })
+  }
+
+  /** Throws when the command could go on without us and this cannot be written: told to end now, its shell would leave it running. */
   stopping(stopReason: NonNullable<MonitorJobInfo["stopReason"]>, byPerson = false): void {
-    if (this.info()?.state === "background") this.update({ state: "stopping", stopReason, ...(byPerson ? { stoppedByPerson: true } : {}) })
+    try {
+      const info = readOrThrow(join(this.dir, "job.json"), jobSchema)
+      if (info?.state === "background") this.write({ ...info, state: "stopping", stopReason, ...(byPerson ? { stoppedByPerson: true } : {}) })
+    } catch (error) {
+      if (this.canOutliveUs()) throw error
+      this.logFailure(error)
+    }
   }
 
   /**
-   * Forgets a command that ended. One whose shell was cut off before it wrote down the end stays on record: Vibeterm's
-   * collector finishes the stop from there.
+   * Forgets a command that ended. One whose shell was cut off before it wrote down the end stays on record, for
+   * Vibeterm's collector to finish the stop: it leaves alone what a living process follows.
    */
   settle(): void {
-    if (!this.ended()) return
-    rmSync(this.dir, { recursive: true, force: true })
+    if (this.ended()) this.forget()
+    else this.release()
+  }
+
+  private forget(): void {
+    try {
+      rmSync(this.dir, { recursive: true, force: true })
+    } catch (error) {
+      this.logFailure(error)
+    }
   }
 
   /** Makes this process the one that reports the events, if none does. Two that try at once cannot both succeed. */
@@ -199,8 +275,11 @@ export class MonitorJob {
     }
     const isMine = () => textOf(turn) === mine
     try {
+      const seen = this.info()
+      if (!seen || seen.machine !== machine() || (seen.owner && await ownerRuns(seen.owner)) || !isMine()) return undefined
+      // Its last owner may have written once more before it was gone.
       const info = this.info()
-      if (!info || info.machine !== machine() || (info.owner && await ownerRuns(info.owner)) || !isMine()) return undefined
+      if (!info) return undefined
       const claimed = { ...info, owner }
       this.write(claimed)
       return claimed

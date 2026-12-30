@@ -43,11 +43,19 @@ export type { MonitorManagerDeps, MonitorManagerOptions }
 
 /** How long a person's stop waits for the process to be gone. It is killed after five seconds. */
 const STOP_WAIT_MS = 10_000
+/** The least time a command that is taken up late gets to hand over what it printed, and to say how it ended. */
+const CATCH_UP_MS = 30_000
+/** How long to wait before looking again for a monitor that could not be taken up yet; every further wait is twice as long. */
+const ADOPT_RETRY_MS = 5_000
+const ADOPT_RETRY_MAX_MS = 60_000
+/** How long a shutdown waits for a batch on its way to the session, which would be told again otherwise. */
+const HANDOVER_WAIT_MS = 5_000
 
 export class MonitorManager implements MonitorManagerContract {
   private readonly monitors = new Map<MonitorId, InternalMonitorState>()
   private readonly monitorsByParentSession = new Map<string, Set<MonitorId>>()
   private readonly scheduledFlushTimers = new Map<MonitorId, TimerHandle>()
+  private readonly adoptRetries = new Map<string, { readonly delayMs: number; timer: TimerHandle | undefined }>()
   private readonly config: typeof DEFAULT_MONITOR_CONFIG
   private readonly scheduler: SchedulerDeps
   private readonly registerCleanup: typeof registerManagerForCleanup
@@ -82,27 +90,50 @@ export class MonitorManager implements MonitorManagerContract {
     const id = this.createId()
     const job = this.jobOf(id)
     const startedAt = this.scheduler.now()
-    if (owner) job.create({
+    const recorded = owner !== undefined && job.create({
       id, sessionID: opts.parentSessionId, command: opts.command, label: opts.label ?? id, startedAt,
       timeoutMs: timeoutMs ?? null, notify: [opts.matchPattern ?? ""],
       outputFile: monitorOutputPath(opts.parentSessionId, id, this.options.deps?.outputRoot), owner,
     })
     return this.run({ id, opts, timeoutMs, startedAt, filter: filterResult.filter, job }, {
       command: opts.command,
-      ...(owner ? { env: { ...process.env, [SHELL_JOB_DIR_ENV]: job.dir } as Record<string, string> } : {}),
+      ...(recorded ? { env: { ...process.env, [SHELL_JOB_DIR_ENV]: job.dir } as Record<string, string> } : {}),
       maxRuntimeMs: timeoutMs ?? Number.POSITIVE_INFINITY,
     })
   }
 
   async adoptSession(sessionId: string): Promise<void> {
+    let left = false
     for (const job of monitorJobsOf(sessionId, this.options.deps?.jobsRoot)) {
-      if (this.monitors.has(job.id)) continue
+      if (this.monitors.has(job.id) || !job.waits()) continue
       try {
         await this.adopt(job)
       } catch (error) {
         this.logger("[monitor] Could not take up a monitor an earlier process left running", { sessionId, monitorId: job.id, error })
       }
+      left ||= !this.monitors.has(job.id) && job.waits()
     }
+    if (left) this.adoptLater(sessionId)
+    else this.stopAdopting(sessionId)
+  }
+
+  /** The process before this one can take a while to end, and a session that waits for its monitor does nothing by itself. */
+  private adoptLater(sessionId: string): void {
+    const last = this.adoptRetries.get(sessionId)
+    if (this.shutdownPromise || last?.timer !== undefined) return
+    const delayMs = last ? Math.min(last.delayMs * 2, ADOPT_RETRY_MAX_MS) : ADOPT_RETRY_MS
+    const next: { readonly delayMs: number; timer: TimerHandle | undefined } = { delayMs, timer: undefined }
+    next.timer = this.scheduler.setTimer(() => {
+      next.timer = undefined
+      void this.adoptSession(sessionId)
+    }, delayMs)
+    this.adoptRetries.set(sessionId, next)
+  }
+
+  private stopAdopting(sessionId: string): void {
+    const timer = this.adoptRetries.get(sessionId)?.timer
+    if (timer !== undefined) this.scheduler.clearTimer(timer)
+    this.adoptRetries.delete(sessionId)
   }
 
   /** The command goes on where it is; its events go on after the last one that was delivered, and its time limit from its start. */
@@ -112,8 +143,8 @@ export class MonitorManager implements MonitorManagerContract {
     const info = attach === undefined || this.shutdownPromise ? undefined : await job.claim()
     if (attach === undefined || !info) return
     if (this.shutdownPromise) return job.release()
-    // Somebody stopped it, and nothing is to be reported. The collector finishes the stop.
-    if (info.state === "stopping" && info.stopReason === "cancelled" && !info.stoppedByPerson) return job.release()
+    // Nothing is to be reported. The collector finishes a stop, and clears it away.
+    if (job.isFinished(info)) return job.release()
     const { filter } = createMonitorFilter(info.notify[0], { patternMaxLength: this.config.pattern_max_length })
     if (!filter) {
       job.release()
@@ -123,8 +154,7 @@ export class MonitorManager implements MonitorManagerContract {
     this.run({ id: info.id, opts, timeoutMs: info.timeoutMs ?? undefined, startedAt: info.startedAt, filter, job }, {
       command: info.command,
       attach: [...attach, "--skip", String(info.lines.bytes)],
-      // At least a moment: what it printed before the limit is still to be read.
-      maxRuntimeMs: info.timeoutMs === null ? Number.POSITIVE_INFINITY : Math.max(1_000, info.startedAt + info.timeoutMs - this.scheduler.now()),
+      maxRuntimeMs: info.timeoutMs === null || job.ended() ? Number.POSITIVE_INFINITY : Math.max(CATCH_UP_MS, info.startedAt + info.timeoutMs - this.scheduler.now()),
     })
   }
 
@@ -141,7 +171,7 @@ export class MonitorManager implements MonitorManagerContract {
     let monitoredProcess: MonitoredProcess | undefined
     try {
       monitoredProcess = withRecordedEnd(
-        spawnMonitorProcess(this.options.deps, { ...command, onExpired: () => job.stopping("timeout") }),
+        spawnMonitorProcess(this.options.deps, { ...command, onExpired: () => this.recordExpiry(job) }),
         job,
       )
       const state = this.initializeMonitor({ ...monitor, monitoredProcess, work })
@@ -153,16 +183,33 @@ export class MonitorManager implements MonitorManagerContract {
       this.options.onBackgroundItemsChanged?.(monitor.opts.parentSessionId)
       return { ...state.record }
     } catch (error) {
+      const failed = (cleanupError: unknown) =>
+        this.logger("[monitor] Failed to stop monitor after setup error", { monitorId: id, error: cleanupError })
       try {
-        job.stopping("cancelled")
+        // A command that ran before goes on, and is taken up another time.
+        if (!command.attach) job.stopping("cancelled")
+      } catch (cleanupError) {
+        failed(cleanupError)
+      }
+      try {
         monitoredProcess?.kill("SIGTERM")
       } catch (cleanupError) {
-        this.logger("[monitor] Failed to stop monitor after setup error", { monitorId: id, error: cleanupError })
+        failed(cleanupError)
       }
-      job.settle()
+      if (command.attach) job.release()
+      else job.settle()
       throw error
     } finally {
       work.observeProcess(monitoredProcess, id)
+    }
+  }
+
+  private recordExpiry(job: MonitorJob): void {
+    try {
+      job.stopping("timeout")
+    } catch (error) {
+      this.logger("[monitor] The end of a monitor's time could not be written down, so it goes on a little", { monitorId: job.id, error })
+      throw error
     }
   }
 
@@ -213,7 +260,7 @@ export class MonitorManager implements MonitorManagerContract {
         this.options,
         record,
         (monitorId, delayMs, operation) => this.scheduleFlush(monitorId, delayMs, operation),
-        (_record, batch) => job.delivered(batch.lines.length, batch.lines.findLast((line) => line.end !== undefined)?.end, !batch.stillRunning),
+        (_record, batch) => job.delivered(batch.lines.length, batch.lines.findLast((line) => line.end !== undefined)?.end, batch.batchSeq, !batch.stillRunning),
       )
       return createMonitorState({
         record, monitoredProcess, filter, ring, batcher, injector,
@@ -256,6 +303,7 @@ export class MonitorManager implements MonitorManagerContract {
     this.endReporting(state)
     void state.process.reaped.then(() => state.job.settle(), (error) => {
       this.logger("[monitor] A stopped monitor stays on record for whoever finishes the stop", { monitorId: id, error })
+      state.job.release()
     })
     this.enforceTerminalRetention(state.record.parentSessionId)
     this.options.onBackgroundItemsChanged?.(state.record.parentSessionId)
@@ -379,6 +427,7 @@ export class MonitorManager implements MonitorManagerContract {
   }
 
   async stopSessionMonitors(sessionId: string): Promise<void> {
+    this.stopAdopting(sessionId)
     const ids = [...(this.monitorsByParentSession.get(sessionId) ?? [])]
     await Promise.all(ids.map((id) => this.stop(id)))
     for (const id of ids) {
@@ -415,9 +464,10 @@ export class MonitorManager implements MonitorManagerContract {
     for (const id of [...this.scheduledFlushTimers.keys()]) {
       this.clearScheduledFlush(id)
     }
+    for (const sessionId of [...this.adoptRetries.keys()]) this.stopAdopting(sessionId)
 
     const ids = [...this.monitors.keys()]
-    const stops = await Promise.allSettled(ids.map(async (id) => this.leaveToNext(id) || this.stop(id)))
+    const stops = await Promise.allSettled(ids.map(async (id) => this.leaveToNext(id) ?? this.stop(id)))
     for (const id of ids) this.removeMonitor(id)
     await this.ownerWork.waitForShutdown()
     this.unregisterCleanup(this)
@@ -425,15 +475,20 @@ export class MonitorManager implements MonitorManagerContract {
     if (failure) throw failure.reason
   }
 
-  /** Lets go of a monitor whose command goes on, or whose end the session has not heard of: its next process takes it up. */
-  private leaveToNext(id: MonitorId): boolean {
+  /**
+   * Lets go of a monitor whose command goes on, or whose end the session has not heard of: its next process takes it up.
+   * That is once no batch is on its way to the session any more, since the next one would tell those lines again.
+   */
+  private leaveToNext(id: MonitorId): Promise<void> | undefined {
     const state = this.monitors.get(id)
-    if (!state || state.stopped || state.job.told || state.job.attach() === undefined) return false
+    if (!state || state.stopped || state.job.told || state.job.attach() === undefined) return undefined
     this.endReporting(state)
-    state.job.release()
     // The file belongs to a monitor that goes on.
     delete state.record.outputFile
-    return true
+    const released = state.injector.whenDrained(id).then(() => state.job.release())
+    let timer: TimerHandle | undefined
+    const late = new Promise<void>((resolve) => { timer = this.scheduler.setTimer(resolve, HANDOVER_WAIT_MS) })
+    return Promise.race([released, late]).finally(() => { if (timer !== undefined) this.scheduler.clearTimer(timer) })
   }
 
   private createId(): MonitorId {

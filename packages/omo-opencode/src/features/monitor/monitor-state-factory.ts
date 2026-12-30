@@ -136,7 +136,10 @@ export function observeProcessExit(
       // Its end is on record until the session has it, which it does not when a shutdown cut this off.
       void Promise.all([state.injector.whenDrained(monitorId), state.process.reaped]).then(
         () => { if (state.job.told) state.job.settle() },
-        (error) => logger("[monitor] An ended monitor stays on record", { monitorId, error }),
+        (error) => {
+          logger("[monitor] An ended monitor stays on record", { monitorId, error })
+          state.job.release()
+        },
       )
       onTerminal(state.record.parentSessionId)
     }

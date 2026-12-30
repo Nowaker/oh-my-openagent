@@ -42,6 +42,8 @@ type SpawnFunction = (
 ) => SpawnedMonitorProcess
 
 const KILL_GRACE_MS = 5_000
+/** How soon a runtime limit that could not take effect is tried again. */
+const EXPIRY_RETRY_MS = 10_000
 
 /** The exit signal a monitor reports when its runtime limit, not its source, ended it. */
 export const MONITOR_EXPIRED_SIGNAL = "SIGALRM"
@@ -77,7 +79,7 @@ export function spawnMonitoredProcess(
     cwd?: string
     env?: Record<string, string>
     maxRuntimeMs: number
-    /** Right before its runtime limit ends it. */
+    /** Right before its runtime limit ends it. When this throws, the process goes on and the limit is tried again. */
     onExpired?: () => void
   },
   deps: SpawnDeps,
@@ -140,14 +142,21 @@ export function spawnMonitoredProcess(
 
   // Arm before spawn so a timer setup failure cannot strand a child without a receipt.
   // An infinite or non-positive runtime means the process runs until its source ends or it is stopped.
-  if (Number.isFinite(opts.maxRuntimeMs) && opts.maxRuntimeMs > 0) {
+  function armWatchdog(ms: number): void {
     watchdogTimer = deps.setTimer(() => {
       clearWatchdog()
-      opts.onExpired?.()
+      try {
+        opts.onExpired?.()
+      } catch (error) {
+        void error
+        armWatchdog(EXPIRY_RETRY_MS)
+        return
+      }
       kill("SIGTERM")
       settlePublicExit({ code: null, signal: MONITOR_EXPIRED_SIGNAL })
-    }, opts.maxRuntimeMs)
+    }, ms)
   }
+  if (Number.isFinite(opts.maxRuntimeMs) && opts.maxRuntimeMs > 0) armWatchdog(opts.maxRuntimeMs)
 
   try {
     subprocess = spawnDetachedProcess(argv, opts, deps.spawn ?? runtimeSpawn)

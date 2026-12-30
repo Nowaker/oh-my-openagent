@@ -1,13 +1,14 @@
 /// <reference types="bun-types" />
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { MonitorManager } from "./manager"
-import { SHELL_JOB_DIR_ENV } from "./monitor-job"
+import { MonitorJob, SHELL_JOB_DIR_ENV } from "./monitor-job"
+import { currentVibetermOwner } from "./monitor-job-owner"
 import type { spawnMonitoredProcess } from "./process"
 import type { MonitorRecord, OutputBatch } from "./types"
 
@@ -26,16 +27,27 @@ function machine(options: { swept?: boolean } = {}) {
   if (options.swept !== false) writeFileSync(`${jobsRoot}.swept`, "")
   const dir = join(jobsRoot, "mon_1")
   const job = () => JSON.parse(readFileSync(join(dir, "job.json"), "utf8"))
+  const recorded = () => {
+    if (!existsSync(dir)) return "no record"
+    try {
+      return job().state
+    } catch (error) {
+      return String(error)
+    }
+  }
   let now = 1_000
 
-  const opencode = () => {
+  const opencode = (fails: { spawn?: () => void; injector?: () => void } = {}) => {
     const spawned: SpawnOptions[] = []
+    const timers: { fn(): void; ms: number }[] = []
     const kills: unknown[] = []
     const told: { batch: OutputBatch; record: MonitorRecord }[] = []
     let waiting: { count: number; resolve(): void } | undefined
     let accepts = true
     let output!: ReadableStreamDefaultController<Uint8Array>
+    let handedOver = Promise.resolve()
     const exit = Promise.withResolvers<{ code: number | null; signal: string | null }>()
+    const reaped = Promise.withResolvers<void>()
     const manager = new MonitorManager({
       pluginContext: unsafeTestValue({ client: {}, directory: "/repo" }),
       config: { batch_max_lines: 1, max_runtime_ms: 60_000 },
@@ -43,21 +55,26 @@ function machine(options: { swept?: boolean } = {}) {
         randomId: () => "mon_1",
         outputRoot: root,
         jobsRoot,
-        scheduler: { setTimer: () => 1, clearTimer: () => {}, now: () => now },
+        scheduler: {
+          setTimer: (fn, ms) => timers.push({ fn, ms }),
+          clearTimer: (handle) => { delete timers[Number(handle) - 1] },
+          now: () => now,
+        },
         registerManagerForCleanup: () => {},
         unregisterManagerForCleanup: () => {},
         log: () => {},
         spawnMonitoredProcess(input) {
+          fails.spawn?.()
           spawned.push(input)
           return {
-            kill: () => kills.push(existsSync(dir) ? job().state : "no record"),
+            kill: () => kills.push(recorded()),
             exited: exit.promise,
-            reaped: exit.promise.then(() => {}),
+            reaped: reaped.promise,
             stdout: new ReadableStream({ start(controller) { output = controller } }),
             stderr: new ReadableStream({ start: (controller) => controller.close() }),
           }
         },
-        createInjector: (_record, _scheduleFlush, onDelivered) => ({
+        createInjector: (_record, _scheduleFlush, onDelivered) => (fails.injector?.(), {
           queueBatch(record, batch) {
             told.push({ batch, record: { ...record } })
             if (accepts) onDelivered(record, batch)
@@ -65,12 +82,31 @@ function machine(options: { swept?: boolean } = {}) {
           },
           flushMonitor: async () => {},
           cancelMonitor: () => {},
-          whenDrained: async () => {},
+          whenDrained: () => handedOver,
         }),
       },
     })
+    let adopted = Promise.resolve()
+    const adopt = manager.adoptSession.bind(manager)
+    manager.adoptSession = (sessionId) => (adopted = adopt(sessionId))
     return {
       manager, spawned, kills, told,
+      /** How long each timer that still runs was set for. */
+      waits: () => timers.flatMap(({ ms }) => ms),
+      /** Runs the next timer set for this long, up to the end of the look for monitors it starts. */
+      async wait(ms: number) {
+        const at = timers.findIndex((timer) => timer?.ms === ms)
+        const { fn } = timers[at]!
+        delete timers[at]
+        fn()
+        await adopted
+      },
+      /** A batch is on its way to the session until the returned function runs. */
+      handingOver: () => {
+        const { promise, resolve } = Promise.withResolvers<void>()
+        handedOver = promise
+        return resolve
+      },
       start: (matchPattern?: string) => manager.start({ command: "tail -f log", label: "log", parentSessionId: "ses_1", ...(matchPattern ? { matchPattern } : {}) }),
       print: (text: string) => output.enqueue(new TextEncoder().encode(text)),
       /** Resolves once this many batches came; the end of the watch is one. */
@@ -81,7 +117,11 @@ function machine(options: { swept?: boolean } = {}) {
         return promise
       },
       refuse: () => { accepts = false },
-      end: (code = 0) => { output.close(); exit.resolve({ code, signal: null }) },
+      end: (code = 0) => { output.close(); exit.resolve({ code, signal: null }); reaped.resolve() },
+      /** Its shell is gone, after a stop that ended the watch before. */
+      shellGone: () => { reaped.resolve() },
+      /** Its time limit ends the watch; its shell takes a moment longer. */
+      expire: () => { spawned[0]!.onExpired!(); exit.resolve({ code: null, signal: "SIGALRM" }) },
       lines: () => told.flatMap(({ batch }) => batch.lines.map(({ text }) => text)),
     }
   }
@@ -99,6 +139,8 @@ function machine(options: { swept?: boolean } = {}) {
       chmodSync(dir, 0o500)
       return () => chmodSync(dir, 0o700)
     },
+    /** What Vibeterm writes once a session move told the end. */
+    toldByMove: () => write("notice.json", { outcome: "handed-over", at: 1 }),
     change: (change: object) => writeFileSync(join(dir, "job.json"), JSON.stringify({ ...job(), ...change })),
   }
 }
@@ -165,7 +207,6 @@ describe("a monitor's record", () => {
     await it.opencode().start()
     it.shellTookIt()
     it.change({ owner: { pid: process.pid, start: "an earlier process with this pid" } })
-    const { currentVibetermOwner } = await import("./monitor-job-owner")
     const long = new Date(Date.now() - 3_600_000)
     const claim = join(it.dir, "claiming")
     const claimedBy = (owner: object) => { writeFileSync(claim, JSON.stringify({ ...owner, id: "somebody" })); utimesSync(claim, long, long) }
@@ -366,6 +407,253 @@ describe("a monitor's record", () => {
 
     // then
     expect(it.job()).toMatchObject({ state: "stopping", stopReason: "cancelled" })
+  })
+
+  test.each([
+    ["ended meanwhile", true, Number.POSITIVE_INFINITY],
+    ["is not known to have ended", false, 30_000],
+  ])("#given a monitor that %s #when it is taken up after its time limit #then reading what is left does not count as running too long", async (_case, ended, maxRuntimeMs) => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    await first.manager.shutdown()
+    if (ended) it.result({ exitCode: 0 })
+    it.pass(3_600_000)
+
+    // when
+    const next = it.opencode()
+    await next.manager.adoptSession("ses_1")
+
+    // then
+    expect(next.spawned).toMatchObject([{ maxRuntimeMs }])
+  })
+
+  test("#given a record that cannot be written #when lines come and a person switches the monitor #then no line is lost, and later ones follow", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+
+    // when
+    const restore = it.unwritable()
+    only.print("line 1\nline 2\n")
+    await only.batches(2)
+    expect(only.manager.setWake("ses_1", "mon_1", "queue")).toEqual({ wake: "queue", late: false })
+    restore()
+    only.print("line 3\n")
+    await only.batches(3)
+
+    // then
+    expect(only.lines()).toEqual(["line 1", "line 2", "line 3"])
+    expect(it.job()).toMatchObject({ lines: { sequence: 3, bytes: "line 1\nline 2\nline 3\n".length } })
+  })
+
+  test("#given a record that cannot be read #when a person stops the monitor #then the stop fails, instead of leaving the command running as stopped", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+    const file = join(it.dir, "job.json")
+
+    // when
+    chmodSync(file, 0o000)
+    await expect(only.manager.stopBackgroundItem("ses_1", "mon_1")).rejects.toThrow()
+    chmodSync(file, 0o600)
+
+    // then
+    expect(only.kills).toEqual([])
+    expect(only.manager.listBackgroundItems("ses_1")).toMatchObject([{ id: "mon_1", status: "running" }])
+  })
+
+  test("#given a monitor whose setup fails while its record cannot be written #when it starts #then its process is stopped all the same", async () => {
+    // given
+    const it = machine()
+    let restore = () => {}
+    const only = it.opencode({
+      injector: () => {
+        it.shellTookIt()
+        restore = it.unwritable()
+        throw new Error("no injector")
+      },
+    })
+
+    // when
+    await expect(only.start()).rejects.toThrow("no injector")
+    restore()
+
+    // then
+    expect(only.kills).toHaveLength(1)
+  })
+
+  test("#given a full disk #when a monitor starts #then it runs without a record and ends with its opencode", async () => {
+    // given
+    const it = machine()
+    mkdirSync(it.dir, { recursive: true })
+    it.unwritable()
+    const only = it.opencode()
+
+    // when
+    await only.start()
+
+    // then
+    expect(only.spawned[0]?.env).toBeUndefined()
+    expect(existsSync(it.dir)).toBe(false)
+  })
+
+  test("#given an end the session was told of #when the shell was killed before it wrote one down #then the command is the collector's to stop, and no later process tells it again", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+
+    // when
+    first.end(137)
+    await first.batches(1)
+    await new Promise(setImmediate)
+
+    // then
+    expect(it.job()).toMatchObject({ state: "stopping", stopReason: "cancelled", owner: null })
+    const next = it.opencode()
+    await next.manager.adoptSession("ses_1")
+    expect(next.spawned).toEqual([])
+  })
+
+  test("#given a monitor whose time ran out #when its opencode ends before the shell is through #then no later process tells of it again", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    first.expire()
+    await first.batches(1)
+    expect(first.told).toMatchObject([{ record: { signal: "SIGALRM" } }])
+
+    // when
+    await first.manager.shutdown()
+    it.change({ owner: null })
+    const next = it.opencode()
+    await next.manager.adoptSession("ses_1")
+
+    // then
+    expect(next.spawned).toEqual([])
+  })
+
+  test("#given a stop by the agent #when the shell is killed before it is through #then the collector may finish it while this opencode lives", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+
+    // when
+    await only.manager.stop("mon_1")
+    only.shellGone()
+    await new Promise(setImmediate)
+
+    // then
+    expect(it.job()).toMatchObject({ state: "stopping", stopReason: "cancelled", owner: null })
+  })
+
+  test("#given an opencode that takes long to end #when the next one has the session #then that one tries again until it has the monitor, though nothing happens in the session", async () => {
+    // given
+    const it = machine()
+    await it.opencode().start()
+    it.shellTookIt()
+    const next = it.opencode()
+    await next.manager.adoptSession("ses_1")
+
+    // when
+    await next.wait(5_000)
+    expect(next.spawned).toEqual([])
+    it.change({ owner: { pid: process.pid, start: "an earlier process with this pid" } })
+    await next.wait(10_000)
+
+    // then
+    expect(next.spawned).toHaveLength(1)
+    expect(next.waits()).toEqual([])
+  })
+
+  test("#given a surviving command that cannot be followed at once #when the next opencode tries #then the command goes on, and a later try takes it up", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    await first.manager.shutdown()
+    let broken = true
+    const next = it.opencode({ spawn: () => { if (broken) throw new Error("ENOENT") } })
+
+    // when
+    await next.manager.adoptSession("ses_1")
+    expect(it.job()).toMatchObject({ state: "background", owner: null })
+    broken = false
+    await next.wait(5_000)
+
+    // then
+    expect(next.spawned).toHaveLength(1)
+  })
+
+  test("#given a batch on its way to the session #when its opencode ends #then the monitor is let go once the session has it", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    const arrived = first.handingOver()
+
+    // when
+    const ended = first.manager.shutdown()
+    await new Promise(setImmediate)
+    expect(it.job().owner).not.toBeNull()
+    arrived()
+    await ended
+
+    // then
+    expect(it.job().owner).toBeNull()
+  })
+
+  test("#given a process that takes a monitor up #when the last one writes at that moment #then what it wrote stays", async () => {
+    // given
+    const it = machine()
+    await it.opencode().start()
+    it.shellTookIt()
+    const { start } = (await currentVibetermOwner())!
+    it.change({ owner: { pid: process.pid, start: `${start.slice(0, start.lastIndexOf(":"))}:1` } })
+
+    // when
+    const claim = new MonitorJob("mon_1", dirname(it.dir)).claim()
+    // Its turn begins within a few steps, and then it asks the system about the last owner, which takes longer.
+    for (let step = 0; step < 100 && !existsSync(join(it.dir, "claiming")); step++) await Promise.resolve()
+    expect(existsSync(join(it.dir, "claiming"))).toBe(true)
+    it.change({ lines: { sequence: 7, bytes: 70 } })
+
+    // then
+    expect(await claim).toMatchObject({ lines: { sequence: 7, bytes: 70 } })
+    expect(it.job()).toMatchObject({ lines: { sequence: 7, bytes: 70 }, owner: { start } })
+  })
+
+  test("#given a monitor whose end a session move told #when the session comes back #then it is not told again", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    await first.manager.shutdown()
+    it.result({ exitCode: 0 })
+    it.toldByMove()
+
+    // when
+    const next = it.opencode()
+    await next.manager.adoptSession("ses_1")
+
+    // then
+    expect(next.spawned).toEqual([])
+    expect(next.waits()).toEqual([])
   })
 
   test("#given no collector that looks after monitors #when one starts #then it ends with its opencode, as ever", async () => {

@@ -229,6 +229,31 @@ describe("spawnMonitoredProcess", () => {
     })
   })
 
+  describe("#given a time limit that cannot be written down", () => {
+    test("#when it passes #then the process goes on, and the limit is tried again until it is", async () => {
+      // given
+      const subprocess = createFakeSubprocess({ pid: 2468, exited: new Promise<number>(() => {}) })
+      const clock = createFakeClock()
+      const signals: unknown[] = []
+      process.kill = ((_pid: number, signal?: string | number) => signals.push(signal) > 0) satisfies typeof process.kill
+      let full = true
+      const monitored = spawnMonitoredProcess(
+        { command: "bun test", maxRuntimeMs: 1234, onExpired: () => { if (full) throw new Error("ENOSPC") } },
+        { spawn: createFakeSpawn([subprocess], []), ...clock.deps },
+      )
+
+      // when
+      clock.fireByMs(1234)
+      expect(signals).toEqual([])
+      full = false
+      clock.fireByMs(10_000)
+
+      // then
+      expect(signals).toEqual(["SIGTERM"])
+      expect(await monitored.exited).toEqual({ code: null, signal: "SIGALRM" })
+    })
+  })
+
   describe("#given a command is spawned", () => {
     test("#when inspecting spawn args #then stdin is ignored and output is piped", () => {
       // given
