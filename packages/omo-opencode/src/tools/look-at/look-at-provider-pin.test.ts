@@ -49,14 +49,18 @@ function createHarness(options?: { providerModels?: ProviderModelsConfig }, pare
               providers: [
                 { id: "openai", models: { "gpt-6.2-sol": SOL, "gpt-6.2-new": { variants: { high: {} } } } },
                 { id: "openai-prioritized", models: { "gpt-6.2-sol": SOL } },
+                { id: "anthropic-unrestricted", models: { "claude-opus-5-5": {} } },
+                { id: "openai-unrestricted", models: { "gpt-6.1-sol": {} } },
               ],
             },
           }),
         },
         session: {
+          message: async () => ({
+            data: { info: { id: "parent-message", role: "assistant", providerID: parentProvider, modelID: "claude-opus-5-5" } },
+          }),
           get: async () => ({ data: { directory: "/project" } }),
           create: async () => ({ data: { id: sessionID } }),
-          message: async () => ({ data: { info: { role: "assistant", providerID: parentProvider } } }),
           prompt: async (input: { body: PromptBody }) => {
             bodies.push(input.body)
             pinnedDuringPrompt.push(ProviderPinRegistry.get(sessionID))
@@ -198,5 +202,22 @@ describe("look_at with a model picked for multimodal-looker", () => {
     const { bodies, result } = await look(pick, "anthropic-cybersec")
     expect(bodies[0]?.model).toEqual(SETTING)
     expect(result).toBe("a cat")
+  })
+})
+
+describe("look_at under a parent on a loaner tier", () => {
+  test("the registered model runs on the parent's tier", async () => {
+    const harness = createHarness(undefined, "openai-unrestricted")
+    await harness.tool.execute({ file_path: "/test/cat.png", goal: "what is it" }, toolContext)
+    expect(harness.bodies[0]?.model).toEqual({ providerID: "anthropic-unrestricted", modelID: "claude-opus-5-5" })
+  })
+
+  test("a provider pin keeps its model and variant and moves to the tier", async () => {
+    const harness = createHarness({ providerModels: PROVIDER_MODELS }, "anthropic-unrestricted")
+    await harness.tool.execute(
+      unsafeTestValue({ file_path: "/test/cat.png", goal: "what is it", provider: "openai" }),
+      toolContext,
+    )
+    expect(harness.bodies[0]).toMatchObject({ model: { providerID: "openai-unrestricted", modelID: "gpt-6.1-sol" }, variant: "low" })
   })
 })

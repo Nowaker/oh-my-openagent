@@ -231,3 +231,29 @@ describe("resolveMember", () => {
     expect(source).not.toContain(".join(")
   })
 })
+
+describe("resolveMember under a lead on a loaner tier", () => {
+  test("the member and its fallbacks run on the lead's tier, and its prompt is built for that model", async () => {
+    resolveCategoryExecutionMock.mockResolvedValue({
+      agentToUse: "sisyphus-junior",
+      categoryModel: { providerID: "openai", modelID: "gpt-6.2-sol", variant: "xhigh" },
+      fallbackChain: [{ providers: ["anthropic"], model: "claude-opus-5-5" }],
+    })
+    const providers = ["openai-unrestricted", "anthropic-unrestricted"].map((id) => ({
+      id, models: { "gpt-6.2-sol": {}, "claude-opus-5-5": {} },
+    }))
+    const ctx = {
+      ...createExecutorContext(),
+      client: { config: { providers: async () => ({ data: { providers } }) } } as unknown as ExecutorContext["client"],
+    }
+    const member = {
+      backendType: "in-process", isActive: true, kind: "category", name: "m1", category: "deep", prompt: "impl X",
+    } satisfies Member
+    const lead = { sessionID: "ses_lead", messageID: "msg_lead", model: { providerID: "anthropic-unrestricted", modelID: "claude-opus-5-5" } }
+    const result = await resolveMember(member, ctx, "deep", undefined, lead)
+    const model = { providerID: "openai-unrestricted", modelID: "gpt-6.2-sol", variant: "xhigh" }
+    expect(result.model).toEqual(model)
+    expect(result.fallbackChain).toEqual([{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5" }])
+    expect(buildSystemContentMock).toHaveBeenLastCalledWith(expect.objectContaining({ model }))
+  })
+})

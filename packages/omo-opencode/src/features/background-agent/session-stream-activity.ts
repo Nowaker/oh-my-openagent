@@ -1,4 +1,4 @@
-import { isInternalTextPart, isRecord } from "../../shared"
+import { hasInternalMetadata, isInternalTextPart, isRecord } from "../../shared"
 
 export const SESSION_NEXT_EVENT_PREFIX = "session.next."
 
@@ -185,5 +185,6 @@ export function isInternalInitiatorTextPart(partInfo: MessagePartInfo | undefine
   if (partInfo.type !== "text" && partInfo.field !== "text") return false
 
   const text = partInfo.text ?? partInfo.delta
-  return isInternalTextPart({ type: "text", text, metadata: partInfo.metadata })
+  // A part known only by its metadata may still wait for its text.
+  return hasInternalMetadata(partInfo.metadata) || isInternalTextPart({ type: "text", text, metadata: partInfo.metadata })
 }

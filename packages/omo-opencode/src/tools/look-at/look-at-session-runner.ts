@@ -12,6 +12,9 @@ import { waitForLookAtSessionResult } from "./session-poller"
 import type { ModelProvider } from "../../config/schema/provider-models"
 import type { PinnedModel } from "../../shared/provider-model-pin"
 import { ProviderPinRegistry } from "../../shared/provider-pin-registry"
+import { placeLaunch } from "../../shared/launch-placement"
+import { plainProvider, withNote } from "../../shared/provider-inheritance"
+import { resolveParentContext } from "../delegate-task/parent-context-resolver"
 
 interface RunLookAtSessionInput {
   ctx: PluginInput
@@ -29,9 +32,10 @@ export async function runLookAtSession(input: RunLookAtSessionInput): Promise<st
   const model = providerPin?.model ?? input.pickedModel
   const fileParts = inputParts.filter((part): part is LookAtFilePart => part.type === "file")
   const prompt = buildLookAtPrompt(goal, fileParts)
-  const { agentModel, agentVariant } = model
+  const { agentModel: chosenModel, agentVariant } = model
     ? { agentModel: { providerID: model.providerID, modelID: model.modelID }, agentVariant: model.variant }
     : await resolveMultimodalLookerAgentMetadata(ctx)
+  const { model: agentModel, note } = await inheritParentProvider(ctx, toolContext, chosenModel)
 
   log(`[look_at] Creating session with parent: ${toolContext.sessionID}`)
   const parentSession = await ctx.client.session
@@ -70,14 +74,25 @@ Original error: ${createResult.error}`
   log(`[look_at] Created session: ${sessionID}`)
   const dispatch = { ctx, sessionID, prompt, fileCount: fileParts.length, inputParts, agentModel, agentVariant }
   if (!providerPin) {
-    return collectLookAtResult(dispatch)
+    return withNote(await collectLookAtResult(dispatch), note)
   }
   ProviderPinRegistry.register(sessionID, providerPin.provider)
   try {
-    return await collectLookAtResult(dispatch)
+    return withNote(await collectLookAtResult(dispatch), note)
   } finally {
     ProviderPinRegistry.remove(sessionID)
   }
+}
+
+/** The looker follows its parent's provider and tier like every other child (`../../shared/provider-inheritance`). */
+async function inheritParentProvider(
+  ctx: PluginInput,
+  toolContext: ToolContext,
+  model: { providerID: string; modelID: string } | undefined,
+): Promise<{ readonly model: typeof model; readonly note?: string }> {
+  if (!model || plainProvider(model.providerID) !== model.providerID) return { model }
+  const { model: parent } = await resolveParentContext(toolContext, ctx.client)
+  return placeLaunch({ client: ctx.client, parent, model, sessionID: toolContext.sessionID, agent: MULTIMODAL_LOOKER_AGENT })
 }
 
 type LookAtDispatch = {

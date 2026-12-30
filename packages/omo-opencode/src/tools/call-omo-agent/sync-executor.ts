@@ -238,7 +238,7 @@ export async function executeSync(
         sessionID,
         source: "call-omo-agent:sync",
         settleMs: 0,
-        ...promptOriginDispatchOptions(createPromptOrigin("subagent")),
+        ...promptOriginDispatchOptions(createPromptOrigin("subagent"), { oneTurnRoute: !session.isNew }),
         queueBehavior: "defer",
         // A child created for this call has no earlier turn whose open tool call the prompt could cut into.
         checkToolState: !session.isNew,

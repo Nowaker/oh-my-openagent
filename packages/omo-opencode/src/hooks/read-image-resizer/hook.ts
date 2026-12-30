@@ -3,6 +3,7 @@ import type { ImageAttachment, ImageDimensions } from "./types"
 import { parseImageDimensions } from "./image-dimensions"
 import { calculateTargetDimensions, resizeImage } from "./image-resizer"
 import { log } from "../../shared"
+import { isClaudeProvider } from "../../shared/provider-inheritance"
 import { getSessionModel } from "../../shared/session-model-state"
 const SUPPORTED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 const TOKEN_DIVISOR = 750
@@ -120,8 +121,7 @@ export function createReadImageResizerHook(_ctx: PluginInput) {
         return
       }
 
-      const sessionModel = getSessionModel(input.sessionID)
-      if (sessionModel?.providerID !== "anthropic") {
+      if (!isClaudeProvider(getSessionModel(input.sessionID)?.providerID)) {
         return
       }
 

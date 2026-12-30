@@ -149,6 +149,25 @@ describe("createTeamRun", () => {
     )
   })
 
+  test("resolves every member under the model of the message that creates the team", async () => {
+    const baseDir = await mkdtemp(path.join(tmpdir(), "team-runtime-lead-model-"))
+    temporaryDirectories.push(baseDir)
+    const { manager } = createManager(
+      baseDir,
+      async () => ({ id: "task-1", sessionId: "session-1", status: "running" }) as BackgroundTask,
+    )
+    const context = createContext(baseDir, manager)
+    const model = { providerID: "openai-unrestricted", modelID: "gpt-6.2-sol" }
+    Object.assign(context.client.session, {
+      message: async () => ({ data: { info: { role: "assistant", ...model } } }),
+      messages: async () => ({ data: [] }),
+    })
+    await createTeamRun(createSpec(1), "lead-session", context, createConfig(baseDir), manager, undefined, {
+      parentMessageID: "msg_lead",
+    })
+    expect((resolveMemberMock.mock.calls[0] as unknown[])[4]).toMatchObject({ sessionID: "lead-session", model })
+  })
+
   test("#given a new team runtime #when createTeamRun succeeds #then it registers the run for session cleanup", async () => {
     // given
     const baseDir = await mkdtemp(path.join(tmpdir(), "team-runtime-session-cleanup-"))

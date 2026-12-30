@@ -1,6 +1,6 @@
 import { getAgentConfigKey } from "../../shared/agent-display-names"
 import { lowerReasoningForModel } from "../../shared/agent-variant"
-import { isCybersecModel } from "../../shared/cybersec-inheritance"
+import { isClaudeOnlyRoute } from "../../shared/provider-inheritance"
 import { mergeCategories } from "../../shared/merge-categories"
 import { normalizeSDKResponse } from "../../shared/normalize-sdk-response"
 import { isRecord } from "../../shared/record-type-guard"
@@ -112,7 +112,7 @@ export async function readTaskModelRows(executorCtx: ExecutorContext, sessionID:
 
   return {
     rows: [...(await Promise.all(categories)), ...(await Promise.all(agents))],
-    ...(parent && isCybersecModel(parent)
+    ...(parent && isClaudeOnlyRoute(parent.providerID)
       ? {
           notApplied: `This session runs on ${parent.providerID}, so its subtasks stay on that route and keep OMO's setting.`,
         }

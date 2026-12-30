@@ -10,6 +10,7 @@ import { createFallbackState } from "./fallback-state"
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 import { installRuntimeFallbackTestClock, restoreRuntimeFallbackTestClock } from "./test-timeout-clock.test-support"
 import type { HookDeps, RuntimeFallbackPluginInput } from "./types"
+import { createPromptOrigin, registerPromptOriginClient } from "../../shared/prompt-origin"
 import { OMO_INTERNAL_INITIATOR_MARKER } from "../../shared/internal-initiator-marker"
 import {
   createRuntimeFallbackRetryTextPart,
@@ -747,5 +748,34 @@ describe("createAutoRetryDispatcher reserved-session retry (#5109)", () => {
     expect(promptBodies[0]?.parts).toEqual([createRuntimeFallbackRetryTextPart("continue")])
     expect(promptBodies[1]?.messageID).toBe("real-message")
     expect(promptBodies[1]?.parts).toEqual([{ type: "text", text: "real human prompt" }])
+  })
+})
+
+describe("a retry of work OMO gave a child", () => {
+  afterEach(() => releaseAllPromptAsyncReservationsForTesting())
+
+  test.each([
+    ["a launch, marked in its text", { type: "text", text: `look\n${OMO_INTERNAL_INITIATOR_MARKER}` }],
+    ["a background continuation, marked in its metadata", { type: "text", text: "look", metadata: { omoInternal: true } }],
+  ])("names the fallback model for this turn only: %s", async (_what, part) => {
+    const sessionID = "ses_delegated_retry"
+    const bodies: Array<{ promptOptions?: unknown; parts: Array<{ text: string; metadata?: unknown }> }> = []
+    const deps = createDeps({ count: 0 })
+    Object.assign(deps.ctx.client.session, {
+      messages: async () => ({
+        data: [{ info: { id: "msg_work", role: "user", promptOrigin: createPromptOrigin("subagent") }, parts: [part] }],
+      }),
+      promptAsync: async (input: { body: (typeof bodies)[number] }) => {
+        bodies.push(input.body)
+        return {}
+      },
+    })
+    registerPromptOriginClient(deps.ctx.client)
+    deps.sessionStates.set(sessionID, createFallbackState("openai-unrestricted/gpt-6-luna-fast"))
+    await createAutoRetryHelpers(deps).autoRetryWithFallback(sessionID, "anthropic-unrestricted/claude-opus-5-5", undefined, "test")
+    expect(bodies[0]?.promptOptions).toMatchObject({ model: { providerID: "anthropic-unrestricted", modelID: "claude-opus-5-5" } })
+    expect(bodies[0]?.parts[0]?.text).not.toContain(OMO_INTERNAL_INITIATOR_MARKER)
+    expect(bodies[0]?.parts[0]?.text).toContain(OMO_RUNTIME_FALLBACK_RETRY_MARKER)
+    expect(bodies[0]?.parts[0]?.metadata).toEqual({ omoInternal: true })
   })
 })

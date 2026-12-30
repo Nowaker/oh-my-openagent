@@ -1,6 +1,7 @@
+import { placeLaunch } from "../../../shared/launch-placement"
 import type { FallbackEntry } from "../../../shared/model-requirements"
 import type { DelegatedModelConfig } from "../../../shared/model-resolution-types"
-import type { ExecutorContext } from "../../../tools/delegate-task/executor-types"
+import type { ExecutorContext, ParentContext } from "../../../tools/delegate-task/executor-types"
 import type { DelegateTaskArgs } from "../../../tools/delegate-task/types"
 import type { Member } from "../types"
 import { buildSystemContent, resolveCategoryExecution, resolveSubagentExecution } from "./resolve-member-dependencies"
@@ -67,7 +68,17 @@ export async function resolveMember(
   ctx: ExecutorContext,
   categoryExamples: string,
   parentAgent?: string,
+  lead?: ParentContext,
 ): Promise<ResolvedMember> {
+  const place = (execution: { agentToUse: string; categoryModel: DelegatedModelConfig | undefined; fallbackChain?: FallbackEntry[] }) =>
+    placeLaunch({
+      client: ctx.client,
+      parent: lead?.model,
+      model: execution.categoryModel,
+      fallbackChain: execution.fallbackChain,
+      sessionID: lead?.sessionID ?? "",
+      agent: execution.agentToUse,
+    })
   try {
     if (member.kind === "category") {
       const execution = await resolveCategoryExecution(
@@ -85,16 +96,17 @@ export async function resolveMember(
         throw new Error(execution.error)
       }
 
+      const { model, fallbackChain } = await place(execution)
       return {
         memberName: member.name,
         agentToUse: execution.agentToUse,
-        model: execution.categoryModel,
-        fallbackChain: execution.fallbackChain,
+        model,
+        fallbackChain,
         systemContent: resolveSystemContent({
           agentToUse: execution.agentToUse,
           categoryPromptAppend: execution.categoryPromptAppend,
           maxPromptTokens: execution.maxPromptTokens,
-          model: execution.categoryModel,
+          model,
         }),
       }
     }
@@ -117,14 +129,15 @@ export async function resolveMember(
       throw new Error(execution.error)
     }
 
+    const { model, fallbackChain } = await place(execution)
     return {
       memberName: member.name,
       agentToUse: execution.agentToUse,
-      model: execution.categoryModel,
-      fallbackChain: execution.fallbackChain,
+      model,
+      fallbackChain,
       systemContent: resolveSystemContent({
         agentToUse: execution.agentToUse,
-        model: execution.categoryModel,
+        model,
       }),
     }
   } catch (error) {

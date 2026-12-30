@@ -19,8 +19,18 @@ import { createOrGetSession } from "./session-creator"
 import { processMessages } from "./message-processor"
 import { waitForCompletion } from "./completion-poller"
 import { applyModelResolution } from "../../agents/builtin-agents/model-resolution"
-import { inheritCybersecFallbackChain, inheritCybersecModel, isCybersecModel } from "../../shared/cybersec-inheritance"
-import { keepEngineCatalog } from "../../shared/engine-catalog"
+import { readEngineCatalog } from "../../shared/engine-catalog"
+import { loadEngineModels } from "../../shared/engine-models"
+import { placeLaunch } from "../../shared/launch-placement"
+import {
+  isClaudeOnlyRoute,
+  loanerTier,
+  plainProvider,
+  providerOnTier,
+  replaceProviders,
+  withNote,
+} from "../../shared/provider-inheritance"
+import { placeContinuation } from "../delegate-task/continuation-tier"
 import { resolveParentContext } from "../delegate-task/parent-context-resolver"
 import {
   acceptsTaskModelPicks,
@@ -103,35 +113,59 @@ async function resolveModelAndFallbackChain(args: {
   return { model: model && variant ? { ...model, variant } : model, fallbackChain }
 }
 
-/**
- * Under a parent on `anthropic-cybersec` or `anthropic-restricted`, an anthropic
- * model or fallback entry resolved for the child moves to the parent's provider
- * when listed there
- * (`../../shared/cybersec-inheritance`).
- */
-async function inheritParentCybersec(
+type ResolvedRoute = {
+  model: DelegatedModelConfig | undefined
+  fallbackChain: FallbackEntry[] | undefined
+  note?: string
+}
+
+/** A new child follows its parent's provider and tier (`../../shared/provider-inheritance`). */
+async function placeNew(
   client: PluginInput["client"],
   toolCtx: ToolContextWithMetadata,
   agent: string,
-  availableModels: ReadonlySet<string>,
-  resolved: { model: DelegatedModelConfig | undefined; fallbackChain: FallbackEntry[] | undefined },
-): Promise<{ model: DelegatedModelConfig | undefined; fallbackChain: FallbackEntry[] | undefined }> {
-  const touchesAnthropic =
-    resolved.model?.providerID === "anthropic" ||
-    resolved.fallbackChain?.some((entry) => entry.providers.includes("anthropic"))
-  if (!touchesAnthropic) return resolved
-  const parent = await resolveParentContext(toolCtx, client)
-  if (!isCybersecModel(parent.model)) return resolved
-  const providerID = parent.model?.providerID
-  const context = {
-    sessionID: toolCtx.sessionID,
-    agent,
-    listed: (modelID: string) => availableModels.has(`${providerID}/${modelID}`),
+  resolved: ResolvedRoute,
+): Promise<ResolvedRoute> {
+  const providers = [resolved.model?.providerID, ...(resolved.fallbackChain ?? []).flatMap((entry) => entry.providers)]
+  if (!providers.some((provider) => provider !== undefined && plainProvider(provider) !== undefined)) return resolved
+  const { model: parent } = await resolveParentContext(toolCtx, client)
+  return placeLaunch({ client, parent, ...resolved, sessionID: toolCtx.sessionID, agent })
+}
+
+/**
+ * A continued session keeps the model and effort of its last turn, `current`. Only its provider follows the parent, unless
+ * someone else moved the session or it is stored on accounts of its own (`../delegate-task/continuation-tier`).
+ */
+async function placeContinued(
+  client: PluginInput["client"],
+  toolCtx: ToolContextWithMetadata,
+  agent: string,
+  sessionID: string,
+  current: DelegatedModelConfig | undefined,
+  setting: ResolvedRoute,
+  pins: { agentOverrides?: AgentOverrides; userCategories?: CategoriesConfig },
+): Promise<ResolvedRoute> {
+  const { model: parent } = await resolveParentContext(toolCtx, client)
+  const tier = loanerTier(current?.providerID)
+  const listed = await loadEngineModels(client)
+  // The setting names plain providers, but the child's fallbacks belong where the child ran last.
+  const onLastTier = (provider: string, model: string): string => {
+    const target = plainProvider(provider) === provider ? providerOnTier(provider, tier) : provider
+    return target === provider || listed(model, target) ? target : provider
   }
-  return {
-    model: inheritCybersecModel(parent.model, resolved.model, context),
-    fallbackChain: inheritCybersecFallbackChain(parent.model, resolved.fallbackChain, context),
+  const { model } = setting
+  const fallbacks = {
+    model: model && { ...model, providerID: onLastTier(model.providerID, model.modelID) },
+    fallbackChain: setting.fallbackChain && replaceProviders(setting.fallbackChain, onLastTier),
   }
+  const fallbackChain = current ? fallbacksAfterPick(current, fallbacks) : fallbacks.fallbackChain
+  const placement = await placeContinuation({ client, sessionID, parent, current, agent, category: undefined, pins })
+  // Under a cybersec or restricted parent only a child on a tier or on accounts of its own is placed; any other
+  // follows like a new one.
+  if (tier || placement.moved || !isClaudeOnlyRoute(parent?.providerID)) {
+    return { model: placement.model, fallbackChain: placement.placeChain(fallbackChain), note: placement.note }
+  }
+  return placeLaunch({ client, parent, model: current, fallbackChain, sessionID: toolCtx.sessionID, agent })
 }
 
 export function createCallOmoAgent(
@@ -210,16 +244,12 @@ export function createCallOmoAgent(
       const read = args.session_id ? await readContinuedModel(ctx.client, args.session_id) : "new"
       const continued = read === "new" ? undefined : read
 
-      const catalog = await ctx.client.config?.providers?.().catch((error: unknown) => {
-        log("[call_omo_agent] Could not read configured models", { agent: normalizedAgent, error: String(error) })
-        return undefined
-      })
-      // A continued session has its model; the catalog only serves its fallbacks.
-      if (!catalog?.data && continued) return await runSync(undefined, continued.model)
-      if (!catalog?.data) return `Error: Could not read configured models for agent "${normalizedAgent}".`
-      keepEngineCatalog(ctx.client, catalog)
+      const catalog = await readEngineCatalog(ctx.client)
+      // A continued session has its model; the catalog only serves its fallbacks and tells where it can move.
+      if (!catalog && continued) return await runSync(undefined, continued.model)
+      if (!catalog) return `Error: Could not read configured models for agent "${normalizedAgent}".`
       const availableModels = new Set(
-        catalog.data.providers.flatMap(({ id, models }) => Object.keys(models).map((modelID) => `${id}/${modelID}`)),
+        [...catalog].flatMap(([id, models]) => [...models.keys()].map((modelID) => `${id}/${modelID}`)),
       )
       const resolved = await resolveModelAndFallbackChain({
         client: ctx.client,
@@ -228,25 +258,26 @@ export function createCallOmoAgent(
         agentOverrides,
         userCategories,
       })
-      if (continued) {
+      if (continued && args.session_id) {
         // The session keeps its model and effort. The agent's setting only supplies what comes after a failure.
-        const { model, fallbackChain } = await inheritParentCybersec(ctx.client, toolCtx, normalizedAgent, availableModels, {
-          model: continued.model,
-          fallbackChain: continued.model ? fallbacksAfterPick(continued.model, resolved) : resolved.fallbackChain,
-        })
-        return await runSync(fallbackChain, model)
+        const { model, fallbackChain, note } = await placeContinued(
+          ctx.client, toolCtx, normalizedAgent, args.session_id, continued.model, resolved, { agentOverrides, userCategories },
+        )
+        return withNote(await runSync(fallbackChain, model), note)
       }
       const pick = args.session_id
         ? undefined
         : await resolveTaskModelPick(toolCtx, { kind: "agent", name: normalizedAgent }, ctx.client)
-      const { model: resolvedModel, fallbackChain } =
-        pick?.kind === "used"
-          ? { model: pick.model, fallbackChain: fallbacksAfterPick(pick.model, resolved) }
-          : await inheritParentCybersec(ctx.client, toolCtx, normalizedAgent, availableModels, resolved)
+      const { model: resolvedModel, fallbackChain, note } = await placeNew(
+        ctx.client,
+        toolCtx,
+        normalizedAgent,
+        pick?.kind === "used" ? { model: pick.model, fallbackChain: fallbacksAfterPick(pick.model, resolved) } : resolved,
+      )
       if (!resolvedModel) {
         return withUnusedPickNote(`Error: No configured model is available for agent "${normalizedAgent}".`, pick)
       }
-      const noted = (result: string): string => withUnusedPickNote(result, pick, describeModel(resolvedModel))
+      const noted = (result: string): string => withNote(withUnusedPickNote(result, pick, describeModel(resolvedModel)), note)
 
       if (args.run_in_background) {
         return noted(

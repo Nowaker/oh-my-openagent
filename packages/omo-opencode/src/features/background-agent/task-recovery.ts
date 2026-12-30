@@ -202,6 +202,7 @@ export class TaskRecovery {
         category: task.category,
         teamRunId: task.teamRunId,
         concurrencyGroup: task.concurrencyGroup,
+        fallbackChain: task.fallbackChain,
         sessionPermission: task.sessionPermission,
       }
       signal?.throwIfAborted()
@@ -268,6 +269,7 @@ export class TaskRecovery {
         category: record.category,
         teamRunId: record.teamRunId,
         concurrencyGroup: record.concurrencyGroup,
+        fallbackChain: record.fallbackChain,
         sessionPermission: record.sessionPermission,
       }
     })

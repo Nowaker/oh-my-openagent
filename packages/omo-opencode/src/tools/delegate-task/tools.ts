@@ -3,7 +3,8 @@ import { tool, type ToolDefinition } from "@opencode-ai/plugin"
 import type { DelegatedModelConfig, DelegateTaskToolOptions, ToolContextWithMetadata } from "./types"
 import { log } from "../../shared/logger"
 import { parseModelString } from "../../shared/model-string-parser"
-import { inheritCybersecFallbackChain, inheritCybersecModel, isCybersecModel } from "../../shared/cybersec-inheritance"
+import { placeLaunch } from "../../shared/launch-placement"
+import { withNote } from "../../shared/provider-inheritance"
 import { buildSystemContent } from "./prompt-builder"
 import {
   resolveSkillContent,
@@ -206,14 +207,16 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
 
       const parentContext = await resolveParentContext(ctx, options.client)
 
+      const modelOptions = withCurrentModels(options)
+
       if (delegateTaskArgs.task_id) {
         if (runInBackground) {
-          return executeBackgroundContinuation(delegateTaskArgs, ctx, options, parentContext, continuationSystemContent)
+          return executeBackgroundContinuation(delegateTaskArgs, ctx, modelOptions, parentContext, continuationSystemContent)
         }
         return executeSyncContinuation(
           delegateTaskArgs,
           ctx,
-          options,
+          modelOptions,
           parentContext,
           undefined,
           continuationSystemContent,
@@ -236,8 +239,6 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
       const inheritedModel = parentContext.model
         ? `${parentContext.model.providerID}/${parentContext.model.modelID}`
         : undefined
-
-      const modelOptions = withCurrentModels(options)
 
       let agentToUse: string
       let categoryModel: DelegatedModelConfig | undefined
@@ -315,17 +316,24 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
         pick = resolution.unusedPick
       }
 
-      const forceMonitoredBackground =
+      const monitorUnstableAgent =
         isUnstableAgent && isExplicitSyncRun(delegateTaskArgs.run_in_background) && !delegateTaskArgs.items?.length
-      if (isCybersecModel(parentContext.model)) {
-        /* With no resolved model the child runs on the engine's default model,
-           so that is the one that would leave the parent's provider. */
-        const derived = categoryModel ?? parseModelString(systemDefaultModel ?? "")
-        const cybersecContext = { sessionID: parentContext.sessionID, agent: agentToUse }
-        const inherited = inheritCybersecModel(parentContext.model, derived, cybersecContext)
-        if (inherited !== derived) categoryModel = inherited
-        fallbackChain = inheritCybersecFallbackChain(parentContext.model, fallbackChain, cybersecContext)
+      /* With no resolved model the child runs on the engine's default model,
+         so that is the one that would leave the parent's provider. */
+      const derived = categoryModel ?? parseModelString(systemDefaultModel ?? "")
+      const placement = await placeLaunch({
+        client: options.client,
+        parent: parentContext.model,
+        model: derived,
+        fallbackChain,
+        sessionID: parentContext.sessionID,
+        agent: agentToUse,
+      })
+      if (placement.model && placement.model !== derived) {
+        categoryModel = placement.model
+        actualModel = `${categoryModel.providerID}/${categoryModel.modelID}`
       }
+      fallbackChain = placement.fallbackChain
 
       const systemContent = buildSystemContent({
         skillContent,
@@ -339,9 +347,10 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
         nativeSkillInfos,
       })
 
-      const noted = (result: string): string => withUnusedPickNote(result, pick, describeModel(categoryModel))
+      const noted = (result: string): string =>
+        withNote(withUnusedPickNote(result, pick, describeModel(categoryModel)), placement.note)
 
-      if (forceMonitoredBackground) {
+      if (monitorUnstableAgent) {
         return noted(await executeUnstableAgentTask(
           delegateTaskArgs,
           ctx,

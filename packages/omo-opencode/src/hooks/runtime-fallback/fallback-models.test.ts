@@ -4,6 +4,9 @@ import { getFallbackModelsForSession } from "./fallback-models"
 import { detectAgentFromSession, resolveAgentForSession } from "./agent-resolver"
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 import { ProviderPinRegistry } from "../../shared/provider-pin-registry"
+import { subagentSessions } from "../../features/claude-code-session-state"
+import { clearSessionModel, setSessionModel } from "../../shared/session-model-state"
+import { createDelegateTask } from "../../tools/delegate-task/tools"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 
 describe("runtime-fallback fallback-models", () => {
@@ -205,5 +208,88 @@ describe("runtime-fallback fallback-models", () => {
 
     //#then
     expect(agent).toBe("oracle")
+  })
+})
+
+describe("runtime-fallback models of a child on a loaner tier", () => {
+  const sessionID = "ses_runtime_fallback_tier"
+  const pluginConfig = unsafeTestValue({
+    agents: {
+      explore: {
+        fallback_models: [
+          "openai/gpt-6.2-sol",
+          { model: "anthropic/claude-opus-5-5", variant: "high" },
+          "openai/gpt-7-unlisted",
+          "google/gemini-4",
+          "openai-prioritized/gpt-6.2-sol",
+        ],
+      },
+    },
+  })
+  const plain = getFallbackModelsForSession("ses_plain", "explore", pluginConfig)
+
+  /** The process learns the engine's models from the engine itself, when a launch asks for them. */
+  async function launchFromTierParent(): Promise<void> {
+    const tool = createDelegateTask(
+      unsafeTestValue({
+        manager: {
+          launch: async () => ({ id: "bg_1", sessionId: sessionID, status: "running", agent: "explore" }),
+          getTask: () => undefined,
+        },
+        client: {
+          app: { agents: async () => ({ data: [{ name: "explore", mode: "subagent" }] }) },
+          config: {
+            get: async () => ({ data: {} }),
+            providers: async () => ({
+              data: {
+                providers: [
+                  { id: "openai-unrestricted", models: { "gpt-6.2-sol": {} } },
+                  { id: "anthropic-unrestricted", models: { "claude-opus-5-5": {} } },
+                ],
+              },
+            }),
+          },
+          session: {
+            message: async () => ({ data: { info: { role: "assistant", providerID: "openai-unrestricted", modelID: "gpt-6.2-sol" } } }),
+            messages: async () => ({ data: [] }),
+            get: async () => ({ data: {} }),
+          },
+        },
+        directory: "/tmp",
+        agentOverrides: { explore: { model: "openai/gpt-6.2-sol" } },
+        connectedProvidersOverride: null,
+        availableModelsOverride: new Set(["openai/gpt-6.2-sol"]),
+      }),
+    )
+    await tool.execute(
+      unsafeTestValue({ description: "t", prompt: "p", load_skills: [], subagent_type: "explore", run_in_background: true }),
+      unsafeTestValue({ sessionID: "ses_parent", messageID: "msg_parent", agent: "sisyphus", abort: new AbortController().signal }),
+    )
+  }
+
+  afterEach(() => {
+    subagentSessions.delete(sessionID)
+    clearSessionModel(sessionID)
+  })
+
+  test("name the child's tier for listed models, and leave the rest", async () => {
+    await launchFromTierParent()
+    subagentSessions.add(sessionID)
+    setSessionModel(sessionID, { providerID: "openai-unrestricted", modelID: "gpt-6.2-sol" })
+    expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(
+      plain.map((model) =>
+        model.startsWith("openai/gpt-6.2-sol") ? model.replace("openai/", "openai-unrestricted/")
+        : model.startsWith("anthropic/") ? model.replace("anthropic/", "anthropic-unrestricted/") : model),
+    )
+  })
+
+  test("stay as configured for a plain child and for a session nobody launched", async () => {
+    await launchFromTierParent()
+    subagentSessions.add(sessionID)
+    setSessionModel(sessionID, { providerID: "openai", modelID: "gpt-6.2-sol" })
+    expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(plain)
+    subagentSessions.delete(sessionID)
+    setSessionModel(sessionID, { providerID: "openai-unrestricted", modelID: "gpt-6.2-sol" })
+    expect(getFallbackModelsForSession(sessionID, "explore", pluginConfig)).toEqual(plain)
   })
 })

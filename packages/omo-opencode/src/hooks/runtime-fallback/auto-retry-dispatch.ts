@@ -139,7 +139,11 @@ export function createAutoRetryDispatcher(
       // Our own abort leaves a dangling assistant turn with no terminal error, which
       // the gate's assistant-active check would treat as blocking forever. Skip it.
       const wasInternallyAborted = internallyAbortedSessions.has(sessionID)
-      const originDispatch = promptOriginDispatchOptions(usingFetchedUserParts ? originalRetryMetadata.promptOrigin : undefined)
+      // Only work OMO gave a child carries an origin. Its fallback is no choice of the child's own model.
+      const originDispatch = promptOriginDispatchOptions(
+        usingFetchedUserParts ? originalRetryMetadata.promptOrigin : undefined,
+        { oneTurnRoute: true },
+      )
       const reserveDispatch = deps.options?.reserveOwnerWork
       let retryingUnknownHistory = false
       const stageModel = () => {

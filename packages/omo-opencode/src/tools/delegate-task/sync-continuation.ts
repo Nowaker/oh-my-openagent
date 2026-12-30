@@ -29,6 +29,9 @@ import { getSessionModel, setSessionModel } from "../../shared/session-model-sta
 import { applySessionPromptParams } from "../../shared/session-prompt-params-helpers"
 import { buildPromptGenerationParams, buildSyncPromptTools } from "./sync-prompt-sender"
 import { SyncResumeStore } from "./sync-resume-store"
+import { placeContinuation, placeSessionFallbackChain } from "./continuation-tier"
+import { withNote } from "../../shared/provider-inheritance"
+import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 
 type ResumeModel = { providerID: string; modelID: string }
 
@@ -142,6 +145,7 @@ export async function executeSyncContinuation(
   let handedBackToParent = false
   let handedOff = false
   let retirementAllowed = true
+  let placementNote: string | undefined
 
   try {
     const resumeContext = await resolveResumeContext(client, continuationID)
@@ -152,19 +156,34 @@ export async function executeSyncContinuation(
     retirementAllowed = true
     resumeAgent = resumeContext.resumeAgent ?? saved?.agent
     resumeModel = resumeContext.resumeModel ?? getSessionModel(continuationID) ?? saved?.model
-    const sameSavedModel =
-      resumeModel?.providerID === saved?.model?.providerID && resumeModel?.modelID === saved?.model?.modelID
+    const isSavedModel = (model: ResumeModel | undefined) =>
+      model?.providerID === saved?.model?.providerID && model?.modelID === saved?.model?.modelID
+    const sameSavedModel = isSavedModel(resumeModel)
+    const placement = await placeContinuation({
+      client,
+      sessionID: continuationID,
+      parent: parentContext.model,
+      current: resumeModel && { ...resumeModel, variant: resumeContext.resumeVariant ?? (sameSavedModel ? saved?.model?.variant : undefined) },
+      agent: resumeAgent,
+      category: args.category ?? SessionCategoryRegistry.get(continuationID),
+      pins: executorCtx,
+    })
+    resumeModel = placement.model && { providerID: placement.model.providerID, modelID: placement.model.modelID }
+    placementNote = placement.note
+    placeSessionFallbackChain(executorCtx.modelFallbackControllerAccessor, continuationID, placement)
+    const { stored } = placement
     const modelConfig = resumeModel
       ? {
-          ...saved?.model,
+          ...(stored && !isSavedModel(stored) ? {} : saved?.model),
           ...resumeModel,
-          variant: sameSavedModel ? saved?.model?.variant : undefined,
-          picked: sameSavedModel ? saved?.model?.picked : undefined,
+          variant: stored ? stored.variant : sameSavedModel ? saved?.model?.variant : undefined,
+          picked: sameSavedModel && !placement.moved ? saved?.model?.picked : undefined,
         }
       : undefined
     const lowered = applySessionPromptParams(continuationID, modelConfig)
-    resumeVariant =
-      resumeContext.resumeVariant ?? (modelConfig?.reasoning !== undefined ? lowered.variant : modelConfig?.variant)
+    resumeVariant = stored
+      ? stored.variant
+      : (resumeContext.resumeVariant ?? (modelConfig?.reasoning !== undefined ? lowered.variant : modelConfig?.variant))
     const promptModel =
       modelConfig?.reasoning !== undefined ? { ...modelConfig, reasoningEffort: lowered.reasoningEffort } : modelConfig
     const tools = { ...saved?.tools, ...buildSyncPromptTools(resumeAgent ?? "continue") }
@@ -232,6 +251,7 @@ export async function executeSyncContinuation(
       },
       {
         promptOrigin: createPromptOrigin("subagent"),
+        oneTurnRoute: true,
         queueBehavior: "defer",
         checkToolState: false,
       },
@@ -268,7 +288,7 @@ export async function executeSyncContinuation(
       )
       .finally(handoffTimer.cancel)
     if (isPollHandover(pollError)) {
-      return await handOffSyncTask({
+      return withNote(await handOffSyncTask({
         manager: executorCtx.manager,
         abort: ctx.abort,
         leaveRunning: () => {
@@ -281,7 +301,7 @@ export async function executeSyncContinuation(
         args,
         agentToUse: resumeAgent ?? "continue",
         startTime,
-      })
+      }), placementNote)
     }
     if (pollError && shouldAttemptPollErrorRecovery(pollError)) {
       if (anchorMessageCount === undefined) {
@@ -298,7 +318,7 @@ export async function executeSyncContinuation(
       const duration = formatDuration(startTime)
       handedBackToParent = true
 
-      return `Task continued and completed in ${duration}.
+      return withNote(`Task continued and completed in ${duration}.
 
 ---
 
@@ -309,7 +329,7 @@ ${buildTaskMetadataBlock({
   taskId: continuationID,
   agent: resumeAgent,
   category: args.category,
-})}`
+})}`, placementNote)
     } else if (pollError) {
       return pollError
     }
@@ -324,7 +344,7 @@ ${buildTaskMetadataBlock({
     const duration = formatDuration(startTime)
     handedBackToParent = true
 
-    return `Task continued and completed in ${duration}.
+    return withNote(`Task continued and completed in ${duration}.
 
 ---
 
@@ -335,7 +355,7 @@ ${buildTaskMetadataBlock({
   taskId: continuationID,
   agent: resumeAgent,
   category: args.category,
-})}`
+})}`, placementNote)
   } finally {
     if (toastManager) {
       toastManager.removeTask(taskId)

@@ -6,6 +6,8 @@ export interface PromptTimeoutArgs {
 
 export interface PromptRetryOptions {
   readonly promptOrigin?: PromptOrigin
+  /** See `promptOriginDispatchOptions`. */
+  readonly oneTurnRoute?: boolean
   timeoutMs?: number
   queueBehavior?: "enqueue" | "defer"
   checkStatus?: boolean

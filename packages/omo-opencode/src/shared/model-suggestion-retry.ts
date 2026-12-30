@@ -87,7 +87,7 @@ export async function promptWithModelSuggestionRetry(
       },
       source: "model-suggestion-retry",
       settleMs: 0,
-      ...promptOriginDispatchOptions(options.promptOrigin),
+      ...promptOriginDispatchOptions(options.promptOrigin, options),
       ...(options.queueBehavior ? { queueBehavior: options.queueBehavior } : {}),
       ...(options.checkStatus !== undefined ? { checkStatus: options.checkStatus } : {}),
       ...(options.checkToolState !== undefined ? { checkToolState: options.checkToolState } : {}),
@@ -126,7 +126,7 @@ export async function promptSyncWithModelSuggestionRetry(
   options: PromptRetryOptions = {},
 ): Promise<void> {
   const timeoutMs = options.timeoutMs ?? PROMPT_TIMEOUT_MS
-  const originDispatch = promptOriginDispatchOptions(options.promptOrigin)
+  const originDispatch = promptOriginDispatchOptions(options.promptOrigin, options)
 
   try {
     const timeoutContext = createPromptTimeoutContext(args, timeoutMs)

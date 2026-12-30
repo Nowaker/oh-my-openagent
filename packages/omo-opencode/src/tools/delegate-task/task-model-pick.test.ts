@@ -387,12 +387,13 @@ describe("the route of the calling session", () => {
     expect(results.join()).not.toContain("picked")
   })
 
-  test("is read from the calling turn alone, and only when something is picked", async () => {
+  test("is read from the calling turn alone, once for the parent's tier and once more when something is picked", async () => {
     const { tool, routeReads } = createHarness()
+    const callingTurn = { id: toolContext.sessionID, messageID: toolContext.messageID }
     await run(tool, { category: "quick" }, lookup(async () => undefined))
-    expect(routeReads).toEqual([])
+    expect(routeReads).toEqual([callingTurn])
     await run(tool, { category: "quick" }, lookup())
-    expect(routeReads).toEqual([{ id: toolContext.sessionID, messageID: toolContext.messageID }])
+    expect(routeReads).toEqual([callingTurn, callingTurn, callingTurn])
   })
 
   test("leaves the setting when it cannot be read, and the result says why", async () => {

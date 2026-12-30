@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@opencode-ai/plugin"
 import { getAgentConfigKey } from "../../shared/agent-display-names"
-import { isCybersecModel } from "../../shared/cybersec-inheritance"
+import { isClaudeOnlyRoute } from "../../shared/provider-inheritance"
 import { readEngineCatalog } from "../../shared/engine-catalog"
 import { log } from "../../shared/logger"
 import type { FallbackEntry } from "../../shared/model-requirements"
@@ -70,7 +70,7 @@ export async function resolveTaskModelPick(
   if (!answer) return undefined
 
   const parentProvider = await readParentProvider(call, client)
-  if (isCybersecModel({ providerID: parentProvider })) return undefined
+  if (isClaudeOnlyRoute(parentProvider)) return undefined
   if ("failure" in answer) return passOverPick(target, answer.failure)
 
   const { model, variant } = answer.pick

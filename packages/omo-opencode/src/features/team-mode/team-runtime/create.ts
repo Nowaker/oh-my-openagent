@@ -4,6 +4,7 @@ import path from "node:path"
 import type { TeamModeConfig } from "../../../config/schema/team-mode"
 import { QUESTION_DENIED_SESSION_PERMISSION } from "../../../shared/question-denied-session-permission"
 import type { ExecutorContext } from "../../../tools/delegate-task/executor-types"
+import { resolveParentContext } from "../../../tools/delegate-task/parent-context-resolver"
 import type { BackgroundTask } from "../../background-agent/types"
 import type { BackgroundManager } from "../../background-agent/manager"
 import type { TmuxSessionManager } from "../../tmux-subagent/manager"
@@ -201,6 +202,15 @@ export async function createTeamRun(
     let failure: Error | undefined
     const workerCount = Math.min(config.max_parallel_members, spec.members.length)
     const categoryExamples = Object.keys(ctx.userCategories ?? {}).join(", ")
+    const lead = await resolveParentContext(
+      {
+        sessionID: leadSessionId,
+        messageID: options?.parentMessageID ?? "",
+        agent: options?.callerAgentTypeId ?? "",
+        abort: new AbortController().signal,
+      },
+      ctx.client,
+    )
 
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
@@ -236,7 +246,7 @@ export async function createTeamRun(
               }
               continue
             }
-            const resolvedMember = await resolveMember(member, ctx, categoryExamples, spec.leadAgentId)
+            const resolvedMember = await resolveMember(member, ctx, categoryExamples, spec.leadAgentId, lead)
             const task = await bgMgr.launch({
               description: `Create team member ${spec.name}/${member.name}`,
               prompt: buildMemberPrompt(spec, member, runtimeState.teamRunId, config, resource.worktreePath),

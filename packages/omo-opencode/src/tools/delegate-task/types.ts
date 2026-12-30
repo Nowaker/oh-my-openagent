@@ -14,7 +14,7 @@ import type { SessionPromptAsyncData, SessionPromptData, SessionStatusData } fro
 import type { AvailableCategory, AvailableSkill } from "../../agents/dynamic-agent-prompt-builder"
 
 type SessionPathInput = { readonly path: { readonly id: string } }
-type SessionMessagesQuery = { readonly directory?: string; readonly limit?: number }
+type SessionMessagesQuery = { readonly directory?: string; readonly limit?: number; readonly order?: "asc" | "desc" }
 type SessionPromptInput = Omit<SessionPromptData | SessionPromptAsyncData, "url"> & {
   readonly signal?: AbortSignal | null
   readonly [key: string]: unknown
@@ -48,19 +48,19 @@ export interface OmoAgentClient {
       readonly body: Record<string, unknown>
       readonly query?: { readonly directory?: string }
     }) => Promise<SessionCreateResult>
-    readonly get: (input: SessionPathInput) => Promise<SessionGetResult>
+    readonly get: (input: SessionPathInput & { readonly signal?: AbortSignal }) => Promise<SessionGetResult>
     readonly fork?: (input: {
       readonly path: { readonly id: string }
       readonly body: Record<string, unknown>
       readonly query?: { readonly directory?: string }
     }) => Promise<SessionCreateResult>
-    readonly messages: (
-      input: SessionPathInput | (SessionPathInput & { readonly query?: SessionMessagesQuery }),
-    ) => Promise<unknown>
     readonly message?: (input: {
       readonly path: { readonly id: string; readonly messageID: string }
       readonly signal?: AbortSignal
     }) => Promise<unknown>
+    readonly messages: (
+      input: SessionPathInput & { readonly query?: SessionMessagesQuery; readonly signal?: AbortSignal },
+    ) => Promise<unknown>
     readonly prompt?: (input: SessionPromptInput) => Promise<unknown>
     readonly promptAsync?: (input: SessionPromptInput) => Promise<unknown>
     readonly status: (input?: SessionStatusInput) => Promise<unknown>
