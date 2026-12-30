@@ -101,16 +101,22 @@ test("a long run that has just finished still wakes the parent when its child ca
   expect(recovery.listHolds()).toEqual([])
 })
 
-test("the result of a child that never can be read is stored without a turn after a few tries, and stays that way", async () => {
+test("the result of a child that never can be read is stored without a turn after a minute, and stays that way", async () => {
+  jest.useFakeTimers({ now: Date.now() })
   const run = lostRun("unreadable", HOUR)
   const { recovery, queued, reads } = recoveryFor([run])
-  reads.childFailures = 5
-  for (let pass = 0; pass < 4; pass++) await recovery.recover(parent)
+  reads.childFailures = Infinity
+  // Parent activity can start many passes within a second, which says nothing about how long the read has failed.
+  for (let pass = 0; pass < 20; pass++) await recovery.recover(parent)
+  jest.setSystemTime(Date.now() + 59_000)
+  await recovery.recover(parent)
   expect(queued).toEqual([])
 
+  jest.setSystemTime(Date.now() + 1_000)
   await recovery.recover(parent)
   expect(queued).toEqual([{ notice: run.notification, shouldReply: false }])
   // The child is readable from here on; the result keeps the treatment it was given.
+  reads.childFailures = 0
   await recovery.recover(parent)
   recovery.close()
   expect(queued.map(({ shouldReply }) => shouldReply)).toEqual([false, false])
