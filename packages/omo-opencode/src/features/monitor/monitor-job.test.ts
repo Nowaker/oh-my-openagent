@@ -1,7 +1,7 @@
 /// <reference types="bun-types" />
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -94,6 +94,11 @@ function machine(options: { swept?: boolean } = {}) {
     /** Where the shell put words of its own into what it hands on. */
     remarks: (...places: { from: number; to: number }[]) => write("remarks.json", { places }),
     result: (result: object) => write("result.json", { kind: "exit", ...result }),
+    /** The record can't be changed, as on a full disk, until the returned function runs. */
+    unwritable: () => {
+      chmodSync(dir, 0o500)
+      return () => chmodSync(dir, 0o700)
+    },
     change: (change: object) => writeFileSync(join(dir, "job.json"), JSON.stringify({ ...job(), ...change })),
   }
 }
@@ -263,6 +268,26 @@ describe("a monitor's record", () => {
     expect(await stopped).toBe(ended)
     await only.batches(1)
     expect(only.told).toMatchObject([{ record: { status: "exited", stoppedByPerson: true } }])
+  })
+
+  test("#given a stop that cannot be written down #when the monitor's command ends later by itself #then its end does not count as cancelled", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+
+    // when
+    const restore = it.unwritable()
+    await expect(only.manager.stopBackgroundItem("ses_1", "mon_1")).rejects.toThrow()
+    restore()
+    it.result({ stopReason: undefined })
+    only.end(0)
+    await only.batches(1)
+
+    // then
+    expect(only.kills).toEqual([])
+    expect(only.manager.listBackgroundItems("ses_1")).toMatchObject([{ id: "mon_1", status: "completed" }])
   })
 
   test("#given a person's stop whose opencode ends before the session heard of it #when the next one takes the monitor up #then it announces the end", async () => {

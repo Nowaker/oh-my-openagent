@@ -319,9 +319,10 @@ export class MonitorManager implements MonitorManagerContract {
     const state = this.monitors.get(id)
     if (!state || state.stopped || state.record.parentSessionId !== sessionId) return undefined
     if (state.record.status !== "running" && state.record.status !== "starting") return undefined
-    state.record.stoppedByPerson = true
     // Before its process is told: it leaves a command running that is not meant to stop.
     state.job.stopping("cancelled", true)
+    // Only now: without that record nothing stops the monitor, and its later end is its own.
+    state.record.stoppedByPerson = true
     let timer: TimerHandle | undefined
     const late = new Promise<false>((resolve) => { timer = this.scheduler.setTimer(() => resolve(false), STOP_WAIT_MS) })
     state.process.kill("SIGTERM")
