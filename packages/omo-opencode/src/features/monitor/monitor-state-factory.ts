@@ -80,6 +80,7 @@ export function createMonitorState(input: MonitorStateFactoryInput): InternalMon
     },
     rateLimiter,
     suppressedEvents: 0,
+    followedSince: now(),
     stopped: false,
     job: input.job,
   }

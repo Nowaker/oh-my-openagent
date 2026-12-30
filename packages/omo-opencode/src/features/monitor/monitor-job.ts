@@ -59,7 +59,8 @@ export type MonitorJobInfo = z.infer<typeof jobSchema>
 const handleSchema = z.object({ version: z.literal(PROTOCOL), attach: z.array(z.string()).min(1), stop: z.array(z.string()).min(1) })
 /** Vibeterm's: a session move told the end, with the session's new home or on the way there. */
 const noticeSchema = z.object({ version: z.literal(PROTOCOL), outcome: z.string() })
-const resultSchema = z.object({ version: z.literal(PROTOCOL), kind: z.enum(["exit", "lost"]), stopReason: z.literal("timeout").optional() })
+const resultSchema = z.object({ version: z.literal(PROTOCOL), kind: z.enum(["exit", "lost"]), stopReason: z.literal("timeout").optional(),
+  exitCode: z.number().int().optional(), signal: z.number().int().optional() })
 
 const remarksSchema = z.object({ version: z.literal(PROTOCOL), places: z.array(z.object({ from: z.number(), to: z.number() })) })
 /** Who is taking a monitor up at the moment; `id` tells two turns of one process apart. */
@@ -179,6 +180,23 @@ export class MonitorJob {
   waits(): boolean {
     const info = this.info()
     return info !== undefined && info.machine === machine() && !this.isFinished(info) && this.attach() !== undefined
+  }
+
+  /** Whether the record is gone, or leaves nothing for any process to do. Not when it only cannot be read. */
+  isSettled(): boolean {
+    try {
+      const info = readOrThrow(join(this.dir, "job.json"), jobSchema)
+      return info === undefined || this.isFinished(info)
+    } catch (error) {
+      if (error instanceof Error && "code" in error) return false
+      throw error
+    }
+  }
+
+  /** The exit code on record, as whoever follows the command would end with. */
+  exitCode(): number | undefined {
+    const result = read(join(this.dir, "result.json"), resultSchema)
+    return result?.exitCode ?? (result?.signal === undefined ? undefined : 128 + result.signal)
   }
 
   /** Whether its session has nothing to hear of it any more. */

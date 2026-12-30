@@ -497,6 +497,9 @@ describe("MonitorManager", () => {
 
       // then
       expect(manager.list("s1").map(({ id }) => id)).toEqual(["mon_2", "mon_3"])
+      await startMonitor(manager, "four", "s1")
+      await manager.stop("mon_4")
+      expect(manager.list("s1").map(({ id }) => id)).toEqual(["mon_2", "mon_3", "mon_4"])
     })
 
     test("#when the process exit rejects #then the manager still flushes the injector for final delivery", async () => {

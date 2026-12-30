@@ -48,8 +48,13 @@ const CATCH_UP_MS = 30_000
 /** How long to wait before looking again for a monitor that could not be taken up yet; every further wait is twice as long. */
 const ADOPT_RETRY_MS = 5_000
 const ADOPT_RETRY_MAX_MS = 60_000
-/** After this many tries in a row the session is told that the monitor failed. That is some four minutes. */
+/**
+ * The session is told that a monitor failed, and its command is stopped, after this many tries in a row and this long
+ * since the first: Vibeterm's shell, which follows it, can be broken for some minutes while Vibeterm is being updated, and
+ * a machine that sleeps lets time pass without a try.
+ */
 const TAKE_UPS_MAX = 8
+const TAKE_UPS_MS = 30 * 60_000
 /** What followed a command for so long was no failed try. */
 const STEADY_MS = 60_000
 /** How long a shutdown waits for a batch on its way to the session, which would be told again otherwise. */
@@ -60,7 +65,7 @@ export class MonitorManager implements MonitorManagerContract {
   private readonly monitorsByParentSession = new Map<string, Set<MonitorId>>()
   private readonly scheduledFlushTimers = new Map<MonitorId, TimerHandle>()
   private readonly adoptRetries = new Map<string, { readonly tries: number; timer: TimerHandle | undefined }>()
-  /** The tries to follow a command that failed one after the other, and when the last one began. */
+  /** How many tries to follow a command failed one after the other, and when the first one did. */
   private readonly takeUps = new Map<MonitorId, { readonly failed: number; readonly since: number }>()
   private readonly endedSessions = new Set<string>()
   private readonly config: typeof DEFAULT_MONITOR_CONFIG
@@ -110,21 +115,27 @@ export class MonitorManager implements MonitorManagerContract {
     })
   }
 
-  async adoptSession(sessionId: string): Promise<void> {
-    let left = false
+  async adoptSession(sessionId: string, isRetry = false): Promise<void> {
+    const waiting = !isRetry && this.adoptRetries.get(sessionId)?.timer !== undefined
     for (const job of monitorJobsOf(sessionId, this.options.deps?.jobsRoot)) {
       if (this.isFollowed(job.id) || !job.waits()) continue
+      // After a failure the wait counts, however often its session goes idle meanwhile.
+      if (waiting && this.takeUps.has(job.id)) continue
       try {
         await this.adopt(job)
       } catch (error) {
         this.takeUpFailed(job.id)
         this.logger("[monitor] Could not take up a monitor an earlier process left running", { sessionId, monitorId: job.id, error })
       }
-      left ||= !this.isFollowed(job.id) && job.waits()
     }
     this.forgetSettledElsewhere(sessionId)
-    if (left) this.adoptLater(sessionId)
+    if (this.isAnyLeft(sessionId)) this.adoptLater(sessionId)
     else this.stopAdopting(sessionId)
+  }
+
+  private isAnyLeft(sessionId: string): boolean {
+    return [...(this.monitorsByParentSession.get(sessionId) ?? [])].some((id) => this.monitors.get(id)?.unfollowed)
+      || monitorJobsOf(sessionId, this.options.deps?.jobsRoot).some((job) => !this.isFollowed(job.id) && job.waits())
   }
 
   private isFollowed(id: MonitorId): boolean {
@@ -136,17 +147,14 @@ export class MonitorManager implements MonitorManagerContract {
   private forgetSettledElsewhere(sessionId: string): void {
     for (const id of this.monitorsByParentSession.get(sessionId) ?? []) {
       const state = this.monitors.get(id)
-      if (!state?.unfollowed || state.job.waits()) continue
+      if (!state?.unfollowed || !state.job.isSettled()) continue
       state.unfollowed = false
       state.record.status = "stopped"
       this.options.onBackgroundItemsChanged?.(sessionId)
     }
   }
 
-  /**
-   * The process before this one can take a while to end, and a session that waits for its monitor does nothing by itself.
-   * `failed`: how often it failed already.
-   */
+  /** The process before this one can take a while to end, and a session that waits for its monitor does nothing by itself. */
   private adoptLater(sessionId: string, failed = 0): void {
     const last = this.adoptRetries.get(sessionId)
     if (this.shutdownPromise || last?.timer !== undefined) return
@@ -154,17 +162,21 @@ export class MonitorManager implements MonitorManagerContract {
     const next: { readonly tries: number; timer: TimerHandle | undefined } = { tries, timer: undefined }
     next.timer = this.scheduler.setTimer(() => {
       next.timer = undefined
-      void this.adoptSession(sessionId)
+      void this.adoptSession(sessionId, true)
     }, Math.min(ADOPT_RETRY_MS * 2 ** (tries - 1), ADOPT_RETRY_MAX_MS))
     this.adoptRetries.set(sessionId, next)
   }
 
   private takeUpFailed(id: MonitorId): number {
     const last = this.takeUps.get(id)
-    const now = this.scheduler.now()
-    const failed = last && now - last.since < STEADY_MS ? last.failed + 1 : 1
-    this.takeUps.set(id, { failed, since: now })
+    const failed = (last?.failed ?? 0) + 1
+    this.takeUps.set(id, { failed, since: last?.since ?? this.scheduler.now() })
     return failed
+  }
+
+  private isUnreachable(id: MonitorId): boolean {
+    const tries = this.takeUps.get(id)
+    return tries !== undefined && tries.failed >= TAKE_UPS_MAX && this.scheduler.now() - tries.since >= TAKE_UPS_MS
   }
 
   /**
@@ -174,6 +186,7 @@ export class MonitorManager implements MonitorManagerContract {
   private leaveBehind(state: InternalMonitorState): boolean {
     const { id, parentSessionId } = state.record
     if (state.unreachable || !state.job.goesOn()) return false
+    if (this.scheduler.now() - state.followedSince >= STEADY_MS) this.takeUps.delete(id)
     const failed = this.takeUpFailed(id)
     this.logger("[monitor] What followed a monitor's command is gone, and the command is not", { monitorId: id, failed })
     state.unfollowed = true
@@ -203,7 +216,7 @@ export class MonitorManager implements MonitorManagerContract {
     if (this.endedSessions.has(info.sessionID) || job.isFinished(info)) return job.release()
     const { filter } = createMonitorFilter(info.notify[0], { patternMaxLength: this.config.pattern_max_length })
     // The session is told that it failed, and what still runs of it is stopped as after any end.
-    const unreachable = (this.takeUps.get(job.id)?.failed ?? 0) >= TAKE_UPS_MAX
+    const unreachable = this.isUnreachable(job.id)
     if (!filter && !unreachable) {
       job.release()
       throw new Error("its pattern is not accepted any more")
@@ -222,22 +235,24 @@ export class MonitorManager implements MonitorManagerContract {
   }
 
   private run(
-    monitor: Omit<Parameters<MonitorManager["initializeMonitor"]>[0], "monitoredProcess" | "work">,
+    monitor: Omit<Parameters<MonitorManager["initializeMonitor"]>[0], "monitoredProcess" | "work" | "isTakeUp">,
     command: Omit<Parameters<typeof spawnMonitorProcess>[1], "onExpired"> & { readonly unreachable?: boolean },
   ): MonitorRecord {
     const { id, job } = monitor
     const work = this.ownerWork.begin()
     let monitoredProcess: MonitoredProcess | undefined
     try {
-      monitoredProcess = command.unreachable ? unreachableProcess() : withRecordedEnd(
-        spawnMonitorProcess(this.options.deps, { ...command, onExpired: () => this.recordExpiry(job) }),
+      monitoredProcess = withRecordedEnd(
+        command.unreachable
+          ? unreachableProcess(job.ended() ? { code: job.exitCode() ?? null, signal: null } : undefined)
+          : spawnMonitorProcess(this.options.deps, { ...command, onExpired: () => this.recordExpiry(job) }),
         job,
       )
-      const state = this.initializeMonitor({ ...monitor, monitoredProcess, work })
+      const state = this.initializeMonitor({ ...monitor, monitoredProcess, work, isTakeUp: command.attach !== undefined })
       if (command.unreachable) state.unreachable = true
       this.addMonitor(state)
       observeProcessExit(state, this.logger, (parentSessionId) => {
-        this.enforceTerminalRetention(parentSessionId)
+        this.enforceTerminalRetention(parentSessionId, id)
         this.options.onBackgroundItemsChanged?.(parentSessionId)
       }, () => this.scheduler.now(), () => this.leaveBehind(state))
       this.options.onBackgroundItemsChanged?.(monitor.opts.parentSessionId)
@@ -286,6 +301,7 @@ export class MonitorManager implements MonitorManagerContract {
     readonly monitoredProcess: MonitoredProcess
     readonly filter: { matches(text: string): boolean }
     readonly work: ReturnType<MonitorOwnerWork["begin"]>
+    readonly isTakeUp: boolean
   }): InternalMonitorState {
     const { id, opts, timeoutMs, startedAt, job, monitoredProcess, filter, work } = input
     const earlier = job.info()
@@ -341,7 +357,8 @@ export class MonitorManager implements MonitorManagerContract {
       else work.finishOutput()
       if (outputFile) {
         outputFile.close()
-        removeMonitorOutputFile(outputFile.path)
+        // That of a command that goes on is still added to.
+        if (!input.isTakeUp) removeMonitorOutputFile(outputFile.path)
       }
       throw error
     }
@@ -365,7 +382,7 @@ export class MonitorManager implements MonitorManagerContract {
       this.logger("[monitor] A stopped monitor stays on record for whoever finishes the stop", { monitorId: id, error })
       state.job.release()
     })
-    this.enforceTerminalRetention(state.record.parentSessionId)
+    this.enforceTerminalRetention(state.record.parentSessionId, id)
     this.options.onBackgroundItemsChanged?.(state.record.parentSessionId)
   }
 
@@ -623,14 +640,15 @@ export class MonitorManager implements MonitorManagerContract {
     }
   }
 
-  private enforceTerminalRetention(sessionId: string): void {
+  /** `newest`: the one that ended just now, which whoever hears of that can still ask about. */
+  private enforceTerminalRetention(sessionId: string, newest: MonitorId): void {
     const ids = this.monitorsByParentSession.get(sessionId)
     if (!ids) {
       return
     }
     const ended = [...this.monitors.values()].filter(({ record }) => ids.has(record.id) && this.isTerminalStatus(record.status))
     // An end the session has not taken yet is still on its way.
-    const settled = ended.filter(({ record, job }) => record.status === "stopped" || job.told)
+    const settled = ended.filter(({ record, job }) => record.id !== newest && (record.status === "stopped" || job.told))
     for (const { record } of settled.slice(0, Math.max(0, ended.length - this.config.max_monitors_per_session))) this.removeMonitor(record.id)
   }
 
@@ -649,10 +667,10 @@ export class MonitorManager implements MonitorManagerContract {
   }
 }
 
-/** Stands for a command that nothing could be made to follow: the watch fails at once. */
-function unreachableProcess(): MonitoredProcess {
+/** Stands for a command that nothing could be made to follow: the watch ends at once, as its record says or as failed. */
+function unreachableProcess(end: Awaited<MonitoredProcess["exited"]> | undefined): MonitoredProcess {
   const nothing = () => new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })
-  const exited = Promise.reject(new Error("its command could not be followed again"))
+  const exited = end ? Promise.resolve(end) : Promise.reject(new Error("its command could not be followed again"))
   // Whoever waits for it comes a little later.
   exited.catch(() => {})
   return { kill: () => {}, exited, reaped: Promise.resolve(), stdout: nothing(), stderr: nothing() }

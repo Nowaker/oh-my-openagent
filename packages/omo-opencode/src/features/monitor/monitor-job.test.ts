@@ -17,6 +17,9 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
+/** A record that is only the collector's any more. */
+const FINISHED = { state: "stopping", stopReason: "cancelled", owner: null }
+
 type SpawnOptions = Parameters<typeof spawnMonitoredProcess>[0]
 
 /** A machine whose collector looks after monitors, with one opencode process after the other on it. */
@@ -90,7 +93,7 @@ function machine(options: { swept?: boolean } = {}) {
     })
     let adopted = Promise.resolve()
     const adopt = manager.adoptSession.bind(manager)
-    manager.adoptSession = (sessionId) => (adopted = adopt(sessionId))
+    manager.adoptSession = (...args) => (adopted = adopt(...args))
     return {
       manager, spawned, kills, told,
       /** How long each timer that still runs was set for. */
@@ -100,6 +103,7 @@ function machine(options: { swept?: boolean } = {}) {
         const at = timers.findIndex((timer) => timer?.ms === ms)
         const { fn } = timers[at]!
         delete timers[at]
+        now += ms
         fn()
         await adopted
       },
@@ -130,6 +134,7 @@ function machine(options: { swept?: boolean } = {}) {
   const write = (name: string, value: object) => writeFileSync(join(dir, name), JSON.stringify({ version: 3, ...value }))
   return {
     dir, job, opencode,
+    now: () => now,
     pass: (ms: number) => { now += ms },
     /** What the shell writes right before the command starts. */
     shellTookIt: () => write("handle.json", { attach: ["shell", "--attach", dir], stop: ["shell", "--stop", dir] }),
@@ -579,27 +584,99 @@ describe("a monitor's record", () => {
     }
   })
 
-  test("#given a command that can never be followed again #when enough tries failed #then the session is told that the monitor failed, once", async () => {
+  test.each([
+    ["cannot be started", true, {}, { status: "failed" }],
+    ["starts and dies at once", false, {}, { status: "failed" }],
+    ["cannot be started, and the command has ended", true, { exitCode: 3 }, { status: "exited", exitCode: 3 }],
+    ["cannot be started, and the collector stopped the command at its time limit", true, { stopReason: "timeout" }, { status: "exited", signal: "SIGALRM" }],
+  ])("#given a command whose follower %s #when that lasts for half an hour #then the session is told what is known of its end, once", async (_case, throws, result, record) => {
     // given
     const it = machine()
     const first = it.opencode()
     await first.start()
     it.shellTookIt()
     await first.manager.shutdown()
-    const next = it.opencode({ spawn: () => { throw new Error("ENOENT") } })
+    if (Object.keys(result).length > 0) it.result(result)
+    let tries = 0
+    const next: ReturnType<typeof it.opencode> = it.opencode({ spawn: () => { tries++; if (throws) throw new Error("ENOENT") } })
 
     // when
     await next.manager.adoptSession("ses_1")
-    for (const ms of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]) await next.wait(ms)
-    expect(next.told).toEqual([])
-    await next.wait(60_000)
-    await next.batches(1)
-    await new Promise(setImmediate)
+    const from = it.now()
+    while (next.told.length === 0 && it.now() - from < 3_600_000) {
+      if (!throws) next.end(1)
+      await new Promise(setImmediate)
+      const [ms] = next.waits()
+      if (ms === undefined) break
+      await next.wait(ms)
+      await new Promise(setImmediate)
+    }
 
     // then
-    expect(next.told).toMatchObject([{ batch: { stillRunning: false }, record: { status: "failed" } }])
-    expect(it.job()).toMatchObject({ state: "stopping", stopReason: "cancelled", owner: null })
+    expect(next.told).toMatchObject([{ batch: { stillRunning: false }, record }])
+    expect((it.now() - from) / 60_000).toBeWithin(30, 32)
+    expect(tries).toBeGreaterThan(8)
     expect(next.waits()).toEqual([])
+    expect(existsSync(it.dir) ? it.job() : FINISHED).toMatchObject(FINISHED)
+  })
+
+  test("#given a follower that failed #when the session goes idle again and again #then the wait before the next try stays as it was", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    await first.start()
+    it.shellTookIt()
+    await first.manager.shutdown()
+    let tries = 0
+    const next = it.opencode({ spawn: () => { tries++; throw new Error("ENOENT") } })
+    await next.manager.adoptSession("ses_1")
+
+    // when
+    for (let turn = 0; turn < 8; turn++) {
+      it.pass(10_000)
+      await next.manager.adoptSession("ses_1")
+    }
+
+    // then
+    expect(tries).toBe(1)
+    expect(next.told).toEqual([])
+    expect(next.waits()).toEqual([5_000])
+  })
+
+  test("#given a command nobody follows at the moment #when its record cannot be read for a while #then it is followed again after that", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+    only.end(1)
+    await new Promise(setImmediate)
+    const file = join(it.dir, "job.json")
+
+    // when
+    chmodSync(file, 0o000)
+    await only.wait(5_000)
+    expect(only.manager.list("ses_1")).toMatchObject([{ id: "mon_1", status: "running" }])
+    chmodSync(file, 0o600)
+    await only.wait(only.waits()[0]!)
+
+    // then
+    expect(only.spawned).toHaveLength(2)
+  })
+
+  test("#given a take-up that fails while it is set up #when the command goes on #then its output file stays", async () => {
+    // given
+    const it = machine()
+    const first = it.opencode()
+    const { outputFile } = await first.start()
+    it.shellTookIt()
+    await first.manager.shutdown()
+
+    // when
+    await it.opencode({ injector: () => { throw new Error("no injector") } }).manager.adoptSession("ses_1")
+
+    // then
+    expect(existsSync(outputFile!)).toBe(true)
   })
 
   test("#given a session that is deleted #when its monitor is being taken up at that moment #then nobody follows it, and the collector stops it", async () => {
