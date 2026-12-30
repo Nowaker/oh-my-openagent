@@ -4,13 +4,15 @@
 - Why: a child's model comes from a pin that names plain `anthropic/` or `openai/`. Under a tier parent it went to plain accounts and parked there, while its parent kept working.
 - Where: `shared/provider-inheritance.ts` (the former cybersec inheritance, one rule for all inherited providers), `shared/launch-placement.ts`, `shared/engine-models.ts`, `shared/prompt-origin.ts`, `tools/delegate-task/continuation-tier.ts`.
 - Depends on: opencode-tools `4866a4252` and `302f8482e`, which list each model's speed variants under the tiers. Without them `gpt-6-luna-fast` counts as not listed and stays plain.
-- Needs the OpenCode fork's branch `one-turn-delegated-work` live first: `33f188efd9` saves the choice of a person who unpauses a continued child onto another model, `7c92c56bb8` and `83e7141747` keep a background continuation from counting as something a person typed.
+- Needs the OpenCode fork's branch `one-turn-delegated-work-0102` live first: `09763b4713` saves the choice of a person who unpauses a continued child onto another model, `327ee6300b` and `4edceaa57b` keep a background continuation from counting as something a person typed.
 - Order: opencode-tools has to know the metadata mark `omoInternal` (see below) before or together with the OMO version that carries this change. Its agents-context plugin and `_lib/continuation-authority` otherwise take a background continuation for text somebody typed.
 
 ## Rules
 
 - The parent's model is read from the message that makes the call, also for cybersec and restricted parents; if that fails, from the session's history as before.
 - A pin that names a tier or any other provider is left alone.
+- A subtask on a model a person picked for its category or agent stays on the provider they picked, at its launch and on every continuation, whatever its parent runs on. Nobody picked its fallbacks, so they follow the parent, and so does the child once it runs on another model than the pick. A cybersec or restricted parent takes no picks at all.
+- A continued child keeps the model and effort of its last turn, also one of `call_omo_agent`; this rule decides only its provider.
 - A model the running engine does not list under the tier stays plain. The log and the start result say so.
 - A continued child follows its parent both ways. It stays if the tier of its stored session model differs from the tier of its first message, because then someone else moved it; if its configured pin names its tier; or if its session or first message cannot be read, which the result says.
 - Children stored on `anthropic-cybersec`, `anthropic-restricted` or an account-pinned provider never move to a tier. A continuation sends them on their whole stored choice (provider, model and variant, also an explicit `default`), also when OMO last sent them somewhere else or its config names another model.
@@ -29,6 +31,8 @@ The engine runs a prompt whose text carries OMO's internal marker on the profile
 
 - Someone who puts a child back on its first tier leaves no trace, so the next continuation moves it with its parent. An unpause that rewrites the child's first message leaves none either.
 - A prompt with a model of its own counts as a deliberate choice, whoever sent it.
+- A background continuation is machine input for the engine. When a person's own prompt waits in the child at the same time, that prompt goes first and the continuation is answered with it, on the person's agent and model instead of its own route (found in the review of the fork's `32662804d5`).
+- While the engine's model catalog cannot be read, a continued `call_omo_agent` session goes on where it ran last, so it doesn't follow its parent for that turn.
 - A forked child's first message is the first of the conversation it copied. If that conversation changed tier before the fork, the child counts as moved by someone else and stays.
 - Notice gap, both directions: a Vibeterm notice or a prompt without a model runs on the model stored with the session, which a continuation does not change. After a continuation moved the child, such a notice still runs one turn where the child was before: on a tier its parent has left, or on plain accounts, where it can park, although its parent is on a tier. The next continuation puts it right. Closing it needs a change in the engine (own follow-up).
 - The runtime fallback and the fallback retry of a background child use the last model list the process got from the engine. Before the first one the runtime fallback keeps its fallbacks plain, and the background retry trusts the entries that were placed at launch.

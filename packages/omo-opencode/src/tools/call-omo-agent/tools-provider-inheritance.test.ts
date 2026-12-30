@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundManager } from "../../features/background-agent"
 import * as parentContextResolver from "../delegate-task/parent-context-resolver"
+import { SyncResumeStore } from "../delegate-task/sync-resume-store"
 import { clearCallableAgentsCache } from "./agent-resolver"
 import { createCallOmoAgent } from "./tools"
 
@@ -103,12 +104,16 @@ describe("call_omo_agent continuing an existing session", () => {
   const SOL = "gpt-6-luna-fast"
 
   async function continueChild(
-    child: { parent: string; first: string | null; stored: string; newest: string; modelID?: string },
+    child: { parent: string; first: string | null; stored: string; newest: string; modelID?: string; picked?: true },
     configured = `openai/${SOL}`,
   ) {
     clearCallableAgentsCache()
     const sessionID = `ses_call_child_${++continued}`
     const { modelID = SOL } = child
+    if (child.picked) {
+      const model = { providerID: child.newest, modelID, picked: true as const }
+      new SyncResumeStore().write({ version: 1, sessionId: sessionID, agent: "explore", tools: {}, model })
+    }
     const sent: Array<{ model?: unknown }> = []
     const prompt = mock(async (input: { body: { model?: unknown } }) => {
       sent.push(input.body)
@@ -148,6 +153,16 @@ describe("call_omo_agent continuing an existing session", () => {
     ["stays where it is when its history cannot tell", { parent: "anthropic", first: null, stored: "openai-unrestricted", newest: "openai-unrestricted" }, "openai-unrestricted"],
   ])("%s", async (_what, child, providerID) => {
     expect(await continueChild(child)).toEqual({ providerID, modelID: SOL })
+  })
+
+  test("keeps the model of its last turn, whatever its agent is set to now, and only its provider follows", async () => {
+    const child = { parent: "anthropic-unrestricted", first: "openai", stored: "openai", newest: "openai" }
+    expect(await continueChild(child, "anthropic/claude-sonnet-5-5")).toEqual({ providerID: "openai-unrestricted", modelID: SOL })
+  })
+
+  test("stays where a person picked its model", async () => {
+    const child = { parent: "anthropic-unrestricted", first: "openai", stored: "openai", newest: "openai", picked: true as const }
+    expect(await continueChild(child)).toEqual({ providerID: "openai", modelID: SOL })
   })
 
   test.each(["anthropic-cybersec", "anthropic-restricted"])("takes a child off the tier once its parent moved to %s", async (parent) => {

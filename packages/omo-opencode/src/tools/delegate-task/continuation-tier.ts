@@ -17,10 +17,12 @@ import {
   type ModelRef,
 } from "../../shared/provider-inheritance"
 import { isRecord } from "../../shared/record-type-guard"
+import { runsOnPickedModel } from "./picked-model-record"
 
 const CHILD_READ_TIMEOUT_MS = 5_000
 
 type StoredModel = ModelRef & { readonly variant?: string }
+type CurrentModel = StoredModel & { readonly picked?: true }
 type PinConfig = Pick<ExecutorContext, "agentOverrides" | "userCategories" | "providerModels">
 
 export interface ContinuationPlacement<T extends StoredModel> {
@@ -52,6 +54,10 @@ export interface ContinuationPlacement<T extends StoredModel> {
  * A child stored on cybersec, restricted or a pinned account is sent there, on
  * its stored model, wherever OMO last sent it or would send it by its config.
  *
+ * A child on the model a person picked for its row stays where they picked it, whatever its parent runs on
+ * (`./picked-model-record`); only its fallbacks follow the parent. Once it runs on another model, such as a fallback,
+ * it follows like any other child.
+ *
  * What this cannot see:
  * - someone who puts the child back on its first tier leaves no trace, and
  *   neither does an unpause that rewrites the child's first message;
@@ -61,7 +67,7 @@ export interface ContinuationPlacement<T extends StoredModel> {
  *   on plain accounts, where it can park, although its parent is on a tier. The
  *   next continuation puts it right.
  */
-export async function placeContinuation<T extends StoredModel>(input: {
+export async function placeContinuation<T extends CurrentModel>(input: {
   readonly client: Pick<OpencodeClient, "session" | "config">
   readonly sessionID: string
   readonly parent: ModelRef | undefined
@@ -89,6 +95,12 @@ export async function placeContinuation<T extends StoredModel>(input: {
     return { model: sameModel ? { ...current, variant: stored.variant } : stored, stored, moved: true, placeChain }
   }
   if (!parent) return unchanged
+
+  if (input.current && (input.current.picked || runsOnPickedModel(sessionID, input.current))) {
+    if (loanerTier(parent.providerID) === undefined) return unchanged
+    const context = { sessionID, agent: input.agent, listed: await loadEngineModels(client) }
+    return { ...unchanged, placeChain: (chain) => inheritProviderFallbackChain(parent, chain, context) }
+  }
 
   const parentTier = loanerTier(parent.providerID)
   const current = input.current ?? stored

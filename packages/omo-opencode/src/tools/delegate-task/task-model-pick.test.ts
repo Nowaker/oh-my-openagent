@@ -247,6 +247,21 @@ describe("a model picked for a subtask", () => {
     ])
   })
 
+  test("stays on the provider it was picked on under a tier parent, and what comes after it follows the parent", async () => {
+    const { tool, launches } = createHarness(
+      { userCategories: { quick: { model: "anthropic/claude-sonnet-5-5", fallback_models: ["openai/gpt-6.2-sol"] } } },
+      { parentModel: { providerID: "anthropic-prioritized", modelID: "claude-opus-5-5" } },
+    )
+    const result = await run(tool, { category: "quick" }, lookup())
+    await run(tool, { subagent_type: "explore" }, lookup())
+    expect(launches.map(({ model }) => model)).toEqual([PICKED_MODEL, PICKED_MODEL])
+    expect(launches[0]?.fallbackChain?.map(({ providers, model }) => [...providers, model])).toEqual([
+      ["anthropic", "claude-sonnet-5-5"],
+      ["openai-prioritized", "gpt-6.2-sol"],
+    ])
+    expect(result).not.toContain("is not listed under")
+  })
+
   test("runs a category whose required model is missing", async () => {
     const { tool, launches } = createHarness({ sisyphusJuniorModel: undefined, agentOverrides: {}, userCategories: {} })
     expect(await run(tool, { category: "deep-high" })).toContain("requires model")

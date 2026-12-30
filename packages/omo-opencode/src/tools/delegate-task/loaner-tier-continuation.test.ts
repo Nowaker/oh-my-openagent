@@ -17,6 +17,7 @@ import { clearSessionModel } from "../../shared/session-model-state"
 import { executeBackgroundContinuation } from "./background-continuation"
 import type { ExecutorContext } from "./executor-types"
 import { executeSyncContinuation } from "./sync-continuation"
+import { SyncResumeStore } from "./sync-resume-store"
 import { __resetTimingConfig } from "./timing"
 
 type Model = { readonly providerID: string; readonly modelID: string; readonly variant?: string }
@@ -51,6 +52,8 @@ interface Child {
   /** Set when somebody chose another model or variant on the stored provider. */
   readonly storedModel?: { readonly id?: string; readonly variant?: string }
   readonly agentOverrides?: ExecutorContext["agentOverrides"]
+  /** The provider a person picked the child's model on, as its launch recorded it. */
+  readonly picked?: string
   /** Whether the engine takes a route for one turn; stock opencode does not. */
   readonly oneTurnRoutes?: boolean
 }
@@ -69,6 +72,11 @@ afterEach(async () => {
 
 function createClient(child: Child) {
   const sessionID = `ses_child_${++children}`
+  if (child.picked) {
+    const model = { ...modelOn(child.picked), picked: true as const }
+    new SyncResumeStore().write({ version: 1, sessionId: sessionID, agent: "explore", tools: {}, model })
+    cleanups.push(() => new SyncResumeStore().write({ version: 1, sessionId: sessionID, agent: "explore", tools: {} }))
+  }
   const bodies: PromptBody[] = []
   const prompt = async (input: { body: PromptBody }) => {
     bodies.push(input.body)
@@ -197,6 +205,23 @@ describe.each(runs)("a %s task_id continuation follows the parent's tier", (_nam
     const child: Child = { parent: "openai", current: "openai", first: "openai", stored: "openai-unrestricted" }
     expect((await run(child)).bodies[0]?.model?.providerID).toBe("openai-unrestricted")
     expect((await run({ ...child, current: "openai-unrestricted" })).bodies[0]?.model?.providerID).toBe("openai-unrestricted")
+  })
+
+  test.each([
+    ["plain accounts", "openai-unrestricted", "openai"],
+    ["a tier its parent is not on", "openai", "openai-prioritized"],
+  ])("a child on a model picked on %s stays there, on every continuation", async (_what, parent, picked) => {
+    const child: Child = { parent, picked, current: picked, first: picked, stored: picked }
+    for (let turn = 0; turn < 2; turn++) {
+      const { bodies, text } = await run(child)
+      expect(bodies[0]?.model).toEqual(modelOn(picked))
+      expect(text).not.toContain("instead of following")
+    }
+  })
+
+  test("a child that no longer runs on its pick follows its parent", async () => {
+    const child: Child = { parent: "openai-unrestricted", picked: "openai", current: "anthropic", first: "openai", stored: "openai" }
+    expect((await run(child)).bodies[0]?.model).toEqual(modelOn("anthropic-unrestricted"))
   })
 
   test("a child whose first message cannot be read stays, and the result says so", async () => {

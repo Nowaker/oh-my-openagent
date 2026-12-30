@@ -94,6 +94,15 @@ describe("call_omo_agent with a model picked for its agent", () => {
     expect(catalogReads).toBe(1)
   })
 
+  test("stays on the provider it was picked on under a parent on a loaner tier", async () => {
+    const { launches, result } = await launchExplore({
+      parentProvider: "anthropic-prioritized",
+      resolve: async () => ({ model: "openai/gpt-6.2-sol", variant: "high" }),
+    })
+    expect(launches[0]?.model).toEqual({ providerID: "openai", modelID: "gpt-6.2-sol", variant: "high", picked: true })
+    expect(result).not.toContain("is not listed under")
+  })
+
   test.each([
     [
       "it is not set up here",

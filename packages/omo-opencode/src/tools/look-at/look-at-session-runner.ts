@@ -33,7 +33,10 @@ export async function runLookAtSession(input: RunLookAtSessionInput): Promise<st
   const fileParts = inputParts.filter((part): part is LookAtFilePart => part.type === "file")
   const prompt = buildLookAtPrompt(goal, fileParts)
   const { agentModel: chosenModel, agentVariant } = model
-    ? { agentModel: { providerID: model.providerID, modelID: model.modelID }, agentVariant: model.variant }
+    ? {
+        agentModel: { providerID: model.providerID, modelID: model.modelID, ...(providerPin ? {} : { picked: true as const }) },
+        agentVariant: model.variant,
+      }
     : await resolveMultimodalLookerAgentMetadata(ctx)
   const { model: agentModel, note } = await inheritParentProvider(ctx, toolContext, chosenModel)
 
@@ -84,11 +87,11 @@ Original error: ${createResult.error}`
   }
 }
 
-/** The looker follows its parent's provider and tier like every other child (`../../shared/provider-inheritance`). */
+/** The looker follows its parent's provider and tier like every other child, also in staying on a picked model (`../../shared/provider-inheritance`). */
 async function inheritParentProvider(
   ctx: PluginInput,
   toolContext: ToolContext,
-  model: { providerID: string; modelID: string } | undefined,
+  model: { providerID: string; modelID: string; picked?: true } | undefined,
 ): Promise<{ readonly model: typeof model; readonly note?: string }> {
   if (!model || plainProvider(model.providerID) !== model.providerID) return { model }
   const { model: parent } = await resolveParentContext(toolContext, ctx.client)

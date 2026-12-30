@@ -146,7 +146,8 @@ async function placeContinued(
   pins: { agentOverrides?: AgentOverrides; userCategories?: CategoriesConfig },
 ): Promise<ResolvedRoute> {
   const { model: parent } = await resolveParentContext(toolCtx, client)
-  const tier = loanerTier(current?.providerID)
+  // Nobody picked the fallbacks of a picked model, so they go where the parent is.
+  const tier = current?.picked ? undefined : loanerTier(current?.providerID)
   const listed = await loadEngineModels(client)
   // The setting names plain providers, but the child's fallbacks belong where the child ran last.
   const onLastTier = (provider: string, model: string): string => {

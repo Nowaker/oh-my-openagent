@@ -164,6 +164,12 @@ describe("look_at with a model picked for multimodal-looker", () => {
     expect(result).toBe("a cat")
   })
 
+  test("stays on the provider it was picked on under a parent on a loaner tier", async () => {
+    const { bodies, result } = await look(pick, "anthropic-prioritized")
+    expect(bodies[0]?.model).toEqual({ providerID: "openai", modelID: "gpt-6.2-sol" })
+    expect(result).toBe("a cat")
+  })
+
   test("runs on its setting and says so when the pick cannot be used", async () => {
     const { bodies, result } = await look(() => Promise.reject(new Error("database is locked")))
     expect(bodies[0]?.model).toEqual({ providerID: "anthropic", modelID: "claude-opus-5-5" })
