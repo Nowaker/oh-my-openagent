@@ -252,8 +252,9 @@ export class MonitorJob {
   finish(): boolean {
     if (this.isSettled()) return true
     const info = this.info() ?? this.known
-    if (!info || !this.owns(info)) return true
-    this.note(() => FINISHED, info)
+    if (!info || (info.owner !== null && !this.owns(info))) return true
+    // Nobody's from then on: the collector leaves alone what a living process follows.
+    this.note(() => ({ ...FINISHED, owner: null }), info)
     return this.isSettled()
   }
 

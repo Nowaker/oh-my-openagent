@@ -70,6 +70,8 @@ export class MonitorManager implements MonitorManagerContract {
   private readonly adoptRetries = new Map<string, { readonly tries: number; timer: TimerHandle | undefined }>()
   /** Monitors whose session knows the end while their record does not say so yet, and when that is tried again. */
   private readonly unfinished = new Map<MonitorJob, TimerHandle>()
+  /** Those of deleted sessions whose stop failed, and when that is tried again. */
+  private readonly unstopped = new Map<InternalMonitorState, TimerHandle>()
   /** How many tries to follow a command failed one after the other, and when the first and the latest one did. */
   private readonly takeUps = new Map<MonitorId, { readonly failed: number; readonly since: number; readonly latest: number }>()
   private readonly endedSessions = new Set<string>()
@@ -404,11 +406,26 @@ export class MonitorManager implements MonitorManagerContract {
     this.unfinished.set(job, this.scheduler.setTimer(() => this.finish(job), FINISH_AGAIN_MS))
   }
 
+  /** Of a deleted session: nobody sees this monitor any more, and its command may have no time limit. */
+  private stopLater(state: InternalMonitorState): void {
+    this.unstopped.set(state, this.scheduler.setTimer(() => {
+      try {
+        this.stopState(state)
+        this.unstopped.delete(state)
+      } catch (error) {
+        this.logger("[monitor] Could not stop a monitor of a deleted session", { monitorId: state.record.id, error })
+        this.stopLater(state)
+      }
+    }, FINISH_AGAIN_MS))
+  }
+
   async stop(id: MonitorId): Promise<void> {
     const state = this.monitors.get(id)
-    if (!state) {
-      return
-    }
+    if (state) this.stopState(state)
+  }
+
+  private stopState(state: InternalMonitorState): void {
+    const { id } = state.record
 
     if ((state.stopped && !state.unfollowed) || state.record.status === "stopped") {
       state.record.status = "stopped"
@@ -552,11 +569,13 @@ export class MonitorManager implements MonitorManagerContract {
     this.endedSessions.add(sessionId)
     this.stopAdopting(sessionId)
     const ids = [...(this.monitorsByParentSession.get(sessionId) ?? [])]
+    const states = ids.flatMap((id) => this.monitors.get(id) ?? [])
     const stops = await Promise.allSettled(ids.map((id) => this.stop(id)))
     for (const id of ids) {
       this.removeMonitor(id)
     }
     const failures = stops.flatMap((stop) => stop.status === "rejected" ? [stop.reason] : [])
+    for (const state of states) if (!state.stopped) this.stopLater(state)
     // Those nobody has taken up: the collector ends what is marked so.
     for (const job of monitorJobsOf(sessionId, this.options.deps?.jobsRoot)) {
       const owner = job.info()?.owner
@@ -600,6 +619,16 @@ export class MonitorManager implements MonitorManagerContract {
       job.finish()
     }
     this.unfinished.clear()
+    const unstopped = [...this.unstopped]
+    this.unstopped.clear()
+    for (const [state, timer] of unstopped) {
+      this.scheduler.clearTimer(timer)
+      try {
+        this.stopState(state)
+      } catch (error) {
+        this.logger("[monitor] Could not stop a monitor of a deleted session", { monitorId: state.record.id, error })
+      }
+    }
 
     const ids = [...this.monitors.keys()]
     const stops = await Promise.allSettled(ids.map(async (id) => this.leaveToNext(id) ?? this.stop(id)))

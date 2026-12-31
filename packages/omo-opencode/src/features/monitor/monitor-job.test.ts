@@ -537,6 +537,56 @@ describe("a monitor's record", () => {
 
     // then
     expect(only.manager.list("ses_1")).toEqual([])
+    expect(only.kills).toEqual([])
+    await only.wait(60_000)
+    expect(only.kills).toEqual(["stopping"])
+    expect(only.waits()).toEqual([])
+  })
+
+  test("#given a session whose monitor could not be stopped when it was deleted #when its opencode ends #then the monitor is stopped with it", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+    const restore = it.unwritable()
+    await expect(only.manager.stopSessionMonitors("ses_1")).rejects.toThrow()
+    restore()
+
+    // when
+    await only.manager.shutdown()
+
+    // then
+    expect(it.job()).toMatchObject({ state: "stopping", stopReason: "cancelled" })
+    expect(only.kills).toEqual(["stopping"])
+  })
+
+  test("#given a monitor whose follower is gone #when it is given up and that cannot be written down #then that is tried again, and nobody keeps it", async () => {
+    // given
+    const it = machine()
+    const only = it.opencode()
+    await only.start()
+    it.shellTookIt()
+    only.end(1)
+    await new Promise(setImmediate)
+    expect(it.job()).toMatchObject({ owner: null })
+    const file = join(it.dir, "job.json")
+    chmodSync(file, 0o000)
+    const restore = it.unwritable()
+
+    // when
+    while (only.told.length === 0) {
+      await only.wait(only.waits()[0]!)
+      await new Promise(setImmediate)
+    }
+    expect(only.waits()).toEqual([60_000])
+    restore()
+    chmodSync(file, 0o600)
+    await only.wait(60_000)
+
+    // then
+    expect(it.job()).toMatchObject(FINISHED)
+    expect(only.waits()).toEqual([])
   })
 
   for (const last of ["a later try", "the end of its opencode"] as const) {
