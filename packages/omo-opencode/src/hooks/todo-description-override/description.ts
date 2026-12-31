@@ -1,16 +1,5 @@
-export const TODOWRITE_DESCRIPTION = `Use this tool to create and manage a structured task list for tracking progress on multi-step work.
-
-## OpenCode Schema Contract
-
-The upstream OpenCode \`todowrite\` schema expects each todo item to include:
-
-- \`content\`: string
-- \`status\`: string, one of \`pending\`, \`in_progress\`, \`completed\`, \`cancelled\`
-- \`priority\`: string, one of \`high\`, \`medium\`, \`low\`
-
-\`priority\` is a string field. Never send numeric priorities such as \`0\`, \`1\`, \`2\`, or labels such as \`P0\`, \`P1\`, \`P2\`.
-
-## Todo Format (MANDATORY)
+/** What a todo says and how big it is, whatever the call around it looks like. */
+export const TODO_FORMAT_RULES = `## Todo Format (MANDATORY)
 
 Each todo title MUST encode four elements: WHERE, WHY, HOW, and EXPECTED RESULT.
 
@@ -30,7 +19,21 @@ BAD:
 
 Each todo MUST be a single atomic action completable in 1-3 tool calls. If it needs more, split it.
 
-**Size test**: Can you complete this todo by editing one file or running one command? If not, it's too big.
+**Size test**: Can you complete this todo by editing one file or running one command? If not, it's too big.`
+
+export const TODOWRITE_DESCRIPTION = `Use this tool to create and manage a structured task list for tracking progress on multi-step work.
+
+## OpenCode Schema Contract
+
+The upstream OpenCode \`todowrite\` schema expects each todo item to include:
+
+- \`content\`: string
+- \`status\`: string, one of \`pending\`, \`in_progress\`, \`completed\`, \`cancelled\`
+- \`priority\`: string, one of \`high\`, \`medium\`, \`low\`
+
+\`priority\` is a string field. Never send numeric priorities such as \`0\`, \`1\`, \`2\`, or labels such as \`P0\`, \`P1\`, \`P2\`.
+
+${TODO_FORMAT_RULES}
 
 ## Task Management
 - One in_progress at a time. Complete it before starting the next.

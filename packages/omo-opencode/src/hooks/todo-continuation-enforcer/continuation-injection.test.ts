@@ -51,6 +51,41 @@ describe("injectContinuation", () => {
     expect(capturedAgent).toBe("Sisyphus - ultraworker")
   })
 
+  test("names the open todos by their numbers, so that one can be closed without a look at the list", async () => {
+    let text = ""
+    const todos = [
+      { id: 3, content: "Read the schema", status: "completed", priority: "high" },
+      { id: 12, content: "Write the migration", status: "in_progress", priority: "high" },
+      { content: "From an OpenCode without numbers", status: "pending", priority: "low" },
+    ]
+    const ctx = {
+      directory: "/tmp/test",
+      client: {
+        session: {
+          todo: async () => ({ data: todos }),
+          promptAsync: async (input: { body: { parts: { text: string }[] } }) => {
+            text = input.body.parts.map((part) => part.text).join("\n")
+            return {}
+          },
+        },
+      },
+    }
+
+    await injectContinuation({
+      ctx: ctx as never,
+      sessionID: "ses_numbered_todos",
+      resolvedInfo: { agent: "Sisyphus - ultraworker", model: { providerID: "anthropic", modelID: "claude-opus-5" } },
+      sessionStateStore: {
+        getExistingState: () => ({ inFlight: false, lastInjectedAt: 0, consecutiveFailures: 0 }),
+      } as never,
+    })
+
+    expect(text.split("\n").filter((line) => /^- .*\[(in_progress|pending|completed)\]/.test(line))).toEqual([
+      "- 12 [in_progress] Write the migration",
+      "- [pending] From an OpenCode without numbers",
+    ])
+  })
+
   test("#given resolved agent name still carries a ZWSP sort prefix #when continuation is injected #then promptAsync receives the agent name without the ZWSP prefix", async () => {
     // given
     let capturedAgent: string | undefined

@@ -41,7 +41,7 @@ function getTodoSnapshot(todos: Todo[]): string {
   // meaningful progress and must not reset the stagnation counter (issue #4013 P0.2).
   const entries = todos
     .map((todo) => ({
-      key: todo.id ?? `${todo.content}:${todo.priority}`,
+      key: `${todo.id ?? `${todo.content}:${todo.priority}`}`,
       status: todo.status,
     }))
     .sort((left, right) => left.key.localeCompare(right.key))

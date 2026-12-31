@@ -26,7 +26,8 @@ export interface Todo {
   content: string
   status: string
   priority: string
-  id?: string
+  /** A number from an OpenCode whose todos keep one, absent from any other. */
+  id?: string | number
 }
 
 export interface SessionState {

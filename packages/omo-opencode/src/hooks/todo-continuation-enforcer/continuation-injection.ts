@@ -184,7 +184,9 @@ export async function injectContinuation(args: {
   }
 
   const incompleteTodos = todos.filter((todo) => todo.status !== "completed" && todo.status !== "cancelled")
-  const todoList = incompleteTodos.map((todo) => `- [${todo.status}] ${todo.content}`).join("\n")
+  const todoList = incompleteTodos
+    .map((todo) => `- ${todo.id === undefined ? "" : `${todo.id} `}[${todo.status}] ${todo.content}`)
+    .join("\n")
   const prompt = `${CONTINUATION_PROMPT}
 
 [Status: ${todos.length - freshIncompleteCount}/${todos.length} completed, ${freshIncompleteCount} remaining]
