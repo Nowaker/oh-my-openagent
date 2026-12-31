@@ -71,7 +71,7 @@ export class MonitorManager implements MonitorManagerContract {
   /** Monitors whose session knows the end while their record does not say so yet, and when that is tried again. */
   private readonly unfinished = new Map<MonitorJob, TimerHandle>()
   /** Those of deleted sessions whose stop failed, and when that is tried again. */
-  private readonly unstopped = new Map<InternalMonitorState, TimerHandle>()
+  private readonly unstopped = new Map<MonitorId, { readonly stop: () => void | Promise<void>; readonly timer: TimerHandle }>()
   /** How many tries to follow a command failed one after the other, and when the first and the latest one did. */
   private readonly takeUps = new Map<MonitorId, { readonly failed: number; readonly since: number; readonly latest: number }>()
   private readonly endedSessions = new Set<string>()
@@ -407,16 +407,29 @@ export class MonitorManager implements MonitorManagerContract {
   }
 
   /** Of a deleted session: nobody sees this monitor any more, and its command may have no time limit. */
-  private stopLater(state: InternalMonitorState): void {
-    this.unstopped.set(state, this.scheduler.setTimer(() => {
-      try {
-        this.stopState(state)
-        this.unstopped.delete(state)
-      } catch (error) {
-        this.logger("[monitor] Could not stop a monitor of a deleted session", { monitorId: state.record.id, error })
-        this.stopLater(state)
-      }
-    }, FINISH_AGAIN_MS))
+  private stopLater(id: MonitorId, stop: () => void | Promise<void>): void {
+    if (this.unstopped.has(id)) return
+    const timer = this.scheduler.setTimer(() => {
+      this.unstopped.delete(id)
+      void this.stopAgain(id, stop).then((stopped) => { if (!stopped && !this.shutdownPromise) this.stopLater(id, stop) })
+    }, FINISH_AGAIN_MS)
+    this.unstopped.set(id, { stop, timer })
+  }
+
+  private async stopAgain(id: MonitorId, stop: () => void | Promise<void>): Promise<boolean> {
+    try {
+      await stop()
+      return true
+    } catch (error) {
+      this.logger("[monitor] Could not stop a monitor of a deleted session", { monitorId: id, error })
+      return false
+    }
+  }
+
+  /** Nobody has taken it up: the collector ends what is marked so. */
+  private async stopLeftBehind(job: MonitorJob): Promise<void> {
+    const owner = job.info()?.owner
+    if (owner === null || (owner && !(await ownerRuns(owner)))) job.stopping("cancelled")
   }
 
   async stop(id: MonitorId): Promise<void> {
@@ -575,15 +588,13 @@ export class MonitorManager implements MonitorManagerContract {
       this.removeMonitor(id)
     }
     const failures = stops.flatMap((stop) => stop.status === "rejected" ? [stop.reason] : [])
-    for (const state of states) if (!state.stopped) this.stopLater(state)
-    // Those nobody has taken up: the collector ends what is marked so.
+    for (const state of states) if (!state.stopped || state.unfollowed) this.stopLater(state.record.id, () => this.stopState(state))
     for (const job of monitorJobsOf(sessionId, this.options.deps?.jobsRoot)) {
-      const owner = job.info()?.owner
-      if (owner !== null && (!owner || await ownerRuns(owner))) continue
       try {
-        job.stopping("cancelled")
+        await this.stopLeftBehind(job)
       } catch (error) {
         failures.push(error)
+        this.stopLater(job.id, () => this.stopLeftBehind(job))
       }
     }
     if (failures.length > 0) throw failures[0]
@@ -621,13 +632,9 @@ export class MonitorManager implements MonitorManagerContract {
     this.unfinished.clear()
     const unstopped = [...this.unstopped]
     this.unstopped.clear()
-    for (const [state, timer] of unstopped) {
+    for (const [id, { stop, timer }] of unstopped) {
       this.scheduler.clearTimer(timer)
-      try {
-        this.stopState(state)
-      } catch (error) {
-        this.logger("[monitor] Could not stop a monitor of a deleted session", { monitorId: state.record.id, error })
-      }
+      await this.stopAgain(id, stop)
     }
 
     const ids = [...this.monitors.keys()]

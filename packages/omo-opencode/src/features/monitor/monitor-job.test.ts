@@ -543,6 +543,39 @@ describe("a monitor's record", () => {
     expect(only.waits()).toEqual([])
   })
 
+  for (const whose of ["whose follower has died", "an earlier process left"] as const) {
+    test(`#given a session that is deleted #when the stop of a monitor ${whose} fails #then it is tried again`, async () => {
+      // given
+      const it = machine()
+      const first = it.opencode()
+      await first.start()
+      it.shellTookIt()
+      let only = first
+      if (whose === "whose follower has died") {
+        first.end(1)
+        await new Promise(setImmediate)
+      } else {
+        await first.manager.shutdown()
+        only = it.opencode()
+      }
+
+      // when
+      const restore = it.unwritable()
+      await expect(only.manager.stopSessionMonitors("ses_1")).rejects.toThrow()
+      expect(only.waits()).toEqual([60_000])
+      await only.wait(60_000)
+      await new Promise(setImmediate)
+      expect(only.waits()).toEqual([60_000])
+      restore()
+      await only.wait(60_000)
+      await new Promise(setImmediate)
+
+      // then
+      expect(it.job()).toMatchObject({ state: "stopping", stopReason: "cancelled" })
+      expect(only.waits()).toEqual([])
+    })
+  }
+
   test("#given a session whose monitor could not be stopped when it was deleted #when its opencode ends #then the monitor is stopped with it", async () => {
     // given
     const it = machine()
