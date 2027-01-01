@@ -13,13 +13,15 @@ import { fallbacksAfterPick } from "./task-model-default"
 import { isUnstableModelName } from "./unstable-model-name"
 import type { DelegatedModelConfig, DelegateTaskArgs } from "./types"
 
+type PinnedExecutionContext = Pick<ExecutorContext, "userCategories" | "providerModels" | "agentOverrides">
+
 /**
  * A category on a model that replaces every other source (category model, Junior model, builtin default). The category
  * still supplies its prompt append, prompt budget and tool permissions.
  */
 function runCategoryOn(
-  args: DelegateTaskArgs,
-  executorCtx: ExecutorContext,
+  args: Pick<DelegateTaskArgs, "category">,
+  executorCtx: PinnedExecutionContext,
   source: {
     readonly modelFor: (categoryName: string) => { readonly model: DelegatedModelConfig } | { readonly error: string }
     /** Whether the category's temperature, top_p and token limit apply too. */
@@ -73,8 +75,8 @@ export function applyParamsToPick(
 
 /** task(category, provider): the provider's category pin, without fallbacks. */
 export function resolvePinnedCategoryExecution(
-  args: DelegateTaskArgs,
-  executorCtx: ExecutorContext,
+  args: Pick<DelegateTaskArgs, "category">,
+  executorCtx: PinnedExecutionContext,
   provider: ModelProvider,
 ): CategoryResolutionResult {
   return runCategoryOn(args, executorCtx, {
@@ -108,7 +110,7 @@ export function resolvePickedCategoryExecution(
 /** task(subagent_type, provider): the provider's agent pin is the only model source. */
 export function resolvePinnedSubagentModel(
   agentToUse: string,
-  executorCtx: ExecutorContext,
+  executorCtx: PinnedExecutionContext,
   provider: ModelProvider,
 ): { readonly categoryModel: DelegatedModelConfig } | { readonly error: string } {
   const agent = getAgentConfigKey(agentToUse, executorCtx.agentOverrides)

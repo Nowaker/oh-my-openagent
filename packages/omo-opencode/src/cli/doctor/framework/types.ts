@@ -28,12 +28,23 @@ export interface DoctorIssue {
 
 export type CheckStatus = "pass" | "fail" | "warn" | "skip"
 
+/** What `task` or `look_at` runs on when a call names `provider`. */
+export interface ProviderModelResolution {
+  provider: string
+  kind: "agents" | "categories"
+  name: string
+  model: string
+  variant?: string
+}
+
 export interface CheckResult {
   name: string
   status: CheckStatus
   message: string
   details?: string[]
   issues: DoctorIssue[]
+  /** Model check only: every target that a provider pin resolves for. */
+  providerModels?: ProviderModelResolution[]
   duration?: number
 }
 
