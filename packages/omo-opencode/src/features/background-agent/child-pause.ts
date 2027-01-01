@@ -13,6 +13,11 @@ const REFUSED_STEP = "vibeterm-cyber-escalation"
 /** How long that pause can last: two minutes for a step in flight, and room for a slow machine. An older one is stuck. */
 const REFUSED_STEP_MS = 5 * 60_000
 
+/** The `source.client` of a child that waits to try its failed step again. Every try that fails is a pause of its own. */
+const STEP_FAILED = "step_failed"
+/** How long a child's step may keep failing before its parent hears of it: shorter ones end by themselves. */
+export const FAILED_STEP_QUIET_MS = 15 * 60_000
+
 /** A task's error when an outcome-unknown recovery pause ends it without a reason of its own. */
 export const OUTCOME_UNKNOWN_ERROR =
   "The child's last step may already have run, so it was not sent again and cannot be resubmitted. Relaunch it if the work is still needed."
@@ -32,6 +37,8 @@ export type ChildPause = {
   readonly route?: string
   /** Set by Vibeterm for as long as it takes to repeat a refused step, and lifted by it. */
   readonly passing?: true
+  /** Set while the child waits to try a failed step again; `resumeAt` is when, and absent while it waits for something else. */
+  readonly failedStep?: { readonly resumeAt?: number }
 }
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined)
@@ -52,7 +59,12 @@ export function readChildPause(status: unknown, parentSessionID?: string): Child
   const holder = action === "other" ? pauseHolder({ root, source: { kind: text(source.kind), sessionID: text(source.sessionID), client } }, parentSessionID) : undefined
   const tool = text(source.tool)
   const setter = text(source.sessionID)
-  const by = action === "park"
+  const failedStep = source.kind === "api" && client === STEP_FAILED
+    ? { failedStep: typeof pause.resumeAt === "number" ? { resumeAt: pause.resumeAt } : {} }
+    : {}
+  const by = client === STEP_FAILED
+    ? "opencode, whose last step in it failed"
+    : action === "park"
     ? client === LOANER_TIER_UNAVAILABLE
       ? `Meridian, whose loaner tier has no account for ${route ?? "its model"} right now`
       : `Meridian, which has no account that can serve ${route ?? "its model"}`
@@ -75,6 +87,7 @@ export function readChildPause(status: unknown, parentSessionID?: string): Child
     ...(reason ? { reason } : {}),
     ...(route ? { route } : {}),
     ...(client === REFUSED_STEP && root === undefined ? { passing: true as const } : {}),
+    ...failedStep,
   }
 }
 
@@ -187,6 +200,10 @@ function pausedEnding(taskID: string, pause: ChildPause, resubmittable: boolean)
     case "relaunch":
       return `It cannot be resubmitted; ${RELAUNCH}`
     case "other":
+      if (pause.failedStep) {
+        const { resumeAt } = pause.failedStep
+        return `${resumeAt === undefined ? "It goes on once what its reason names is there." : `It tries the step again by itself, next at ${new Date(resumeAt).toISOString()}.`} Leave it waiting: a new task would most likely meet the same fault.`
+      }
       if (pause.by === "Vibeterm's start queue") return "It starts on its own when a working-session slot opens."
       if (pause.holder === "person") return "A person's pause ends when that person lifts it; leave it to them."
       if (pause.holder === "parent") return "It stays paused until your session unpauses it."

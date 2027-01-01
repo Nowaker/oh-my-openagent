@@ -1,4 +1,5 @@
 import { z } from "zod"
+import type { MonitorWake } from "./types"
 
 /**
  * Where a host publishes its notice sink. Vibeterm's spawn plugin publishes one so an idle session's monitor event
@@ -12,6 +13,8 @@ export type HostNoticeInput = {
   /** Stable per batch: the host treats a repeated key as the same notice. */
   readonly key: string
   readonly text: string
+  /** Only for a host that `queues`: another one starts a turn whatever this says. */
+  readonly wake?: MonitorWake
 }
 
 /**
@@ -25,7 +28,11 @@ export type HostNoticeResult =
   | { readonly kind: "retry"; readonly error: string }
   | { readonly kind: "drop"; readonly code: string; readonly error: string }
 
-export type HostNoticeSink = { readonly deliver: (input: HostNoticeInput) => Promise<HostNoticeResult> }
+export type HostNoticeSink = {
+  readonly deliver: (input: HostNoticeInput) => Promise<HostNoticeResult>
+  /** The host stores a queued notice without starting a turn. */
+  readonly queues?: boolean
+}
 
 const resultSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("accepted") }),
@@ -40,6 +47,7 @@ export function hostNoticeSink(): HostNoticeSink | null {
   const deliver: unknown = Reflect.get(published, "deliver")
   if (typeof deliver !== "function") return null
   return {
+    ...(Reflect.get(published, "queues") === true ? { queues: true } : {}),
     deliver: async (input) => {
       const answer: unknown = await Reflect.apply(deliver, published, [input])
       const parsed = resultSchema.safeParse(answer)

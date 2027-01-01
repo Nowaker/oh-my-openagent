@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
-import { mayHaveRecordedJobs, openedSession, RunningJobsLedger, sessionFromArgv } from "./ledger"
+import { mayHaveRecordedJobs, OLD_RECEIPT_MAX_AGE_MS, openedSession, RunningJobsLedger, sessionFromArgv } from "./ledger"
 import type { RunningJob } from "./types"
 
 const roots: string[] = []
@@ -101,6 +101,53 @@ describe("RunningJobsLedger", () => {
     expect(JSON.parse(readFileSync(subject.path("ses_parent"), "utf8")).jobs).toEqual([task])
   })
 
+  test("#given a notice that arrived after the last write #when the process shuts down #then it is recorded beside the jobs the shutdown already ended", () => {
+    // given
+    const root = scratch()
+    const running: RunningJob = { ...task, kind: "monitor", id: "mon_1" }
+    const jobs = { current: [task, running] }
+    const subject = ledger(root, jobs, [])
+    subject.flush()
+    const notice: RunningJob = { ...task, kind: "wake", id: "wake_mon_1", notifications: ["ended"] }
+
+    // when: the task is gone from its manager, and the monitor ended with a notice of its own
+    jobs.current = [notice]
+    subject.shutdown()
+
+    // then
+    expect(JSON.parse(readFileSync(subject.path("ses_parent"), "utf8")).jobs).toEqual([notice, task])
+  })
+
+  test("#given an earlier process's file nobody has claimed #when this one shuts down with a job of that session #then the file stays for the next process", () => {
+    const root = scratch()
+    const lost: Array<[string, RunningJob[]]> = []
+    ledger(root, { current: [task] }, []).flush()
+    const next = new RunningJobsLedger({
+      root, pid: 200, hostname: "host", isAlive: () => false,
+      sources: [() => [{ ...task, id: "bg_2" }]],
+      onLost: (s, j) => { lost.push([s, j]) },
+    })
+
+    next.shutdown()
+
+    expect(lost).toEqual([])
+    expect(JSON.parse(readFileSync(next.path("ses_parent"), "utf8")).jobs).toEqual([task])
+  })
+
+  test("#given nothing changed #when flushed again or shut down #then the file is not written again", () => {
+    const root = scratch()
+    let now = 0
+    const subject = new RunningJobsLedger({ root, pid: 100, sources: [() => [{ ...task }]], onLost: () => {}, now: () => (now += 1_000) })
+    const writtenAt = () => JSON.parse(readFileSync(subject.path("ses_parent"), "utf8")).updatedAt
+
+    subject.flush()
+    const first = writtenAt()
+    subject.flush()
+    subject.shutdown()
+
+    expect(writtenAt()).toBe(first)
+  })
+
   test("#given a file left by a dead process #when the session is claimed #then its jobs are reported once and the file is gone", () => {
     // given
     const root = scratch()
@@ -184,6 +231,62 @@ describe("RunningJobsLedger", () => {
     next.claimSession("ses_parent")
 
     expect(lost).toEqual([])
+  })
+
+  test("#given files with receipts #when old receipts are dropped #then only a file of a gone process of this host with nothing but old ones goes", () => {
+    const root = scratch()
+    const now = 1_800_000_000_000
+    const wake = (sessionId: string, age: number, notifications = ["sent"]): RunningJob => ({ kind: "wake", id: `wake_${sessionId}`, sessionId,
+      description: "1 undelivered background notice", startedAt: "2026-11-10T00:00:00.000Z", notifications,
+      receipts: [{ notice: "sent", part: { key: "k", text: "sent" }, shouldReply: true, dispatchedAt: now - age }] })
+    const old = OLD_RECEIPT_MAX_AGE_MS + 1
+    const record = (pid: number, jobs: RunningJob[], hostname = "host") => new RunningJobsLedger({ root, pid, hostname, isAlive: () => false,
+      sources: [() => jobs], onLost: () => {} }).flush()
+    record(100, [wake("ses_old", old), wake("ses_young", OLD_RECEIPT_MAX_AGE_MS - 1), wake("ses_unsent", old, ["sent", "never sent"]),
+      wake("ses_with_task", old), { ...task, sessionId: "ses_with_task" }])
+    record(101, [wake("ses_running", old)])
+    record(100, [wake("ses_elsewhere", old)], "another-host")
+    writeFileSync(join(root, "ses_broken.json"), "{not json")
+
+    new RunningJobsLedger({ root, pid: 200, hostname: "host", isAlive: (pid) => pid === 101, now: () => now, sources: [], onLost: () => {} }).dropOldReceipts()
+
+    expect(readdirSync(root).sort()).toEqual(["ses_broken.json", "ses_elsewhere.json", "ses_running.json", "ses_unsent.json", "ses_with_task.json", "ses_young.json"])
+  })
+
+  test("#given a new process writes its own file just before the old one is removed #when old receipts are dropped #then its file stays", () => {
+    const root = scratch()
+    const now = 1_800_000_000_000
+    const old: RunningJob = { kind: "wake", id: "wake_ses_parent", sessionId: "ses_parent", description: "1 undelivered background notice",
+      startedAt: "2026-11-10T00:00:00.000Z", notifications: ["sent"],
+      receipts: [{ notice: "sent", part: { key: "k", text: "sent" }, shouldReply: true, dispatchedAt: now - OLD_RECEIPT_MAX_AGE_MS - 1 }] }
+    ledger(root, { current: [old] }, []).flush()
+    const successor = new RunningJobsLedger({ root, pid: 300, hostname: "host", isAlive: () => false, sources: [() => [task]], onLost: () => {} })
+    const subject = new RunningJobsLedger({ root, pid: 200, hostname: "host", now: () => now, sources: [], onLost: () => {},
+      // Asked after the file was read.
+      isAlive: () => { successor.flush(); return false } })
+
+    subject.dropOldReceipts()
+
+    expect(readdirSync(root)).toEqual(["ses_parent.json"])
+    expect(JSON.parse(readFileSync(subject.path("ses_parent"), "utf8"))).toMatchObject({ owner: { pid: 300 }, jobs: [task] })
+  })
+
+  test("#given files a process claimed before it ended #when another process starts #then each goes back, unless the session has a newer one", () => {
+    const root = scratch()
+    const record = (sessionId: string, description: string) => JSON.stringify({ version: 1, sessionId, owner: { pid: 100, hostname: "host" },
+      updatedAt: "2026-11-10T00:00:00.000Z", jobs: [{ ...task, sessionId, description }] })
+    writeFileSync(join(root, "ses_stranded.json.claimed-150"), record("ses_stranded", "claimed"))
+    writeFileSync(join(root, "ses_newer.json.claimed-150"), record("ses_newer", "claimed"))
+    writeFileSync(join(root, "ses_newer.json"), record("ses_newer", "newer"))
+    writeFileSync(join(root, "ses_claiming.json.claimed-160"), record("ses_claiming", "claimed"))
+    const subject = new RunningJobsLedger({ root, pid: 200, hostname: "host", isAlive: (pid) => pid === 160, sources: [], onLost: () => {} })
+
+    subject.start()
+    subject.shutdown()
+
+    expect(readdirSync(root).sort()).toEqual(["ses_claiming.json.claimed-160", "ses_newer.json", "ses_stranded.json"])
+    expect(readFileSync(join(root, "ses_stranded.json"), "utf8")).toBe(record("ses_stranded", "claimed"))
+    expect(readFileSync(join(root, "ses_newer.json"), "utf8")).toBe(record("ses_newer", "newer"))
   })
 })
 

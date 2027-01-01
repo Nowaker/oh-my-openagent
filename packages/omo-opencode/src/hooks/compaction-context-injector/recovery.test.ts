@@ -243,7 +243,10 @@ describe("createCompactionContextInjector recovery", () => {
     expect(promptAsyncRecorder.calls.length).toBe(1)
     const recoveryPart = promptAsyncRecorder.calls[0]?.body.parts[0]
     expect(recoveryPart?.synthetic).toBe(true)
-    expect(recoveryPart?.metadata).toEqual({ compaction_continue: true })
+    expect(recoveryPart?.metadata).toEqual({
+      compaction_continue: true,
+      omoDirective: { kind: "compaction-recovery" },
+    })
   })
 
   it("does not immediately retry recovery when the recovered prompt config still mismatches expected model or tools", async () => {

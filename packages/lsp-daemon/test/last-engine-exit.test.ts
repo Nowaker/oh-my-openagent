@@ -1,5 +1,5 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
 import { join } from "node:path";
@@ -96,37 +96,50 @@ function nextLine(child: ChildProcess): Promise<string> {
 	});
 }
 
+/** Fails a wait that outlives the budget of one test, naming what never happened. */
+function budget() {
+	const deadline = Date.now() + MAX_IN_TEST_BUDGET_MS;
+	return <T>(promise: Promise<T>, what: string | (() => string)): Promise<T> =>
+		Promise.race([
+			promise,
+			new Promise<T>((_, reject) =>
+				setTimeout(
+					() => reject(new Error(`waited for ${typeof what === "string" ? what : what()}, never happened`)),
+					deadline - Date.now(),
+				).unref(),
+			),
+		]);
+}
+
+async function startDaemon(
+	{ env, paths }: Pick<ReturnType<typeof setup>, "env" | "paths">,
+	bounded: ReturnType<typeof budget>,
+): Promise<ChildProcess> {
+	let daemon: ChildProcess | undefined;
+	await bounded(
+		ensureDaemonRunning(
+			paths,
+			{
+				...defaultEnsureDaemonDeps(),
+				spawnDaemon: () => {
+					daemon = track(spawn("bun", [cli, "daemon"], { env, stdio: "ignore", windowsHide: true }));
+				},
+			},
+			{ readyTimeoutMs: MAX_IN_TEST_BUDGET_MS },
+		),
+		() =>
+			`the daemon to come up at ${paths.socket} (daemon ${daemon === undefined ? "not spawned" : `exit code ${daemon.exitCode}, signal ${daemon.signalCode}`})`,
+	);
+	if (daemon === undefined) throw new Error("the daemon was not spawned by this test");
+	return daemon;
+}
+
 describe("daemon lifetime follows its engines", () => {
 	it("#given two engines on one daemon #when one exits #then the daemon serves the other #and when the last is killed #then the daemon exits", async () => {
-		const deadline = Date.now() + MAX_IN_TEST_BUDGET_MS;
-		const bounded = <T>(promise: Promise<T>, what: string | (() => string)): Promise<T> =>
-			Promise.race([
-				promise,
-				new Promise<T>((_, reject) =>
-					setTimeout(
-						() => reject(new Error(`waited for ${typeof what === "string" ? what : what()}, never happened`)),
-						deadline - Date.now(),
-					).unref(),
-				),
-			]);
+		const bounded = budget();
 		const { project, file, engine, env, paths } = setup();
 
-		let daemon: ChildProcess | undefined;
-		await bounded(
-			ensureDaemonRunning(
-				paths,
-				{
-					...defaultEnsureDaemonDeps(),
-					spawnDaemon: () => {
-						daemon = track(spawn("bun", [cli, "daemon"], { env, stdio: "ignore", windowsHide: true }));
-					},
-				},
-				{ readyTimeoutMs: MAX_IN_TEST_BUDGET_MS },
-			),
-			() =>
-				`the daemon to come up at ${paths.socket} (daemon ${daemon === undefined ? "not spawned" : `exit code ${daemon.exitCode}, signal ${daemon.signalCode}`})`,
-		);
-		if (daemon === undefined) throw new Error("the daemon was not spawned by this test");
+		const daemon = await startDaemon({ env, paths }, bounded);
 		const daemonExit = exited(daemon);
 
 		const holder = track(
@@ -159,4 +172,36 @@ describe("daemon lifetime follows its engines", () => {
 		holder.kill("SIGKILL");
 		expect(await bounded(daemonExit, "the daemon to exit after its last engine was killed")).toBe(0);
 	});
+
+	// #given: a Bun project whose bun hangs in `check`, and holds a pipe open until it and its child are gone.
+	it.skipIf(process.platform === "win32")(
+		"#given a check that is still running #when the daemon is told to stop #then what the check started ends too",
+		async () => {
+			const bounded = budget();
+			const { project, file, engine, env, paths } = setup();
+			const pipe = join(project, "alive");
+			expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
+			const bin = join(project, "node_modules", ".bin");
+			mkdirSync(bin, { recursive: true });
+			for (const name of ["package.json", "bun.lock"]) writeFileSync(join(project, name), "{}");
+			const bun = join(bin, "bun");
+			writeFileSync(
+				bun,
+				`#!/bin/sh\n[ "$2" = --help ] && exit 0\nexec 3> '${pipe}'\nsleep 600 &\necho up >&3\nwait\n`,
+			);
+			chmodSync(bun, 0o755);
+			const daemon = await startDaemon({ env, paths }, bounded);
+			const daemonExit = exited(daemon);
+			const reader = track(spawn("cat", [pipe], { stdio: ["ignore", "pipe", "ignore"] }));
+			const readerExit = exited(reader);
+			const running = nextLine(reader);
+			track(spawn("bun", [engine, "once", file], { cwd: project, env, stdio: "ignore" }));
+			expect(await bounded(running, "the check to start")).toBe("up");
+
+			daemon.kill("SIGTERM");
+
+			await bounded(daemonExit, "the daemon to exit");
+			await bounded(readerExit, "the check and its child to end");
+		},
+	);
 });

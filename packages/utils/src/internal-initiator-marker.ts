@@ -127,16 +127,29 @@ export function createInternalAgentTextPart(text: string): {
   }
 }
 
-export function createInternalAgentContinuationTextPart(text: string): {
+export type OmoDirectiveKind =
+  | "todo-continuation"
+  | "boulder-continuation"
+  | "boulder-completion"
+  | "compaction-recovery"
+  | "goal-continuation"
+  | "ralph-loop"
+  | "runtime-fallback"
+  | "continuation"
+
+export function createInternalAgentContinuationTextPart(
+  text: string,
+  kind: OmoDirectiveKind = "continuation",
+): {
   type: "text"
   text: string
   synthetic: true
-  metadata: { compaction_continue: true }
+  metadata: { compaction_continue: true; omoDirective: { kind: OmoDirectiveKind } }
 } {
   return {
     ...createInternalAgentTextPart(text),
     synthetic: true,
-    metadata: { compaction_continue: true },
+    metadata: { compaction_continue: true, omoDirective: { kind } },
   }
 }
 

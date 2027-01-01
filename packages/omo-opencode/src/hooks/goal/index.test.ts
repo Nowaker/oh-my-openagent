@@ -353,14 +353,15 @@ describe("createGoalHook", () => {
     )
 
     test.each([
-      ["an ESC at the terminal", "tui", []],
-      ["an abort through the API, which a forced restart sends too", "api", ["s1"]],
-    ])("#given %s and then a restart #when a turn has finished and the session goes idle #then only the ESC still holds the goal, until the user writes", async (_name, requester, sent) => {
+      ["an ESC at the terminal", { requester: "tui" }, []],
+      ["a Stop through the API, which asks for the turn to end", { requester: "api", endsTurn: true }, []],
+      ["an abort through the API, which a forced restart sends too", { requester: "api" }, ["s1"]],
+    ])("#given %s and then a restart #when a turn has finished and the session goes idle #then only the user's stop still holds the goal, until the user writes", async (_name, sender, sent) => {
       // given
       const directory = mkdtempSync(join(tmpdir(), "goal-hook-"))
       const before = goalHookWithReads(() => [USER_TURN, FINISHED_TURN], { directory })
       before.hook.setGoal("s1", "Ship it")
-      const error = { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester } }
+      const error = { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", ...sender } }
       await before.hook.event({ event: { type: "session.error", properties: { sessionID: "s1", error } } })
       const { hook, prompts } = goalHookWithReads(() => [USER_TURN, FINISHED_TURN], { directory })
 

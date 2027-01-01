@@ -160,7 +160,7 @@ export async function injectContinuationPrompt(
           ...(launchModel ? { model: launchModel } : {}),
           ...(launchVariant ? { variant: launchVariant } : {}),
           ...(inheritedTools ? { tools: inheritedTools } : {}),
-          parts: [createInternalAgentContinuationTextPart(options.prompt)],
+          parts: [createInternalAgentContinuationTextPart(options.prompt, "ralph-loop")],
         },
         query: { directory: options.directory },
       },

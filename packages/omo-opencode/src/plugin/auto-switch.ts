@@ -9,51 +9,56 @@ const routeSchema = z.object({
   variant: z.string(),
 })
 
+// The route a session leaves, at whatever effort it runs, or with none set.
+const sourceSchema = routeSchema.extend({ variant: z.string().nullable() })
+
 const proposalSchema = z.object({
   version: z.literal(1),
   sessionID: z.string().min(1),
-  source: routeSchema,
+  source: sourceSchema,
   target: routeSchema,
 })
 
 const contextInputSchema = z.object({
   autoSwitch: z.object({
     version: z.literal(1),
-    preferred: routeSchema,
+    preferred: sourceSchema,
     effective: routeSchema,
   }),
 })
 
 type Route = Readonly<z.infer<typeof routeSchema>>
+type SourceRoute = Readonly<z.infer<typeof sourceSchema>>
 type AgentConfig = Parameters<NonNullable<PluginInstance["config"]>>[0]["agent"]
 type AgentPin = { readonly model: string; readonly variant: string }
 export type PrepareAutoSwitch = (input: unknown, output: { decision?: "allow" | "deny" }) => Promise<void>
 
-// The family, whatever its version: prepare() accepts only the version each agent is registered with.
+// The family, whatever its version: prepare() accepts only the version each agent is registered with. The effort a
+// session runs at is its own choice and says nothing against the move; the one it moves to is exact.
 const OPUS = /^claude-opus-\d+(?:-\d{1,2})?$/
 const SOL = /^gpt-\d+(?:\.\d+)?-sol$/
 
-function isOpusHigh(route: Route): boolean {
-  return route.providerID === "anthropic" && OPUS.test(route.modelID) && route.variant === "high"
+function isOpus(route: SourceRoute): boolean {
+  return route.providerID === "anthropic" && OPUS.test(route.modelID)
 }
 
-function isSol(route: Route): boolean {
+function isSol(route: SourceRoute): boolean {
   return route.providerID === "openai" && SOL.test(route.modelID)
 }
 
-const REVERSE_SOL_VARIANTS: ReadonlySet<string> = new Set(["medium", "high", "xhigh", "max"])
+const REVERSE_SOL_VARIANTS: ReadonlySet<string | null> = new Set(["medium", "high", "xhigh", "max"])
 
-function qualifiedRolePair(source: Route, target: Route) {
-  if (isOpusHigh(source) && isSol(target) && (target.variant === "medium" || target.variant === "xhigh")) {
+function qualifiedRolePair(source: SourceRoute, target: Route) {
+  if (isOpus(source) && isSol(target) && (target.variant === "medium" || target.variant === "xhigh")) {
     return { source: "sisyphus", target: "hephaestus" }
   }
-  if (isSol(source) && REVERSE_SOL_VARIANTS.has(source.variant) && isOpusHigh(target)) {
+  if (isSol(source) && REVERSE_SOL_VARIANTS.has(source.variant) && isOpus(target) && target.variant === "high") {
     return { source: "hephaestus", target: "sisyphus" }
   }
   return undefined
 }
 
-function isQualifiedHop(source: Route, target: Route, allowModelOnly: boolean): boolean {
+function isQualifiedHop(source: SourceRoute, target: Route, allowModelOnly: boolean): boolean {
   const pair = qualifiedRolePair(source, target)
   if (!pair) return false
   if (allowModelOnly && source.agent === target.agent) return true
@@ -74,9 +79,8 @@ export function readEffectiveAutoSwitchRoute(input: unknown): Route | undefined 
 
 export function createAutoSwitchPolicy(canPrepareSession: (sessionID: string) => boolean) {
   let primaryAgents = new Map<string, AgentPin>()
-  function isRegistered(route: Route): boolean {
-    const pin = primaryAgents.get(route.agent)
-    return pin?.model === `${route.providerID}/${route.modelID}` && pin.variant === route.variant
+  function runsRegisteredModel(route: SourceRoute): boolean {
+    return primaryAgents.get(route.agent)?.model === `${route.providerID}/${route.modelID}`
   }
 
   return {
@@ -104,10 +108,10 @@ export function createAutoSwitchPolicy(canPrepareSession: (sessionID: string) =>
         return
       }
       const { sessionID, source, target } = proposal.data
-      // The v1 hook does not attest whether a different submitted source effort was selectable or pinned.
       output.decision =
-        isRegistered(source) &&
-        isRegistered(target) &&
+        runsRegisteredModel(source) &&
+        runsRegisteredModel(target) &&
+        primaryAgents.get(target.agent)?.variant === target.variant &&
         isQualifiedHop(source, target, false) &&
         canPrepareSession(sessionID)
           ? "allow"

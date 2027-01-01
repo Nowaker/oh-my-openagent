@@ -76,12 +76,20 @@ function formatUsage(duration: string, usage: BackgroundTaskNotificationUsage | 
   return fields.join(", ")
 }
 
-export interface BackgroundTaskNotificationInput {
+/** What a notice says of the parent's other unsettled tasks. */
+export interface OpenSiblings {
+  /** Whether there are none. */
+  readonly allComplete: boolean
+  /** Those at work or still queued. */
+  readonly remainingCount: number
+  /** Those that count as running, although nothing shows that their session is at work. */
+  readonly unconfirmed?: readonly { readonly id: string; readonly description: string }[]
+}
+
+export interface BackgroundTaskNotificationInput extends OpenSiblings {
   task: BackgroundTaskNotificationTask
   duration: string
   statusText: BackgroundTaskNotificationStatus
-  allComplete: boolean
-  remainingCount: number
   result?: BackgroundTaskNotificationResult
   usage?: BackgroundTaskNotificationUsage
   /** How many prompts the child answered in this run; the result is its answer to the last. */
@@ -126,10 +134,19 @@ function taskFieldLines(input: BackgroundTaskNotificationInput): string[] {
   ]
 }
 
-function remainingLine(allComplete: boolean, remainingCount: number): string {
-  return allComplete
-    ? "No other background task of yours is still running."
-    : `${remainingCount} other background task${remainingCount === 1 ? " is" : "s are"} still running; each one reports on its own. Do not poll.`
+const MAX_NAMED_SIBLINGS = 5
+
+function remainingLine({ allComplete, remainingCount, unconfirmed = [] }: OpenSiblings): string {
+  if (allComplete) return "No other background task of yours is still running."
+  const lines = remainingCount > 0
+    ? [`${remainingCount} other background task${remainingCount === 1 ? " is" : "s are"} still running or queued; you are told when they finish. Do not poll.`]
+    : []
+  if (unconfirmed.length > 0) {
+    const named = unconfirmed.slice(0, MAX_NAMED_SIBLINGS).map(({ id, description }) => `${id} ("${description.replace(/\s+/g, " ").trim()}")`)
+    const more = unconfirmed.length > MAX_NAMED_SIBLINGS ? ` and ${unconfirmed.length - MAX_NAMED_SIBLINGS} more` : ""
+    lines.push(`Still open, not confirmed to be working: ${named.join(", ")}${more}. A report may still come; to see what such a task has so far, use \`background_output(task_id="<task-id>", full_session=true)\`.`)
+  }
+  return lines.join("\n")
 }
 
 /** Whether the parent has to decide about a failed task; not when a person ended it, which its note says to respect. */
@@ -187,7 +204,7 @@ export function tasksInNotice(notice: string): OldTaskResult[] {
  * machine sentinels parent-wake dedupe and the sync poller read.
  */
 export function buildBackgroundTaskNotificationText(input: BackgroundTaskNotificationInput): string {
-  const { task, statusText, allComplete, remainingCount, result, grouped } = input
+  const { task, statusText, allComplete, result, grouped } = input
 
   const headers = [`[BACKGROUND TASK ${statusText}]`]
   if (allComplete) headers.push("[ALL BACKGROUND TASKS COMPLETE]")
@@ -197,7 +214,7 @@ export function buildBackgroundTaskNotificationText(input: BackgroundTaskNotific
   const timeline = formatAttemptTimeline(task)
   const remaining = grouped
     ? "Reported together with the rest of its fan-out group."
-    : remainingLine(allComplete, remainingCount)
+    : remainingLine(input)
   const readMore = result?.truncated
     ? `The result above is cut short; read all of it with \`background_output(task_id="${task.id}")\`.`
     : `Full transcript: \`background_output(task_id="${task.id}", full_session=true)\`.`
@@ -219,20 +236,20 @@ ${readMore}${continueHint}${failureHint}
 /**
  * One notice for a whole fan-out group: a single `<task-notification>` holding one `<task>` per member, in finishing
  * order, each with its own result. A failed member's `[BACKGROUND TASK <STATUS>]` line joins the headers, so the
- * wake still reads as a failure; the last member decides `[ALL BACKGROUND TASKS COMPLETE]`.
+ * wake still reads as a failure. `siblings` is what else the parent has open as the group is released.
  */
 export function buildTaskGroupNotificationText(
   groupId: string,
   members: readonly BackgroundTaskNotificationInput[],
+  siblings: OpenSiblings = members[members.length - 1] ?? { allComplete: true, remainingCount: 0 },
 ): string {
-  const last = members[members.length - 1]
   const failures = [
     ...new Set(members.filter((member) => member.statusText !== "COMPLETED").map((member) => member.statusText)),
   ]
   const headers = [
     "[BACKGROUND TASK GROUP COMPLETE]",
     ...failures.map((statusText) => `[BACKGROUND TASK ${statusText}]`),
-    ...(last?.allComplete ? ["[ALL BACKGROUND TASKS COMPLETE]"] : []),
+    ...(siblings.allComplete ? ["[ALL BACKGROUND TASKS COMPLETE]"] : []),
   ]
   const tally = Object.entries(
     members.reduce<Record<string, number>>((counts, member) => {
@@ -270,7 +287,7 @@ export function buildTaskGroupNotificationText(
 ${headers.join("\n")}
 ${TASK_NOTIFICATION_PREAMBLE}
 ${envelope.join("\n")}
-${timelines.map((timeline) => `${timeline}\n`).join("")}${remainingLine(last?.allComplete ?? true, last?.remainingCount ?? 0)}
+${timelines.map((timeline) => `${timeline}\n`).join("")}${remainingLine(siblings)}
 ${readMore}${continueHint}${members.some(needsDecision) ? `\n${FAILURE_HINT}` : ""}
 </system-reminder>`
 }

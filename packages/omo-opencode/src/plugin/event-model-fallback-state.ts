@@ -213,7 +213,7 @@ export function createModelFallbackContinuationController(args: {
           ...(launchAgent ? { agent: launchAgent } : {}),
           ...(launchModel ? { model: launchModel } : {}),
           ...(launchVariant ? { variant: launchVariant } : {}),
-          parts: [createInternalAgentContinuationTextPart("continue")],
+          parts: [createInternalAgentContinuationTextPart("continue", "runtime-fallback")],
         },
         query: { directory: pluginContext.directory },
       }

@@ -68,6 +68,8 @@ describe("executeUnstableAgentTask session permission", () => {
 
     // then
     expect(launchCalls).toHaveLength(1)
+    // The call has returned, so the task counts as background work from here on.
+    expect(await Promise.race([launchCalls[0]?.waitedFor, new Promise((resolve) => setImmediate(resolve, "still waiting"))])).toBeUndefined()
     expect(launchCalls[0]?.sessionPermission).toEqual([{ permission: "question", action: "deny", pattern: "*" }])
   })
 })

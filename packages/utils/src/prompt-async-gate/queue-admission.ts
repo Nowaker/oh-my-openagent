@@ -56,6 +56,7 @@ export function reserveQueuedPrompt(reserveDispatch: () => Disposable) {
             const decision = entry.shouldDispatch?.() ?? true
             return typeof decision === "boolean" ? decision : trackCheck(decision).then((allowed) => !removed && allowed)
           },
+          admitTransport: entry.admitTransport ? () => !removed && (entry.admitTransport?.() ?? true) : undefined,
           reserveDispatch: () => {
             if (removed) throw new QueuedPromptRemovedError("Prompt queue entry removed before dispatch")
             return reserveDispatch()

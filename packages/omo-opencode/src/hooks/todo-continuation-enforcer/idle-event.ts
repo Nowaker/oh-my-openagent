@@ -19,6 +19,7 @@ import {
   MAX_CONSECUTIVE_FAILURES,
 } from "./constants"
 import { startCountdown } from "./countdown"
+import { decideTodoReminder } from "./host-reminder"
 import { hasUnansweredQuestion } from "./pending-question-detection"
 import { findLatestMessageInfo, resolveLatestMessageInfo } from "./resolve-message-info"
 import type { SessionStateStore } from "./session-state"
@@ -155,7 +156,10 @@ export async function handleSessionIdle(args: {
     return
   }
 
-  if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) return
+  if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) {
+    log(`[${HOOK_NAME}] Skipped: the session's state was replaced during the checks`, { sessionID })
+    return
+  }
   if (!todos || todos.length === 0) {
     sessionStateStore.resetContinuationProgress(sessionID)
     log(`[${HOOK_NAME}] No todos`, { sessionID })
@@ -175,18 +179,26 @@ export async function handleSessionIdle(args: {
     return
   }
 
+  let rollbackFailures: (() => void) | undefined
   if (
     state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES &&
     state.lastInjectedAt &&
     Date.now() - state.lastInjectedAt >= FAILURE_RESET_WINDOW_MS
   ) {
+    const previousFailures = state.consecutiveFailures
+    const lastInjectedAt = state.lastInjectedAt
     state.consecutiveFailures = 0
+    rollbackFailures = () => {
+      if (sessionStateStore.getExistingState(sessionID) === state &&
+          state.lastInjectedAt === lastInjectedAt && state.consecutiveFailures === 0) {
+        state.consecutiveFailures = previousFailures
+      }
+    }
     log(`[${HOOK_NAME}] Reset consecutive failures after recovery window`, {
       sessionID,
       failureResetWindowMs: FAILURE_RESET_WINDOW_MS,
     })
   }
-
   if (state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
     log(`[${HOOK_NAME}] Skipped: max consecutive failures reached`, {
       sessionID,
@@ -273,7 +285,10 @@ export async function handleSessionIdle(args: {
       .map((todo) => todo.content)
       .sort(),
   })
-  if (!continuationPermit) return
+  if (!continuationPermit) {
+    log(`[${HOOK_NAME}] Skipped: no permit to continue this session`, { sessionID, incompleteCount })
+    return
+  }
   const eligibleTodos =
     continuationPermit.kind === "scoped" && continuationPermit.lease.plan.kind === "todos"
       ? todos.filter(
@@ -282,9 +297,21 @@ export async function handleSessionIdle(args: {
         )
       : todos
   const eligibleCount = getIncompleteCount(eligibleTodos)
-  if (!eligibleCount) return
-  if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) return
+  if (!eligibleCount) {
+    log(`[${HOOK_NAME}] Skipped: the permit covers none of the open todos`, { sessionID, incompleteCount })
+    return
+  }
+  if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) {
+    log(`[${HOOK_NAME}] Skipped: the session's state was replaced during the checks`, { sessionID })
+    return
+  }
 
+  const reminder = decideTodoReminder(sessionID, "countdown")
+  if (reminder === "refuse") {
+    rollbackFailures?.()
+    if (state.countdownTimer !== undefined) sessionStateStore.cancelCountdown(sessionID)
+    return
+  }
   const progressUpdate = sessionStateStore.trackContinuationProgress(sessionID, eligibleCount, eligibleTodos)
   if (state.continuationBlockReason) {
     log(`[${HOOK_NAME}] Skipped: continuation paused at turn boundary`, {
@@ -308,6 +335,9 @@ export async function handleSessionIdle(args: {
     sessionStateStore,
     isContinuationStopped,
     continuationPermit,
+    onReminderRefused: () => {
+      if (progressUpdate.rollback?.()) rollbackFailures?.()
+    },
     transferOwnerWork,
   })
 }

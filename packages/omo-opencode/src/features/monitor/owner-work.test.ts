@@ -283,3 +283,58 @@ test("cancelling during prompt preparation releases owner work without sending t
     await harness.cleanup()
   }
 })
+
+test("a finished monitor lists its output as undelivered until the session has it", async () => {
+  const harness = createHarness()
+  try {
+    const record = await harness.start()
+    expect(harness.manager.listUndelivered()).toEqual([])
+
+    harness.publicExit.resolve({ code: 0, signal: null })
+    harness.reaped.resolve()
+    await harness.retryScheduled.promise
+    const waiting = harness.manager.listUndelivered()
+    expect(waiting).toEqual([{
+      id: record.id, parentSessionId: "parent", label: record.id, outputFile: record.outputFile,
+      queuedAt: expect.any(Number), notices: [expect.stringContaining("[MONITOR ENDED]")],
+    }])
+
+    harness.runRetry()
+    await harness.dispatchStarted.promise
+    expect(harness.manager.listUndelivered()).toEqual(waiting)
+
+    harness.dispatch.resolve({ status: "dispatched", response: {} })
+    await harness.released.promise
+    expect(harness.manager.listUndelivered()).toEqual([])
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test("a cancelled monitor owes nothing", async () => {
+  const harness = createHarness()
+  try {
+    const record = await harness.start()
+    harness.publicExit.resolve({ code: 0, signal: null })
+    await harness.retryScheduled.promise
+    await harness.manager.stop(record.id)
+    expect(harness.manager.listUndelivered()).toEqual([])
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test("shutdown keeps the output file an undelivered notice names", async () => {
+  const harness = createHarness()
+  try {
+    const record = await harness.start()
+    harness.publicExit.resolve({ code: 0, signal: null })
+    harness.reaped.resolve()
+    await harness.retryScheduled.promise
+
+    await harness.manager.shutdown()
+    expect(existsSync(record.outputFile!)).toBe(true)
+  } finally {
+    await harness.cleanup()
+  }
+})

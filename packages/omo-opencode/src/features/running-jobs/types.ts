@@ -22,8 +22,14 @@ export interface RunningJob {
   /** A task that never started has no child session; its prompt is what re-runs it. */
   readonly prompt?: string
   readonly command?: string
+  /** Set for another tool's call among the `bash` jobs. The host tells its session what became of it. */
+  readonly tool?: string
   readonly timeoutMs?: number
   readonly outputPath?: string
+  /** A bash command that runs on without this process: the session's next one follows it again, so it is not lost. */
+  readonly survivesRestart?: true
+  /** Set by the process that tells its session: whether the bash command still runs could not be read. */
+  readonly unchecked?: true
   /** A wake's notices, which a later process delivers again when this one ended before the session read them. */
   readonly notifications?: readonly string[]
   readonly receipts?: readonly ParentWakeReceipt[]

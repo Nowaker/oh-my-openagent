@@ -5,6 +5,7 @@ import { noticeWantsReply, type ParentWakePromptContext, type PendingParentWake 
 import { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import { ParentWakeFlushRunner } from "./parent-wake-flush-runner"
 import { OLD_RESULT_AGE_MS } from "./constants"
+import { NoticeSightings } from "./notice-sightings"
 import { UnchangedHistory } from "./parent-wake-history-changes"
 import { ParentReceiptHistory } from "./parent-receipt-history"
 import { ParentWakePendingQueue } from "./parent-wake-pending-queue"
@@ -41,7 +42,9 @@ export class ParentWakeNotifier {
       pendingRetryMs: options.pendingRetryMs,
       enqueueNotificationForParent: deps.enqueueNotificationForParent,
     })
+    const sightings = deps.sightings ?? new NoticeSightings()
     this.dispatchedTracker = new ParentWakeDispatchedTracker({
+      sightings,
       failureRequeueWindowMs: options.failureRequeueWindowMs,
       onReceiptCheckDue: (sessionID) => {
         void this.recheckReceipts(sessionID).finally(() => {
@@ -78,6 +81,7 @@ export class ParentWakeNotifier {
       dispatchedTracker: this.dispatchedTracker,
       sessionInspector: this.sessionInspector,
       receiptHistory: this.receiptHistory,
+      sightings,
       reconcileReceipts: (sessionID) => this.reconcileReceipts(sessionID),
       isOpen: () => !this.closed,
       retryMs: options.pendingRetryMs,
@@ -195,9 +199,12 @@ export class ParentWakeNotifier {
     for (const [sessionID] of this.wakeEntries()) yield sessionID
   }
 
-  /** The engine last refused this session's wake because the session lives on another machine; it may still come back. */
+  /**
+   * The engine refused this session's wake twice in a row because the session lives on another machine; it may still
+   * come back. Once is not enough: the retry comes a second later, by when the running-jobs ledger has the notice.
+   */
   livesElsewhere(sessionID: string): boolean {
-    return this.flushRunner.holdReason(sessionID) === "execution-home-elsewhere"
+    return this.flushRunner.heldRepeatedly(sessionID, "execution-home-elsewhere")
   }
 
   /**
@@ -283,6 +290,12 @@ export class ParentWakeNotifier {
     this.pendingQueue.queueWake(sessionID, notification, promptContext, shouldReply, recoverDisplaced)
     this.flushRunner.resetHeldRetry(sessionID)
     this.schedulePendingParentWakeFlush(sessionID, delayMs)
+  }
+
+  /** Whether this process still follows the notice: queued, being sent, or sent and not confirmed yet. */
+  followsNotice(sessionID: string, notice: string): boolean {
+    for (const [owner, wake] of this.wakeEntries()) if (owner === sessionID && wake?.notifications.includes(notice)) return true
+    return false
   }
 
   async flushPendingParentWake(sessionID: string): Promise<void> {

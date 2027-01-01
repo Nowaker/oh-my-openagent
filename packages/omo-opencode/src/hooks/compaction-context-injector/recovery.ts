@@ -93,7 +93,7 @@ export function createRecoveryLogic(
             agent: launchAgent ?? expectedPromptConfig.agent,
             ...(model ? { model } : {}),
             ...(tools ? { tools } : {}),
-            parts: [withInternalNoReplyMarker(createInternalAgentContinuationTextPart(AGENT_RECOVERY_PROMPT))],
+            parts: [withInternalNoReplyMarker(createInternalAgentContinuationTextPart(AGENT_RECOVERY_PROMPT, "compaction-recovery"))],
           },
           query: { directory: ctx.directory },
         },

@@ -79,10 +79,9 @@ function reserveSession(sessionID: string, holdMs: number): void {
   })
 }
 
+/** Lets everything run that waits for no timer, however many steps it takes. */
 async function flushPromptGateMicrotasks(): Promise<void> {
-  for (let index = 0; index < 5; index += 1) {
-    await Promise.resolve()
-  }
+  await new Promise((resolve) => setImmediate(resolve))
 }
 
 describe("createAutoRetryDispatcher reserved-session retry (#5109)", () => {
@@ -199,8 +198,10 @@ describe("createAutoRetryDispatcher reserved-session retry (#5109)", () => {
             },
           ],
     })
+    const sent = Promise.withResolvers<void>()
     deps.ctx.client.session.promptAsync = async () => {
       promptCalls.count += 1
+      sent.resolve()
       return {}
     }
     const helpers = createAutoRetryHelpers(deps)
@@ -213,9 +214,8 @@ describe("createAutoRetryDispatcher reserved-session retry (#5109)", () => {
     await helpers.autoRetryWithFallback(sessionID, "openai/gpt-5.4", undefined, "session.error")
     expect(promptCalls.count).toBe(0)
     assistantIsActive = false
-    await flushPromptGateMicrotasks()
     await clock.advanceBy(DEFAULT_PROMPT_QUEUE_RETRY_MS)
-    await flushPromptGateMicrotasks()
+    await sent.promise
 
     // then
     expect(promptCalls.count).toBe(1)
@@ -413,8 +413,10 @@ describe("createAutoRetryDispatcher reserved-session retry (#5109)", () => {
             },
           ],
     })
+    const sent = Promise.withResolvers<void>()
     deps.ctx.client.session.promptAsync = async () => {
       promptCalls.count += 1
+      sent.resolve()
       return {}
     }
     const state = createFallbackState("anthropic/claude-opus-4-7")
@@ -428,9 +430,8 @@ describe("createAutoRetryDispatcher reserved-session retry (#5109)", () => {
     // when
     const outcome = await helpers.autoRetryWithFallback(sessionID, "openai/gpt-5.4", "sisyphus", "session.status")
     assistantIsActive = false
-    await flushPromptGateMicrotasks()
     await clock.advanceBy(DEFAULT_PROMPT_QUEUE_RETRY_MS)
-    await flushPromptGateMicrotasks()
+    await sent.promise
 
     // then
     expect(outcome).toEqual({ accepted: true, status: "queued" })

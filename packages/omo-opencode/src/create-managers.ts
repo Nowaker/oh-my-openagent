@@ -1,3 +1,4 @@
+import { createBackgroundActivity, reportBackgroundChanged, type BackgroundActivity, type BackgroundItemOwner } from "./features/background-activity"
 import type { OhMyOpenCodeConfig } from "./config"
 import type { ModelCacheState } from "./plugin-state"
 import type { PluginContext, TmuxConfig } from "./plugin/types"
@@ -62,6 +63,7 @@ export type Managers = {
   monitorManager?: MonitorManager
   bashBackgroundManager?: BashBackgroundManager
   runningJobsLedger?: RunningJobsLedger
+  backgroundActivity?: BackgroundActivity
   readonly readOwnerIdleCounts?: ReadOwnerIdleCounts
   readonly finishManagerCleanup?: () => boolean
 }
@@ -121,10 +123,18 @@ export function createManagers(args: {
   let managerCleanupComplete = false
   const admission = reserveOwnerWork === undefined ? {} : { reserveOwnerWork }
 
+  const backgroundActivity = createBackgroundActivity({
+    owners: () => [
+      ...(backgroundManager ? [taskItems(backgroundManager)] : []),
+      ...(monitorManager ? [monitorItems(monitorManager)] : []),
+    ],
+    notify: (sessionID) => reportBackgroundChanged(ctx.client, ctx.directory, sessionID),
+  })
   const monitorManager = pluginConfig.monitor?.enabled
     ? deps.createMonitorManagerFn({
         pluginContext: { client: ctx.client, directory: ctx.directory },
         config: pluginConfig.monitor,
+        onBackgroundItemsChanged: backgroundActivity.changed,
         ...admission,
         ...(pluginConfig.background_task?.busyParentWakeDelayMs !== undefined
           ? { busyParentWakeDelayMs: pluginConfig.background_task.busyParentWakeDelayMs }
@@ -183,6 +193,7 @@ export function createManagers(args: {
     config: pluginConfig.background_task,
     tmuxConfig,
     ...admission,
+    onBackgroundItemsChanged: backgroundActivity.changed,
     hasRunningCommand: (sessionID) =>
       bashBackgroundManager.list(sessionID).length > 0 ||
       monitorManager?.listRunning().some((monitor) => monitor.parentSessionId === sessionID) === true,
@@ -294,6 +305,7 @@ export function createManagers(args: {
     monitorManager,
     bashBackgroundManager,
     runningJobsLedger,
+    backgroundActivity,
     readOwnerIdleCounts: () => {
       if (managerCleanup !== undefined) return undefined
       const monitors = pluginConfig.monitor?.enabled ? monitorManager?.countOwnerWork?.() : 0
@@ -309,5 +321,21 @@ export function createManagers(args: {
       unregisterManagerForCleanup(ledgerCleanupTarget)
       return true
     },
+  }
+}
+
+function taskItems(manager: BackgroundManager): BackgroundItemOwner {
+  return {
+    listBackgroundItems: (sessionID) => manager.listBackgroundItems(sessionID),
+    setBackgroundWake: (sessionID, id, wake, stop) => manager.setResultWake(sessionID, id, wake, stop),
+    stopBackgroundItem: (sessionID, id) => manager.stopBackgroundItem(sessionID, id),
+  }
+}
+
+function monitorItems(manager: MonitorManager): BackgroundItemOwner {
+  return {
+    listBackgroundItems: (sessionID) => manager.listBackgroundItems(sessionID),
+    setBackgroundWake: (sessionID, id, wake, stop) => manager.setWake(sessionID, id, wake, stop),
+    stopBackgroundItem: (sessionID, id) => manager.stopBackgroundItem(sessionID, id),
   }
 }

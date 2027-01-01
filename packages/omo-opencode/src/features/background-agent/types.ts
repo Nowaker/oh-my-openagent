@@ -5,6 +5,8 @@ import type { SessionPermissionRule } from "../../shared/question-denied-session
 import type { EarlierMessages } from "./session-stopped-on-error"
 
 export type BackgroundTaskWake = "each" | "none"
+/** What a person chose for a task's result: a turn, or none, also when the task fails. */
+export type BackgroundTaskResultWake = "turn" | "queue"
 
 export type BackgroundTaskStatus = "pending" | "running" | "completed" | "error" | "cancelled" | "interrupt"
 
@@ -80,6 +82,8 @@ export interface BackgroundTask {
   sessionPermission?: SessionPermissionRule[]
   /** Omitted wakes when no sibling is active; each always requests a wake; none leaves a notice for the next turn. */
   wake?: BackgroundTaskWake
+  /** The person's choice for the current run's result, over `wake`. */
+  resultWake?: BackgroundTaskResultWake
   /** A fan-out group whose members report together once all of them have finished. */
   groupId?: string
   /** A fork child: when its copy of the parent finished. Only messages created from then on are the child's own. */
@@ -125,16 +129,22 @@ export interface BackgroundTask {
   unansweredPromptIdlePolls?: number
   /** The newest prompt after the child's last turn that the engine has not started, or `step:<id>` of such a step */
   unansweredPromptID?: string
+  /** Why the child is paused, while `pausedAt` is set. */
+  pauseReason?: string
   /** Consecutive polls on which `answerID` was the child's answer while todos were open and nothing was to prompt it */
   openTodosWait?: { readonly answerID: string; readonly polls: number }
   /** What the notice says of the todos that were still open when the current run was completed without them. */
   openTodosNote?: string
+  /** Set while a cancelled task's child has not stopped: its abort is under way or repeated, or was given up. */
+  childAbort?: "open" | "given up"
   /** The `at` of the child's pause the parent was told about; cleared once the pause is gone. */
   pausedAt?: number
   /** The `pausedAt` of a pause that is gone while the child has not been seen running since; the parent is not told yet. */
   unpausedFrom?: number
   /** The `at` of a passing pause (`isPassingPause`) the child has not been seen running since; the parent is not told of it. */
   passedPause?: number
+  /** Since when the child's step keeps failing, over all tries in a row, and whether the parent was told. */
+  failedStepWait?: { readonly since: number; told: boolean }
 }
 
 export interface BackgroundTaskSnapshot {
@@ -173,6 +183,8 @@ export interface LaunchInput {
   userPermission?: Record<string, "ask" | "allow" | "deny">
   wake?: BackgroundTaskWake
   groupId?: string
+  /** Pending while the launching call waits for the task, which is no background work until then. */
+  waitedFor?: Promise<void>
   /** Create the child as a copy of the parent session (`task(subagent_type: "fork")`) instead of an empty one. */
   forkFromParent?: boolean
 }

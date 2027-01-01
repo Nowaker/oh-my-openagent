@@ -1,8 +1,6 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { loadClaudeHooksConfig } from "../config"
-import { loadPluginExtendedConfig } from "../config-loader"
 import { executePreToolUseHooks, type PreToolUseContext } from "../pre-tool-use"
-import { appendTranscriptEntry } from "../transcript"
+import { TranscriptRecording } from "../transcript-recording"
 import { cacheToolInput } from "../tool-input-cache"
 import type { PluginConfig } from "../types"
 import { getWorkForSession } from "../../../features/boulder-state"
@@ -39,7 +37,7 @@ function resolvePreToolUseCwd(
   return nonBlankString(ctx.worktree) ?? ctx.directory
 }
 
-export function createToolExecuteBeforeHandler(ctx: PluginInput, config: PluginConfig) {
+export function createToolExecuteBeforeHandler(ctx: PluginInput, config: PluginConfig, recording = new TranscriptRecording(config)) {
   return async (
     input: { tool: string; sessionID: string; callID: string },
     output: { args: Record<string, unknown> },
@@ -75,21 +73,18 @@ export function createToolExecuteBeforeHandler(ctx: PluginInput, config: PluginC
       log("todowrite: parsed todos string to array", { sessionID: input.sessionID })
     }
 
-    appendTranscriptEntry(input.sessionID, {
-      type: "tool_use",
-      timestamp: new Date().toISOString(),
-      tool_name: input.tool,
-      tool_input: output.args,
-    })
-
     cacheToolInput(input.sessionID, input.tool, input.callID, output.args)
 
-    if (isHookDisabled(config, "PreToolUse")) {
-      return
-    }
+    if (config.disabledHooks === true) return
+    const dispatch = !isHookDisabled(config, "PreToolUse")
+    recording.recordHookTranscript({ sessionId: input.sessionID, entry: {
+      type: "tool_use",
+      tool_name: input.tool,
+      tool_input: output.args,
+    } }, dispatch)
 
-    const claudeConfig = await loadClaudeHooksConfig()
-    const extendedConfig = await loadPluginExtendedConfig()
+    if (!dispatch) return
+    const { claudeConfig, extendedConfig } = await recording.loadHookConfigs()
 
     const preCtx: PreToolUseContext = {
       sessionId: input.sessionID,

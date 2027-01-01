@@ -1,6 +1,7 @@
 import type { PromptDispatchClient, PromptMessagesQuery } from "@oh-my-opencode/utils/prompt-async-gate/types"
 import type { ReserveOwnerWork } from "../running-jobs/owner-idle"
 import type { ParentWakePromptContext } from "./parent-wake-dedupe"
+import type { NoticeSightings } from "./notice-sightings"
 import type { ParentHistoryChanges } from "./parent-wake-history-changes"
 
 type ParentWakePromptBody = ParentWakePromptContext & {
@@ -44,6 +45,8 @@ export type ParentWakeNotifierDeps = {
   readonly isOutdatedNotice?: (notice: string) => boolean
   /** Lets receipt timers skip the read of a history that has not changed; without it every check reads. */
   readonly historyChanges?: ParentHistoryChanges
+  /** Shared with run recovery, which decides on the same notices. */
+  readonly sightings?: NoticeSightings
 }
 
 export type ParentWakeNotifierOptions = {

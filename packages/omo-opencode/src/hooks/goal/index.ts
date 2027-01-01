@@ -131,8 +131,8 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
     const sessionID = resolveSessionEventID(properties)
     const error = isRecord(properties) && isRecord(properties.error) ? properties.error : undefined
     if (sessionID === undefined || !ABORT_ERROR_NAMES.has(error?.name)) return
-    // OMO's own model fallback aborts through the API, as Portal's Stop does, so only its note tells the two apart. An
-    // abort that names the terminal is the user's, whatever was noted.
+    // OMO's own model fallback aborts through the API, as Portal's Stop does, so without `endsTurn` only its note tells
+    // the two apart. An abort that has it, or names the terminal, is the user's, whatever was noted.
     const byUser = endedEarly({ error }) !== undefined
     if (!byUser && takeOwnFallbackAbort(sessionID)) return
     const at = Date.now()
@@ -205,7 +205,7 @@ export function createGoalHook(ctx: PluginInput, options: GoalHookOptions): Goal
         input: {
           path: { id: sessionID },
           body: {
-            parts: [createInternalAgentContinuationTextPart(promptText)],
+            parts: [createInternalAgentContinuationTextPart(promptText, "goal-continuation")],
           },
         },
       })

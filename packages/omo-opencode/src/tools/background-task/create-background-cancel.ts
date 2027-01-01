@@ -28,19 +28,28 @@ Description: ${record.label}
 Events delivered: ${record.eventsDelivered}${record.outputFile ? `\nOutput file: ${record.outputFile}` : ""}`
 }
 
-/** Stops one background bash command; undefined when the id is not a bash command of this session. */
+/** Stops one background bash command, or a call that moved there; undefined when the id is neither in this session. */
 async function cancelBashCommand(
   bashManager: BashBackgroundManager | undefined,
   id: string,
   sessionID: string,
 ): Promise<string | undefined> {
-  if (!bashManager || !id.startsWith("bash_")) return undefined
+  if (!bashManager || !/^(bash|job)_/.test(id)) return undefined
   const record = bashManager.get(id)
   if (record && record.sessionID !== sessionID) return undefined
   if (!(await bashManager.stop(id, sessionID))) return `[ERROR] OpenCode did not confirm stopping ${id}.`
+  if (id.startsWith("job_"))
+    return `Background call told to stop. It may have done part of its work: check before repeating it.
+
+Call ID: ${id}${record ? `\nTool: ${record.tool}\nAsked: ${record.command}` : ""}`
   return `Background command stopped
 
 Command ID: ${id}${record ? `\nCommand: ${record.command}\nOutput file: ${record.outputPath}` : ""}`
+}
+
+const CHILD_NOT_STOPPED = {
+  open: "The child has not stopped yet, so its abort is being repeated a few times. It takes up a concurrency slot until it stops or the last try has failed; after that it may still run.",
+  "given up": "The child has not stopped: every abort failed and none is tried any more. It may still run; its concurrency slot is free again.",
 }
 
 export function createBackgroundCancel(
@@ -55,7 +64,7 @@ export function createBackgroundCancel(
       taskId: tool.schema
         .string()
         .optional()
-        .describe("Task, monitor or background bash command ID to stop (required if all=false)"),
+        .describe("Task, monitor, background bash command or moved tool call ID to stop (required if all=false)"),
       all: tool.schema
         .boolean()
         .optional()
@@ -118,6 +127,7 @@ export function createBackgroundCancel(
           }
 
           const cancelledInfo: Array<{ id: string; description: string; status: string; sessionID?: string }> = []
+          const notStopped: string[] = []
 
           for (const task of cancellableTasks) {
             // A cancel that can no longer be recorded would look like one that never happened.
@@ -130,6 +140,7 @@ export function createBackgroundCancel(
               status: originalStatus === "pending" ? "pending" : "running",
               sessionID: task.sessionId,
             })
+            if (task.childAbort) notStopped.push(`\n\`${task.id}\`: ${CHILD_NOT_STOPPED[task.childAbort]}\n`)
           }
 
           const tableRows = cancelledInfo
@@ -158,7 +169,7 @@ ${resumableTasks.map((t) => `- \`${t.sessionID}\` (${t.description})`).join("\n"
 | Task ID | Description | Status | Session ID |
 |---------|-------------|--------|------------|
 ${tableRows}
-${resumeSection}`
+${notStopped.join("")}${resumeSection}`
         }
 
         const taskId = args.taskId
@@ -197,7 +208,7 @@ Status: ${task.status}`
 Task ID: ${task.id}
 Description: ${task.description}
 Session ID: ${task.sessionId}
-Status: ${task.status}`
+Status: ${task.status}${task.childAbort ? `\n\n${CHILD_NOT_STOPPED[task.childAbort]}` : ""}`
       } catch (error) {
         return `${bashStopReceipt()}[ERROR] Error cancelling task: ${error instanceof Error ? error.message : String(error)}`
       }

@@ -42,6 +42,10 @@ class RecordingFakeClient {
     }
   }
 
+  ranOutOfMemory(): boolean {
+    return false
+  }
+
   isAlive(): boolean {
     return this.alive
   }

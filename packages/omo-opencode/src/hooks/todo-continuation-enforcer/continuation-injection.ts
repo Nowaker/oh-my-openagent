@@ -25,6 +25,7 @@ import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../sha
 import { CONTINUATION_PROMPT, CONTINUATION_COOLDOWN_MS, DEFAULT_SKIP_AGENTS, HOOK_NAME } from "./constants"
 import { isCompactionGuardActive } from "./compaction-guard"
 import { getMessageDir } from "./message-directory"
+import { decideTodoReminder } from "./host-reminder"
 import { isTokenLimitError } from "./token-limit-detection"
 import { isUnrecoverableRequestError } from "./unrecoverable-request-error"
 import { getIncompleteCount } from "./todo"
@@ -55,6 +56,7 @@ export async function injectContinuation(args: {
   sessionStateStore: SessionStateStore
   isContinuationStopped?: (sessionID: string) => boolean
   continuationPermit?: ContinuationPermit
+  onReminderRefused?: () => void
   reserveDispatch?: ReserveOwnerWork
 }): Promise<void> {
   const {
@@ -66,6 +68,7 @@ export async function injectContinuation(args: {
     sessionStateStore,
     isContinuationStopped,
     reserveDispatch,
+    onReminderRefused,
   } = args
 
   const state = sessionStateStore.getExistingState(sessionID)
@@ -126,7 +129,10 @@ export async function injectContinuation(args: {
         .map((todo) => todo.content)
         .sort(),
     }))
-  if (!permit || !(await continuationPermitCurrent(ctx, sessionID, permit))) return
+  if (!permit || !(await continuationPermitCurrent(ctx, sessionID, permit))) {
+    log(`[${HOOK_NAME}] Skipped injection: no current permit to continue this session`, { sessionID })
+    return
+  }
   if (permit.kind === "scoped" && permit.lease.plan.kind === "todos") {
     const keys = permit.lease.plan.keys
     todos = todos.filter((todo) => keys.includes(todo.content))
@@ -218,6 +224,11 @@ ${todoList}`
     return
   }
 
+  if (decideTodoReminder(sessionID, "pre-dispatch") === "refuse") {
+    onReminderRefused?.()
+    return
+  }
+
   if (injectionState) {
     injectionState.inFlight = true
   }
@@ -245,7 +256,13 @@ ${todoList}`
       ...(reserveDispatch ? { reserveDispatch } : {}),
       semanticDedupeHoldMs: CONTINUATION_COOLDOWN_MS,
       shouldDispatch: async () =>
-        !isContinuationStopped?.(sessionID) && (await continuationPermitCurrent(ctx, sessionID, permit)),
+        !isContinuationStopped?.(sessionID) &&
+        (await continuationPermitCurrent(ctx, sessionID, permit)),
+      admitTransport: () => {
+        if (decideTodoReminder(sessionID, "dispatch") !== "refuse") return true
+        onReminderRefused?.()
+        return false
+      },
       input: {
         path: { id: sessionID },
         body: {
@@ -253,7 +270,7 @@ ${todoList}`
           ...(launchModel ? { model: launchModel } : {}),
           ...(launchVariant ? { variant: launchVariant } : {}),
           ...(inheritedTools ? { tools: inheritedTools } : {}),
-          parts: [createInternalAgentContinuationTextPart(prompt)],
+          parts: [createInternalAgentContinuationTextPart(prompt, "todo-continuation")],
         },
         query: { directory: ctx.directory },
       },

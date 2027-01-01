@@ -34,6 +34,8 @@ On the next `session.idle`, `trackContinuationProgress` resolves the pause:
 
 While `continuationBlockReason` is set, `handleSessionIdle` and `continuation-injection.ts` skip. It is cleared on real todo progress, abort, or a fresh injection.
 
+Leave the two accepted host-refusal races as they are: two overlapping countdowns that both get refused can leave stagnation one higher, and a wake scheduled while the gate resolves the route can race with a fresh dedupe entry and cost one cooldown without sending a reminder.
+
 ## KEY FILES
 
 | File | Purpose |

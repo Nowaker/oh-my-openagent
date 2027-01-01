@@ -23,7 +23,9 @@ import {
 import { MonitorRingBuffer } from "./ring-buffer"
 import { MonitorOutputFile, monitorOutputPath, removeMonitorOutputFile } from "./output-file"
 import { MonitorOwnerWork } from "./owner-work"
+import type { BackgroundItem } from "../background-agent/background-items"
 import type { MonitoredProcess } from "./process"
+import { undeliveredLimit, undeliveredNotices } from "./undelivered"
 import type {
   MonitorId,
   MonitorManager as MonitorManagerContract,
@@ -33,9 +35,14 @@ import type {
   MonitorRecord,
   MonitorStartOpts,
   MonitorStatus,
+  MonitorWake,
+  UndeliveredMonitorOutput,
 } from "./types"
 
 export type { MonitorManagerDeps, MonitorManagerOptions }
+
+/** How long a person's stop waits for the process to be gone. It is killed after five seconds. */
+const STOP_WAIT_MS = 10_000
 
 export class MonitorManager implements MonitorManagerContract {
   private readonly monitors = new Map<MonitorId, InternalMonitorState>()
@@ -79,7 +86,11 @@ export class MonitorManager implements MonitorManagerContract {
       monitoredProcess = spawnMonitorProcess(this.options.deps, opts.command, timeoutMs ?? Number.POSITIVE_INFINITY)
       const state = this.initializeMonitor({ id, opts, timeoutMs, monitoredProcess, filter: filterResult.filter, work })
       this.addMonitor(state)
-      observeProcessExit(state, this.logger, (parentSessionId) => this.enforceTerminalRetention(parentSessionId))
+      observeProcessExit(state, this.logger, (parentSessionId) => {
+        this.enforceTerminalRetention(parentSessionId)
+        this.options.onBackgroundItemsChanged?.(parentSessionId)
+      }, () => this.scheduler.now())
+      this.options.onBackgroundItemsChanged?.(opts.parentSessionId)
       return { ...state.record }
     } catch (error) {
       try {
@@ -182,6 +193,68 @@ export class MonitorManager implements MonitorManagerContract {
       state.process.kill("SIGTERM")
     }
     this.enforceTerminalRetention(state.record.parentSessionId)
+    this.options.onBackgroundItemsChanged?.(state.record.parentSessionId)
+  }
+
+  /** The session's monitors, and the ended ones with the message that holds their last report. */
+  listBackgroundItems(sessionId: string): BackgroundItem[] {
+    return this.list(sessionId).flatMap((record): BackgroundItem[] => {
+      const item = { id: record.id, tool: "monitor", title: record.label, startedAt: record.startedAt.getTime() }
+      if (record.status === "running" || record.status === "starting") return [{ ...item, status: "running", wake: record.wake ?? "turn" }]
+      if (record.status === "stopped" || record.endOffered === "dropped" || !record.endedAt) return []
+      return [{
+        ...item,
+        status: record.stoppedByPerson ? "cancelled" : record.status === "failed" ? "failed" : "completed",
+        endedAt: record.endedAt.getTime(),
+        wake: record.endOffered ?? record.wake ?? "turn",
+        ...(record.endOffered ? { wakeFixed: true } : {}),
+        ...(record.endMessageID ? { resultMessageID: record.endMessageID } : {}),
+      }]
+    })
+  }
+
+  /**
+   * The person's choice for every event of a monitor not offered yet. Undefined when it has nothing left to say. With
+   * `stop` they are about to stop it, which leaves a choice they made before alone.
+   */
+  setWake(sessionId: string, id: MonitorId, wake: MonitorWake, stop = false): { wake: MonitorWake; late: boolean } | undefined {
+    if (!this.listBackgroundItems(sessionId).some((item) => item.id === id)) return undefined
+    const record = this.monitors.get(id)?.record
+    if (!record || record.endOffered === "dropped") return undefined
+    if (record.endOffered) return { wake: record.endOffered, late: record.endOffered !== wake }
+    if (!stop || record.wake === undefined) record.wake = wake
+    return { wake: record.wake, late: false }
+  }
+
+  /**
+   * Ends a monitor because a person asked. Unlike `stop`, the agent's own, it is reported as any end is, since the agent
+   * still waits for events. Undefined for one that is not this session's or has ended; false when it still ran after a while.
+   */
+  async stopBackgroundItem(sessionId: string, id: MonitorId): Promise<boolean | undefined> {
+    const state = this.monitors.get(id)
+    if (!state || state.stopped || state.record.parentSessionId !== sessionId) return undefined
+    if (state.record.status !== "running" && state.record.status !== "starting") return undefined
+    state.record.stoppedByPerson = true
+    let timer: TimerHandle | undefined
+    const late = new Promise<false>((resolve) => { timer = this.scheduler.setTimer(() => resolve(false), STOP_WAIT_MS) })
+    state.process.kill("SIGTERM")
+    try {
+      return await Promise.race([state.process.reaped.then(() => true, () => false), late])
+    } finally {
+      if (timer !== undefined) this.scheduler.clearTimer(timer)
+    }
+  }
+
+  /** A part of a message in a parent: remembers the one that reports a monitor's end. */
+  observePart(sessionId: string, part: unknown): void {
+    if (typeof part !== "object" || part === null || !("text" in part) || typeof part.text !== "string") return
+    if (!("messageID" in part) || typeof part.messageID !== "string" || !/\[MONITOR (?:ENDED|EXPIRED|FAILED)\]/.test(part.text)) return
+    for (const id of this.monitorsByParentSession.get(sessionId) ?? []) {
+      const record = this.monitors.get(id)?.record
+      if (!record?.endedAt || record.endMessageID || !part.text.includes(`<task-id>${id}</task-id>`)) continue
+      record.endMessageID = part.messageID
+      this.options.onBackgroundItemsChanged?.(sessionId)
+    }
   }
 
   list(sessionId: string): MonitorRecord[] {
@@ -201,6 +274,25 @@ export class MonitorManager implements MonitorManagerContract {
       .map((state) => state.record)
       .filter((record) => record.status === "running" || record.status === "starting")
       .map((record) => ({ ...record }))
+  }
+
+  listUndelivered(): UndeliveredMonitorOutput[] {
+    const owed = [...this.monitors.values()].flatMap(({ record, injector }) => {
+      if (record.status !== "exited" && record.status !== "failed") return []
+      const undelivered = injector.getUndelivered(record.id)
+      return undelivered ? [{ record, ...undelivered }] : []
+    })
+    return owed.map(({ record, queuedAt, batches }) => {
+      const ofSession = owed.filter((other) => other.record.parentSessionId === record.parentSessionId).length
+      return {
+        id: record.id,
+        parentSessionId: record.parentSessionId,
+        label: record.label,
+        ...(record.outputFile ? { outputFile: record.outputFile } : {}),
+        queuedAt,
+        notices: undeliveredNotices(record, batches, undeliveredLimit(ofSession)),
+      }
+    })
   }
 
   get(id: MonitorId): MonitorRecord | undefined {
@@ -249,8 +341,10 @@ export class MonitorManager implements MonitorManagerContract {
     }
 
     const ids = [...this.monitors.keys()]
+    // The next process of the session tells it what these printed or that they were lost, and names the output file.
+    const reportedNext = new Set([...this.listRunning(), ...this.listUndelivered()].map(({ id }) => id))
     const stops = await Promise.allSettled(ids.map((id) => this.stop(id)))
-    for (const id of ids) this.removeMonitor(id)
+    for (const id of ids) this.removeMonitor(id, reportedNext.has(id))
     await this.ownerWork.waitForShutdown()
     this.unregisterCleanup(this)
     const failure = stops.find((result) => result.status === "rejected")
@@ -303,7 +397,7 @@ export class MonitorManager implements MonitorManagerContract {
     return status === "stopped" || status === "exited" || status === "failed"
   }
 
-  private removeMonitor(id: MonitorId): void {
+  private removeMonitor(id: MonitorId, keepOutputFile = false): void {
     this.clearScheduledFlush(id)
     const state = this.monitors.get(id)
     this.monitors.delete(id)
@@ -311,7 +405,7 @@ export class MonitorManager implements MonitorManagerContract {
       return
     }
     state.injector.cancelMonitor(id)
-    if (state.record.outputFile) removeMonitorOutputFile(state.record.outputFile)
+    if (state.record.outputFile && !keepOutputFile) removeMonitorOutputFile(state.record.outputFile)
     const ids = this.monitorsByParentSession.get(state.record.parentSessionId)
     if (!ids) {
       return

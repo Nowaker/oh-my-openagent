@@ -13,7 +13,7 @@ import { createMonitorPipeline } from "./pipeline"
 import { spawnMonitoredProcess, type MonitoredProcess } from "./process"
 import { MonitorRingBuffer } from "./ring-buffer"
 import type { MonitorRateLimiter } from "./rate-limiter"
-import type { MonitorId, MonitorRecord, OutputBatch } from "./types"
+import type { MonitorId, MonitorRecord, OutputBatch, UndeliveredBatches } from "./types"
 
 export type MonitorPipeline = ReturnType<typeof createMonitorPipeline>
 export type MonitorPromptClient = PromptDispatchClient & InternalPromptDispatchArgs<PromptAsyncInput>["client"]
@@ -22,6 +22,7 @@ export interface MonitorInjector {
   queueBatch(record: MonitorRecord, batch: OutputBatch): void
   flushMonitor(monitorId: string): Promise<void>
   cancelMonitor(monitorId: string): void
+  getUndelivered(monitorId: string): UndeliveredBatches | undefined
   whenDrained(monitorId: string): Promise<void>
 }
 
@@ -60,6 +61,8 @@ export interface MonitorManagerOptions {
   /** `background_task.busyParentWakeDelayMs`: how long a batch for a busy parent waits before it goes into the running turn. */
   busyParentWakeDelayMs?: number
   readonly reserveOwnerWork?: () => Disposable
+  /** What `listBackgroundItems` answers for this session may have changed. */
+  readonly onBackgroundItemsChanged?: (sessionID: string) => void
   deps?: MonitorManagerDeps
 }
 

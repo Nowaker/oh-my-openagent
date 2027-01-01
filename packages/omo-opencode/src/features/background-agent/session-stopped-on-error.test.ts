@@ -237,7 +237,7 @@ describe("a last step that ended with stop", () => {
     ["a tool call still running", { type: "tool", state: { status: "running" } }, "unfinished"],
     ["a call the provider ran itself", { type: "tool", metadata: { providerExecuted: true }, state: { status: "completed" } }, "answered"],
     ["a call an abort left behind", { type: "tool", state: { status: "error", metadata: { interrupted: true } } }, "answered"],
-  ])("#given it made %s #when the last turn is read #then the engine's rule decides whether it goes on", (_name, part, kind) => {
+  ] as const)("#given it made %s #when the last turn is read #then the engine's rule decides whether it goes on", (_name, part, kind) => {
     // given
     const messages = [
       { info: { id: "msg_1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "work" }] },
@@ -256,9 +256,16 @@ describe("endedEarly", () => {
     ["an ESC in the middle of the step", aborted({ cause: "cancel", requester: "tui" }), "cancel"],
     ["a revert in the middle of the step", aborted({ cause: "cancel", requester: "tui-revert" }), "cancel"],
     ["a cancel through the API, which a restart sends too", aborted({ cause: "cancel", requester: "api" }), undefined],
+    ["a cancel through the API that asks for the turn to end", aborted({ cause: "cancel", requester: "api", endsTurn: true }), "cancel"],
+    ["a cancel that asks for the turn to end and names no sender", aborted({ cause: "cancel", endsTurn: true }), "cancel"],
+    ["a cancel through the API that says the turn goes on", aborted({ cause: "cancel", requester: "api", endsTurn: false }), undefined],
+    ["a cancel through the API with a text in place of the flag", aborted({ cause: "cancel", requester: "api", endsTurn: "true" }), undefined],
+    ["an ESC in the middle of the step, from an engine that stores both", aborted({ cause: "cancel", requester: "tui", endsTurn: true }), "cancel"],
+    ["another error that carries the flag", { error: { name: "APIError", data: { message: "Overloaded", endsTurn: true } } }, undefined],
     ["an engine that shut down", aborted({ cause: "dispose", dispose: "exit" }), undefined],
     ["an abort of an engine that stores no sender", aborted({}), undefined],
     ["a rejected permission", { ended: "reject" }, "reject"],
+    ["a cancel between two steps", { ended: "cancel" }, "cancel"],
   ] as const)("#given %s #when the step is read #then only a person's end counts", (_name, info, expected) => {
     expect(endedEarly(info)).toBe(expected)
   })

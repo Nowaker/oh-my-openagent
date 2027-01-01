@@ -28,6 +28,8 @@ export interface LspClientTimeoutOptions {
   timerProvider?: TimerProvider
 }
 
+const OUT_OF_MEMORY_MESSAGE = "JavaScript heap out of memory"
+
 type WorkspaceApplyEditHandler = (params: unknown) => Promise<WorkspaceApplyEditResponse>
 
 class LspClientNotStartedError extends Error {
@@ -46,6 +48,9 @@ export class LspClientTransport {
   protected connection: JsonRpcConnection | null = null
   protected readonly stderrBuffer: string[] = []
   protected processExited = false
+  private outOfMemory = false
+  /** The end of what each output said last, for a message that arrives in two pieces. */
+  private readonly lastWords = { stderr: "", log: "" }
   protected readonly diagnosticsStore = new Map<string, Diagnostic[]>()
   protected readonly requestTimeoutMs: number
   protected readonly initializeTimeoutMs: number
@@ -159,6 +164,10 @@ export class LspClientTransport {
       }
     })
 
+    this.connection.onNotification("window/logMessage", (params) => {
+      if (typeof params === "object" && params !== null && "message" in params)
+        this.noteOutOfMemory("log", params.message)
+    })
     this.connection.onNotification("$/progress", (params) => this.recordProgress(params))
 
     this.connection.onRequest("workspace/configuration", (params) => {
@@ -188,6 +197,7 @@ export class LspClientTransport {
     if (!this.proc) return
     this.proc.stderr.setEncoding("utf-8")
     this.proc.stderr.on("data", (chunk: string) => {
+      this.noteOutOfMemory("stderr", chunk)
       this.stderrBuffer.push(chunk)
       if (this.stderrBuffer.length > 100) {
         this.stderrBuffer.shift()
@@ -276,6 +286,22 @@ export class LspClientTransport {
     if (!this.processExited && (this.proc === null || this.proc.exitCode === null)) return null
     const stderrTail = this.stderrBuffer.slice(-10).join("\n")
     return new LspProcessExitedError(this.server.id, this.root, this.proc?.exitCode ?? null, stderrTail || undefined)
+  }
+
+  /**
+   * Whether the server said that it reached its JavaScript heap limit, which it does not survive. Settled once
+   * `stop()` is. typescript-language-server passes on in a log message what its tsserver wrote to stderr.
+   */
+  ranOutOfMemory(): boolean {
+    return this.outOfMemory
+  }
+
+  private noteOutOfMemory(source: "stderr" | "log", output: unknown): void {
+    if (typeof output !== "string") return
+    // typescript-language-server puts its own names in front of every piece it passes on.
+    const said = this.lastWords[source] + output.replace(/^(?:\[[\w-]+\] )+/, "")
+    if (said.includes(OUT_OF_MEMORY_MESSAGE)) this.outOfMemory = true
+    this.lastWords[source] = said.slice(-OUT_OF_MEMORY_MESSAGE.length)
   }
 
   isAlive(): boolean {

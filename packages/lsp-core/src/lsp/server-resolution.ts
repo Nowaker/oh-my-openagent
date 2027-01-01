@@ -63,6 +63,12 @@ const PACKAGES_LEAVING_NOTHING_HALF_WRITTEN: Readonly<Record<string, string>> = 
   pyright: "pyright",
 }
 
+/**
+ * Lets TypeScript 7's server collect its garbage before it is far above what it needs: it grew from 2.9 to 5.6 GB
+ * after a few edits, and to 3.9 with this. A target and not a cap, paid for with slower answers after an edit.
+ */
+const NATIVE_TYPESCRIPT_MEMORY_LIMIT = { GOMEMLIMIT: "3GiB" }
+
 /** No config file changed how the server is started: neither its command nor its environment nor its options. */
 function startsByDefault(server: ServerWithSource): boolean {
   return server.inheritsBuiltinCommand && server.env === undefined && server.configuredInitialization === undefined
@@ -105,6 +111,9 @@ export function findServerForExtension(ext: string, targetPath?: string): Server
           ...(server.env === undefined ? {} : { env: server.env }),
           ...(server.configuredInitialization === undefined ? {} : { initialization: server.configuredInitialization }),
           ...(startsByDefault(server) ? { settings: NATIVE_TYPESCRIPT_SETTINGS } : {}),
+          ...(startsByDefault(server) && process.env["GOMEMLIMIT"] === undefined
+            ? { env: { ...NATIVE_TYPESCRIPT_MEMORY_LIMIT } }
+            : {}),
           ...(known ? { leavesNothingHalfWritten: true as const } : {}),
         },
       }

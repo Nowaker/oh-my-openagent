@@ -4,23 +4,17 @@ import { isTerminalNoReplyUserMessage } from "../../shared"
 import { extractErrorMessage } from "../../features/background-agent/error-classifier"
 import { endedEarly, isCompaction, isUnfinishedStep, readLastTurn } from "../../features/background-agent/session-stopped-on-error"
 
-const ALL_BACKGROUND_TASKS_COMPLETE_MARKER = "[ALL BACKGROUND TASKS COMPLETE]"
+const TASK_NOTICE = /^\s*<system-reminder>\r?\n\[BACKGROUND TASK /
 
 type LastSessionTurns = {
   readonly lastAssistant: SessionMessage | undefined
   readonly lastRelevantUser: SessionMessage | undefined
 }
 
-function getTextParts(message: SessionMessage): string {
-  return (message.parts ?? [])
-    .filter((part) => part.type === "text")
-    .map((part) => part.text ?? "")
-    .join("\n")
-}
-
-function isInternalAllCompleteWake(message: SessionMessage): boolean {
-  return isTerminalNoReplyUserMessage(message) && (getTextParts(message).includes(ALL_BACKGROUND_TASKS_COMPLETE_MARKER) ||
-    (message.parts ?? []).some((part) => storedNoticeField(part, "all_done") !== undefined))
+/** A notice about the child's own background tasks that was stored without starting a turn: no prompt that waits for an answer. */
+function isTurnlessTaskNotice(message: SessionMessage): boolean {
+  return isTerminalNoReplyUserMessage(message) && (message.parts ?? []).some((part) =>
+    part.type === "text" && (TASK_NOTICE.test(part.text ?? "") || storedNoticeField(part, "call") === "background_task"))
 }
 
 function getLastSessionTurns(messages: readonly SessionMessage[]): LastSessionTurns {
@@ -31,7 +25,7 @@ function getLastSessionTurns(messages: readonly SessionMessage[]): LastSessionTu
     const msg = messages[i]
     if (msg === undefined || isCompaction(msg)) continue
     if (!lastAssistant && msg.info?.role === "assistant") lastAssistant = msg
-    if (!lastRelevantUser && msg.info?.role === "user" && !isInternalAllCompleteWake(msg)) {
+    if (!lastRelevantUser && msg.info?.role === "user" && !isTurnlessTaskNotice(msg)) {
       lastRelevantUser = msg
     }
     if (lastRelevantUser && lastAssistant) break

@@ -19,6 +19,7 @@ import {
   type RunWakePart,
 } from "./parent-wake-run-notice"
 import { KEYED_FALLBACK_POINTER, presentRunWakeParts } from "./parent-wake-recovery-batch"
+import type { NoticeSightings } from "./notice-sightings"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 import { withSessionRoute, type SessionRoute } from "./parent-wake-current-route"
 import type { ParentWakeHistory } from "./parent-wake-session-message"
@@ -60,6 +61,7 @@ type ParentWakePromptDispatchInput = {
   /** Everything in the wake was checked against `history` and is held; `retryAt` is when time alone changes that. */
   readonly reportAllHeld?: (check: { readonly history: ParentWakeHistory; readonly held: readonly string[]; readonly retryAt?: number }) => void
   readonly readSessionRoute?: () => Promise<SessionRoute | undefined>
+  readonly sightings?: NoticeSightings
 }
 
 const REPLY_ONLY_REMINDER = `<system-reminder>
@@ -99,7 +101,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       sessionID: input.sessionID, notice, history: read,
       wantsReply: wantsReply(notice), noReply: input.forceNoReply === true || !wantsReply(notice), tracked: input.hasTrackedRunNotice?.(notice) === true,
       recoverDisplaced: wake.displacedNotices?.includes(notice), isTrackedPart: (key) => input.hasTrackedRunNotice?.(notice, key) === true,
-      fallbackPointer: KEYED_FALLBACK_POINTER }) }))
+      fallbackPointer: KEYED_FALLBACK_POINTER, sightings: input.sightings }) }))
     let decisions = history ? decide(history) : []
     // A result goes out first; the reminder is looked for by the next flush.
     const reminders = decisions.flatMap(({ notice, decision }) => decision.kind === "held" && decision.reminderUnproven ? [notice] : [])

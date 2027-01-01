@@ -686,7 +686,7 @@ AST-aware search and rewrite now lives in the `ast-grep` skill. Load it with the
 | **call_omo_agent**    | Spawn explore/librarian agents. Supports `run_in_background`.                                                                                                                                                                           |
 | **task**              | Category-based task delegation. Supports built-in categories like `visual-engineering`, `ultrabrain`, `deep-low`, `deep-high`, `artistry`, `quick`, `unspecified-low`, `unspecified-high`, and `writing`, or direct agent targeting via `subagent_type`. |
 | **background_output** | Retrieve background task results                                                                                                                                                                                                        |
-| **background_cancel** | Stop a background task, a monitor (`mon_...`) or a background bash command (`bash_...`); `all=true` stops all of the session's                                                                                                       |
+| **background_cancel** | Stop a background task, a monitor (`mon_...`), a background bash command (`bash_...`) or a moved tool call (`job_...`); `all=true` stops all but the last                                                                                                    |
 
 On an opencode build whose `bash` tool runs commands in the background
 (`run_in_background`, or a foreground command moved there at its timeout),
@@ -697,6 +697,14 @@ with the exit code, the end of the output and the output file, comes from the
 host's plugin (Vibeterm's `opencode-vibeterm-spawn-plugin`), not from OMO; a
 command stopped through `background_cancel` sends none. The runtime limit is
 opencode's `bash_background.timeout`, not an OMO setting.
+
+The opencode fork can also move a call of any other tool there when it takes
+long (`tool_background`). OMO tracks such a call like a command:
+`background_cancel` stops it by its `job_...` id, and the ledger lists it, so
+nothing that reads the file ends the process with it. `all=true` leaves moved
+calls running, since the agent did not start them as background jobs and one
+may be in the middle of a change. If the process dies with one, its host tells
+the session, not OMO.
 
 Background tasks, monitors and background bash commands run inside the
 opencode process of the session that started them, so they end when that
@@ -711,6 +719,21 @@ whose `<resume>` holds the exact call that resumes it: `task(task_id=...)` for a
 task, the original `monitor(...)` or `bash(..., run_in_background=true)` call
 otherwise. A tool that restarts tabs can read the same file to hold a restart
 while a session has jobs running.
+
+The file also keeps a receipt for each notice OMO tried to send until the
+session has read it. 30 seconds after a process starts, it removes files left
+on the same host by processes that are gone when they hold nothing but receipts
+older than 14 days. That gives up such a notice even if it never arrived; one
+line in the log names the sessions and task IDs.
+
+The file also lists notices the session has not been given yet as `wake`
+entries, and the next process delivers them again under
+`[BACKGROUND NOTICE UNDELIVERED]`: one entry for finished tasks, and one for
+each finished monitor with waiting output. A monitor's entry holds at most
+64 KiB, and a session's monitors 128 KiB together: the oldest events go first,
+the first notice kept says how many are missing, and the end of the watch
+always stays. A notice handed over just before the process ended can arrive
+twice, and a killed process loses what came in its last second.
 
 `task(subagent_type: "fork")` starts the child from a copy of the calling
 session instead of an empty one, on the caller's own agent and model, so the

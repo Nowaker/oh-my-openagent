@@ -1,11 +1,13 @@
 import { AGENT_MODEL_REQUIREMENTS, CATEGORY_MODEL_REQUIREMENTS } from "../../../shared/model-requirements"
 import { getModelCapabilities } from "../../../shared/model-capabilities"
+import { validatePluginConfig } from "../../../config/validate"
 import { CHECK_IDS, CHECK_NAMES } from "../framework/constants"
 import type { CheckResult, DoctorIssue } from "../framework/types"
 import { loadAvailableModelsFromCache } from "./model-resolution-cache"
 import { loadOmoConfig } from "./model-resolution-config"
 import { buildModelResolutionDetails } from "./model-resolution-details"
 import { buildEffectiveResolution, getEffectiveModel } from "./model-resolution-effective-model"
+import { resolveProviderModels } from "./provider-model-resolution"
 import type {
   AgentResolutionInfo,
   CategoryResolutionInfo,
@@ -150,6 +152,7 @@ export async function checkModels(): Promise<CheckResult> {
     message: `${info.agents.length} agents, ${info.categories.length} categories, ${overrideCount} override${overrideCount === 1 ? "" : "s"}`,
     details: buildModelResolutionDetails({ info, available, config }),
     issues,
+    providerModels: resolveProviderModels(validatePluginConfig(process.cwd()).config),
   }
 }
 

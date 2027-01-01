@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createRalphLoopHook } from "./index"
-import { clearState } from "./storage"
+import { clearState, writeState } from "./storage"
+import { ULTRAWORK_VERIFICATION_PROMISE } from "./constants"
 import { DEFAULT_PROMPT_ASYNC_POST_DISPATCH_HOLD_MS } from "../shared/prompt-async-gate"
 
 describe("ralph-loop non-abort error continuation", () => {
@@ -33,6 +34,46 @@ describe("ralph-loop non-abort error continuation", () => {
     syncPromptCalls += 1
     throw new Error("Ralph Loop runtime-error continuation must use promptAsync")
   }
+
+  test.each([
+    { source: "tool_result", complete: true },
+    { source: "text", complete: true },
+    { source: "task", complete: false },
+    { source: "background_output", complete: false },
+  ])("preserves non-abort error verdict for $source", async ({ source, complete }) => {
+    // given
+    const startedAt = Date.now() - 1000
+    const promise = `<promise>${ULTRAWORK_VERIFICATION_PROMISE}</promise>`
+    const output = `Agent: Oracle\n${promise}\n<task_metadata>\nsession_id: ses_oracle\n</task_metadata>`
+    const part = source === "text" || source === "tool_result"
+      ? { type: source, text: output }
+      : { type: "tool", tool: source, state: { status: "completed", output, time: { end: startedAt + 2 } } }
+    const hook = createRalphLoopHook({
+      directory: testDirectory,
+      client: { session: {
+        messages: async () => ({
+          data: [{ info: { role: source === "tool_result" ? "user" : "assistant" }, parts: [part] }],
+        }),
+      } },
+    } as never, { idleSettleMs: 0 })
+    writeState(testDirectory, {
+      active: true, iteration: 1, prompt: "Keep working", session_id: "session-123",
+      started_at: new Date(startedAt).toISOString(), completion_promise: ULTRAWORK_VERIFICATION_PROMISE,
+      verification_pending: true, verification_attempt_id: "attempt", verification_attempt_started_at: startedAt,
+    })
+
+    // when
+    await hook.event({ event: {
+      type: "session.error", properties: { sessionID: "session-123", error: { name: "RuntimeError" } },
+    } })
+
+    // then
+    if (complete) {
+      expect(hook.getState()).toBeNull()
+    } else {
+      expect(hook.getState()?.verification_pending).toBe(true)
+    }
+  })
 
   test("continues immediately after non-abort session error", async () => {
     // given - an active Ralph Loop receives a recoverable command error

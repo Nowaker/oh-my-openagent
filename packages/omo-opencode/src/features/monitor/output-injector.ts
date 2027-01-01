@@ -1,4 +1,4 @@
-import { createInternalAgentTextPart, isAmbiguousPostDispatchPromptFailure, log } from "../../shared"
+import { createInternalAgentTextPart, isAmbiguousPostDispatchPromptFailure, log, withInternalNoReplyMarker } from "../../shared"
 import { isSessionActive as isOpenCodeSessionActive, settleAfterSessionIdle } from "../../shared/session-idle-settle"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../../shared/prompt-async-gate"
 import type {
@@ -21,7 +21,7 @@ import {
   latestAssistantTurnBlocksMonitorOutput,
 } from "./output-injector-session-inspect"
 import type { DispatchedMonitorOutput, MonitorOutputInjectorDeps, PendingMonitorOutput } from "./output-injector-types"
-import type { MonitorRecord, OutputBatch } from "./types"
+import type { MonitorRecord, MonitorWake, OutputBatch, UndeliveredBatches } from "./types"
 
 const SAME_SOURCE_RETRY_MS = 2_000
 /** A refusal can last hours (an undo left open), so the wait between tries doubles up to this. */
@@ -31,7 +31,7 @@ const HOST_NOTICE_TIMEOUT_MS = 180_000
 /** Batches a session that takes none may have waiting; as many as Vibeterm's inbox joins into one message. */
 const MAX_WAITING_BATCHES = 32
 
-type MonitorDispatch = { handoffStarted: boolean }
+type MonitorDispatch = { readonly batch: OutputBatch; handoffStarted: boolean }
 
 export class MonitorOutputInjector {
   private readonly pendingOutputs: Map<string, PendingMonitorOutput> = new Map()
@@ -45,6 +45,8 @@ export class MonitorOutputInjector {
   private readonly unansweredHandovers = new Set<string>()
   private readonly cancelledMonitors = new Set<string>()
   private readonly inFlightOutputs = new Map<string, Set<MonitorDispatch>>()
+  /** What each batch that was offered does, by source: every further try keeps the choice of the first. */
+  private readonly offeredWakes = new Map<string, MonitorWake>()
   private readonly drainReceipts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
 
   constructor(private readonly deps: MonitorOutputInjectorDeps) {
@@ -55,7 +57,7 @@ export class MonitorOutputInjector {
 
   queueBatch(record: MonitorRecord, batch: OutputBatch): void {
     if (this.cancelledMonitors.has(record.id)) return
-    const source = this.createSource(record, batch)
+    const source = this.createSource(record.id, batch)
     if (this.settledSources.has(source)) {
       return
     }
@@ -65,7 +67,7 @@ export class MonitorOutputInjector {
     const pending = this.pendingOutputs.get(record.id)
     if (pending) {
       pending.record = record
-      if (!pending.batches.some((existingBatch) => this.createSource(record, existingBatch) === source)) {
+      if (!pending.batches.some((existingBatch) => this.createSource(record.id, existingBatch) === source)) {
         this.addWaitingBatch(pending, batch)
       }
     } else {
@@ -85,15 +87,26 @@ export class MonitorOutputInjector {
     const suppressedEvents = (last.suppressedEvents ?? 0) + batch.lines.length + (batch.suppressedEvents ?? 0)
     pending.batches[pending.batches.length - 1] = { ...last, suppressedEvents }
     pending.record.eventsDelivered -= batch.lines.length
-    this.queuedAtBySource.delete(this.createSource(pending.record, batch))
+    this.queuedAtBySource.delete(this.createSource(pending.record.id, batch))
   }
 
   getPendingBatches(monitorId: string): OutputBatch[] {
     return [...(this.pendingOutputs.get(monitorId)?.batches ?? [])]
   }
 
+  /** What the monitor's session has not been given yet, oldest first, the batch being handed over included. */
+  getUndelivered(monitorId: string): UndeliveredBatches | undefined {
+    const pending = this.pendingOutputs.get(monitorId)
+    const handedOver = [...(this.inFlightOutputs.get(monitorId) ?? [])].map(({ batch }) => batch)
+    const batches = [...handedOver, ...(pending?.batches ?? [])]
+    if (this.cancelledMonitors.has(monitorId) || batches.length === 0) return undefined
+    const queuedAt = batches.map((batch) => this.queuedAtBySource.get(this.createSource(monitorId, batch)) ?? this.now())
+    return { queuedAt: Math.min(...queuedAt), batches }
+  }
+
   cancelMonitor(monitorId: string): void {
     this.cancelledMonitors.add(monitorId)
+    for (const source of this.offeredWakes.keys()) if (source.startsWith(`monitor-output:${monitorId}:`)) this.offeredWakes.delete(source)
     this.pendingOutputs.delete(monitorId)
     this.refusedRetries.delete(monitorId)
     const inFlight = this.inFlightOutputs.get(monitorId)
@@ -103,6 +116,19 @@ export class MonitorOutputInjector {
       }
     }
     this.resolveIfDrained(monitorId)
+  }
+
+  /** Reads the person's choice for a batch and fixes it, in one step. */
+  private offer(record: MonitorRecord, batch: OutputBatch, source: string): MonitorWake {
+    const offered = this.offeredWakes.get(source)
+    if (offered) return offered
+    const wake = record.wake ?? "turn"
+    this.offeredWakes.set(source, wake)
+    if (!batch.stillRunning) {
+      record.endOffered = wake
+      this.deps.onEndOffered?.(record.parentSessionId)
+    }
+    return wake
   }
 
   whenDrained(monitorId: string): Promise<void> {
@@ -193,7 +219,7 @@ export class MonitorOutputInjector {
         break
       }
 
-      const source = this.createSource(pending.record, batch)
+      const source = this.createSource(pending.record.id, batch)
       if (this.settledSources.has(source)) {
         pending.batches.shift()
         continue
@@ -211,7 +237,7 @@ export class MonitorOutputInjector {
       this.deleteIfDrained(monitorId, pending)
 
       const inFlight = this.inFlightOutputs.get(monitorId) ?? new Set<MonitorDispatch>()
-      const output = { handoffStarted: false }
+      const output = { batch, handoffStarted: false }
       inFlight.add(output)
       this.inFlightOutputs.set(monitorId, inFlight)
       try {
@@ -248,7 +274,7 @@ export class MonitorOutputInjector {
     const pending = this.pendingOutputs.get(monitorId)
     const next = pending?.batches[0]
     const hostOnly =
-      pending !== undefined && next !== undefined && this.unansweredHandovers.has(this.createSource(pending.record, next))
+      pending !== undefined && next !== undefined && this.unansweredHandovers.has(this.createSource(pending.record.id, next))
     const waitMs = sessionIdle || hostOnly ? (this.refusedRetries.get(monitorId)?.notBefore ?? 0) - this.now() : 0
     if (waitMs <= 0) return false
     this.scheduleFlush(monitorId, waitMs)
@@ -275,10 +301,16 @@ export class MonitorOutputInjector {
     const { source, forceActiveDispatch, sessionIdle, output } = dispatch
     const sessionID = record.parentSessionId
     const content = formatMonitorBatch(record, batch, record.counters)
+    const earlier = await this.settleTimedOutPrompt(record, batch, source)
+    if (earlier !== "send") return earlier === "arrived"
+    if (this.cancelledMonitors.has(record.id)) return false
+    const wake = this.offer(record, batch, source)
     // A batch that would start a turn goes through the host's queue, which may hold it; a running turn takes it now.
-    const sink = (this.deps.hostNoticeSink ?? hostNoticeSink)()
+    const host = (this.deps.hostNoticeSink ?? hostNoticeSink)()
+    // An older host would start a turn with a queued event, so that one is stored directly, unless the host may have it.
+    const sink = wake === "queue" && host?.queues !== true && !this.unansweredHandovers.has(source) ? null : host
     if (sink && (sessionIdle || this.unansweredHandovers.has(source))) {
-      const handed = await this.handToHost(sink, record, batch, { source, content, output })
+      const handed = await this.handToHost(sink, record, batch, { source, content, wake, output })
       if (handed !== "direct") return handed
     }
     const promptContext = await (this.deps.resolvePromptContext ?? resolveMonitorParentPromptContext)(
@@ -288,11 +320,12 @@ export class MonitorOutputInjector {
     )
     // The turn may have ended while the prompt was prepared; prompting now would start one past the host's queue.
     if (sink && !sessionIdle && !(await this.isSessionActive(sessionID))) {
-      const handed = await this.handToHost(sink, record, batch, { source, content, output })
+      const handed = await this.handToHost(sink, record, batch, { source, content, wake, output })
       if (handed !== "direct") return handed
     }
     if (this.cancelledMonitors.has(record.id)) return false
     const dispatchStartedAt = this.now()
+    const part = createInternalAgentTextPart(content)
 
     try {
       output.handoffStarted = true
@@ -311,9 +344,9 @@ export class MonitorOutputInjector {
         input: {
           path: { id: sessionID },
           body: {
-            noReply: false,
+            noReply: wake === "queue",
             ...promptContext,
-            parts: [createInternalAgentTextPart(content)],
+            parts: [wake === "queue" ? withInternalNoReplyMarker(part) : part],
           },
           query: { directory: this.deps.directory },
         },
@@ -408,36 +441,44 @@ export class MonitorOutputInjector {
     }
   }
 
+  /**
+   * An earlier prompt with this batch that timed out may be stored late. It is looked for before the batch is sent again
+   * by either route, and until its duplicate window is over the batch waits.
+   */
+  private async settleTimedOutPrompt(record: MonitorRecord, batch: OutputBatch, source: string): Promise<"arrived" | "wait" | "send"> {
+    const unconfirmed = this.unconfirmedPrompts.get(source)
+    if (!unconfirmed) return "send"
+    if (await hasStoredMonitorOutput(this.deps.client, this.deps.directory, record.parentSessionId, unconfirmed.output)) {
+      this.trackDelivered(source, unconfirmed.output)
+      log("[monitor] Found the monitor output of a prompt that had timed out:", {
+        sessionID: record.parentSessionId,
+        monitorId: record.id,
+        batchSeq: batch.batchSeq,
+      })
+      return "arrived"
+    }
+    const waitMs = unconfirmed.until - this.now()
+    if (waitMs <= 0) return "send"
+    this.refusedRetries.set(record.id, { attempts: 0, notBefore: unconfirmed.until })
+    this.scheduleFlush(record.id, waitMs)
+    return "wait"
+  }
+
   private async handToHost(
     sink: HostNoticeSink,
     record: MonitorRecord,
     batch: OutputBatch,
-    handoff: { readonly source: string; readonly content: string; readonly output: MonitorDispatch },
+    handoff: { readonly source: string; readonly content: string; readonly wake: MonitorWake; readonly output: MonitorDispatch },
   ): Promise<boolean | "direct"> {
-    const { source, content, output } = handoff
+    const { source, content, wake, output } = handoff
     const sessionID = record.parentSessionId
     if (this.cancelledMonitors.has(record.id)) return false
     const fields = { sessionID, monitorId: record.id, batchSeq: batch.batchSeq }
-    const unconfirmed = this.unconfirmedPrompts.get(source)
-    if (unconfirmed) {
-      if (await hasStoredMonitorOutput(this.deps.client, this.deps.directory, sessionID, unconfirmed.output)) {
-        this.trackDelivered(source, unconfirmed.output)
-        log("[monitor] Found the monitor output of a prompt that had timed out:", fields)
-        return true
-      }
-      const waitMs = unconfirmed.until - this.now()
-      if (waitMs > 0) {
-        this.refusedRetries.set(record.id, { attempts: 0, notBefore: unconfirmed.until })
-        this.scheduleFlush(record.id, waitMs)
-        return false
-      }
-      if (this.cancelledMonitors.has(record.id)) return false
-    }
     const dispatchedAt = this.now()
     output.handoffStarted = true
     try {
       const result = await withDispatchTimeout(
-        sink.deliver({ sessionID, key: source, text: createInternalAgentTextPart(content).text }),
+        sink.deliver({ sessionID, key: source, text: createInternalAgentTextPart(content).text, wake }),
         this.deps.hostNoticeTimeoutMs ?? HOST_NOTICE_TIMEOUT_MS,
         "[monitor] host notice handover",
       )
@@ -455,6 +496,7 @@ export class MonitorOutputInjector {
           return false
         case "drop":
           this.settleSource(record.id, source)
+          if (!batch.stillRunning) record.endOffered = "dropped"
           log("[monitor] Dropped monitor output the host will never take:", {
             ...fields,
             code: result.code,
@@ -482,7 +524,7 @@ export class MonitorOutputInjector {
 
   private requeueBatch(record: MonitorRecord, batch: OutputBatch): void {
     if (this.cancelledMonitors.has(record.id)) return
-    const source = this.createSource(record, batch)
+    const source = this.createSource(record.id, batch)
     if (this.settledSources.has(source)) {
       return
     }
@@ -492,7 +534,7 @@ export class MonitorOutputInjector {
     const pending = this.pendingOutputs.get(record.id)
     if (pending) {
       pending.record = record
-      if (!pending.batches.some((existingBatch) => this.createSource(record, existingBatch) === source)) {
+      if (!pending.batches.some((existingBatch) => this.createSource(record.id, existingBatch) === source)) {
         pending.batches.unshift(batch)
       }
       return
@@ -510,7 +552,7 @@ export class MonitorOutputInjector {
     if (maxActiveDeferMs === undefined) {
       return false
     }
-    return this.getQueuedAgeMs(this.createSource(record, batch)) >= maxActiveDeferMs
+    return this.getQueuedAgeMs(this.createSource(record.id, batch)) >= maxActiveDeferMs
   }
 
   private rememberQueuedAt(source: string): void {
@@ -558,13 +600,14 @@ export class MonitorOutputInjector {
 
   private settleSource(monitorId: string, source: string): void {
     this.settledSources.add(source)
+    this.offeredWakes.delete(source)
     this.queuedAtBySource.delete(source)
     this.unconfirmedPrompts.delete(source)
     this.unansweredHandovers.delete(source)
     this.refusedRetries.delete(monitorId)
   }
 
-  private createSource(record: MonitorRecord, batch: OutputBatch): string {
-    return `monitor-output:${record.id}:batch-${batch.batchSeq}`
+  private createSource(monitorId: string, batch: OutputBatch): string {
+    return `monitor-output:${monitorId}:batch-${batch.batchSeq}`
   }
 }

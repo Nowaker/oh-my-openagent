@@ -831,6 +831,58 @@ describe("MonitorOutputInjector after a mid-turn prompt timed out", () => {
   })
 })
 
+describe("MonitorOutputInjector retrying a timed-out prompt into a running turn", () => {
+  const timedOut: InternalPromptDispatchResult = {
+    status: "failed",
+    error: new Error("[prompt-async-gate] promptAsync dispatch timed out after 30000ms"),
+    dispatchAttempted: true,
+  }
+
+  async function timedOutWhileBusy() {
+    const record = createRecord()
+    const harness = createHarness({ active: true, maxActiveDeferMs: 0, dispatchResults: [timedOut] })
+    harness.injector.queueBatch(record, createBatch(17))
+    await harness.injector.flushMonitor(record.id)
+    expect(harness.calls).toHaveLength(1)
+    return { record, harness }
+  }
+
+  test("#given the prompt was stored after all #then it is not prompted again", async () => {
+    // given
+    const { record, harness } = await timedOutWhileBusy()
+    const text = harness.calls[0]?.input.body.parts[0]
+    harness.setMessages([{ role: "user", time: { created: 1_001 }, parts: [text as { type: string; text: string }] }])
+
+    // when
+    harness.setNow(16_000)
+    await harness.scheduledFlushes.at(-1)?.operation()
+
+    // then
+    expect(harness.calls).toHaveLength(1)
+    expect(harness.injector.getPendingBatches(record.id)).toEqual([])
+  })
+
+  test("#given the prompt never arrived #then it is prompted once more after the duplicate window", async () => {
+    // given
+    const { record, harness } = await timedOutWhileBusy()
+
+    // when
+    await harness.scheduledFlushes.at(-1)?.operation()
+
+    // then
+    expect(harness.calls).toHaveLength(1)
+    expect(harness.scheduledFlushes.at(-1)?.delayMs).toBe(15_000)
+
+    // when
+    harness.setNow(16_000)
+    await harness.scheduledFlushes.at(-1)?.operation()
+
+    // then
+    expect(harness.calls).toHaveLength(2)
+    expect(harness.injector.getPendingBatches(record.id)).toEqual([])
+  })
+})
+
 describe("hostNoticeSink", () => {
   function withPublished<T>(value: unknown, read: () => T): T {
     const previous = Reflect.get(globalThis, HOST_NOTICE_SINK_KEY)

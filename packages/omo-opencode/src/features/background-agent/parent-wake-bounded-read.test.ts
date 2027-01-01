@@ -832,11 +832,12 @@ describe("a delivery whose run record is gone", () => {
     }
   })
 
-  test("#given a notice stored while a step ran, by times alone #when only a newer message was answered #then it stays owed", async () => {
+  test("#given a notice stored while a step ran, by times alone #when only a newer message was answered #then it stays owed until a later answer", async () => {
     const parent = `ses_${randomUUID()}`
     const fixture = longParent(1_000)
-    const { notifier } = notifierFor(fixture, ({ body }) => {
-      const at = fixture.history.length, now = Date.now()
+    const { notifier, prompts } = notifierFor(fixture, ({ body }) => {
+      // All of it lies in the past by the first check.
+      const at = fixture.history.length, now = Date.now() - 7_000
       const step = (index: number, parentID: string, from: number, to: number, finish: string, part: object) =>
         ({ info: { id: id(index), role: "assistant", parentID, finish, time: { created: now + from, completed: now + to } }, parts: [{ id: `prt_s${index}`, ...part }] }) as ParentWakeSessionMessage
       fixture.history.push(step(at, id(at - 2), -1_000, 5_000, "tool-calls", { type: "tool", state: { status: "completed" } }),
@@ -850,6 +851,13 @@ describe("a delivery whose run record is gone", () => {
       await notifier.flushPendingParentWake(parent)
       await notifier.flushPendingParentWake(parent)
       expect(notifier.listUndeliveredWakes()[0]).toMatchObject({ notifications: [notice], holdReason: "admitted-awaiting-consumption" })
+
+      const at = fixture.history.length, later = Date.now() + 60_000
+      fixture.history.push({ info: { id: id(at), role: "user", time: { created: later } }, parts: [{ id: "prt_next", type: "text", text: "and now?" }] },
+        { info: { id: id(at + 1), role: "assistant", parentID: id(at), finish: "stop", time: { created: later + 1, completed: later + 2 } }, parts: [{ id: "prt_last", type: "text", text: "done" }] })
+      await notifier.flushPendingParentWake(parent)
+      expect(notifier.listUndeliveredWakes()).toEqual([])
+      expect(prompts).toHaveLength(1)
     } finally {
       notifier.shutdown()
     }
