@@ -1,5 +1,11 @@
 import { describe, it, expect } from "bun:test"
-import { createRuntimeSkillsResolver, type RuntimeHostSkills } from "./runtime-skill-resolver"
+import {
+  createRuntimeSkillsResolver,
+  readRuntimeHostSkills,
+  rememberRuntimeConfig,
+  type RuntimeHostSkills,
+} from "./runtime-skill-resolver"
+import type { PluginContext } from "./types"
 import type { LoadedSkill } from "../features/opencode-skill-loader/types"
 
 function skill(name: string, mcp?: Record<string, unknown>): LoadedSkill {
@@ -10,6 +16,26 @@ function skill(name: string, mcp?: Record<string, unknown>): LoadedSkill {
     ...(mcp ? { mcpConfig: mcp as LoadedSkill["mcpConfig"] } : {}),
   }
 }
+
+describe("readRuntimeHostSkills", () => {
+  const clientAnswering = (skills: RuntimeHostSkills | undefined) =>
+    ({ config: { get: async () => ({ data: { skills } }) } }) as unknown as PluginContext["client"]
+
+  it("sees a skill path a later plugin's config hook added, which /config leaves out", async () => {
+    const client = clientAnswering(undefined)
+    const config: { skills?: RuntimeHostSkills } = {}
+    rememberRuntimeConfig(client, config)
+    config.skills = { paths: ["/later/plugin/skills"] }
+
+    expect(await readRuntimeHostSkills(client)).toEqual({ paths: ["/later/plugin/skills"] })
+  })
+
+  it("asks the client while the config hook has not run", async () => {
+    expect(await readRuntimeHostSkills(clientAnswering({ paths: ["/from/config"] }))).toEqual({
+      paths: ["/from/config"],
+    })
+  })
+})
 
 describe("createRuntimeSkillsResolver", () => {
   it("does NOT fetch the runtime config at construction (deadlock guard)", () => {
@@ -84,6 +110,34 @@ describe("createRuntimeSkillsResolver", () => {
     expect(buildCount).toBe(1)
     expect(a).toBe(b)
     expect(b).toBe(c)
+  })
+
+  it("asks once more after an answer given before the config hook ran", async () => {
+    // given - the skill tool asks while the plugin still loads
+    const base = [skill("playwright", { playwright: {} })]
+    let known = false
+    let readCount = 0
+    const getLoadedSkills = createRuntimeSkillsResolver({
+      baseSkills: base,
+      isRuntimeConfigKnown: () => known,
+      readRuntimeHostSkills: async () => {
+        readCount += 1
+        return known ? { paths: ["/later/plugin/skills"] } : undefined
+      },
+      buildMergedSkills: async () => [...base, skill("slack-bot", { slack: {} })],
+    })
+    const early = await getLoadedSkills()
+    await getLoadedSkills()
+
+    // when
+    known = true
+    const later = await getLoadedSkills()
+    await getLoadedSkills()
+
+    // then
+    expect(early).toBe(base)
+    expect(later.map((s) => s.name)).toContain("slack-bot")
+    expect(readCount).toBe(2)
   })
 
   it("falls back to base skills when the runtime config is unavailable", async () => {
