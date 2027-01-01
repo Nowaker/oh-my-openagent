@@ -181,9 +181,12 @@ test.each([
     manager.handleEvent({ type: "message.updated", properties: { info } })
   }
 
-  async function closeHost({ ledger, manager }: ReturnType<typeof openHost>, persistReceipts = true): Promise<void> {
-    if (persistReceipts) ledger.flush()
-    ledger.shutdown()
+  async function closeHost({ ledger, manager }: ReturnType<typeof openHost>, killed = false): Promise<void> {
+    // A killed process leaves its last write, without the receipts that came after it.
+    if (!killed) {
+      ledger.flush()
+      ledger.shutdown()
+    }
     await manager.shutdown()
     releasePromptAsyncReservation(parentID, "background-agent-parent-wake")
   }
@@ -246,7 +249,7 @@ test.each([
       parentHistory[index] = { info: originalRow.info, parts: [{ type: "text", synthetic: true, id: "prt_old_group",
         text: `<system-reminder>\n[BACKGROUND TASK GROUP COMPLETE]\n<task-notification>\n<task>\n<run-id>${task.runId}</run-id>\n</task>\n</task-notification>\n</system-reminder>` }] }
     }
-    await closeHost(reopened, _scenario !== "present in an unkeyed grouped notice")
+    await closeHost(reopened, _scenario === "present in an unkeyed grouped notice")
 
     if (displaced) {
       const anotherInput = "msg_unrelated_after_wake"

@@ -98,7 +98,7 @@ The end of a watch uses `[MONITOR ENDED]`, `[MONITOR EXPIRED]` or `[MONITOR FAIL
 
 ## Output file
 
-Every line of both streams is appended to `<temp dir>/omo-monitor/<session id>/<monitor id>.output` (stderr lines prefixed `[stderr] `), readable with `read`. The file is removed when the monitor's record is dropped: when more than `max_monitors_per_session` finished monitors pile up, when the session is deleted, or when OpenCode shuts down.
+Every line of both streams is appended to `<temp dir>/omo-monitor/<session id>/<monitor id>.output` (stderr lines prefixed `[stderr] `), readable with `read`. The file is removed when the monitor's record is dropped: when more than `max_monitors_per_session` finished monitors pile up, when the session is deleted, or when OpenCode shuts down. At shutdown the file of a monitor that was still running, or whose output the session has not read, stays in the temp directory, because the next process names it in its notice.
 
 ## Stopping
 
@@ -121,6 +121,6 @@ Both gates split the command line the way the shell does, at `;`, `|`, `&`, `&&`
 ## Limitations
 
 - No stdin, no PTY, no interactive commands.
-- No persistence or recovery across plugin reloads. State is in memory only.
+- No recovery of a running monitor across plugin reloads: the session is told it was lost. Output of a finished monitor that the session has not read is delivered by the next process.
 - No WebSocket source; pipe one through a command such as `websocat`.
 - No auto-restart.

@@ -55,6 +55,8 @@ function fingerprint(message: ParentWakeSessionMessage | undefined): string {
 export class ParentWakeFlushRunner {
   private readonly holdReasons = new Map<string, string>()
   private readonly noticeHolds = new Map<string, Map<string, string>>()
+  /** How many times in a row the wake was held for its hold reason since it last changed. */
+  private readonly holdCounts = new Map<string, number>()
   private readonly heldRetries = new Map<string, { readonly reason: string; readonly delayMs: number }>()
   private readonly unchangedHistory?: UnchangedHistory
   /** The parent's newest message at the last check that held everything. */
@@ -66,6 +68,11 @@ export class ParentWakeFlushRunner {
 
   holdReason(sessionID: string): string | undefined {
     return this.holdReasons.get(sessionID)
+  }
+
+  /** Whether the wake was held for this reason at least twice in a row, unchanged. */
+  heldRepeatedly(sessionID: string, reason: string): boolean {
+    return this.holdReasons.get(sessionID) === reason && (this.holdCounts.get(sessionID) ?? 0) >= 2
   }
 
   noticeHoldReason(sessionID: string, notice: string): string | undefined {
@@ -272,6 +279,7 @@ export class ParentWakeFlushRunner {
 
   /** Something changed for this parent's wake: the back-off starts over, and a long armed retry comes forward. */
   resetHeldRetry(sessionID: string): void {
+    this.holdCounts.delete(sessionID)
     const held = this.heldRetries.get(sessionID)
     this.heldRetries.delete(sessionID)
     if (!held || held.delayMs <= this.deps.retryMs || !this.deps.pendingQueue.getTimers().has(sessionID)) return
@@ -455,6 +463,7 @@ export class ParentWakeFlushRunner {
 
   private forgetHolds(sessionID: string): void {
     this.holdReasons.delete(sessionID)
+    this.holdCounts.delete(sessionID)
     this.noticeHolds.delete(sessionID)
     this.heldRetries.delete(sessionID)
   }
@@ -472,7 +481,9 @@ export class ParentWakeFlushRunner {
   }
 
   private reportHold(sessionID: string, reason: string): void {
-    if (this.holdReasons.get(sessionID) === reason) return
+    const repeated = this.holdReasons.get(sessionID) === reason
+    this.holdCounts.set(sessionID, repeated ? (this.holdCounts.get(sessionID) ?? 0) + 1 : 1)
+    if (repeated) return
     this.holdReasons.set(sessionID, reason)
     log("[background-agent] Holding owed parent wake:", { sessionID, reason })
   }

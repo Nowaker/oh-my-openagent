@@ -726,6 +726,15 @@ on the same host by processes that are gone when they hold nothing but receipts
 older than 14 days. That gives up such a notice even if it never arrived; one
 line in the log names the sessions and task IDs.
 
+The file also lists notices the session has not been given yet as `wake`
+entries, and the next process delivers them again under
+`[BACKGROUND NOTICE UNDELIVERED]`: one entry for finished tasks, and one for
+each finished monitor with waiting output. A monitor's entry holds at most
+64 KiB, and a session's monitors 128 KiB together: the oldest events go first,
+the first notice kept says how many are missing, and the end of the watch
+always stays. A notice handed over just before the process ended can arrive
+twice, and a killed process loses what came in its last second.
+
 `task(subagent_type: "fork")` starts the child from a copy of the calling
 session instead of an empty one, on the caller's own agent and model, so the
 prompt need not repeat the context. The copy leaves out the caller's
