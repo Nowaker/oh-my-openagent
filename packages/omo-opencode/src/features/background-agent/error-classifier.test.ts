@@ -5,9 +5,20 @@ import {
   getErrorText,
   extractErrorName,
   extractErrorMessage,
+  extractErrorStatusCode,
   getSessionErrorMessage,
   isTerminalSessionError,
 } from "./error-classifier"
+
+describe("extractErrorStatusCode", () => {
+  test.each([
+    ["on the error itself", { statusCode: 429 }, 429],
+    ["in the data of OpenCode's APIError", { name: "APIError", data: { message: "No account", statusCode: 503 } }, 503],
+    ["nowhere", { name: "UnknownError", data: { message: "No account" } }, undefined],
+  ])("reads the status %s", (_where, error, status) => {
+    expect(extractErrorStatusCode(error)).toBe(status)
+  })
+})
 
 describe("isRecord", () => {
   describe("#given null or primitive values", () => {

@@ -184,6 +184,23 @@ const cases = [
 ] as const
 
 describe("a background child whose run ended on an error", () => {
+  test.each(["session.error", "message.updated"])("#given a 503 whose words say nothing about a retry #when %s reports it #then the child goes on with its fallback", async (type) => {
+    // given
+    const sessionID = `ses_status_${type.replace(".", "_")}`
+    const error = { name: "APIError", data: { message: "No currently eligible profile in the requested loaner tier", statusCode: 503, isRetryable: true } }
+    const messages = childHistory(Date.now() - 60_000, "empty", error)
+    const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+
+    // when
+    child.manager.handleEvent({ type, properties: { sessionID, error, info: { ...messages[1]?.info, sessionID } } })
+    await child.firstNotice()
+    await child.manager.shutdown()
+
+    // then
+    expect(child.notices[0]).toContain("[BACKGROUND TASK RETRYING]")
+    expect(child.task.attempts?.map(({ providerId, modelId }) => `${providerId}/${modelId}`)).toEqual(["openai/gpt-6.2-sol", "anthropic/claude-opus-5-5"])
+  })
+
   test.each(cases)("#given a recovery pause whose input can no longer be sent, on %s #when it ends #then the parent gets one ERROR with the engine's text and the task stops", async (_name, resumed, output) => {
     // given
     const sessionID = `ses_unsendable_${resumed}_${output}`

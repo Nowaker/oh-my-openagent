@@ -69,6 +69,10 @@ export function extractErrorStatusCode(error: unknown): number | undefined {
     if (typeof val === "number" && val >= 100 && val < 600) return val
   }
 
+  // OpenCode's APIError keeps it in its data.
+  const data = error["data"]
+  if (isRecord(data) && typeof data.statusCode === "number") return data.statusCode
+
   const statusVal = (error as Record<string, unknown>)["status"]
   if (typeof statusVal === "string") {
     const parsed = parseInt(statusVal, 10)

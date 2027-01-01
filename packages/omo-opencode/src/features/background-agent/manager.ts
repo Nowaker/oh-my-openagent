@@ -3146,7 +3146,7 @@ The fallback retry session is now created and can be inspected directly.
       if (errorName === "UnknownError" && (!errorMessage || errorMessage === errorName) &&
         this.parentWakeNotifier.hasRecentRunReplyDispatch(sessionID)) return
 
-      const errorInfo = { name: errorName, message: errorMessage }
+      const errorInfo = { name: errorName, message: errorMessage, statusCode: extractErrorStatusCode(errorObj) }
       void this.handleSessionErrorEvent({
         event,
         errorInfo,
