@@ -26,6 +26,14 @@ export type ToolRegistryResult = {
   taskSystemEnabled: boolean
 }
 
+/**
+ * They change nothing. The opencode fork reads `readOnly` when a person stops the turn: it stops such a call, and lets any
+ * other one that is already executing finish in the background.
+ */
+const LOOKUP_TOOLS: ReadonlySet<string> = new Set([
+  "glob", "grep", "session_list", "session_read", "session_search", "session_info", "look_at", "background_output",
+])
+
 export function createToolRegistry(args: {
   ctx: PluginContext
   pluginConfig: OhMyOpenCodeConfig
@@ -81,8 +89,9 @@ export function createToolRegistry(args: {
     teamToolCount,
   })
 
-  for (const toolDefinition of Object.values(allTools)) {
+  for (const [name, toolDefinition] of Object.entries(allTools)) {
     normalizeToolArgSchemas(toolDefinition)
+    if (LOOKUP_TOOLS.has(name)) Object.assign(toolDefinition, { readOnly: true })
   }
 
   const filteredTools: ToolsRecord = filterDisabledTools(allTools, pluginConfig.disabled_tools)

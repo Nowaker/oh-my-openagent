@@ -24,6 +24,7 @@ const RunningJobSchema = z.object({
   agent: z.string().optional(),
   prompt: z.string().optional(),
   command: z.string().optional(),
+  tool: z.string().optional(),
   timeoutMs: z.number().optional(),
   outputPath: z.string().optional(),
   survivesRestart: z.literal(true).optional(),

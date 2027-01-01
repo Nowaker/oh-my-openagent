@@ -23,7 +23,7 @@ type PluginEvent = { type: string; properties?: unknown }
 
 /**
  * Tracks the bash commands the opencode fork runs in the background (`bash run_in_background`, or a foreground command
- * moved there at its timeout), so `background_cancel` can stop one and the running-jobs ledger can list them. The exit
+ * moved there at its timeout) and the calls of other tools it moved there, so `background_cancel` can stop one and the running-jobs ledger can list them. The exit
  * notice itself comes from the host's plugin (Vibeterm's opencode-vibeterm-spawn-plugin), not from OMO.
  */
 export class BashBackgroundManager {
@@ -65,14 +65,17 @@ export class BashBackgroundManager {
     return this.running.has(id) || this.exited.has(id)
   }
 
-  /** Every background command still running, across sessions. */
+  /** Every background command and moved call still running, across sessions. */
   listAll(): BashBackgroundRecord[] {
     return this.live()
   }
 
-  /** The session's background commands that are still running, oldest first. */
+  /**
+   * The session's background commands that are still running, oldest first. A moved call is not one: the model did not
+   * start it as a background job, and it may be in the middle of changing something.
+   */
   list(sessionID: string): BashBackgroundRecord[] {
-    return this.live().filter((record) => record.sessionID === sessionID)
+    return this.live().filter((record) => record.sessionID === sessionID && record.tool === undefined)
   }
 
   async stop(id: string, sessionID: string): Promise<boolean> {
@@ -100,7 +103,7 @@ export class BashBackgroundManager {
   }
 
   forgetSession(sessionID: string): void {
-    for (const record of this.list(sessionID)) this.running.delete(record.id)
+    for (const record of this.live()) if (record.sessionID === sessionID) this.running.delete(record.id)
   }
 }
 
