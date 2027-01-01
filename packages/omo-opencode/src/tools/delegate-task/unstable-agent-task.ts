@@ -36,6 +36,7 @@ export async function executeUnstableAgentTask(
   systemContent: string | undefined,
   actualModel: string | undefined,
   fallbackChain?: FallbackEntry[],
+  followedFrom?: string,
 ): Promise<string> {
   const { manager, client, syncPollTimeoutMs, sisyphusAgentConfig } = executorCtx
   let cleanupReason: string | undefined
@@ -85,6 +86,7 @@ ${buildTaskMetadataBlock({ sessionId: knownSessionID, backgroundTaskId: taskID, 
       parentAgent: parentContext.agent,
       parentTools: getSessionTools(parentContext.sessionID),
       model: categoryModel,
+      followedFrom,
       fallbackChain,
       skills: args.load_skills.length > 0 ? args.load_skills : undefined,
       skillContent: systemContent,

@@ -116,6 +116,8 @@ type ResolvedRoute = {
   note?: string
   /** What the parent runs on, when that was read. */
   parent?: { readonly providerID: string; readonly modelID: string }
+  /** See `LaunchInput`. */
+  followedFrom?: string
 }
 
 /** A new child follows its parent's provider and tier (`../../shared/provider-inheritance`). */
@@ -262,7 +264,7 @@ export function createCallOmoAgent(
       const pick = args.session_id
         ? undefined
         : await resolveTaskModelPick(toolCtx, { kind: "agent", name: normalizedAgent }, ctx.client)
-      const { model: resolvedModel, fallbackChain, note, parent } = await placeNew(
+      const { model: resolvedModel, fallbackChain, note, parent, followedFrom } = await placeNew(
         ctx.client,
         toolCtx,
         normalizedAgent,
@@ -275,7 +277,7 @@ export function createCallOmoAgent(
 
       if (args.run_in_background) {
         return noted(
-          await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel, parent),
+          await executeBackground(args, toolCtx, backgroundManager, ctx.client, fallbackChain, resolvedModel, parent, followedFrom),
         )
       }
 

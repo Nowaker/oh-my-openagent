@@ -11,7 +11,7 @@ import {
   selectFallbackProvider,
 } from "../../shared/model-error-classifier"
 import { engineLists, isInheritedRoute, listedByEngine } from "../../shared/engine-models"
-import { inheritProviderFallbackChain } from "../../shared/provider-inheritance"
+import { inheritProviderFallbackChain, loanerTier, plainProvider } from "../../shared/provider-inheritance"
 import { getCurrentModel } from "../../shared/session-model-state"
 import { transformModelForProvider } from "../../shared/provider-model-id-transform"
 import { abortWithTimeout } from "./abort-with-timeout"
@@ -266,6 +266,8 @@ export async function tryFallbackRetry(args: {
     parentSessionId: task.parentSessionId,
     parentMessageId: task.parentMessageId,
     parentModel,
+    followedFrom:
+      nextFallback.inheritedTier !== undefined && loanerTier(providerID) === nextFallback.inheritedTier ? plainProvider(providerID) : undefined,
     parentAgent: task.parentAgent,
     parentTools: task.parentTools,
     teamRunId: task.teamRunId,

@@ -59,7 +59,8 @@ function continueSessionSetup(args: {
 
       registerBackgroundSessionContext({
         sessionId,
-        fallbackChain: args.fallbackChain,
+        // Its own by now: a child that waited for a slot is placed again when it starts.
+        fallbackChain: updated.fallbackChain ?? args.fallbackChain,
         category: args.category,
         modelFallbackControllerAccessor: args.modelFallbackControllerAccessor,
       })
@@ -110,6 +111,7 @@ export async function executeBackgroundTask(
   categoryModel: DelegatedModelConfig | undefined,
   systemContent: string | undefined,
   fallbackChain?: FallbackEntry[],
+  followedFrom?: string,
 ): Promise<string> {
   const { manager } = executorCtx
 
@@ -128,6 +130,7 @@ export async function executeBackgroundTask(
       parentAgent: parentContext.agent,
       parentTools: getSessionTools(parentContext.sessionID),
       model: categoryModel,
+      followedFrom,
       fallbackChain,
       skills: args.load_skills.length > 0 ? args.load_skills : undefined,
       skillContent: systemContent,
@@ -183,13 +186,13 @@ export async function executeBackgroundTask(
     if (sessionId) {
       registerBackgroundSessionContext({
         sessionId,
-        fallbackChain,
+        fallbackChain: updatedTask?.fallbackChain ?? fallbackChain,
         category: args.category,
         modelFallbackControllerAccessor: executorCtx.modelFallbackControllerAccessor,
       })
     }
 
-    const resolvedModel = resolveMetadataModel(categoryModel, parentContext.model)
+    const resolvedModel = resolveMetadataModel(updatedTask?.model ?? categoryModel, parentContext.model)
     const metadata = {
       prompt: args.prompt,
       agent: task.agent,

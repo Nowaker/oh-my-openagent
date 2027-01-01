@@ -94,6 +94,7 @@ describe("call_omo_agent under a parent on a loaner tier", () => {
   test("moves the agent's GPT model to the same tier", async () => {
     const launched = await launchExplore(parent, "openai/gpt-6-luna-fast")
     expect(launched.model).toEqual({ providerID: "openai-unrestricted", modelID: "gpt-6-luna-fast" })
+    expect(launched.followedFrom).toBe("openai")
     expect(String(lastResult)).not.toContain("openai/gpt-6-luna-fast")
   })
 

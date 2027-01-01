@@ -169,6 +169,8 @@ export interface LaunchInput {
   parentAgent?: string
   parentTools?: Record<string, boolean>
   model?: DelegatedModelConfig
+  /** The provider `model` had before it followed the parent onto a loaner tier; absent when somebody chose the one it has. */
+  followedFrom?: string
   /** Fallback chain for runtime retry on model errors */
   fallbackChain?: FallbackEntry[]
   isUnstableAgent?: boolean
@@ -200,9 +202,13 @@ export interface ResumeInput {
   parentAgent?: string
   parentTools?: Record<string, boolean>
   wake?: BackgroundTaskWake
-  /** Where this run and its fallbacks go, asked once the continuation is accepted; without a model the child keeps its own. */
+  /**
+   * Where this run and its fallbacks go under a parent on `parent`; without a model the child keeps its own. Asked once the
+   * continuation is accepted, and again when it starts if it had to wait for a slot and its parent runs elsewhere by then.
+   */
   readonly place?: (
     child: Pick<BackgroundTask, "agent" | "category" | "model" | "fallbackChain">,
+    parent: ResumeInput["parentModel"],
   ) => Promise<Pick<BackgroundTask, "model" | "fallbackChain"> | undefined>
   readonly offerHandoff?: (reserve: () => import("./resume-handoff").ResumeHandoff | undefined) => void
 }

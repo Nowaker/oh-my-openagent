@@ -18,7 +18,9 @@
   - a child whose session, first message or pick record cannot be read stays where it is, and so does one whose parent's model cannot be read. The result says so; its fallbacks don't stay;
   - a notice runs one turn on the model stored with the session (see the notice gap below);
   - a child whose turn already runs finishes it where it was put, also when its parent leaves the tier meanwhile;
-  - for now, so does a child that still waits for a slot. It will be placed when it starts (own commit, planned for a later version).
+- A child that waits for a slot is placed again when it gets one, if its parent runs on another provider by then (`features/background-agent/waiting-child-placement.ts`): a new child, a fallback retry and a queued continuation alike, off a tier and onto one, with its fallbacks. `followedFrom` in its launch names the provider it had before it followed its parent, so a model somebody picked or configured stays. Its new provider has its own slots: the child gives the old one back and waits there, and the question is asked again at that one. Two cases, confirmed on Jan 1:
+  - a model a person picked stays with the child, also when the parent moves to cybersec or restricted accounts meanwhile, though a child launched under such a parent takes no pick;
+  - a child without a model of its own stays on the plain provider of the engine's default while it waits, also when its parent moves onto a tier. Towards plain is the right side to err on.
 - A continued child keeps the model and effort of its last turn, also one of `call_omo_agent`; this rule decides only its provider.
 - A model the running engine does not list under the tier stays plain. The log and the start result say so.
 - A continued child follows its parent both ways. It stays if the tier of its stored session model differs from the tier of its first message, because then someone else moved it; if its configured pin names its tier; or if its session or first message cannot be read, which the result says.

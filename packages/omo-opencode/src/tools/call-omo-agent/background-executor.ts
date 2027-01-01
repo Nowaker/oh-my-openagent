@@ -26,6 +26,7 @@ export async function executeBackground(
   fallbackChain?: FallbackEntry[],
   model?: DelegatedModelConfig,
   parent?: { readonly providerID: string; readonly modelID: string },
+  followedFrom?: string,
 ): Promise<string> {
   try {
     const messageDir = getMessageDir(toolContext.sessionID)
@@ -55,6 +56,7 @@ export async function executeBackground(
       ...(parentModel ? { parentModel: { providerID: parentModel.providerID, modelID: parentModel.modelID } } : {}),
       parentTools: getSessionTools(toolContext.sessionID),
       model,
+      followedFrom,
       fallbackChain,
     })
 

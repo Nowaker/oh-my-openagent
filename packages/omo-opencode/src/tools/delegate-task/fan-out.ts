@@ -38,6 +38,7 @@ export async function executeFanOut(
   categoryModel: DelegatedModelConfig | undefined,
   systemContent: string | undefined,
   fallbackChain?: FallbackEntry[],
+  followedFrom?: string,
 ): Promise<string> {
   const items = args.items ?? []
   const slices = partitionItems(items, args.split)
@@ -66,6 +67,7 @@ export async function executeFanOut(
       categoryModel,
       systemContent,
       fallbackChain,
+      followedFrom,
     )
   })
   const outputs = await Promise.all(launches)

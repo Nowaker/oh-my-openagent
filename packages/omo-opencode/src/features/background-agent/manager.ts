@@ -48,6 +48,7 @@ import { getTaskToastManager } from "../task-toast-manager"
 import { abortWithTimeout } from "./abort-with-timeout"
 import {
   bindAttemptSession,
+  changePendingModel,
   ensureCurrentAttempt,
   finalizeAttempt,
   findAttemptBySession,
@@ -91,6 +92,7 @@ import { ParentHistoryChanges } from "./parent-wake-history-changes"
 import { terminalRunIDs } from "./parent-wake-run-notice"
 import { endedItem, resultStartsTurn, runningItem, type BackgroundItem } from "./background-items"
 import { TaskResultTracker } from "./task-result-tracker"
+import { movedParent, placeWaitingChild } from "./waiting-child-placement"
 import { ParentWakeNotifier, type ParentWakePromptContext, type UndeliveredParentWake } from "./parent-wake-notifier"
 import { isFailureParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { registerManagerForCleanup, unregisterManagerForCleanup } from "./process-cleanup"
@@ -1087,12 +1089,10 @@ export class BackgroundManager {
     this.processingKeys.add(key)
 
     try {
-      const queue = this.queuesByKey.get(key)
-      while (!this.shutdownTriggered && queue && queue.length > 0) {
-        const item = queue.shift()
-        if (!item) {
-          continue
-        }
+      while (!this.shutdownTriggered) {
+        // Looked up for every item: a cancel that empties the queue takes it out of the map, and the next launch makes another.
+        const item = this.queuesByKey.get(key)?.shift()
+        if (!item) break
 
         try {
           await this.concurrencyManager.acquire(item.rawConcurrencyKey ?? key, item.task.id)
@@ -1103,6 +1103,15 @@ export class BackgroundManager {
             continue
           }
           throw error
+        }
+
+        const isPending = () => !this.shutdownTriggered && item.task.status === "pending"
+        if (isPending() && movedParent(item.input)) {
+          const input = await placeWaitingChild(this.client, item.input)
+          if (isPending() && this.requeueUnderNewModel(item, input, key)) {
+            this.concurrencyManager.release(key)
+            continue
+          }
         }
 
         if (this.shutdownTriggered) {
@@ -1168,6 +1177,26 @@ export class BackgroundManager {
     } finally {
       this.processingKeys.delete(key)
     }
+  }
+
+  /** Gives a waiting child its new placement. True when that needs a slot of another model, for which it then waits. */
+  private requeueUnderNewModel(item: QueueItem, input: LaunchInput, key: string): boolean {
+    const { task } = item
+    item.input = input
+    item.rawConcurrencyKey = this.getRawConcurrencyKeyFromInput(input)
+    if (input.model !== task.model) changePendingModel(task, input.model)
+    task.parentModel = input.parentModel
+    task.fallbackChain = input.fallbackChain
+    const newKey = this.concurrencyManager.getConcurrencyKey(item.rawConcurrencyKey)
+    log("[background-agent] Waiting task placed again, its parent runs on another provider now:", {
+      taskId: task.id, parent: input.parentModel?.providerID, model: item.rawConcurrencyKey, moved: newKey !== key,
+    })
+    if (newKey === key) return false
+    const queue = this.queuesByKey.get(newKey) ?? []
+    queue.push(item)
+    this.queuesByKey.set(newKey, queue)
+    void this.processKey(newKey)
+    return true
   }
 
   private async startTask(item: QueueItem): Promise<void> {
@@ -2171,8 +2200,9 @@ export class BackgroundManager {
         includeTeamToolDenylist: existingTask.teamRunId === undefined,
       }),
     }
+    const { sessionId } = existingTask
     const runId = crypto.randomUUID()
-    const placed = await input.place?.(existingTask)
+    const placed = await input.place?.(existingTask, input.parentModel)
     // The slot follows the model: a child moved to another provider waits with that provider's children.
     const route = placed && {
       ...placed,
@@ -2253,18 +2283,41 @@ export class BackgroundManager {
       status: "queued",
     })
     this.updateBackgroundTaskMarker(existingTask.parentSessionId)
-    admission
-      .then(async () => {
-        if (this.shutdownTriggered || existingTask.status !== "pending" || existingTask.pendingResume !== resumeToken) {
-          this.concurrencyManager.release(concurrencyKey)
-          return
+    const waits = () => !this.shutdownTriggered && existingTask.status === "pending" && existingTask.pendingResume === resumeToken
+    const start = async (input: ResumeInput, key: string, generation: string | undefined): Promise<void> => {
+      if (!waits()) return this.concurrencyManager.release(key)
+      const parentModel = input.place && movedParent(input)
+      if (!parentModel) {
+        await this.startResumedTask(existingTask, input, resumeSnapshot, key, { resumeTools, resumeGeneration: generation, recovered })
+        return
+      }
+      let newGeneration = generation
+      try {
+        const placed = await input.place?.(existingTask, parentModel)
+        if (waits() && placed) {
+          existingTask.fallbackChain = placed.fallbackChain
+          if (placed.model) {
+            changePendingModel(existingTask, placed.model)
+            existingTask.concurrencyGroup = this.getRawConcurrencyKeyFromTask(existingTask)
+          }
+          // Its record names the old route. Writing it again makes a new generation, which the start has to know.
+          await this.taskRecovery.persist(existingTask, resumeTools, existingTask.cwd ?? this.directory)
+          newGeneration = this.taskRecovery.generation(sessionId)
         }
-        await this.startResumedTask(existingTask, input, resumeSnapshot, concurrencyKey, {
-          resumeTools,
-          resumeGeneration,
-          recovered,
-        })
-      })
+      } catch (error) {
+        this.concurrencyManager.release(key)
+        throw error
+      }
+      const newKey = this.concurrencyManager.getConcurrencyKey(existingTask.concurrencyGroup ?? existingTask.agent)
+      if (waits() && newKey !== key) {
+        this.concurrencyManager.release(key)
+        await this.concurrencyManager.acquire(newKey, existingTask.id)
+        return start({ ...input, parentModel }, newKey, newGeneration)
+      }
+      return start({ ...input, parentModel }, key, newGeneration)
+    }
+    admission
+      .then(() => start(input, concurrencyKey, resumeGeneration))
       .catch((error: unknown) => {
         this.logger("[background-agent] Queued resume was not admitted:", {
           taskId: existingTask.id,
