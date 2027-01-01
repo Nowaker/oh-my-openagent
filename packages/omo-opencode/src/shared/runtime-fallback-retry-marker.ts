@@ -21,7 +21,7 @@ export function hasRuntimeFallbackRetryMarker(text: string): boolean {
 }
 
 export function createRuntimeFallbackRetryTextPart(text: string) {
-  const part = createInternalAgentContinuationTextPart(text)
+  const part = createInternalAgentContinuationTextPart(text, "runtime-fallback")
   return {
     ...part,
     text: `${part.text}\n${OMO_RUNTIME_FALLBACK_RETRY_MARKER}`,

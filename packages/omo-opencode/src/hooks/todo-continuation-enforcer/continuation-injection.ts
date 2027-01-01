@@ -270,7 +270,7 @@ ${todoList}`
           ...(launchModel ? { model: launchModel } : {}),
           ...(launchVariant ? { variant: launchVariant } : {}),
           ...(inheritedTools ? { tools: inheritedTools } : {}),
-          parts: [createInternalAgentContinuationTextPart(prompt)],
+          parts: [createInternalAgentContinuationTextPart(prompt, "todo-continuation")],
         },
         query: { directory: ctx.directory },
       },
