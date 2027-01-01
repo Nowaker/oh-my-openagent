@@ -88,7 +88,8 @@ export function createChatMessageHandler(ctx: PluginInput, config: PluginConfig,
     const result = await executeUserPromptSubmitHooks(userPromptCtx, claudeConfig, extendedConfig)
 
     if (result.block) {
-      throw new Error(result.reason ?? "Hook blocked the prompt")
+      // A deliberate refusal of this one prompt: OpenCode shows the reason to whoever sent it instead of a generic error.
+      throw Object.assign(new Error(result.reason ?? "Hook blocked the prompt"), { promptRefusal: true })
     }
 
     const interruptStateAfterHooks = sessionInterruptState.get(input.sessionID)

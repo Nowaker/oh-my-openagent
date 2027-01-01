@@ -16,6 +16,8 @@ type NoHephaestusNonGptHookOptions = {
 
 class HephaestusRequiresGptError extends Error {
   override readonly name = "HephaestusRequiresGptError"
+  // A deliberate refusal of this one prompt: OpenCode shows the message to whoever sent it instead of a generic error.
+  readonly promptRefusal = true
 
   constructor(modelID: string) {
     super(`Hephaestus requires a GPT-family model (got ${modelID}). Use Sisyphus for non-GPT models.`)
