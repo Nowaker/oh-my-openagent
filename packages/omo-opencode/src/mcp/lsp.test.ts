@@ -294,19 +294,21 @@ describe("createLspMcpConfig", () => {
     expectPathSuffix(config.environment?.LSP_TOOLS_MCP_INSTALL_DECISIONS, ["opencode", "lsp-install-decisions.json"])
   })
 
-  it("passes the daemon's memory check command on only when the environment names one", () => {
-    const name = "OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND"
-    const previous = process.env[name]
-    try {
-      delete process.env[name]
-      expect(createLspMcpConfig().environment).not.toHaveProperty(name)
-      process.env[name] = "/opt/memory-check"
-      expect(createLspMcpConfig().environment?.[name]).toBe("/opt/memory-check")
-    } finally {
-      if (previous === undefined) delete process.env[name]
-      else process.env[name] = previous
-    }
-  })
+  it.each(["OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND", "OMO_LSP_DAEMON_CHECK_COMMAND_PREFIX"])(
+    "passes %s on only when the environment has it",
+    (name) => {
+      const previous = process.env[name]
+      try {
+        delete process.env[name]
+        expect(createLspMcpConfig().environment).not.toHaveProperty(name)
+        process.env[name] = "/opt/memory-check"
+        expect(createLspMcpConfig().environment?.[name]).toBe("/opt/memory-check")
+      } finally {
+        if (previous === undefined) delete process.env[name]
+        else process.env[name] = previous
+      }
+    },
+  )
 
   it("matches user config path suffixes across POSIX and Windows separators", () => {
     // given

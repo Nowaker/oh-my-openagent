@@ -15,16 +15,21 @@ import {
 
 const projects = createTypescriptProjects("lsp-known-program-")
 let previousPath: string | undefined
+let previousMemoryLimit: string | undefined
 
 beforeEach(() => {
   previousPath = process.env["PATH"]
   process.env["PATH"] = ""
+  previousMemoryLimit = process.env["GOMEMLIMIT"]
+  delete process.env["GOMEMLIMIT"]
   __resetServerBinaryResolutionCacheForTests()
 })
 
 afterEach(() => {
   if (previousPath === undefined) delete process.env["PATH"]
   else process.env["PATH"] = previousPath
+  if (previousMemoryLimit === undefined) delete process.env["GOMEMLIMIT"]
+  else process.env["GOMEMLIMIT"] = previousMemoryLimit
   projects.cleanup()
   __resetServerBinaryResolutionCacheForTests()
 })
@@ -117,5 +122,34 @@ describe.skipIf(process.platform === "win32")("which servers may be ended withou
     const server = resolved(root)
     expect(server.leavesNothingHalfWritten).toBeUndefined()
     expect(server.settings).toBeUndefined()
+  })
+})
+
+describe.skipIf(process.platform === "win32")("the memory limit of TypeScript 7's server", () => {
+  it("#given nothing configured #when resolved #then only TypeScript 7's own server gets one", () => {
+    const native = projects.makeProject()
+    installTypescript7(native)
+    expect(resolved(native).env).toEqual({ GOMEMLIMIT: "3GiB" })
+
+    const other = projects.makeProject()
+    installTypescriptServer(other)
+    expect(resolved(other).env).toBeUndefined()
+  })
+
+  it("#given a limit in the daemon's own environment #when resolved #then that one stays", () => {
+    process.env["GOMEMLIMIT"] = "8GiB"
+    const root = projects.makeProject()
+    installTypescript7(root)
+    expect(resolved(root).env).toBeUndefined()
+  })
+
+  it.each([
+    ["the environment", { env: { GOMEMLIMIT: "6GiB" } }, { GOMEMLIMIT: "6GiB" }],
+    ["options", { initialization: { userPreferences: {} } }, undefined],
+  ])("#given %s of the user's own #when resolved #then nothing is added", (_name, entry, env) => {
+    const root = projects.makeProject()
+    installTypescript7(root)
+    configure(contextFor(root).userConfigPath, entry)
+    expect(resolved(root).env).toEqual(env)
   })
 })

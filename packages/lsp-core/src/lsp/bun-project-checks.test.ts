@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { parseBunCheckOutput, parseBunLintJson } from "./bun-command-output.js"
+import { parseBunCheckReport, parseBunLintJson } from "./bun-command-output.js"
 import {
   __resetBunCommandProbeCacheForTests,
   bunHasCommand,
   findBunProjectRoot,
+  probeBunCommand,
   projectShadowsBunCommand,
   resolveBunProjectCommand,
 } from "./bun-project-checks.js"
@@ -112,6 +113,21 @@ describe("bunHasCommand", () => {
     writeFileSync(release, "")
   }, 30_000)
 
+  it("#given a caller that leaves during a probe #when it leaves #then the probe ends, and the next one answers and is remembered", async () => {
+    const release = join(createProject({}), "release")
+    const bun = createFakeBun({ commands: ["check"], hangHelpUntil: release, wrapperForks: true })
+    const caller = new AbortController()
+    const left = probeBunCommand(bun.path, "check", { signal: caller.signal })
+    caller.abort()
+    expect(await left).toBeUndefined()
+
+    writeFileSync(release, "")
+    const { signal } = new AbortController()
+    expect(await probeBunCommand(bun.path, "check", { signal })).toBe(true)
+    expect(await probeBunCommand(bun.path, "check", { signal })).toBe(true)
+    expect(bun.calls()).toHaveLength(1)
+  })
+
   it("#given the bun binary is replaced in place #when probed again #then the new binary is probed", async () => {
     const bun = createFakeBun({ commands: ["check"] })
     expect(await bunHasCommand(bun.path, "lint")).toBe(false)
@@ -141,7 +157,7 @@ describe("resolveBunProjectCommand", () => {
 describe("bun command output", () => {
   it("#given tsc-style bun check output #when parsed #then diagnostics carry file, 0-based position, code and continuation lines", () => {
     const cwd = createProject({})
-    const parsed = parseBunCheckOutput(
+    const { diagnostics: parsed } = parseBunCheckReport(
       "src/x.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.\n  The expected type comes from here.\n",
       cwd,
     )

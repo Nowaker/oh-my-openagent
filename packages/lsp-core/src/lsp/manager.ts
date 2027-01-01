@@ -8,10 +8,11 @@ import {
   IDLE_TIMEOUT_MS,
   INIT_TIMEOUT_MS,
   MAX_RESIDENT_CLIENTS,
+  OUT_OF_MEMORY_PAUSE_MS,
   REAPER_INTERVAL_MS,
   RECENTLY_USED_MS,
 } from "./constants.js"
-import { LspClientRespawnBudgetExceededError } from "./errors.js"
+import { LspClientRespawnBudgetExceededError, LspStartRefusedError } from "./errors.js"
 import { groupMemoryMb } from "./group-memory.js"
 import {
   type MemoryCheck,
@@ -78,6 +79,8 @@ export class LspManager {
   /** In-flight stops per key; getClient awaits these instead of spawning a duplicate client. */
   private readonly pendingStops = new Map<string, Promise<void>>()
   private readonly respawnBudgets = new Map<string, RespawnBudget>()
+  /** When the last server of a key ran out of memory. */
+  private readonly outOfMemoryAt = new Map<string, number>()
   private readonly stopReaper: () => void
   private signalDisposer: (() => void) | null = null
   private disposed = false
@@ -118,10 +121,13 @@ export class LspManager {
   /**
    * Deletes-then-stops with a tombstone: the pending stop is recorded so a concurrent getClient
    * for the same key awaits it instead of spawning a duplicate client while the old one lingers
-   * (production stops reach ~21s). The tombstone removes itself once the stop settles.
+   * (production stops reach ~21s). The tombstone removes itself once the stop settles, which is
+   * also when the server's last words are in.
    */
   private tombstoneStop(key: string, client: LspClient, killed: boolean): Promise<void> {
-    const stop = stopClientBestEffort(client, killed)
+    const stop = stopClientBestEffort(client, killed).then(() => {
+      if (client.ranOutOfMemory()) this.outOfMemoryAt.set(key, this.now())
+    })
     this.pendingStops.set(key, stop)
     void stop.finally(() => {
       if (this.pendingStops.get(key) === stop) {
@@ -142,6 +148,19 @@ export class LspManager {
 
   private markHealthyGeneration(key: string): void {
     this.respawnBudgets.delete(key)
+  }
+
+  private ensureNotOutOfMemory(key: string, root: string, serverId: string): void {
+    const at = this.outOfMemoryAt.get(key)
+    if (at === undefined) return
+    const remainingMs = at + OUT_OF_MEMORY_PAUSE_MS - this.now()
+    if (remainingMs > 0) {
+      throw new LspStartRefusedError(
+        `LSP server ${serverId} ran out of memory on ${root}, so it is not started again for that project yet. ` +
+          `It can start again in ${Math.ceil(remainingMs / 60_000)} min.`,
+      )
+    }
+    this.outOfMemoryAt.delete(key)
   }
 
   /** Throws while the respawn budget is spent and the cooldown has not elapsed. */
@@ -300,6 +319,7 @@ export class LspManager {
         continue
       }
       if (managed === undefined) {
+        this.ensureNotOutOfMemory(key, root, server.id)
         if (!admission.mayStart()) {
           await admission.step()
           // The pool may have changed meanwhile, so it is looked at again before anything starts or is refused.
@@ -412,6 +432,7 @@ export class LspManager {
     const tombstonedStops = [...this.pendingStops.values()]
     this.clients.clear()
     this.respawnBudgets.clear()
+    this.outOfMemoryAt.clear()
     await Promise.allSettled([...stopPromises, ...tombstonedStops])
     this.pendingStops.clear()
   }

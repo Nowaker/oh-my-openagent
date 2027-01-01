@@ -69,7 +69,7 @@ The shared daemon runtime itself is configured only through `OMO_LSP_DAEMON_DIR`
 
 `OMO_LSP_DAEMON_MEMORY_CHECK_COMMAND` (optional) names one executable that decides whether there is memory for a new process. The daemon reads it when it starts, so a changed value applies from its next start.
 
-- It is asked before a language server starts and before a directory's `bun check`, with the workspace root and then the command about to start as arguments, for example `<executable> /project /project/node_modules/.bin/tsc --lsp --stdio`.
+- It is asked before a language server starts and before `bun check`, for a directory or for single files, with the workspace root and then the command about to start as arguments, for example `<executable> /project /project/node_modules/.bin/tsc --lsp --stdio`.
 - Exit code 75 with a reason on stdout refuses the start: diagnostics answer `Not confirmed clean: <reason>`, other tools fail with the reason. Any other exit code, no reason, more than 4 KB of output, no answer within 10 seconds, or a missing executable allows it. One that is too slow or too talkative is ended together with everything it started.
 - When a directory's files need several servers and only some may start, the files of the others are listed as `Not checked: <n> files, <reason>`. They count neither as clean nor as files with errors.
 - A server that is already running keeps answering and is not asked about.
@@ -79,6 +79,26 @@ The shared daemon runtime itself is configured only through `OMO_LSP_DAEMON_DIR`
 - Starts that need the check are decided one after the other, each within 12 seconds of its call; later it is refused. A server that is already running answers without waiting for any of that.
 
 TypeScript servers download no types of their own accord: automatic type acquisition is off for typescript-language-server and for TypeScript 7's own server, unless a config file changes how the server is started.
+
+TypeScript 7's own server is started with `GOMEMLIMIT=3GiB`, unless the daemon's environment already has a `GOMEMLIMIT` or a config file changes how the server is started. Measured on a project that takes 2.9 GB just to load, on Linux:
+
+| `GOMEMLIMIT` | Peak after edits | After 2 minutes idle | Checking 5 files again after an edit |
+| --- | --- | --- | --- |
+| none | 4.6-5.6 GB | 3.9-5.6 GB | 3.5-7.8 s, one file up to 2.7 s |
+| `3GiB` | 3.8-3.9 GB | 3.0 GB | 12-17 s, one file up to 6.5 s |
+
+It is a target and not a cap, so the server can take more for a while. A project that needs more than 3 GB just to load gets slower still: set a higher `GOMEMLIMIT` for it, in the daemon's environment or as `env` of the `typescript` server in a config file. With a config file the server also loses the other defaults, so it may download missing types again and is never ended for lack of memory.
+
+In a Bun project, diagnostics on a single `.ts`, `.tsx`, `.mts` or `.cts` file come from `bun check` and start no language server:
+
+- One run at a time per daemon. Calls that arrive during a run go into the next one together, project by project.
+- It is always Bun's own type checker (`--no-script`), and it checks the file even where the configuration sets `noCheck` or, for a declaration file, `skipLibCheck`.
+- A run is ended after 12 seconds and a call answered after 20 at the latest. Whatever runs for a call, the memory check included, ends with its last caller or with the daemon.
+- `No diagnostics found` needs three things: a first run without imports whose count shows that this file is checked, a full run in whose output every line is known and fits the exit code, and a file that is still the same afterwards. One that was edited meanwhile is checked once more.
+- Everything else answers `Not confirmed clean: <reason>`: a refused start, a time limit, a syntax error in an imported file, an error in the project's configuration, or `@ts-nocheck` in the file.
+- After a refusal or a time limit the answer names the command to run instead, `bun check --no-script <file>`. `OMO_LSP_DAEMON_CHECK_COMMAND_PREFIX` (optional) is put in front of it, for example a command that waits until the machine has room. The daemon reads it when it starts.
+
+A language server that reported running out of memory is not started again for the same project within the hour.
 
 Examples:
 
