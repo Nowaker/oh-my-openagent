@@ -245,7 +245,7 @@
         "config.migrate"
       ],
       "cells": [
-        "`config.migrate({ dry_run? })`: with `dry_run`, the transform, the backup move plan and the conflicts; without, what was applied",
+        "`config.migrate({ dry_run? })`: with `dry_run`, the names of the settings, the backup move plan and the conflicts; without, what was applied",
         "`config migrate [--dry-run] [--json]`",
         "**no**",
         "Planned (OC1a)",
