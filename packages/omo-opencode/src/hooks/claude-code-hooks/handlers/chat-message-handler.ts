@@ -1,14 +1,17 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { loadClaudeHooksConfig } from "../config"
-import { loadPluginExtendedConfig } from "../config-loader"
 import { executeUserPromptSubmitHooks, type MessagePart, type UserPromptSubmitContext } from "../user-prompt-submit"
 import type { PluginConfig } from "../types"
 import type { ContextCollector } from "../../../features/context-injector"
 import { isHookDisabled, log } from "../../../shared"
-import { appendTranscriptEntry } from "../transcript"
+import { TranscriptRecording } from "../transcript-recording"
 import { sessionFirstMessageProcessed, sessionInterruptState } from "../session-hook-state"
 
-export function createChatMessageHandler(ctx: PluginInput, config: PluginConfig, contextCollector?: ContextCollector) {
+export function createChatMessageHandler(
+  ctx: PluginInput,
+  config: PluginConfig,
+  contextCollector?: ContextCollector,
+  recording = new TranscriptRecording(config),
+) {
   return async (
     input: {
       sessionID: string
@@ -29,17 +32,12 @@ export function createChatMessageHandler(ctx: PluginInput, config: PluginConfig,
       return
     }
 
-    const claudeConfig = await loadClaudeHooksConfig()
-    const extendedConfig = await loadPluginExtendedConfig()
-
     const textParts = output.parts.filter((p) => p.type === "text" && p.text)
     const prompt = textParts.map((p) => p.text ?? "").join("\n")
 
-    appendTranscriptEntry(input.sessionID, {
-      type: "user",
-      timestamp: new Date().toISOString(),
-      content: prompt,
-    })
+    const dispatch = !isHookDisabled(config, "UserPromptSubmit")
+    recording.recordHookTranscript({ sessionId: input.sessionID, entry: { type: "user", content: prompt } }, dispatch)
+    const configs = dispatch ? await recording.loadHookConfigs() : undefined
 
     const messageParts: MessagePart[] = textParts.map((p) => ({
       ...p,
@@ -73,7 +71,7 @@ export function createChatMessageHandler(ctx: PluginInput, config: PluginConfig,
     const isFirstMessage = !sessionFirstMessageProcessed.has(input.sessionID)
     sessionFirstMessageProcessed.add(input.sessionID)
 
-    if (isHookDisabled(config, "UserPromptSubmit")) {
+    if (!configs) {
       return
     }
 
@@ -85,7 +83,7 @@ export function createChatMessageHandler(ctx: PluginInput, config: PluginConfig,
       cwd: ctx.directory,
     }
 
-    const result = await executeUserPromptSubmitHooks(userPromptCtx, claudeConfig, extendedConfig)
+    const result = await executeUserPromptSubmitHooks(userPromptCtx, configs.claudeConfig, configs.extendedConfig)
 
     if (result.block) {
       // A deliberate refusal of this one prompt: OpenCode shows the reason to whoever sent it instead of a generic error.
