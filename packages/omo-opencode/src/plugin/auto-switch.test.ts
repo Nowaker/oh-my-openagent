@@ -124,7 +124,8 @@ test.each(["medium", "high", "xhigh", "max"])(
       expect(await prepareFor(createOwner(), reverse)).toBe("deny")
       expect(
         await prepareFor(api, { ...reverse, source: { ...preferred, variant: variant === "max" ? "xhigh" : "max" } }),
-      ).toBe("deny")
+      ).toBe("allow")
+      expect(await prepareFor(api, { ...reverse, source: { ...preferred, modelID: "gpt-6.1-sol" } })).toBe("deny")
 
       const unqualifiedTarget = { ...source, variant: "max" }
       await register(hephaestus, configuredAgent(unqualifiedTarget))
@@ -139,6 +140,17 @@ test.each(["medium", "high", "xhigh", "max"])(
     }
   },
 )
+
+test.each([null, "low", "medium", "max"])("a session running Sisyphus's registered model at effort %s may switch, onto the exact target only", async (variant) => {
+  const api = createOwner()
+  await api.config?.({ agent: { [source.agent]: configuredAgent(source), [target.agent]: configuredAgent(target) } })
+  const running = { ...source, variant }
+
+  expect(await prepareFor(api, { ...prepare, source: running })).toBe("allow")
+  expect(await prepareFor(api, { ...prepare, source: { ...running, modelID: "claude-opus-5-6" } })).toBe("deny")
+  expect(await prepareFor(api, { ...prepare, source: running, target: { ...target, variant: "medium" } })).toBe("deny")
+  expect(readAutoSwitchContext({ autoSwitch: { version: 1, preferred: running, effective: target } })?.effective).toEqual(target)
+})
 
 test.each([
   ["the pinned versions", "claude-opus-5-6", "gpt-6.2-sol"],
