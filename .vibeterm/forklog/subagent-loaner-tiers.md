@@ -50,6 +50,22 @@ The engine runs a prompt whose text carries OMO's internal marker on the profile
 - A fallback placed on `anthropic-cybersec` or `anthropic-restricted` at launch carries no mark, so a retry can still use it after the parent has left (older than this rule, own follow-up).
 - The recovery record now holds a child's fallbacks. An OMO from before this change refuses a record that has them, so a tab that still runs one cannot take over such a child.
 
+## When the tier has no account left
+
+Measured on 2027-01-01 in an isolated OpenCode (`fc47228218`) with a scripted Meridian, while the parent stays on the tier. No case loops, and no request goes to plain accounts.
+
+- **Meridian is sure that the tier is empty** (503 with `tier_empty`): OpenCode parks the child after that one request, also a foreground child and one that has fallbacks. A background child's parent is told. Once the park is lifted the same step goes out again, and the parent gets the answer. This also holds when OpenCode is killed while the child is parked.
+- **An account's limit first, the empty tier after it** (429 or an unconfirmed 503, then `tier_empty`): the child parks at the first confirmed answer, here on its third request.
+- **Meridian never confirms it** (503 without `tier_empty`, as with a reading that is too old, or a 429 that stays). Without a fallback OpenCode sends the step 6 times in about 70 seconds and gives up. The task ends as an error: its parent is told within about two minutes and can continue the same child with `task_id` once the tier has an account. With a fallback on the same tier the child goes there: after those 6 requests when the error's words say nothing about a limit, as Meridian's 503, and at the first refusal when they do ("Rate limit exceeded"), as OMO did before. If the fallbacks fail too, it ends as above, in about three minutes with one fallback.
+- **Decided on 2027-01-01** (forks coordinator): that last case stays an error and does not park. A park is lifted only on a fresh reading, so it could last as long as the readings are missing. Look at it again only after measuring how often it happens.
+
+The move to the fallback needs `extractErrorStatusCode` to read the status from the data of OpenCode's error. Meridian's text for a tier without an account names no reason to retry, so without the code the child failed although it had a fallback.
+
+## Tests in an isolated OpenCode
+
+- Keep the sandbox outside the home folder, for example in `/dev/shm`. OMO looks for project config in every parent folder, so a sandbox below the home folder reads the machine's real `~/.omo/omo.jsonc`, and its agents run on the models named there.
+- OpenCode believes `tier_empty` only from the address it trusts. The provider needs the path `/loaner-tiers/v1/v1` and the header `x-meridian-loaner-tier`, and `VIBETERM_AUTO_SWITCH_POLICY_MODULE` has to name a module whose `readAutoSwitchMeridianTrust` returns the server's address. Otherwise the same answer counts as an ordinary 503.
+
 ## To count moves off a tier
 
 `[loaner-tier] continued child moved off a loaner tier` in the OMO log, with the child session and both providers.
