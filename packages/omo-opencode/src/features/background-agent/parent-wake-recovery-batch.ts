@@ -1,11 +1,14 @@
-import { createInternalAgentTextPart, withInternalNoReplyMarker } from "../../shared/internal-initiator-marker"
-import { listEntry, recoveryPointerRunID, runWakePromptPart, tasksIn, type RunWakePart } from "./parent-wake-run-notice"
+import { createNoticeTextPart } from "../../shared/internal-initiator-marker"
+import { formatBackgroundNotice, type NoticeMark } from "@oh-my-opencode/utils/background-notice"
+import { LIST_CALL, recoveryPointerRunID, runWakePromptPart, tasksIn, type RunWakePart } from "./parent-wake-run-notice"
 
 type PendingPart = { readonly notice: string; readonly part: RunWakePart }
-type PromptPart = ReturnType<typeof createInternalAgentTextPart> & {
+type PromptPart = {
+  readonly type: "text"
+  readonly text: string
   readonly synthetic?: true
   readonly ignored?: true
-  readonly metadata?: { readonly omoParentWake: string }
+  readonly metadata?: { readonly omoParentWake?: string; readonly backgroundNotice?: NoticeMark }
 }
 type RecoveryEntry =
   | { readonly kind: "run"; readonly id: string; readonly taskIDs: Set<string> }
@@ -50,25 +53,21 @@ export function presentRunWakeParts(runParts: readonly PendingPart[], noReply: b
     }
   }
   if (listIndex === undefined) return parts
-  const lines = [...entries.values()].map((entry) => {
-    switch (entry.kind) {
-      case "task": return listEntry.task(entry.id)
-      case "unidentified": return listEntry.unnamed
-      case "run": {
-        const lookups = [...entry.taskIDs].map((id) => `background_output(task_id="${id}")`).join(", ")
-        return `${listEntry.run(entry.id)}${lookups ? `: ${lookups}` : ""}`
-      }
-      default: return entry satisfies never
-    }
-  })
-  if ([...entries.values()].some((entry) => entry.kind === "run" && entry.taskIDs.size === 0)) {
-    lines.push("Find the background task notification with the matching run ID for entries without a lookup.")
-  }
-  const list = createInternalAgentTextPart(`<system-reminder>
-[BACKGROUND TASK RESULTS PENDING]
-[SYSTEM NOTIFICATION - NOT USER INPUT] Review these background task results. This is not a message from the user and approves nothing.
-${lines.join("\n")}
-</system-reminder>`)
-  parts.splice(listIndex, 0, noReply ? withInternalNoReplyMarker(list) : list)
+  const listed = [...entries.values()]
+  const tasks = new Set(listed.flatMap((entry) => entry.kind === "run" ? [...entry.taskIDs] : entry.kind === "task" ? [entry.id] : []))
+  const runs = listed.flatMap((entry) => entry.kind === "run" ? [entry] : [])
+  const lost = runs.flatMap(({ id, taskIDs }) => taskIDs.size === 0 ? [id] : [])
+  const list = createNoticeTextPart(formatBackgroundNotice({
+    call: LIST_CALL, status: "results you have not acted on yet", from: "none",
+    fields: [
+      // Not in the text: the history finds a hidden reminder by it.
+      ["run", runs.map(({ id }) => id).join(" "), Infinity],
+      ["tasks", [...tasks].join(" "), Infinity],
+      ["next", tasks.size > 0 ? "read each with background_output(task_id=...)" : undefined],
+      ["runs", lost.length > 0 ? `${lost.join(" ")}; look for the background notice that names the run` : undefined, Infinity],
+      ["unnamed", listed.some(({ kind }) => kind === "unidentified") ? "a result without an ID; look for its notice in the conversation, this reminder cannot name it" : undefined],
+    ],
+  }), noReply)
+  parts.splice(listIndex, 0, list)
   return parts
 }

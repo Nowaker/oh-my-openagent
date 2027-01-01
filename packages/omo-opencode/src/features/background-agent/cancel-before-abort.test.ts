@@ -135,7 +135,7 @@ async function expectOneCancelNotice(rig: ReturnType<typeof cancelRig>): Promise
   await rig.parentPrompted
   await settle()
   expect(rig.parentPrompts).toHaveLength(1)
-  expect(rig.parentPrompts[0]).toContain("BACKGROUND TASK CANCELLED")
+  expect(rig.parentPrompts[0]).toContain("status: cancelled")
 }
 
 describe("a cancel is recorded before the child's abort", () => {
@@ -234,7 +234,7 @@ describe("a cancel is recorded before the child's abort", () => {
 
     const cancelling = rig.manager.cancelTask(task.id)
 
-    expect(rig.storedAtAbort).toEqual([[expect.stringContaining("[BACKGROUND TASK CANCELLED]")]])
+    expect(rig.storedAtAbort).toEqual([[expect.stringContaining("\nstatus: cancelled\n")]])
     await rig.parentPrompted
     expect(rig.parentPrompts[0]).toContain("half an answer")
     expect(rig.stored()).toEqual([expect.stringContaining("half an answer")])
@@ -275,7 +275,7 @@ describe("a cancel is recorded before the child's abort", () => {
 
     expect(await cancelling).toBe(true)
     await expectOneCancelNotice(rig)
-    expect(rig.stored()).toEqual([expect.stringContaining("[BACKGROUND TASK CANCELLED]")])
+    expect(rig.stored()).toEqual([expect.stringContaining("\nstatus: cancelled\n")])
   })
 })
 

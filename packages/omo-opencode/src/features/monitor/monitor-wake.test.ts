@@ -1,3 +1,4 @@
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -16,7 +17,7 @@ afterEach(async () => {
   releaseAllPromptAsyncReservationsForTesting()
 })
 
-type Prompt = { readonly noReply?: boolean; readonly parts: { readonly text: string }[] }
+type Prompt = { readonly noReply?: boolean; readonly parts: { readonly text: string; readonly metadata?: unknown }[] }
 
 function rig() {
   const outputRoot = mkdtempSync(join(tmpdir(), "omo-monitor-wake-"))
@@ -31,7 +32,7 @@ function rig() {
         messages: async () => ({ data: [] }),
         promptAsync: async ({ body }: { body: Prompt }) => {
           prompts.push(body)
-          manager.observePart(parent, { messageID: `msg_${prompts.length}`, text: body.parts[0]?.text })
+          manager.observePart(parent, { messageID: `msg_${prompts.length}`, ...body.parts[0] })
           arrived.resolve()
           return { data: {} }
         },
@@ -84,7 +85,7 @@ test("a queued monitor's events and its end start no turn, and its end is follow
 
   const queued = await r.start("echo ready")
   expect(r.manager.setWake(parent, queued.id, "queue")).toEqual({ wake: "queue", late: false })
-  while (!r.prompts.some(({ parts }) => parts[0]?.text.includes("[MONITOR ENDED]"))) await r.next()
+  while (!r.prompts.some(({ parts }) => parts[0]?.text.includes("\nstatus: ended"))) await r.next()
   expect(r.prompts.every(({ noReply }) => noReply === true)).toBe(true)
   expect(r.manager.listBackgroundItems(parent)).toMatchObject([
     { id: queued.id, status: "completed", wake: "queue", wakeFixed: true, resultMessageID: `msg_${r.prompts.length}` },
@@ -101,7 +102,8 @@ test("a monitor a person stops is gone, and the agent is told who ended it, with
   expect(await r.manager.stopBackgroundItem(parent, id)).toBe(true)
   while (r.prompts.length === 0) await r.next()
   expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
-  expect(r.prompts[0]?.parts[0]?.text).toContain('Monitor "deploy log" was stopped by the user')
+  expect(noticeField(r.prompts[0]?.parts[0]?.text ?? "", "status")).toBe("stopped by the user")
+  expect(noticeField(r.prompts[0]?.parts[0]?.text ?? "", "monitor")).toBe("deploy log")
   expect(r.manager.listBackgroundItems(parent)).toMatchObject([{ id, status: "cancelled", wake: "queue", resultMessageID: "msg_1" }])
   expect(await r.manager.stopBackgroundItem(parent, id)).toBeUndefined()
 })
@@ -158,7 +160,7 @@ test("a switch applies to the batches not offered yet, and a refused one keeps t
     const next = await h.offered()
     expect(next.wake).toBe("queue")
     next.answer({ kind: "accepted" })
-    if (next.text.includes("[MONITOR ENDED]")) break
+    if (next.text.includes("\nstatus: ended")) break
   }
   expect(r.manager.setWake(parent, id, "turn")).toEqual({ wake: "queue", late: true })
 })

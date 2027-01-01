@@ -364,8 +364,8 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       }
       expect(batchedCall.body.noReply).toBe(false)
       const batchedPayload = JSON.stringify(batchedCall.body.parts)
-      expect(batchedPayload).toContain("ALL BACKGROUND TASKS COMPLETE")
-      expect(batchedPayload).toContain(OMO_INTERNAL_INITIATOR_MARKER)
+      expect(batchedPayload).toContain("all_done: true")
+      expect(batchedPayload).not.toContain(OMO_INTERNAL_INITIATOR_MARKER)
       expect(batchedPayload).toContain(taskA.id)
       expect(batchedPayload).toContain(taskB.id)
       expect(batchedPayload).toContain(taskA.description)
@@ -405,7 +405,7 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       }
       expect(batchedCall.body.noReply).toBe(false)
       const batchedPayload = JSON.stringify(batchedCall.body.parts)
-      expect(batchedPayload).toContain("ALL BACKGROUND TASKS COMPLETE")
+      expect(batchedPayload).toContain("all_done: true")
       for (const task of tasks) {
         expect(batchedPayload).toContain(task.id)
         expect(batchedPayload).toContain(task.description)
@@ -472,8 +472,8 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       expect(promptAsyncCalls).toHaveLength(1)
       expect(promptAsyncCalls[0]?.body.noReply).toBe(true)
       const notificationPayload = JSON.stringify(promptAsyncCalls[0]?.body.parts)
-      expect(notificationPayload).toContain("BACKGROUND TASK COMPLETED")
-      expect(notificationPayload).not.toContain("ALL BACKGROUND TASKS COMPLETE")
+      expect(notificationPayload).toContain("\\nstatus: completed\\n")
+      expect(notificationPayload).not.toContain("all_done: true")
     })
 
     test("#when a wake each task finishes while siblings still run #then its notice wakes a reply once the parent is idle", async () => {
@@ -518,9 +518,9 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       expect(promptAsyncCalls).toHaveLength(1)
       expect(promptAsyncCalls[0]?.body.noReply).toBe(false)
       const notificationPayload = JSON.stringify(promptAsyncCalls[0]?.body.parts)
-      expect(notificationPayload).toContain("<task-id>task-a</task-id>")
+      expect(notificationPayload).toContain("\\nid: task-a\\n")
       expect(notificationPayload).toContain("A's final answer")
-      expect(notificationPayload).not.toContain("ALL BACKGROUND TASKS COMPLETE")
+      expect(notificationPayload).not.toContain("all_done: true")
     })
 
     for (const wakeCase of [
@@ -549,7 +549,7 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
         noReply: true,
       },
       ...([
-        ["error", "error", "fails"],
+        ["error", "failed", "fails"],
         ["cancelled", "cancelled", "is cancelled without a user request"],
         ["interrupt", "interrupted", "is interrupted"],
       ] as const).map(([status, protocolStatus, outcome]) => ({
@@ -590,9 +590,9 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
         const call = promptAsyncCalls[0]
         expect(call?.path.id).toBe(task.parentSessionId)
         const payload = JSON.stringify(call?.body.parts)
-        expect(payload).toContain(`<task-id>${task.id}</task-id>`)
-        expect(payload).toContain(`<status>${wakeCase.protocolStatus}</status>`)
-        expect(payload.includes("[ALL BACKGROUND TASKS COMPLETE]")).toBe(wakeCase.allComplete)
+        expect(payload).toContain(`\\nid: ${task.id}\\n`)
+        expect(payload).toContain(`\\nstatus: ${wakeCase.protocolStatus}\\n`)
+        expect(payload.includes("all_done: true")).toBe(wakeCase.allComplete)
         expect(payload.includes(sibling.id)).toBe(wakeCase.siblingStatus === "idle")
         expect(call?.body.noReply).toBe(wakeCase.noReply)
       })
@@ -611,7 +611,7 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       await waitForCoalescedFlush(manager, promptAsyncCalls)
 
       expect(promptAsyncCalls.map(({ body }) => body.noReply)).toEqual([false])
-      expect(JSON.stringify(promptAsyncCalls[0]?.body.parts)).not.toContain("[ALL BACKGROUND TASKS COMPLETE]")
+      expect(JSON.stringify(promptAsyncCalls[0]?.body.parts)).not.toContain("all_done: true")
     })
 
     test("#when a busy sibling finishes while its status is read #then the notice says all are complete but leaves waking the parent to the sibling", async () => {
@@ -634,7 +634,7 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       await waitForCoalescedFlush(manager, promptAsyncCalls)
 
       expect(promptAsyncCalls.map(({ body }) => body.noReply)).toEqual([true])
-      expect(JSON.stringify(promptAsyncCalls[0]?.body.parts)).toContain("[ALL BACKGROUND TASKS COMPLETE]")
+      expect(JSON.stringify(promptAsyncCalls[0]?.body.parts)).toContain("all_done: true")
     })
 
     for (const forkCase of [
@@ -686,11 +686,11 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
         const notificationPayload = JSON.stringify(promptAsyncCalls[0]?.body.parts)
         expect(notificationPayload).not.toContain("copied parent text")
         if (forkCase.own) {
-          expect(notificationPayload).toContain("BACKGROUND TASK COMPLETED")
+          expect(notificationPayload).toContain("\\nstatus: completed\\n")
           expect(notificationPayload).toContain("the fork's own answer")
         } else {
-          expect(notificationPayload).toContain("BACKGROUND TASK ERROR")
-          expect(notificationPayload).toContain('task(task_id=\\"ses-f\\"')
+          expect(notificationPayload).toContain("\\nstatus: failed\\n")
+          expect(notificationPayload).toContain("\\nsession: ses-f\\n")
         }
       })
     }
@@ -723,8 +723,8 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       // then
       expect(promptAsyncCalls).toHaveLength(1)
       const notificationPayload = JSON.stringify(promptAsyncCalls[0]?.body.parts)
-      expect(notificationPayload).toContain("BACKGROUND TASK COMPLETED")
-      expect(notificationPayload).not.toContain("BACKGROUND TASK INTERRUPTED")
+      expect(notificationPayload).toContain("\\nstatus: completed\\n")
+      expect(notificationPayload).not.toContain("\\nstatus: interrupted\\n")
     })
 
     test("#when partial and all-complete notifications queue while parent session is busy #then idle flushes one reply wake", async () => {
@@ -767,8 +767,8 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       expect(promptAsyncCalls).toHaveLength(1)
       expect(promptAsyncCalls[0]?.body.noReply).toBe(false)
       const notificationPayload = JSON.stringify(promptAsyncCalls[0]?.body.parts)
-      expect(notificationPayload).toContain("BACKGROUND TASK COMPLETED")
-      expect(notificationPayload).toContain("ALL BACKGROUND TASKS COMPLETE")
+      expect(notificationPayload).toContain("\\nstatus: completed\\n")
+      expect(notificationPayload).toContain("all_done: true")
       expect(notificationPayload).toContain(taskA.id)
       expect(notificationPayload).toContain(taskB.id)
     })
@@ -816,7 +816,7 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       expect(promptAsyncCalls[0]?.body.noReply).toBe(false)
       const notificationPayload = JSON.stringify(promptAsyncCalls[0]?.body.parts)
       expect(notificationPayload).toContain("BACKGROUND TASK RETRYING")
-      expect(notificationPayload).toContain("ALL BACKGROUND TASKS COMPLETE")
+      expect(notificationPayload).toContain("all_done: true")
     })
 
     test("#when parent status is idle but latest assistant turn is still waiting on tool results #then background completion records a no-reply wake", async () => {
@@ -1106,7 +1106,7 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       expect(promptAsyncCalls).toHaveLength(1)
       expect(promptAsyncCalls[0]?.body.noReply).toBe(false)
       const notificationPayload = JSON.stringify(promptAsyncCalls[0]?.body.parts)
-      expect(notificationPayload).toContain("ALL BACKGROUND TASKS COMPLETE")
+      expect(notificationPayload).toContain("all_done: true")
     })
 
     test("#when a single background task finishes during a stale busy parent status #then completion notification is retried after the parent becomes idle", async () => {
@@ -1135,7 +1135,7 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       expect(promptAsyncCalls).toHaveLength(1)
       expect(promptAsyncCalls[0]?.body.noReply).toBe(false)
       const notificationPayload = JSON.stringify(promptAsyncCalls[0]?.body.parts)
-      expect(notificationPayload).toContain("ALL BACKGROUND TASKS COMPLETE")
+      expect(notificationPayload).toContain("all_done: true")
     })
 
     test("#when completion notification send is aborted #then an unconfirmed notice stays owed without resending", async () => {
@@ -1171,7 +1171,7 @@ describe("BackgroundManager.notifyParentSession cleanup scheduling", () => {
       expect(promptAsyncCalls).toHaveLength(1)
       expect(getPendingNotifications(manager).get("parent-1")).toBeUndefined()
       expect(manager.listUndeliveredParentWakes()).toEqual([expect.objectContaining({ sessionID: "parent-1",
-        holdReason: "admission-unconfirmed", notifications: [expect.stringContaining("ALL BACKGROUND TASKS COMPLETE")] })])
+        holdReason: "admission-unconfirmed", notifications: [expect.stringContaining("all_done: true")] })])
       const parts = promptAsyncCalls[0]?.body.parts ?? []
       history.push({ info: { id: "msg_late_wake", role: "user" }, parts: parts.map((part, index) => ({ ...part, id: `prt_late_wake_${index}` })) },
         { info: { role: "assistant", parentID: "msg_late_wake", finish: "stop", time: { completed: 1 } },

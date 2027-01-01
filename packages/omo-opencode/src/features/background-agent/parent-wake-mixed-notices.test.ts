@@ -8,7 +8,9 @@ import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 const PARENT = "ses_parent_silent"
 const OTHER_RUN = "0c7d2b1e-3c55-4a8f-9d55-0b1f4ee2a9a1"
 const WAKING_RUN = "6fef89d4-8bb2-4e7e-81d8-4217d7d3ee33"
-const noticeOf = (runId: string) => buildBackgroundTaskNotificationText({ task: { id: `bg_${runId.slice(0, 4)}`, runId, description: "Read", status: "completed" },
+/** The text of a notice names the task, never the run. */
+const taskOf = (runId: string) => `bg_${runId.slice(0, 4)}`
+const noticeOf = (runId: string) => buildBackgroundTaskNotificationText({ task: { id: taskOf(runId), runId, description: "Read", status: "completed" },
   duration: "1s", statusText: "COMPLETED", allComplete: true, remainingCount: 0 })
 const realImmediate = setImmediate
 
@@ -53,12 +55,12 @@ test("a notice queued without a reply gets no reminder although it was sent toge
     notifier.queuePendingParentWake(PARENT, noticeOf(OTHER_RUN), {}, false, 100)
     await advance(10_000)
     expect(sent).toHaveLength(1)
-    expect(sent[0]?.text).toContain(OTHER_RUN)
+    expect(sent[0]?.text).toContain(taskOf(OTHER_RUN))
 
     await advance(5 * 60_000)
     const reminders = sent.slice(1)
     expect(reminders.length).toBeGreaterThan(0)
-    expect(reminders.filter(({ text }) => text.includes(OTHER_RUN))).toEqual([])
+    expect(reminders.filter(({ text }) => text.includes(taskOf(OTHER_RUN)))).toEqual([])
     expect(notifier.listUndeliveredWakes().flatMap(({ notifications }) => notifications)).toEqual([noticeOf(WAKING_RUN)])
   } finally {
     notifier.shutdown()
@@ -75,7 +77,7 @@ test("a new notice is sent at once while another waits out the back-off after it
     // The next reminder of the first notice is minutes away.
     notifier.queuePendingParentWake(PARENT, noticeOf(OTHER_RUN), {}, true, 100)
     await advance(5_000)
-    expect(sent.slice(before).map(({ noReply, text }) => [noReply, text.includes(OTHER_RUN), text.includes(WAKING_RUN)])).toEqual([[false, true, false]])
+    expect(sent.slice(before).map(({ noReply, text }) => [noReply, text.includes(taskOf(OTHER_RUN)), text.includes(taskOf(WAKING_RUN))])).toEqual([[false, true, false]])
   } finally {
     notifier.shutdown()
   }
@@ -91,7 +93,7 @@ test("a notice queued without a reply starts no turn when the one waiting with i
     // The first notice now waits out the back-off after its failed reply.
     notifier.queuePendingParentWake(PARENT, noticeOf(OTHER_RUN), {}, false, 100)
     await advance(20_000)
-    expect(sent.slice(1).map(({ noReply, text }) => [noReply, text.includes(OTHER_RUN)])).toEqual([[true, true]])
+    expect(sent.slice(1).map(({ noReply, text }) => [noReply, text.includes(taskOf(OTHER_RUN))])).toEqual([[true, true]])
   } finally {
     notifier.shutdown()
   }

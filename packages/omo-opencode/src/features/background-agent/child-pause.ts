@@ -1,3 +1,4 @@
+import { formatBackgroundNotice, type NoticeField } from "@oh-my-opencode/utils/background-notice"
 import { isRecord } from "@oh-my-opencode/utils"
 import { log } from "../../shared/logger"
 import { LOANER_TIER_UNAVAILABLE, pauseAction, pauseHolder, relaunchInstead, type PauseAction, type PauseHolder } from "./child-resubmission-contract"
@@ -174,12 +175,12 @@ export async function readStoredPark(
   }
 }
 
-/** The head of a notice about a child that still runs. */
-export function childNoticeHeader(task: BackgroundTask, title: string): string {
-  return `<system-reminder>
-[${title}]
-**ID:** \`${task.id}\`
-**Description:** ${task.description}${task.sessionId ? `\n**Session:** \`${task.sessionId}\`` : ""}`
+/** A notice about a child that has not ended. */
+export function childNotice(task: Pick<BackgroundTask, "id" | "description" | "sessionId">, status: string, fields: readonly NoticeField[], advice: string): string {
+  return formatBackgroundNotice({
+    call: "background_task", status, from: "none",
+    fields: [["id", task.id], ["session", task.sessionId], ["task", task.description], ...fields], body: advice,
+  })
 }
 
 const RESUBMIT = "call background_output with this task ID and resubmit: { provider, model, variant? }. This keeps the same agent, child and task."
@@ -224,14 +225,11 @@ export function childPausedNotice(
 ): string {
   const ends = pausedEnding(task.id, pause, resubmittable)
   const answer = answerReady
-    ? `It had finished its answer when it was paused. You can read it now with \`background_output(task_id="${task.id}", full_session=true, from_end=true, message_limit=5)\`; the task reports it as its result once the pause ends.\n\n`
+    ? `It had finished its answer when it was paused. You can read it now with \`background_output(task_id="${task.id}", full_session=true, from_end=true, message_limit=5)\`; the task reports it as its result once the pause ends. `
     : ""
-  return `${childNoticeHeader(task, "BACKGROUND TASK PAUSED")}
-- Paused at: ${new Date(pause.at).toISOString()}
-- Paused by: ${pause.by}${pause.reason ? `\n- Reason: ${pause.reason}` : ""}${pause.route ? `\n- Refused route: \`${pause.route}\`` : ""}
-
-${answer}${ends} The task is still running and is not cancelled for inactivity while paused; you get [BACKGROUND TASK RESUMED] when it continues.
-</system-reminder>`
+  return childNotice(task, "paused", [
+    ["paused_at", new Date(pause.at).toISOString()], ["paused_by", pause.by], ["reason", pause.reason, 1000], ["refused_route", pause.route],
+  ], `${answer}${ends} The task still counts as running and is not cancelled for inactivity while paused; you are told when it goes on.`)
 }
 
 /** Why a run ends whose child's pause is gone although nothing took its turn up again. */
@@ -241,8 +239,6 @@ export function notResumedError(pausedAt: number): string {
 
 export function childResumedNotice(task: BackgroundTask, pausedAt: number): string {
   const minutes = Math.max(1, Math.round((Date.now() - pausedAt) / 60_000))
-  return `${childNoticeHeader(task, "BACKGROUND TASK RESUMED")}
-
-Its session, paused at ${new Date(pausedAt).toISOString()}, was unpaused after about ${minutes} min and the task is running again; its result arrives as usual.
-</system-reminder>`
+  return childNotice(task, "running again", [["paused_at", new Date(pausedAt).toISOString()], ["paused_for", `about ${minutes} min`]],
+    "Its session was unpaused; its result arrives as usual.")
 }

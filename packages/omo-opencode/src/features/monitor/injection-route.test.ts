@@ -362,9 +362,9 @@ describe("MonitorOutputInjector host notice route", () => {
       expect(harness.calls).toEqual([])
       expect(sink.notices).toHaveLength(1)
       expect(sink.notices[0]).toMatchObject({ sessionID: "parent-route", key: "monitor-output:mon_route:batch-11" })
-      expect(sink.notices[0]?.text).toStartWith("<system-reminder>\n[MONITOR EVENT]")
+      expect(sink.notices[0]?.text).toStartWith("[vibeterm_metadata]\ncall: vibeterm_monitor_event\nstatus: running\n")
       expect(sink.notices[0]?.text).toContain("build finished")
-      expect(sink.notices[0]?.text).toEndWith("<!-- OMO_INTERNAL_INITIATOR -->")
+      expect(sink.notices[0]?.text).not.toContain("<!--")
       expect(harness.injector.getPendingBatches(record.id)).toEqual([])
     })
 
@@ -632,7 +632,7 @@ describe("MonitorOutputInjector host notice route", () => {
       expect(record.eventsDelivered).toBe(33)
       harness.setNow(1_025)
       await harness.scheduledFlushes.at(-1)?.operation()
-      expect(sink.notices.at(-2)?.text).toContain("68 events suppressed")
+      expect(sink.notices.at(-2)?.text).toContain("\nsuppressed: 68 events, ")
       expect(harness.injector.getPendingBatches(record.id)).toEqual([])
     })
 

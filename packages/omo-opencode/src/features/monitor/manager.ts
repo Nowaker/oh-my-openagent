@@ -1,3 +1,4 @@
+import { storedNoticeField } from "@oh-my-opencode/utils/background-notice"
 import { registerManagerForCleanup, unregisterManagerForCleanup } from "../background-agent/process-cleanup"
 import { log } from "../../shared"
 import type { SchedulerDeps, TimerHandle } from "./batcher"
@@ -248,13 +249,13 @@ export class MonitorManager implements MonitorManagerContract {
   /** A part of a message in a parent: remembers the one that reports a monitor's end. */
   observePart(sessionId: string, part: unknown): void {
     if (typeof part !== "object" || part === null || !("text" in part) || typeof part.text !== "string") return
-    if (!("messageID" in part) || typeof part.messageID !== "string" || !/\[MONITOR (?:ENDED|EXPIRED|FAILED)\]/.test(part.text)) return
-    for (const id of this.monitorsByParentSession.get(sessionId) ?? []) {
-      const record = this.monitors.get(id)?.record
-      if (!record?.endedAt || record.endMessageID || !part.text.includes(`<task-id>${id}</task-id>`)) continue
-      record.endMessageID = part.messageID
-      this.options.onBackgroundItemsChanged?.(sessionId)
-    }
+    if (!("messageID" in part) || typeof part.messageID !== "string") return
+    const notice = { text: part.text, metadata: "metadata" in part ? part.metadata : undefined }
+    if (storedNoticeField(notice, "call") !== "vibeterm_monitor_event" || storedNoticeField(notice, "status") === "running") return
+    const record = this.monitors.get(storedNoticeField(notice, "id") ?? "")?.record
+    if (record?.parentSessionId !== sessionId || !record.endedAt || record.endMessageID) return
+    record.endMessageID = part.messageID
+    this.options.onBackgroundItemsChanged?.(sessionId)
   }
 
   list(sessionId: string): MonitorRecord[] {

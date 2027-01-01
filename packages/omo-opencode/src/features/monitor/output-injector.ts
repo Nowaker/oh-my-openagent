@@ -1,4 +1,4 @@
-import { createInternalAgentTextPart, isAmbiguousPostDispatchPromptFailure, log, withInternalNoReplyMarker } from "../../shared"
+import { createNoticeTextPart, isAmbiguousPostDispatchPromptFailure, log } from "../../shared"
 import { isSessionActive as isOpenCodeSessionActive, settleAfterSessionIdle } from "../../shared/session-idle-settle"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../../shared/prompt-async-gate"
 import type {
@@ -325,7 +325,6 @@ export class MonitorOutputInjector {
     }
     if (this.cancelledMonitors.has(record.id)) return false
     const dispatchStartedAt = this.now()
-    const part = createInternalAgentTextPart(content)
 
     try {
       output.handoffStarted = true
@@ -346,7 +345,7 @@ export class MonitorOutputInjector {
           body: {
             noReply: wake === "queue",
             ...promptContext,
-            parts: [wake === "queue" ? withInternalNoReplyMarker(part) : part],
+            parts: [createNoticeTextPart(content, wake === "queue")],
           },
           query: { directory: this.deps.directory },
         },
@@ -478,7 +477,7 @@ export class MonitorOutputInjector {
     output.handoffStarted = true
     try {
       const result = await withDispatchTimeout(
-        sink.deliver({ sessionID, key: source, text: createInternalAgentTextPart(content).text, wake }),
+        sink.deliver({ sessionID, key: source, text: createNoticeTextPart(content).text, wake }),
         this.deps.hostNoticeTimeoutMs ?? HOST_NOTICE_TIMEOUT_MS,
         "[monitor] host notice handover",
       )

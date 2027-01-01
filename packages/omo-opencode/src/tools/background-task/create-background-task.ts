@@ -113,7 +113,7 @@ Description: ${task.description}
 Agent: ${task.agent}
 Status: ${task.status}
 
-Do NOT call background_output now. Wait for <system-reminder> notification first. The system will deliver the result when the task completes; you do not need to poll for it.`
+Do NOT call background_output now. Wait for its completion notice first. The system will deliver the result when the task completes; you do not need to poll for it.`
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         return `[ERROR] Failed to launch background task: ${message}`

@@ -1,5 +1,4 @@
-import { stripInternalInitiatorMarkers } from "../../shared/internal-initiator-marker"
-import { identifyRunWakePart } from "./parent-wake-run-notice"
+import { identifyRunWakePart, storedNotice } from "./parent-wake-run-notice"
 import type { BackgroundTask, BackgroundTaskResultWake } from "./types"
 
 /** Ended tasks followed for parents nobody looks at, oldest dropped first. */
@@ -55,9 +54,9 @@ export class TaskResultTracker {
     if (!("text" in part) || typeof part.text !== "string" || !("metadata" in part)) return false
     const key = typeof part.metadata === "object" && part.metadata !== null && "omoParentWake" in part.metadata ? part.metadata.omoParentWake : undefined
     if (key === undefined) return false
-    const { messageID, text } = part
+    const { messageID, text, metadata } = part
     const stored = this.list(parentSessionId).filter(({ notice, messageID }) =>
-      notice?.key === key && messageID === undefined && stripInternalInitiatorMarkers(text) === notice?.text)
+      notice?.key === key && messageID === undefined && storedNotice({ text, metadata }) === notice?.text)
     for (const result of stored) result.messageID = messageID
     return stored.length > 0
   }

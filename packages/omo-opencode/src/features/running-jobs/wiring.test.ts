@@ -1,3 +1,4 @@
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import { afterEach, describe, expect, test } from "bun:test"
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -103,10 +104,10 @@ describe("createRunningJobsLedger", () => {
 
     // then
     expect(next).toBeInstanceOf(RunningJobsLedger)
-    expect(notices.map(([session, notice]) => [session, notice.split("\n")[1]])).toEqual([
-      ["ses_p", "[BACKGROUND TASK LOST]"],
-      ["ses_p", "[MONITOR LOST]"],
-      ["ses_p", "[BASH COMMAND LOST]"],
+    expect(notices.map(([session, notice]) => [session, noticeField(notice, "call"), noticeField(notice, "status")?.split(" ")[0]])).toEqual([
+      ["ses_p", "background_task", "lost"],
+      ["ses_p", "vibeterm_monitor_event", "lost"],
+      ["ses_p", "vibeterm_bash_exit", "lost"],
     ])
   })
 
@@ -138,7 +139,7 @@ describe("createRunningJobsLedger", () => {
     await next.claimSession("ses_p")
 
     // then
-    expect(notices.map((notice) => notice.match(/<task-id>(.+)<\/task-id>/)?.[1])).toEqual(["bash_ends"])
+    expect(notices.map((notice) => noticeField(notice, "id"))).toEqual(["bash_ends"])
   })
 
   test("#given an opencode killed right after commands started #when a later process claims the session #then one that still runs, or that this process heard of, is not reported lost", async () => {
@@ -174,7 +175,7 @@ describe("createRunningJobsLedger", () => {
     await next.claimSession("ses_p")
 
     // then
-    expect(notices.map((notice) => notice.match(/<task-id>(.+)<\/task-id>/)?.[1])).toEqual(["bash_unknown_format", "bash_no_record"])
+    expect(notices.map((notice) => noticeField(notice, "id"))).toEqual(["bash_unknown_format", "bash_no_record"])
   })
 
   test.each([
@@ -213,15 +214,16 @@ describe("createRunningJobsLedger", () => {
     }
 
     // then
-    const told = (header: string) => notices.filter((notice) => notice.includes(header)).map((notice) => notice.match(/<task-id>(.+)<\/task-id>/)?.[1])
-    expect(told("[BACKGROUND TASK LOST]")).toEqual(["bg_1"])
-    expect(told("[MONITOR LOST]")).toEqual(["mon_1"])
-    expect(told("[BASH COMMAND LOST]")).toEqual([...lostCommands])
-    expect(told("[BASH COMMAND NOT CHECKED]")).toEqual(["bash_unreadable", "bash_no_record"].filter((id) => !(lostCommands as readonly string[]).includes(id)))
+    const told = (call: string, status: RegExp) => notices.filter((notice) =>
+      noticeField(notice, "call") === call && status.test(noticeField(notice, "status") ?? "")).map((notice) => noticeField(notice, "id"))
+    expect(told("background_task", /^lost/)).toEqual(["bg_1"])
+    expect(told("vibeterm_monitor_event", /^lost/)).toEqual(["mon_1"])
+    expect(told("vibeterm_bash_exit", /^lost/)).toEqual([...lostCommands])
+    expect(told("vibeterm_bash_exit", /^not known/)).toEqual(["bash_unreadable", "bash_no_record"].filter((id) => !(lostCommands as readonly string[]).includes(id)))
     expect(notices).toHaveLength(4)
-    const unchecked = notices.find((notice) => notice.includes("[BASH COMMAND NOT CHECKED]"))
-    expect(unchecked).toContain("<status>unknown</status>")
-    expect(unchecked).not.toContain("<resume>")
+    const unchecked = notices.find((notice) => noticeField(notice, "status")?.startsWith("not known")) ?? ""
+    expect(noticeField(unchecked, "output_so_far")).toBe("/tmp/b")
+    expect(unchecked).not.toContain("run_in_background=true")
   })
 
   test("#given a ledger that knows surviving commands #then other plugins of this process can see that", () => {
@@ -319,8 +321,8 @@ describe("createRunningJobsLedger", () => {
     // then
     expect(notices).toHaveLength(1)
     expect(notices[0]?.[0]).toBe("ses_p")
-    expect(notices[0]?.[1].split("\n")[1]).toBe("[BACKGROUND NOTICE UNDELIVERED]")
-    expect(notices[0]?.[1]).toContain(notice)
+    expect(noticeField(notices[0]?.[1] ?? "", "call")).toBe("background_reminder")
+    expect(notices[0]?.[1]).toContain("<task-id>bg_7e6b181a</task-id>")
   })
 
   test("#given a finished monitor with output its session has not read #when the process ends #then a later process delivers that output", async () => {
@@ -368,16 +370,16 @@ describe("createRunningJobsLedger", () => {
 
     // then
     expect(replayed).toHaveLength(2)
-    expect(replayed[1]).toContain("[BACKGROUND NOTICE UNDELIVERED]")
-    expect(replayed[1]).toEndWith("[MONITOR EVENT] one\n[MONITOR ENDED] two")
+    expect(noticeField(replayed[1] ?? "", "call")).toBe("background_reminder")
+    expect(replayed[1]).toEndWith("--- notice 1 of 2 ---\n\n[MONITOR EVENT] one\n\n--- notice 2 of 2 ---\n\n[MONITOR ENDED] two")
   })
 
   test("a notice still owed after several restarts carries the undelivered header once", async () => {
     // given
     const root = mkdtempSync(join(tmpdir(), "omo-repeated-restarts-"))
     roots.push(root)
-    const undelivered = "[BACKGROUND NOTICE UNDELIVERED]"
-    let owed = ["Monitor \"ticks\" ended", "Child session paused"]
+    // The second was sent again once before, by an OpenCode that wrote the older form.
+    let owed = ["Monitor \"ticks\" ended", "<system-reminder>\n[BACKGROUND NOTICE UNDELIVERED]\nSent again.\n</system-reminder>\nChild session paused"]
 
     for (let restart = 1; restart <= 3; restart++) {
       const common = { root, argv: [], isAlive: () => false, bashBackgroundManager: { listAll: () => [] } }
@@ -394,8 +396,9 @@ describe("createRunningJobsLedger", () => {
 
       // then
       expect(replayed).toHaveLength(1)
-      expect(replayed[0]?.split(undelivered)).toHaveLength(2)
-      expect(replayed[0]).toEndWith("</system-reminder>\nMonitor \"ticks\" ended\nChild session paused" + (restart > 1 ? "\nA newer notice" : ""))
+      expect(replayed[0]?.split("background_reminder")).toHaveLength(2)
+      const held = ["Monitor \"ticks\" ended", "Child session paused", ...(restart > 1 ? ["A newer notice"] : [])]
+      expect(replayed[0]).toEndWith(`\n\n---\n\n${held.map((text, index) => `--- notice ${index + 1} of ${held.length} ---\n\n${text}`).join("\n\n")}`)
       owed = restart === 1 ? [...replayed, "A newer notice"] : replayed
     }
   })

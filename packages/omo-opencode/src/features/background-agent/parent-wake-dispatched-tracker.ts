@@ -351,7 +351,7 @@ function settleOldReceipt(sessionID: string, wake: PendingParentWake, history: P
     // The run's record may have gone while the parent was read back to that run only.
     if (standing === "unseen" && (!task || !history.fromStart)) return false
     if (standing === "unseen" && task) {
-      lost.set(runID, { ...task, summary: `${task.summary}, first reported ${new Date(wake.dispatchedAt ?? 0).toISOString()}` })
+      lost.set(runID, { ...task, at: wake.dispatchedAt })
       continue
     }
     log("[background-agent] Settled an old result without a turn:", { parentSessionID: sessionID, childSessionID: task?.sessionId, runID, reason: standing, record: false })

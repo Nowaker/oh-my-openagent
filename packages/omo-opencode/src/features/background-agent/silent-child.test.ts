@@ -134,8 +134,8 @@ describe("a busy child that stays silent", () => {
     expect(child.notices).toEqual([])
     await child.pass(100, busy(WAITING))
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK SILENT]")
-    expect(child.notices[0]).toContain("`llm.wait`")
+    expect(child.notices[0]).toContain("\nstatus: running, but silent\n")
+    expect(child.notices[0]).toContain("doing: llm.wait")
     expect(child.notices[0]).toContain('background_cancel(taskId="bg_1")')
     expect(child.task.status).toBe("running")
   })
@@ -160,7 +160,7 @@ describe("a busy child that stays silent", () => {
     child.world.messages = [toolStep("running"), toolStep("completed")]
     await child.pass(60, { type: "busy" })
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("Doing: not known")
+    expect(child.notices[0]).toContain("doing: not known")
   })
 
   test("a parent that could not be told is told at the next poll", async () => {
@@ -220,7 +220,7 @@ describe("failed requests", () => {
     const child = watchChild()
     await child.pass(60, (now: number) => ((now / MINUTE) % 2 ? retry(now / MINUTE, now) : busy(WAITING, now)))
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("Last error: Provider is overloaded")
+    expect(child.notices[0]).toContain("last_error: Provider is overloaded")
     await child.pass(2, busy(WAITING, child.now()))
     expect(child.notices).toHaveLength(1)
   })
@@ -258,7 +258,7 @@ describe("an idle child that has not finished", () => {
     expect(child.notices).toEqual([])
     await child.pass(100, IDLE)
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK SILENT]")
+    expect(child.notices[0]).toContain("\nstatus: running, but silent\n")
     expect(child.notices[0]).toContain("takes a slot")
     expect(child.task.status).toBe("running")
   })
@@ -276,7 +276,7 @@ describe("an idle child that has not finished", () => {
     expect(child.notices).toHaveLength(1)
     await child.pass(5, IDLE)
     expect(child.notices).toHaveLength(2)
-    expect(child.notices[1]).not.toContain("Last error")
+    expect(child.notices[1]).not.toContain("last_error")
   })
 
   test("nothing is told while something may set it going again, and the silence starts when that ends", async () => {

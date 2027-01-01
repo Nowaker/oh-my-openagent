@@ -296,7 +296,7 @@ test("a finished monitor lists its output as undelivered until the session has i
     const waiting = harness.manager.listUndelivered()
     expect(waiting).toEqual([{
       id: record.id, parentSessionId: "parent", label: record.id, outputFile: record.outputFile,
-      queuedAt: expect.any(Number), notices: [expect.stringContaining("[MONITOR ENDED]")],
+      queuedAt: expect.any(Number), notices: [expect.stringContaining("\nstatus: ended")],
     }])
 
     harness.runRetry()

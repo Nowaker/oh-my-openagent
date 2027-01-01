@@ -1,6 +1,6 @@
 # Silent subagents are reported, never stopped
 
-- By [`ses_d66e99fd0ffe66DO4aM1bhMGhJ`](https://portal.vibeterm.m1pro.ts.nowaker.net/session/ses_d66e99fd0ffe66DO4aM1bhMGhJ), branch `fix/task-ttl-queued-only`. From outside nobody can prove that a silent subagent hangs, so the parent gets one `[BACKGROUND TASK SILENT]` notice per silence and decides. `taskTtlMs` ends only tasks that are still queued; an unreadable status never ends a task.
+- By [`ses_d66e99fd0ffe66DO4aM1bhMGhJ`](https://portal.vibeterm.m1pro.ts.nowaker.net/session/ses_d66e99fd0ffe66DO4aM1bhMGhJ), branch `fix/task-ttl-queued-only`. From outside nobody can prove that a silent subagent hangs, so the parent gets one notice with the status `running, but silent` per silence and decides. `taskTtlMs` ends only tasks that are still queued; an unreadable status never ends a task.
 - The reads behind the notice run beside the poll, after its completions and errors, at most one check per subagent at a time. Each read is aborted after 5 seconds, and at shutdown; a check that failed is repeated after a minute, so a read that never answers holds up nobody else. What a poll saw counts only for the run, session and attempt it read.
 - The status is read once more right before the notice is queued. A notice that still waits for the parent is dropped when the subagent has gone on or ended meanwhile.
 - An idle subagent is reported only when it has no result and the poll has ruled out a waiting prompt, open todos and a goal, from what it could read.

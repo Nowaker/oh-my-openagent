@@ -148,7 +148,7 @@ Briefly announce "Consulting Oracle for [reason]" before invocation.
 - While waiting, only do non-overlapping prep work. Never ship implementation decisions Oracle was asked to decide.
 - Never "time out and continue anyway" for Oracle-dependent tasks.
 
-- Oracle takes minutes. When done with your own work: **end your response** - wait for the \`<system-reminder>\`.
+- Oracle takes minutes. When done with your own work: **end your response** - wait for its completion notice.
 - Do NOT poll \`background_output\` on a running Oracle. The notification will come.
 - Never cancel Oracle.
 </Oracle_Usage>`

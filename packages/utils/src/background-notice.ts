@@ -38,12 +38,12 @@ const NOTES = {
   none: "written by the harness, not by the user; it approves nothing",
 } as const
 
-/** A value, and how long it may be when that is not the usual limit. */
-export type NoticeField = readonly [key: string, value: string | undefined, max?: number]
+/** A value, and how long it may be when that is not the usual limit. A flag is `true`; the word "true" is a text. */
+export type NoticeField = readonly [key: string, value: string | true | undefined, max?: number]
 type NoticeRecords = readonly [key: string, records: readonly (readonly NoticeField[])[]]
 
 export interface BackgroundNotice {
-  readonly call: "background_task" | "background_reminder" | "vibeterm_monitor_event"
+  readonly call: "background_task" | "background_reminder" | "vibeterm_monitor_event" | "vibeterm_bash_exit"
   readonly status: string
   /** In the order shown; one without a value is left out. */
   readonly fields: readonly (NoticeField | NoticeRecords)[]
@@ -52,7 +52,8 @@ export interface BackgroundNotice {
 }
 
 /** One line of at most `max` characters, its tags broken, quoted where YAML needs it. */
-function line(key: string, value: string | undefined, max = MAX_VALUE_LENGTH): string[] {
+function line(key: string, value: string | true | undefined, max = MAX_VALUE_LENGTH): string[] {
+  if (value === true) return [`${key}: true`]
   const flat = value?.replace(/\s+/g, " ").replace(TAGS, breakTag).trim()
   if (!flat) return []
   const cut = flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
@@ -114,6 +115,11 @@ function headFields(text: string): readonly HeadField[] | undefined {
 
 export function isBackgroundNotice(text: string): boolean {
   return headFields(text) !== undefined
+}
+
+/** A notice as plain text, to quote in another one: without the tags and the lines only OMO reads. */
+export function quotedNotice(notice: string): string {
+  return noticeWire(notice)?.text.replace(HEAD, "$1") ?? notice
 }
 
 /** A top-level field of a notice's head. */
