@@ -1,6 +1,7 @@
 import { log } from "../../shared"
 import { TaskRunStore } from "../running-jobs/task-run-store"
 import { buildOldResultsNotificationText, tasksInNotice, type OldTaskResult } from "./background-task-notification-template"
+import type { NoticeSightings } from "./notice-sightings"
 import { oldNoticeStanding, oldResultStanding } from "./old-result-standing"
 import { cloneParentWake, type PendingParentWake } from "./parent-wake-dedupe"
 import { unrefTimerHandle } from "./parent-wake-timer-handle"
@@ -19,6 +20,7 @@ type ParentWakeDispatchedTrackerOptions = {
   readonly failureRequeueWindowMs: number
   readonly onFailureRequeueWindowElapsed: (sessionID: string, wake: PendingParentWake) => void
   readonly onReceiptCheckDue: (sessionID: string) => void
+  readonly sightings?: NoticeSightings
 }
 
 export class ParentWakeDispatchedTracker {
@@ -140,7 +142,7 @@ export class ParentWakeDispatchedTracker {
         continue
       }
       const evidence: { displacedToolReply?: boolean } = {}
-      const state = history ? storedRunNotice(part, history.messages, evidence, wake.notifications[0]) : undefined
+      const state = history ? storedRunNotice(part, history.messages, evidence, wake.notifications[0], this.options.sightings) : undefined
       const displaced = evidence.displacedToolReply && !isRunRecoveryPointer(part.text) &&
         wake.notifications.some((notice) => terminalRunIDs(notice).length > 0)
       if (state === "consumed" || (!wake.shouldReply && (state === "no-reply" || state === "reply" || state === "failed-reply"))) {

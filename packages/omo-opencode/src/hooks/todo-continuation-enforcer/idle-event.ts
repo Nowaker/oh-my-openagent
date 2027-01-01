@@ -155,7 +155,10 @@ export async function handleSessionIdle(args: {
     return
   }
 
-  if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) return
+  if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) {
+    log(`[${HOOK_NAME}] Skipped: the session's state was replaced during the checks`, { sessionID })
+    return
+  }
   if (!todos || todos.length === 0) {
     sessionStateStore.resetContinuationProgress(sessionID)
     log(`[${HOOK_NAME}] No todos`, { sessionID })
@@ -273,7 +276,10 @@ export async function handleSessionIdle(args: {
       .map((todo) => todo.content)
       .sort(),
   })
-  if (!continuationPermit) return
+  if (!continuationPermit) {
+    log(`[${HOOK_NAME}] Skipped: no permit to continue this session`, { sessionID, incompleteCount })
+    return
+  }
   const eligibleTodos =
     continuationPermit.kind === "scoped" && continuationPermit.lease.plan.kind === "todos"
       ? todos.filter(
@@ -282,8 +288,14 @@ export async function handleSessionIdle(args: {
         )
       : todos
   const eligibleCount = getIncompleteCount(eligibleTodos)
-  if (!eligibleCount) return
-  if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) return
+  if (!eligibleCount) {
+    log(`[${HOOK_NAME}] Skipped: the permit covers none of the open todos`, { sessionID, incompleteCount })
+    return
+  }
+  if (transferOwnerWork && sessionStateStore.getExistingState(sessionID) !== state) {
+    log(`[${HOOK_NAME}] Skipped: the session's state was replaced during the checks`, { sessionID })
+    return
+  }
 
   const progressUpdate = sessionStateStore.trackContinuationProgress(sessionID, eligibleCount, eligibleTodos)
   if (state.continuationBlockReason) {

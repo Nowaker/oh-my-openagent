@@ -126,7 +126,10 @@ export async function injectContinuation(args: {
         .map((todo) => todo.content)
         .sort(),
     }))
-  if (!permit || !(await continuationPermitCurrent(ctx, sessionID, permit))) return
+  if (!permit || !(await continuationPermitCurrent(ctx, sessionID, permit))) {
+    log(`[${HOOK_NAME}] Skipped injection: no current permit to continue this session`, { sessionID })
+    return
+  }
   if (permit.kind === "scoped" && permit.lease.plan.kind === "todos") {
     const keys = permit.lease.plan.keys
     todos = todos.filter((todo) => keys.includes(todo.content))

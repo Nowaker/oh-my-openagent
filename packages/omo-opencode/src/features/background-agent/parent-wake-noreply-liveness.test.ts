@@ -562,12 +562,11 @@ describe("BackgroundManager parent wake recent-activity admission liveness", () 
     managerUnderTest = undefined
   })
 
-  function createManager(sessionStatuses: Record<string, { type: string }>): {
+  function createManager(sessionStatuses: Record<string, { type: string }>, history: ParentWakeSessionMessage[] = []): {
     manager: BackgroundManager
     promptAsyncCalls: PromptAsyncCall[]
   } {
     const promptAsyncCalls: PromptAsyncCall[] = []
-    const history: ParentWakeSessionMessage[] = []
     const client = {
       session: {
         messages: async () => [...history],
@@ -601,6 +600,47 @@ describe("BackgroundManager parent wake recent-activity admission liveness", () 
 
     return { manager, promptAsyncCalls }
   }
+
+  // ses_d3cf768f2ffe, 2026-12-29: the result came 1.5 s after the parent's turn had ended, and again 8 s later.
+  test.each([
+    { newest: "a finished answer", finish: "stop", completed: 99_500, after: [], noReply: false },
+    { newest: "a step that goes on", finish: "tool-calls", completed: 99_500, after: [], noReply: true },
+    { newest: "an answer still being written", finish: undefined, completed: undefined, after: [], noReply: true },
+    { newest: "a prompt after the answer", finish: "stop", completed: 99_500, after: [
+      { info: { id: "msg_c", role: "user", time: { created: 99_600 } }, parts: [{ type: "text", text: "go on\n<!-- OMO_INTERNAL_INITIATOR -->" }] }], noReply: true },
+  ])("#given fresh activity and $newest as the newest message #then the result is sent with noReply $noReply", async ({ finish, completed, after, noReply }) => {
+    const originalDateNow = Date.now
+    Date.now = () => 100_000
+    const { manager, promptAsyncCalls } = createManager({ "parent-1": { type: "idle" } }, [
+      { info: { id: "msg_a", role: "user", time: { created: 80_000 } }, parts: [{ type: "text", text: "start work" }] },
+      { info: { id: "msg_b", parentID: "msg_a", role: "assistant", ...(finish ? { finish } : {}), time: { created: 90_000, ...(completed ? { completed } : {}) } },
+        parts: [{ type: "text", text: "delegated to background" }] },
+      ...after,
+    ])
+    managerUnderTest = manager
+    manager.handleEvent({ type: "message.part.delta", properties: { sessionID: "parent-1", field: "text", delta: "background" } })
+    const task: BackgroundTask = { id: "task-a", parentSessionId: "parent-1", parentMessageId: "msg_a", description: "task A", prompt: "Prompt",
+      agent: "test-agent", status: "completed", startedAt: new Date(90_000), completedAt: new Date(99_900) }
+    const tasks = Reflect.get(manager, "tasks") as Map<string, BackgroundTask>
+    tasks.set(task.id, task)
+    const pendingByParent = Reflect.get(manager, "pendingByParent") as Map<string, Set<string>>
+    pendingByParent.set("parent-1", new Set([task.id]))
+    const notifyParentSession = Reflect.get(manager, "notifyParentSession") as (task: BackgroundTask) => Promise<void>
+    const flushPendingParentWake = Reflect.get(manager, "flushPendingParentWake") as (sessionID: string) => Promise<void>
+    const notifier = Reflect.get(manager, "parentWakeNotifier") as ParentWakeNotifier
+
+    try {
+      await notifyParentSession.call(manager, task)
+      await flushPendingParentWake.call(manager, "parent-1")
+
+      expect(promptAsyncCalls.map(({ body }) => body.noReply)).toEqual([noReply])
+      expect(JSON.stringify(promptAsyncCalls[0]?.body.parts)).toContain("ALL BACKGROUND TASKS COMPLETE")
+      // Sent with its turn, nothing more is owed; a stored one still owes the turn.
+      expect(notifier.getPendingParentWakes().has("parent-1")).toBe(noReply)
+    } finally {
+      Date.now = originalDateNow
+    }
+  })
 
   test("#given completion admitted during fresh parent activity #then the parent resumes with a reply once activity goes stale", async () => {
     // given

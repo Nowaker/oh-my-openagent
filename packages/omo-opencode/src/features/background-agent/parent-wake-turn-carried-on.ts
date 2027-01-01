@@ -4,6 +4,11 @@ import { isOpenToolCall } from "./session-stopped-on-error"
 /** What a rejected permission or a dismissed question leaves on its tool call; rows from before `ended` have only this. */
 const PERSON_REFUSED = /The user (?:rejected permission|dismissed this question)/
 
+/** OpenCode reads a step's messages before it stores the step, so one that starts this soon after a notice may not have it. */
+const STEP_START_GAP_MS = 2_000
+
+type Part = NonNullable<ParentWakeSessionMessage["parts"]>[number]
+
 const role = (row: ParentWakeSessionMessage) => row.info?.role ?? row.role
 const createdAt = (row: ParentWakeSessionMessage | undefined) => row?.info?.time?.created ?? row?.time?.created
 
@@ -25,7 +30,7 @@ function cleanStep(row: ParentWakeSessionMessage): { readonly from: number; read
  * automatic compaction the turn itself set off; otherwise another turn may have answered it.
  */
 export function turnCarriedOnToAnswer(messages: readonly ParentWakeSessionMessage[], messageID: string,
-  isAnswerText: (part: NonNullable<ParentWakeSessionMessage["parts"]>[number]) => boolean): boolean {
+  isAnswerText: (part: Part) => boolean): boolean {
   const replies = messages.filter((row) => role(row) === "assistant" && row.info?.parentID === messageID)
   const last = replies.at(-1)
   if (!last || !replies.every(cleanStep) || !isToolStep(last)) return false
@@ -55,13 +60,35 @@ export function turnCarriedOnToAnswer(messages: readonly ParentWakeSessionMessag
       if (typeof created !== "number" || created < step.from || (created > step.to && !compacted)) return false
     }
     if (!isToolStep(row)) {
-      return (row.info?.finish ?? row.finish) === "stop" && row.parts?.some(isAnswerText) === true && !row.parts.some(({ type }) => type === "tool")
+      return isAnswer(row, isAnswerText)
     }
     step = next
     laterMessage = false
     compacted = false
   }
   return false
+}
+
+/**
+ * Whether a later turn answered with this message in its history, whichever message it replied to: the model gets every
+ * message stored before a step. `seenAt` is when a read first showed the message as stored (`NoticeSightings`). Only a
+ * step that ends its turn counts, because a turn that still runs can fail, and its notice is then owed again. After a
+ * compaction the model has a summary instead.
+ */
+export function wasReadByLaterAnswer(messages: readonly ParentWakeSessionMessage[], messageID: string,
+  seenAt: number, isAnswerText: (part: Part) => boolean): boolean {
+  const index = messages.findIndex((row) => role(row) === "user" && (row.info?.id ?? row.id) === messageID)
+  if (index < 0) return false
+  for (const row of messages.slice(index + 1)) {
+    if (row.info?.summary === true || (role(row) === "user" && row.parts?.some(({ type }) => type === "compaction"))) return false
+    const step = role(row) === "assistant" ? cleanStep(row) : undefined
+    if (step && step.from > seenAt + STEP_START_GAP_MS && isAnswer(row, isAnswerText)) return true
+  }
+  return false
+}
+
+function isAnswer(row: ParentWakeSessionMessage, isAnswerText: (part: Part) => boolean): boolean {
+  return (row.info?.finish ?? row.finish) === "stop" && row.parts?.some(isAnswerText) === true && !row.parts.some(({ type }) => type === "tool")
 }
 
 /** A step the turn goes on from: it ended on its tool calls, or on "stop" with some made, as some providers report it. */

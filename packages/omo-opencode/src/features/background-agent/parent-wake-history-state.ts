@@ -27,6 +27,18 @@ export function latestAssistantTurnIsCompletedEmptyNoProgress(messages: readonly
   return false
 }
 
+/**
+ * Whether the newest message is an answer after which OpenCode's loop stops. It goes on after "tool-calls" and "unknown",
+ * and a user message after the answer, OMO's own included, may be the start of another turn.
+ */
+export function latestTurnHasEnded(messages: readonly unknown[]): boolean {
+  const newest = messages.at(-1)
+  const finish = messageFinish(newest)
+  return messageRole(newest) === "assistant" && messageCompleted(newest) &&
+    finish !== undefined && finish !== "tool-calls" && finish !== "unknown" && finish !== "error" &&
+    !messageHasWaitingTool(newest) && !messageHasUnresolvedTool(newest)
+}
+
 export function latestAssistantTurnHasToolBlock(messages: readonly unknown[]): boolean {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]

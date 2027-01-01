@@ -461,8 +461,8 @@
     "packages/omo-opencode/src/plugin/ultrawork-model-override.ts": ["detectUltrawork"],
     // pre-existing at origin dev 4686e425b5: unused export(s) validateAgentOrder
     "packages/omo-opencode/src/shared/agent-ordering.ts": ["validateAgentOrder"],
-    // pre-existing at origin dev 4686e425b5: unused export(s) createConnectedProvidersCacheStore, findProviderModelMetadata
-    "packages/omo-opencode/src/shared/connected-providers-cache.ts": ["createConnectedProvidersCacheStore", "findProviderModelMetadata"],
+    // pre-existing at origin dev 4686e425b5: unused export(s) createConnectedProvidersCacheStore
+    "packages/omo-opencode/src/shared/connected-providers-cache.ts": ["createConnectedProvidersCacheStore"],
     // pre-existing at origin dev 4686e425b5: unused export(s) containsPath
     "packages/omo-opencode/src/shared/contains-path.ts": ["containsPath"],
     // pre-existing at origin dev 4686e425b5: unused export(s) isPlainObject
@@ -473,8 +473,8 @@
     "packages/omo-opencode/src/shared/index.ts": ["SessionCategoryRegistry"],
     // pre-existing at origin dev 4686e425b5: unused export(s) getSidecarPath
     "packages/omo-opencode/src/shared/migration.ts": ["getSidecarPath"],
-    // pre-existing at origin dev 4686e425b5: unused export(s) readModelCapabilitiesCache, hasModelCapabilitiesCache, writeModelCapabilitiesCache
-    "packages/omo-opencode/src/shared/model-capabilities-cache.ts": ["readModelCapabilitiesCache", "hasModelCapabilitiesCache", "writeModelCapabilitiesCache"],
+    // pre-existing at origin dev 4686e425b5: unused export(s) hasModelCapabilitiesCache, writeModelCapabilitiesCache
+    "packages/omo-opencode/src/shared/model-capabilities-cache.ts": ["hasModelCapabilitiesCache", "writeModelCapabilitiesCache"],
     // pre-existing at origin dev 4686e425b5: unused export(s) resetSqliteBackendCache
     "packages/omo-opencode/src/shared/opencode-storage-detection.ts": ["resetSqliteBackendCache"],
     // pre-existing at origin dev 4686e425b5: unused export(s) __setOsProviderForTesting, createPluginPostHog

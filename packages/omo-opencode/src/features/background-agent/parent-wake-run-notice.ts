@@ -8,8 +8,9 @@ import {
   stripInternalInitiatorMarkers,
   withInternalNoReplyMarker,
 } from "../../shared/internal-initiator-marker"
+import type { NoticeSightings } from "./notice-sightings"
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
-import { turnCarriedOnToAnswer } from "./parent-wake-turn-carried-on"
+import { turnCarriedOnToAnswer, wasReadByLaterAnswer } from "./parent-wake-turn-carried-on"
 
 type MessagePart = NonNullable<ParentWakeSessionMessage["parts"]>[number]
 
@@ -147,14 +148,16 @@ export function isTextAsSent(stored: string, sent: string): boolean {
   return joined(stored) === joined(sent)
 }
 
+/** Without `sightings`, only a reply to the notice or the turn it was in can settle it, no later answer. */
 export function storedRunNotice(identity: RunWakePart, messages: readonly ParentWakeSessionMessage[], evidence?: {
   unansweredMessageID?: string
   displacedToolReply?: boolean
   explicitFailure?: boolean
   failedAt?: number
-}, notice?: string): RunWakeAdmission {
+}, notice?: string, sightings?: NoticeSightings): RunWakeAdmission {
   const admitted = new Map<string, {
     readonly noReply: boolean
+    readonly partID: string
     answer?: "consumed" | "failed-reply" | "reply"
     explicitFailure?: boolean
     failedAt?: number
@@ -198,7 +201,7 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
         ? stripInternalInitiatorMarkers(text) : undefined
       if (part.metadata?.omoParentWake === identity.key) {
         if (text === undefined || payload === undefined || !isTextAsSent(payload, identity.text) || (head !== undefined && noticeMark(part)?.head !== head) || !isShownToModel(part, message.parts ?? [], notice) || !messageID || !part.id || admitted.size > 0) return "conflicting"
-        admitted.set(messageID, { noReply: isNoReplyTextPart(part) })
+        admitted.set(messageID, { noReply: isNoReplyTextPart(part), partID: part.id })
       } else if (payload === identity.text && part.metadata?.omoParentWake === undefined) {
         unidentified = true
       }
@@ -229,15 +232,20 @@ export function storedRunNotice(identity: RunWakePart, messages: readonly Parent
       !latest.parts.some(part => part.type === "tool")
   }
   const [admissionID, ...others] = admitted.keys()
-  if (consumed || (admissionID !== undefined && others.length === 0 && turnCarriedOnToAnswer(messages, admissionID, isTerminalText))) return "consumed"
+  const onlyID = others.length === 0 ? admissionID : undefined
+  if (consumed || (onlyID !== undefined && turnCarriedOnToAnswer(messages, onlyID, isTerminalText))) return "consumed"
+  const onlyAdmission = onlyID === undefined ? undefined : admitted.get(onlyID)
+  const displacedToolReply = onlyID !== undefined && onlyAdmission?.answer === "reply" && !onlyAdmission.noReply &&
+    toolReplyWasDisplaced(messages, onlyID)
+  // A person's message that took the turn over got the answer, so the notice is still owed one.
+  if (sightings && onlyID !== undefined && onlyAdmission && !displacedToolReply &&
+    wasReadByLaterAnswer(messages, onlyID, sightings.firstSeenAt(identity.key, onlyID, onlyAdmission.partID), isTerminalText)) return "consumed"
   const replies = [...admitted.values()].filter(({ noReply, answer }) => !noReply || answer !== undefined)
   if (evidence) {
     evidence.unansweredMessageID = [...admitted.entries()].findLast(([, row]) => !row.noReply && row.answer === undefined)?.[0]
-    const onlyAdmission = admitted.size === 1 ? admitted.entries().next().value : undefined
-    evidence.explicitFailure = onlyAdmission?.[1].explicitFailure === true
-    evidence.failedAt = onlyAdmission?.[1].failedAt
-    evidence.displacedToolReply = onlyAdmission?.[1].answer === "reply" && !onlyAdmission[1].noReply &&
-      toolReplyWasDisplaced(messages, onlyAdmission[0])
+    evidence.explicitFailure = onlyAdmission?.explicitFailure === true
+    evidence.failedAt = onlyAdmission?.failedAt
+    evidence.displacedToolReply = displacedToolReply
   }
   if (replies.some(({ answer }) => answer !== "failed-reply")) return "reply"
   if (replies.length > 0) return "failed-reply"

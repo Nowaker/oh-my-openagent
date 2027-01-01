@@ -9,6 +9,7 @@ import type { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-track
 import type { ParentWakePendingQueue } from "./parent-wake-pending-queue"
 import { sendParentWakePrompt } from "./parent-wake-prompt-dispatch"
 import { readSessionRoute } from "./parent-wake-current-route"
+import { latestTurnHasEnded } from "./parent-wake-history-state"
 import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
 import type { ParentWakeSessionInspector } from "./parent-wake-session-inspector"
 import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
@@ -17,6 +18,7 @@ import { UnchangedHistory } from "./parent-wake-history-changes"
 import type { ParentReceiptHistory } from "./parent-receipt-history"
 import { isRunWakeNotice } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
+import type { NoticeSightings } from "./notice-sightings"
 
 type ParentWakeFlushRunnerDeps = {
   readonly notifierDeps: ParentWakeNotifierDeps
@@ -24,6 +26,7 @@ type ParentWakeFlushRunnerDeps = {
   readonly dispatchedTracker: ParentWakeDispatchedTracker
   readonly sessionInspector: ParentWakeSessionInspector
   readonly receiptHistory: ParentReceiptHistory
+  readonly sightings: NoticeSightings
   readonly reconcileReceipts: (sessionID: string) => Promise<void>
   readonly isOpen: () => boolean
   readonly busyParentWakeDelayMs?: number
@@ -110,7 +113,7 @@ export class ParentWakeFlushRunner {
         revision = this.unchangedHistory?.beforeRead(sessionID)
         return this.deps.receiptHistory.readForWake(sessionID, latestWake, (messages) => latestWake.notifications.every((notice) =>
           reconcileRunNotice({ sessionID, notice, history: { messages, complete: false }, wantsReply: noticeWantsReply(latestWake, notice),
-            noReply: !noticeWantsReply(latestWake, notice), tracked: false }).kind === "settled"))
+            noReply: !noticeWantsReply(latestWake, notice), tracked: false, sightings: this.deps.sightings }).kind === "settled"))
       })
       : undefined
     if (await this.dropAdmittedWakeConsumedByParent(sessionID, latestWake)) {
@@ -133,7 +136,10 @@ export class ParentWakeFlushRunner {
       return
     }
 
-    if (!forceDispatchAfterActiveDefer && this.hasRecentParentSessionActivity(sessionID)) {
+    // Fresh activity can mean that the idle status is stale and a turn still runs, which a stored notice then reaches.
+    // When the history shows that turn's end there is none, and the notice goes out once, with the turn it starts.
+    if (!forceDispatchAfterActiveDefer && this.hasRecentParentSessionActivity(sessionID) &&
+      !latestTurnHasEnded((await receiptHistory?.())?.messages ?? [])) {
       if (this.deferReplyWakeWhileUnsafe(sessionID, latestWake)) {
         return
       }
@@ -394,6 +400,7 @@ export class ParentWakeFlushRunner {
         sessionID,
         readSessionRoute: () => readSessionRoute(this.deps.notifierDeps.client, sessionID, this.deps.notifierDeps.directory),
         latestWake,
+        sightings: this.deps.sightings,
         ...(options.forceNoReply !== undefined ? { forceNoReply: options.forceNoReply } : {}),
         ...(options.retainPendingWake !== undefined ? { retainPendingWake: options.retainPendingWake } : {}),
         ...(options.skipPromptGateStatusCheck !== undefined

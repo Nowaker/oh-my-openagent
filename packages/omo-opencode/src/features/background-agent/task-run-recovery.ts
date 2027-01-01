@@ -12,6 +12,7 @@ import { historyFloorFromRunStarts } from "./parent-wake-history-floor"
 import { identifyRunWakePart, shownNotice, storedNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import { resumeStoredParentWake } from "./resume-stored-parent-wake"
 import type { UndeliveredParentWake } from "./parent-wake-notifier"
+import type { NoticeSightings } from "./notice-sightings"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 import { readParentWakeSessionMessages } from "./parent-wake-session-inspector"
 import { isOnlyUnreadWake, type ParentWakeSessionMessage } from "./parent-wake-session-message"
@@ -50,6 +51,7 @@ type RecoveryDeps = {
   readonly adopt?: (record: TaskRunRecord) => Promise<boolean>
   /** Lets the retry timer skip the read of a history that has not changed; without it every retry reads. */
   readonly historyChanges?: ParentHistoryChanges
+  readonly sightings?: NoticeSightings
 }
 
 export class TaskRunRecovery {
@@ -57,6 +59,8 @@ export class TaskRunRecovery {
   private readonly owners = new TaskRecoveryStore()
   private readonly local = new Set<string>()
   private readonly recovered = new Set<string>()
+  /** Cancelled runs whose stored notice has no result yet; the final notice replaces it. */
+  private readonly cancelled = new Set<string>()
   private readonly holds = new Map<string, UndeliveredParentWake>()
   private readonly resumed = new Map<string, string>()
   /** When each recovered run's child was last active, read once so a result keeps the treatment it started with. */
@@ -114,14 +118,25 @@ export class TaskRunRecovery {
   terminal(task: Pick<BackgroundTask, "runId" | "parentSessionId">, terminal: NonNullable<TaskRunRecord["terminal"]>): void {
     if (!task.runId || !this.local.has(task.runId)) return
     const record = this.store.read(task.parentSessionId, task.runId)
-    if (record && !record.terminal) this.store.write({ ...record, terminal })
+    if (record && (!record.terminal || this.cancelled.has(task.runId))) this.store.write({ ...record, terminal })
+    this.cancelled.delete(task.runId)
     this.schedule(task.parentSessionId)
+  }
+
+  /** Stores a cancel at once. The final notice first reads the child, and an owner that ends before then must not leave a run that looks unfinished. */
+  cancel(task: Pick<BackgroundTask, "runId" | "parentSessionId">, notification: string): void {
+    if (!task.runId || !this.local.has(task.runId)) return
+    const record = this.store.read(task.parentSessionId, task.runId)
+    if (!record || record.terminal) return
+    this.store.write({ ...record, terminal: { notification, shouldReply: true } })
+    this.cancelled.add(task.runId)
   }
 
   discard(task: Pick<BackgroundTask, "runId" | "parentSessionId">): void {
     if (task.runId && this.local.delete(task.runId)) {
       this.holds.delete(task.runId)
       this.recovered.delete(task.runId)
+      this.cancelled.delete(task.runId)
       this.resumed.delete(task.runId)
       this.lastActive.delete(task.runId)
       this.failedChildReads.delete(task.runId)
@@ -367,7 +382,7 @@ export class TaskRunRecovery {
       }
       const old = Date.now() - lastActive > OLD_RESULT_AGE_MS
       const wantsReply = terminal.shouldReply && !old
-      const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false }
+      const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false, sightings: this.deps.sightings }
       const ordinary = reconcileRunNotice(input)
       if (old && ordinary.kind !== "held") {
         // Storing a message makes a pending undo final, so an old result waits until the undo is taken back or made.

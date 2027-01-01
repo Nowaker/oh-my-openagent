@@ -3,6 +3,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundTaskConfig, TmuxConfig } from "../../config/schema"
 import type { ModelFallbackControllerAccessor } from "../../hooks/model-fallback"
 import { dispatchInternalPrompt, hasPendingInternalPrompt, type InternalPromptDispatchArgs, type PromptAsyncGateResult } from "../../hooks/shared/prompt-async-gate"
+import { withTimeout } from "../../hooks/ralph-loop/with-timeout"
 import { isSessionActive as isOpenCodeSessionActive } from "../../hooks/shared/session-idle-settle"
 import { resolveDispatchClient } from "../../shared/live-server-route"
 import {
@@ -50,7 +51,7 @@ import {
   startAttempt,
 } from "./attempt-lifecycle"
 import { readTaskNotificationResult } from "./task-notification-result"
-import { buildBackgroundTaskNotificationText, openTodosNote, type BackgroundTaskNotificationInput } from "./background-task-notification-template"
+import { buildBackgroundTaskNotificationText, openTodosNote, type BackgroundTaskNotificationInput, type OpenSiblings } from "./background-task-notification-template"
 import { TaskGroupCollector } from "./task-group-collector"
 import { writeBackgroundTaskMarker } from "./background-task-marker"
 import {
@@ -80,6 +81,7 @@ import {
   recordToolCall,
   resolveCircuitBreakerSettings,
 } from "./loop-detector"
+import { NoticeSightings } from "./notice-sightings"
 import { ParentHistoryChanges } from "./parent-wake-history-changes"
 import { terminalRunIDs } from "./parent-wake-run-notice"
 import { ParentWakeNotifier, type ParentWakePromptContext, type UndeliveredParentWake } from "./parent-wake-notifier"
@@ -394,6 +396,24 @@ export interface BackgroundManagerConfig {
   readonly reserveOwnerWork?: () => Disposable
 }
 
+/** The child of a cancelled task, until its abort is confirmed or given up. */
+type StoppingChild = {
+  readonly task: BackgroundTask
+  readonly sessionId: string
+  /** When the task was cancelled: a prompt stored later starts a run of somebody else's. */
+  readonly cancelledAt: number
+  /** The concurrency slot the child still takes. */
+  readonly concurrencyKey: string | undefined
+  tries: number
+  /** The abort, or the check before the next one, that is under way. */
+  running?: Promise<void>
+}
+
+/** The first abort included. */
+const MAX_CANCEL_ABORTS = 5
+/** As long as an abort may take: a history that never comes must not hold the slot. */
+const CANCEL_READ_TIMEOUT_MS = 10_000
+
 export class BackgroundManager {
   private tasks: Map<string, BackgroundTask>
   private tasksByParentSession: Map<string, Set<string>>
@@ -427,6 +447,7 @@ export class BackgroundManager {
   private notificationQueueByParent: Map<string, Promise<void>> = new Map()
   private readonly parentWakeNotifier: ParentWakeNotifier
   private readonly parentHistoryChanges = new ParentHistoryChanges()
+  private readonly noticeSightings = new NoticeSightings()
   private parentWakeTextDeltaBuffers: Map<string, string> = new Map()
   private observedOutputSessions: Set<string> = new Set()
   /** The run start (taskOutputSince) a resumed or forked child was last seen to have output since. */
@@ -466,6 +487,8 @@ export class BackgroundManager {
   private readonly taskRunRecovery: TaskRunRecovery
   private readonly resumingSessions = new Set<string>()
   private readonly abortingSessions = new Map<string, number>()
+  /** Children of cancelled tasks that have not stopped yet, by session. */
+  private readonly stoppingChildren = new Map<string, StoppingChild>()
   private readonly launchingTasks = new Set<BackgroundTask>()
   private readonly resumeHandoffs = new Map<string, Promise<void>>()
   /** Prompts whose answer would be a run of its own once the current run has ended, by message ID. */
@@ -546,6 +569,7 @@ export class BackgroundManager {
         onScheduledFlushSettled: (sessionID) => this.recordScheduledFlushSettled(sessionID),
         reserveOwnerWork: this.reserveOwnerWork,
         historyChanges: this.parentHistoryChanges,
+        sightings: this.noticeSightings,
         isOutdatedNotice: (notice) => this.silentChildren.isOutdated(notice),
       },
       {
@@ -572,6 +596,7 @@ export class BackgroundManager {
       reserveOwnerWork: this.reserveOwnerWork,
       adopt: (record) => this.adoptRecordedRun(record),
       historyChanges: this.parentHistoryChanges,
+      sightings: this.noticeSightings,
     })
     if (this.enableParentSessionNotifications) {
       this.runAdoptionTimer = setTimeout(() => {
@@ -1925,6 +1950,10 @@ The fallback retry session is now created and can be inspected directly.
     task: BackgroundTask,
     run: { runId: string; status: "pending" | "running"; startedAt?: Date },
   ): void {
+    // The run it was cancelled in is over: a direct prompt or a foreground call has started another.
+    const stopping = task.sessionId ? this.stoppingChildren.get(task.sessionId) : undefined
+    if (stopping) this.releaseStoppingChild(stopping)
+    task.childAbort = undefined
     task.runId = run.runId
     task.status = run.status
     task.startedAt = run.startedAt
@@ -1960,6 +1989,14 @@ The fallback retry session is now created and can be inspected directly.
     using ownerWork = this.reserveOwnerWork?.()
     this.resumingSessions.add(input.sessionId)
     try {
+      // The abort of a cancel that is still open would hit the new run.
+      await this.stoppingChildren.get(input.sessionId)?.running
+      if (this.stoppingChildren.has(input.sessionId)) {
+        throw new Error(
+          `The task in session ${input.sessionId} was cancelled, but its child has not stopped yet; the abort is being repeated. ` +
+            "Try again in a moment.",
+        )
+      }
       const tracked = this.findBySession(input.sessionId)
       const retired =
         tracked &&
@@ -3849,14 +3886,8 @@ The task was re-queued on a fallback model after a retryable failure.
     }
 
     const wasRunning = task.status === "running"
-    if (wasRunning && abortSession && task.sessionId) {
-      const { runId, sessionId } = task
-      const aborted = await this.abortSessionWithLogging(sessionId, `task cancellation (${source})`)
-      if (!aborted || task.runId !== runId || task.sessionId !== sessionId) return false
-
-      clearDelegatedChildSessionBootstrap(task.sessionId)
-      SessionCategoryRegistry.remove(task.sessionId)
-    }
+    // Recorded before the abort, as a completion is: every other end of a run leaves a task alone that is not running,
+    // and a prompt about to be sent to it is refused. A cancel is never taken back; an abort that fails is repeated.
     if (task.currentAttemptID) {
       finalizeAttempt(task, task.currentAttemptID, "cancelled", reason)
     } else {
@@ -3884,10 +3915,15 @@ The task was re-queued on a fallback model after a retryable failure.
       completedAt: task.completedAt,
     })
 
-    if (task.concurrencyKey) {
-      this.concurrencyManager.release(task.concurrencyKey)
-      task.concurrencyKey = undefined
-    }
+    // Before the abort: an owner that ends in between must not leave a run that looks unfinished.
+    this.storeCancel(task, { told: !options?.skipNotification })
+
+    const { concurrencyKey, sessionId } = task
+    task.concurrencyKey = undefined
+    const stopping = wasRunning && abortSession && sessionId
+      ? this.stopCancelledChild(task, sessionId, concurrencyKey)
+      : undefined
+    if (!stopping && concurrencyKey) this.concurrencyManager.release(concurrencyKey)
 
     const existingTimer = this.completionTimers.get(task.id)
     if (existingTimer) {
@@ -3908,24 +3944,121 @@ The task was re-queued on a fallback model after a retryable failure.
       this.updateBackgroundTaskMarker(task.parentSessionId)
     }
 
-    if (options?.skipNotification) {
-      this.taskRunRecovery.discard(task)
-      this.cleanupPendingByParent(task)
-      this.scheduleTaskRemoval(task.id)
-      log(`[background-agent] Task cancelled via ${source} (notification skipped):`, task.id)
-      return true
-    }
-
-    this.markForNotification(task)
-
     try {
-      await this.enqueueTaskNotice(task)
-      log(`[background-agent] Task cancelled via ${source}:`, task.id)
-    } catch (err) {
-      log("[background-agent] Error in notifyParentSession for cancelled task:", { taskId: task.id, error: err })
+      if (options?.skipNotification) {
+        this.cleanupPendingByParent(task)
+        this.scheduleTaskRemoval(task.id)
+        log(`[background-agent] Task cancelled via ${source} (notification skipped):`, task.id)
+      } else {
+        this.markForNotification(task)
+        try {
+          await this.enqueueTaskNotice(task)
+          log(`[background-agent] Task cancelled via ${source}:`, task.id)
+        } catch (err) {
+          log("[background-agent] Error in notifyParentSession for cancelled task:", { taskId: task.id, error: err })
+        }
+      }
+    } finally {
+      await stopping
     }
 
     return true
+  }
+
+  private storeCancel(task: BackgroundTask, { told }: { readonly told: boolean }): void {
+    try {
+      if (!told) this.taskRunRecovery.discard(task)
+      else if (this.enableParentSessionNotifications) this.taskRunRecovery.cancel(task, buildBackgroundTaskNotificationText({
+        task: { id: task.id, runId: task.runId, sessionId: task.sessionId, description: task.description, status: task.status, error: task.error },
+        duration: formatDuration(task.startedAt ?? new Date(), task.completedAt),
+        statusText: "CANCELLED",
+        allComplete: true,
+        remainingCount: 0,
+      }))
+    } catch (error) {
+      log("[background-agent] Could not store a cancel before the child's abort:", { taskId: task.id, error: String(error) })
+    }
+  }
+
+  /** Aborts a cancelled task's child. What the first abort does not stop, `pollRunningTasks` aborts again. */
+  private stopCancelledChild(task: BackgroundTask, sessionId: string, concurrencyKey: string | undefined): Promise<void> {
+    clearDelegatedChildSessionBootstrap(sessionId)
+    SessionCategoryRegistry.remove(sessionId)
+    const earlier = this.stoppingChildren.get(sessionId)
+    if (earlier) this.releaseStoppingChild(earlier)
+    const child: StoppingChild = { task, sessionId, concurrencyKey, cancelledAt: Date.now(), tries: 0 }
+    this.stoppingChildren.set(sessionId, child)
+    task.childAbort = "open"
+    child.running = this.abortStoppingChild(child)
+    return child.running
+  }
+
+  /**
+   * Only the cancelled run may be aborted, so a repeated abort first looks whether somebody has prompted the child since.
+   * An abort names a session, not a turn: a prompt that arrives between that look and the abort is still hit.
+   */
+  private async abortStoppingChild(child: StoppingChild): Promise<void> {
+    const { sessionId, task } = child
+    child.tries += 1
+    let over = false
+    try {
+      const run = child.tries === 1 ? "cancelled" : await this.runOfStoppingChild(child)
+      // Another run, or its cancel, has taken this entry over during the read.
+      if (this.stoppingChildren.get(sessionId) !== child) return
+      if (run === "another") {
+        log("[background-agent] A cancelled task's child was prompted again and is left alone:", { taskId: task.id, sessionID: sessionId })
+      }
+      over = run === "another" ||
+        (run === "cancelled" && await this.abortSessionWithLogging(sessionId, `task cancellation (try ${child.tries})`))
+    } finally {
+      child.running = undefined
+    }
+    if (over) {
+      this.releaseStoppingChild(child)
+    } else if (child.tries >= MAX_CANCEL_ABORTS) {
+      log("[background-agent] Gave up aborting a cancelled task's child, which may still run; its slot is free again:", {
+        taskId: task.id, sessionID: sessionId, tries: child.tries,
+      })
+      this.releaseStoppingChild(child, { stopped: false })
+    } else if (!this.shutdownTriggered) {
+      this.startPolling()
+    }
+  }
+
+  private async runOfStoppingChild({ task, sessionId, cancelledAt }: StoppingChild): Promise<"cancelled" | "another" | "unknown"> {
+    const messages = await withTimeout(this.readChildMessages(sessionId, CHILD_HISTORY_WINDOW), CANCEL_READ_TIMEOUT_MS)
+      .catch((error: unknown) => {
+        log("[background-agent] A cancelled task's child could not be looked at in time:", { taskId: task.id, sessionID: sessionId, error })
+        return "unreadable" as const
+      })
+    if (messages === "unreadable") return "unknown"
+    const promptedAgain = messages.some((message) => message.info?.role === "user" &&
+      (message.info.time?.created ?? 0) > cancelledAt && !isCompaction(message) &&
+      // The run's own prompt, sent just before the cancel, may be stored after it.
+      !message.parts?.some((part) => part.text?.startsWith(task.prompt)))
+    return promptedAgain ? "another" : "cancelled"
+  }
+
+  private releaseStoppingChild(child: StoppingChild, { stopped = true }: { readonly stopped?: boolean } = {}): void {
+    if (this.stoppingChildren.get(child.sessionId) !== child) return
+    this.stoppingChildren.delete(child.sessionId)
+    child.task.childAbort = stopped ? undefined : "given up"
+    if (child.concurrencyKey) this.concurrencyManager.release(child.concurrencyKey)
+  }
+
+  /** One more try for every cancelled child that may still be busy with the run it was cancelled in. Does not wait for them. */
+  private repeatCancelAborts(statuses: SessionStatusMap | undefined): void {
+    for (const child of this.stoppingChildren.values()) {
+      if (child.running) continue
+      const status = statuses?.[child.sessionId]
+      // Without any statuses the child may be busy, so that try is made, and counted, as well.
+      const stopped = statuses !== undefined && (!status || !isActiveSessionStatus(status.type))
+      if (stopped || !this.taskRecovery.owns(child.sessionId)) {
+        this.releaseStoppingChild(child)
+        continue
+      }
+      child.running = this.abortStoppingChild(child)
+    }
   }
 
   /**
@@ -4217,17 +4350,18 @@ The task was re-queued on a fallback model after a retryable failure.
         liveTask.error = task.error
       }
     }
-    // A fork that did not finish with its own answer failed, whichever way it stopped.
+    // A fork that ended without its own answer failed, unless it was cancelled.
     const statusText =
       task.status === "completed"
         ? "COMPLETED"
-        : fork || task.status === "error"
-          ? "ERROR"
-          : task.status === "interrupt"
-            ? "INTERRUPTED"
-            : "CANCELLED"
-    const remainingCount = this.enableParentSessionNotifications ? await this.countActiveSiblingSessions(task) : 0
-    const allComplete = remainingCount === 0
+        : task.status === "cancelled"
+          ? "CANCELLED"
+          : fork || task.status === "error"
+            ? "ERROR"
+            : task.status === "interrupt"
+              ? "INTERRUPTED"
+              : "CANCELLED"
+    const siblings = await this.readSiblings(task)
     const terminal: BackgroundTaskNotificationInput = {
       task: {
         id: task.id,
@@ -4241,8 +4375,7 @@ The task was re-queued on a fallback model after a retryable failure.
       },
       duration,
       statusText,
-      allComplete,
-      remainingCount,
+      ...siblings.open,
       result,
       usage: { toolCalls: task.progress?.toolCalls },
       answeredPrompts: task.answeredPrompts?.size,
@@ -4251,7 +4384,7 @@ The task was re-queued on a fallback model after a retryable failure.
     if (this.enableParentSessionNotifications) {
       this.taskRunRecovery.terminal(task, {
         notification: buildBackgroundTaskNotificationText({ ...terminal, grouped: false }),
-        shouldReply: this.shouldReplyToParentNotice(task.wake, { allComplete, isFailure: statusText !== "COMPLETED" }),
+        shouldReply: this.shouldReplyToParentNotice(task.wake, { noneActive: siblings.active === 0, isFailure: statusText !== "COMPLETED" }),
       })
     }
     const grouped = this.taskGroups.collect(task, terminal)
@@ -4266,7 +4399,7 @@ The task was re-queued on a fallback model after a retryable failure.
       })
       return
     }
-    await this.queueParentNotice(task, grouped.notification, remainingCount)
+    await this.queueParentNotice(task, grouped.notification, siblings.active)
   }
 
   /** Registers a fan-out group before its children launch, so each child's notice is held for the group. */
@@ -4278,28 +4411,38 @@ The task was re-queued on a fallback model after a retryable failure.
   settleTaskGroupSize(groupId: string, size: number): void {
     const ready = this.taskGroups.settleSize(groupId, size)
     if (!ready) return
-    this.enqueueNotificationForParent(ready.task.parentSessionId, () =>
-      this.queueParentNotice(ready.task, ready.notification),
-    ).catch((error) => log("[background-agent] Error delivering a settled fan-out group:", { groupId, error }))
+    this.enqueueNotificationForParent(ready.task.parentSessionId, async () => {
+      const siblings = await this.readSiblings(ready.task)
+      await this.queueParentNotice(ready.task, ready.notificationWith(siblings.open), siblings.active)
+    }).catch((error) => log("[background-agent] Error delivering a settled fan-out group:", { groupId, error }))
   }
 
-  private async countActiveSiblingSessions(task: Pick<BackgroundTask, "id" | "parentSessionId">): Promise<number> {
-    const checks = this.getTasksByParentSession(task.parentSessionId).flatMap((sibling) =>
-      sibling.id !== task.id && sibling.status === "running" && sibling.sessionId
-        ? [this.isSessionActive(sibling.sessionId, sibling.cwd)]
-        : [],
-    )
-    return (await Promise.all(checks)).filter(Boolean).length
+  /**
+   * The parent's other tasks. One whose session was busy when its status was read keeps this notice from waking the
+   * parent; what the notice says goes by those still unsettled after the read.
+   */
+  private async readSiblings(task: Pick<BackgroundTask, "id" | "parentSessionId">): Promise<{ readonly active: number; readonly open: OpenSiblings }> {
+    if (!this.enableParentSessionNotifications) return { active: 0, open: { allComplete: true, remainingCount: 0 } }
+    const siblings = await Promise.all(this.getTasksByParentSession(task.parentSessionId)
+      .filter(({ id, status }) => id !== task.id && (status === "running" || status === "pending"))
+      .map(async (sibling) => ({ sibling, active: sibling.status === "running" && sibling.sessionId !== undefined
+        ? await this.isSessionActive(sibling.sessionId, sibling.cwd) : undefined })))
+    const open = siblings.filter(({ sibling }) => sibling.status === "running" || sibling.status === "pending")
+    const unconfirmed = open.flatMap(({ sibling: { id, description }, active }) => active === false ? [{ id, description }] : [])
+    return {
+      active: siblings.filter(({ active }) => active === true).length,
+      open: { allComplete: open.length === 0, remainingCount: open.length - unconfirmed.length, unconfirmed },
+    }
   }
 
   private shouldReplyToParentNotice(
     wake: BackgroundTaskWake | undefined,
-    { allComplete, isFailure }: { readonly allComplete: boolean; readonly isFailure: boolean },
+    { noneActive, isFailure }: { readonly noneActive: boolean; readonly isFailure: boolean },
   ): boolean {
-    return isFailure || wake === "each" || (wake === undefined && allComplete)
+    return isFailure || wake === "each" || (wake === undefined && noneActive)
   }
 
-  private async queueParentNotice(task: BackgroundTask, notification: string, remainingCount?: number): Promise<void> {
+  private async queueParentNotice(task: BackgroundTask, notification: string, activeSiblings: number): Promise<void> {
     if (this.enableParentSessionNotifications) {
       const parentPromptContext = await this.resolveParentWakePromptContext(task)
 
@@ -4310,9 +4453,8 @@ The task was re-queued on a fallback model after a retryable failure.
       })
 
       const isFailureWake = isFailureParentWake({ notifications: [notification], shouldReply: true })
-      // A group released by settleSize has no current sibling count; its members may have reported earlier.
-      const allComplete = (remainingCount ?? (await this.countActiveSiblingSessions(task))) === 0
-      const shouldReply = this.shouldReplyToParentNotice(task.wake, { allComplete, isFailure: isFailureWake })
+      const noneActive = activeSiblings === 0
+      const shouldReply = this.shouldReplyToParentNotice(task.wake, { noneActive, isFailure: isFailureWake })
 
       const shouldDeferNotification = await this.isSessionActive(task.parentSessionId)
 
@@ -4326,7 +4468,7 @@ The task was re-queued on a fallback model after a retryable failure.
         )
         log("[background-agent] Queued notification while parent session is active:", {
           taskId: task.id,
-          allComplete,
+          noneActive,
           isFailureWake,
           shouldReply,
         })
@@ -4340,7 +4482,7 @@ The task was re-queued on a fallback model after a retryable failure.
         )
         log("[background-agent] Queued notification for short-debounce flush to idle parent:", {
           taskId: task.id,
-          allComplete,
+          noneActive,
           isFailureWake,
           shouldReply,
         })
@@ -4675,6 +4817,7 @@ The task was re-queued on a fallback model after a retryable failure.
     this.pollingInFlight = true
     try {
       const allStatuses = await this.readSessionStatuses()
+      this.repeatCancelAborts(allStatuses)
       this.pruneStaleTasksAndNotifications(allStatuses)
 
       await this.checkAndInterruptStaleTasks(allStatuses)
@@ -4910,7 +5053,7 @@ The task was re-queued on a fallback model after a retryable failure.
       // Last, so that nothing here can hold up a completion or an error.
       for (const observation of observations) this.silentChildren.observe(observation)
 
-      if (!this.hasRunningTasks()) {
+      if (!this.hasRunningTasks() && this.stoppingChildren.size === 0) {
         this.stopPolling()
       }
     } finally {
@@ -4967,6 +5110,13 @@ The task was re-queued on a fallback model after a retryable failure.
         })
       }
     }
+
+    for (const child of this.stoppingChildren.values()) {
+      if (abortRunningSessions && this.taskRecovery.owns(child.sessionId)) {
+        abortRequests.push({ sessionID: child.sessionId, promise: child.running ?? abortWithTimeout(this.client, child.sessionId) })
+      }
+    }
+    this.stoppingChildren.clear()
 
     if (abortRequests.length > 0) {
       const abortResults = await Promise.allSettled(abortRequests.map((request) => request.promise))

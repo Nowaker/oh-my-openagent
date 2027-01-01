@@ -5,6 +5,7 @@ import { noticeWantsReply, type ParentWakePromptContext, type PendingParentWake 
 import { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import { ParentWakeFlushRunner } from "./parent-wake-flush-runner"
 import { OLD_RESULT_AGE_MS } from "./constants"
+import { NoticeSightings } from "./notice-sightings"
 import { UnchangedHistory } from "./parent-wake-history-changes"
 import { ParentReceiptHistory } from "./parent-receipt-history"
 import { ParentWakePendingQueue } from "./parent-wake-pending-queue"
@@ -41,7 +42,9 @@ export class ParentWakeNotifier {
       pendingRetryMs: options.pendingRetryMs,
       enqueueNotificationForParent: deps.enqueueNotificationForParent,
     })
+    const sightings = deps.sightings ?? new NoticeSightings()
     this.dispatchedTracker = new ParentWakeDispatchedTracker({
+      sightings,
       failureRequeueWindowMs: options.failureRequeueWindowMs,
       onReceiptCheckDue: (sessionID) => {
         void this.recheckReceipts(sessionID).finally(() => {
@@ -78,6 +81,7 @@ export class ParentWakeNotifier {
       dispatchedTracker: this.dispatchedTracker,
       sessionInspector: this.sessionInspector,
       receiptHistory: this.receiptHistory,
+      sightings,
       reconcileReceipts: (sessionID) => this.reconcileReceipts(sessionID),
       isOpen: () => !this.closed,
       retryMs: options.pendingRetryMs,

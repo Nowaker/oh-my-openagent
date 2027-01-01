@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { formatBackgroundNotice, noticeWire } from "@oh-my-opencode/utils/background-notice"
 import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
+import { NoticeSightings } from "./notice-sightings"
 import { KEYED_FALLBACK_POINTER, presentRunWakeParts } from "./parent-wake-recovery-batch"
 import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
@@ -67,6 +68,66 @@ describe("a notice whose turn went on under a newer message", () => {
       answer("msg_summary", "msg_compact", 22, { summary: true, error: { name: "APIError" } }), user("msg_continue", 40), answer("msg_b", "msg_continue", 41)]],
   ])("stays owed when %s", (_name, history) => {
     expect(decide(history).kind).not.toBe("settled")
+  })
+
+  const LATER = 60_000
+  const failure = { error: { name: "APIError" } }
+  const running = [user("msg_ask", -20), step("msg_run", "msg_ask", -10, 5), noticeRow(), user("msg_new", 3)]
+  /** What a check decides with `later` stored too, after one at `seenAt` found the notice among `before`. */
+  const decideAfterLook = (before: readonly Row[], seenAt: number, later: readonly Row[]) => {
+    const clock = { now: T + seenAt }
+    const sightings = new NoticeSightings(() => clock.now)
+    const check = (messages: readonly Row[]) => reconcileRunNotice({ sessionID: PARENT, notice: NOTICE, history: { messages, complete: true },
+      wantsReply: true, noReply: true, tracked: false, sightings }).kind
+    expect(check(before)).not.toBe("settled")
+    clock.now = T + 10 * LATER
+    return check([...before, ...later])
+  }
+
+  test.each<[string, Row[], Row[]]>([
+    ["no step names it and a newer message was answered", running, [answer("msg_b", "msg_new", LATER)]],
+    ["the newer message came after its step", start.slice(0, 2), [user("msg_new", LATER), answer("msg_b", "msg_new", LATER + 1)]],
+    ["its own reply failed and a later turn answered", [noticeRow(), answer("msg_a", "msg_notice", 10, failure)], [user("msg_new", LATER), answer("msg_b", "msg_new", LATER + 1)]],
+    ["the step that was starting when it was found is followed by another", running, [answer("msg_b", "msg_new", 2_020), user("msg_next", LATER), answer("msg_c", "msg_next", LATER + 1)]],
+  ])("is read by a later answer when %s", (_name, before, later) => {
+    expect(decideAfterLook(before, 20, later)).toBe("settled")
+  })
+
+  test.each<[string, Row[]]>([
+    ["only the step that was starting just then answered", [answer("msg_b", "msg_new", 2_020)]],
+    ["the later answer failed", [answer("msg_b", "msg_new", LATER, failure)]],
+    ["the later turn has only made tool calls so far", [step("msg_b", "msg_new", LATER, LATER + 5)]],
+    ["the later turn failed after a clean step", [step("msg_b", "msg_new", LATER, LATER + 5), answer("msg_c", "msg_new", LATER + 6, failure)]],
+    ["the person compacted the session in between", [...compaction(LATER, false), user("msg_next", LATER + 10), answer("msg_b", "msg_next", LATER + 11)]],
+    ["only the summary of a compaction came later", compaction(LATER)],
+  ])("is not read by a later answer when %s", (_name, later) => {
+    expect(decideAfterLook(running, 20, later)).not.toBe("settled")
+  })
+
+  test("a notice a hook held for five seconds stays owed after an answer in between, until the next one", () => {
+    // Stamped at 0, stored at 5 s: the step from 2.5 s on never had it, although its row is the later one.
+    const held = [user("msg_ask", -20), noticeRow(), user("msg_new", 3), answer("msg_b", "msg_new", 2_500)]
+    expect(decideAfterLook(held, 5_500, [])).not.toBe("settled")
+    expect(decideAfterLook(held, 5_500, [user("msg_next", LATER), answer("msg_c", "msg_next", LATER + 1)])).toBe("settled")
+  })
+
+  test("a notice seen once, removed and stored again after an answer stays owed until a later one", () => {
+    const clock = { now: T + 20 }
+    const sightings = new NoticeSightings(() => clock.now)
+    const check = (messages: readonly Row[], at: number) => {
+      clock.now = T + at
+      return reconcileRunNotice({ sessionID: PARENT, notice: NOTICE, history: { messages, complete: true },
+        wantsReply: true, noReply: true, tracked: false, sightings }).kind
+    }
+    const [first, again] = ["msg_first", "msg_again"].map((id, index) =>
+      user(id, index * LATER, [{ ...runWakePromptPart(identifyRunWakePart(PARENT, NOTICE), false), id: `prt_${id}` }]))
+    if (!first || !again) throw new Error("fixture row missing")
+    // Stamped at LATER and held in a hook until after the answer.
+    const between = [again, user("msg_new", LATER + 3), answer("msg_b", "msg_new", LATER + 2_500)]
+
+    expect(check([first], 20)).not.toBe("settled")
+    expect(check(between, LATER + 5_500)).not.toBe("settled")
+    expect(check([...between, user("msg_next", 2 * LATER), answer("msg_c", "msg_next", 2 * LATER + 1)], 3 * LATER)).toBe("settled")
   })
 
   test("a notice that was sent and not found is not sent again while older messages were not read", () => {
