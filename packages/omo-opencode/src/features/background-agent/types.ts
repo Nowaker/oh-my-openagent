@@ -143,6 +143,8 @@ export interface BackgroundTask {
   unpausedFrom?: number
   /** The `at` of a passing pause (`isPassingPause`) the child has not been seen running since; the parent is not told of it. */
   passedPause?: number
+  /** Since when the child's step keeps failing, over all tries in a row, and whether the parent was told. */
+  failedStepWait?: { readonly since: number; told: boolean }
 }
 
 export interface BackgroundTaskSnapshot {

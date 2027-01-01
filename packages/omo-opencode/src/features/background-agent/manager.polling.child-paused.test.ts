@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 
-import { describe, expect, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test"
 import { tmpdir } from "node:os"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { MODEL_PROVIDERS } from "../../config/schema/provider-models"
@@ -49,7 +49,10 @@ function createManager(
         return {}
       },
       todo: async () => ({ data: state.todos?.() ?? [] }),
-      messages: async () => ({ data: typeof state.messages === "function" ? state.messages() : (state.messages ?? []) }),
+      messages: async (input?: { query?: { limit?: number } }) => {
+        const messages = typeof state.messages === "function" ? state.messages() : (state.messages ?? [])
+        return { data: messages.slice(-(input?.query?.limit ?? messages.length)) }
+      },
     },
   }
   const manager = new BackgroundManager({
@@ -101,6 +104,8 @@ async function poll(manager: BackgroundManager, times = 1): Promise<void> {
     await Promise.all(manager["silentChildren"].checks.values())
   }
 }
+
+afterEach(() => { setSystemTime() })
 
 describe("BackgroundManager polling a child session that is paused", () => {
   test("#given a child parked on a spent pool #when polled #then the parent is woken once with why, and told once when it runs again", async () => {
@@ -276,6 +281,188 @@ describe("BackgroundManager polling a child session that is paused", () => {
       expect([name, status]).toEqual([name, "running"])
       expect(wakes.map((wake) => wake.notification.split("\n")[1])).toEqual(["[BACKGROUND TASK PAUSED]"])
     }
+  })
+
+  const FAILED = { ...PARK, source: { kind: "api", client: "step_failed" }, reason: "The connection to ChatGPT failed. Next try at 05:40.", error: undefined }
+  const MINUTE = 60_000
+  const titles = (wakes: readonly Wake[]) => wakes.map((wake) => wake.notification.split("\n")[1])
+
+  test("#given a child whose step fails and is tried again #when it goes on within a quarter of an hour #then its parent hears nothing", async () => {
+    // given
+    const since = Date.now() - 14 * MINUTE
+    const state = { status: { type: "idle", paused: { ...FAILED, at: since, resumeAt: since + MINUTE } } as Record<string, unknown>, messages: [] as unknown[] }
+    const { manager, wakes } = createManager(state, "ses-failing")
+    const task = createRunningTask("ses-failing")
+    manager["tasks"].set(task.id, task)
+
+    // when it fails twice in a row, and then a step ends whole
+    await poll(manager)
+    state.status = { type: "busy" }
+    await poll(manager)
+    state.status = { type: "idle", paused: { ...FAILED, at: since + 13 * MINUTE } }
+    await poll(manager)
+    expect(task.failedStepWait?.since).toBe(since)
+    state.status = { type: "busy" }
+    state.messages = [{ info: { id: "msg_1", role: "assistant", finish: "tool-calls", time: { created: Date.now(), completed: Date.now() } }, parts: [] }]
+    await poll(manager)
+    await manager.shutdown()
+
+    // then
+    expect(wakes).toEqual([])
+    expect(task.failedStepWait).toBeUndefined()
+    expect(task.status).toBe("running")
+  })
+
+  const step = (id: string, completed: number, parts: unknown[] = []) =>
+    ({ info: { id, role: "assistant", finish: "tool-calls", time: { created: completed, completed } }, parts })
+
+  test("#given a child whose step keeps failing #when a quarter of an hour is over #then its parent is told once with the next try, and that it runs again only after a finished step", async () => {
+    // given
+    const since = Date.now()
+    const failing = (minute: number, next: number) => ({ type: "idle", paused: { ...FAILED, at: since + minute * MINUTE, resumeAt: since + next * MINUTE } })
+    const state = { status: failing(0, 1) as Record<string, unknown>, messages: [] as unknown[] }
+    const { manager, wakes } = createManager(state, "ses-stuck")
+    const task = createRunningTask("ses-stuck")
+    manager["tasks"].set(task.id, task)
+
+    // when it fails again and again, the last time with a step that had called a tool
+    await poll(manager)
+    setSystemTime(since + 14 * MINUTE)
+    state.status = failing(8, 18)
+    await poll(manager)
+    expect(wakes).toEqual([])
+    setSystemTime(since + 18 * MINUTE)
+    state.status = { type: "busy" }
+    state.messages = [step("msg_1", since + 18 * MINUTE, [{ type: "retry" }])]
+    await poll(manager)
+    state.status = failing(18, 33)
+    await poll(manager, 2)
+    expect(titles(wakes)).toEqual(["[BACKGROUND TASK PAUSED]"])
+    expect(wakes[0]?.notification).toContain(`next at ${new Date(since + 33 * MINUTE).toISOString()}`)
+    expect(wakes[0]?.notification).toContain(`Paused at: ${new Date(since).toISOString()}`)
+    setSystemTime(since + 34 * MINUTE)
+    state.status = { type: "busy" }
+    await poll(manager)
+    expect(wakes).toHaveLength(1)
+    state.messages = [...state.messages, step("msg_2", since + 34 * MINUTE)]
+    await poll(manager, 2)
+    await manager.shutdown()
+
+    // then
+    expect(titles(wakes)).toEqual(["[BACKGROUND TASK PAUSED]", "[BACKGROUND TASK RESUMED]"])
+  })
+
+  test("#given a step that ended whole between two polls #when the next one fails #then that is a failure of its own", async () => {
+    // given
+    const since = Date.now()
+    const state = { status: { type: "idle", paused: { ...FAILED, at: since } } as Record<string, unknown>, messages: [] as unknown[] }
+    const { manager, wakes } = createManager(state, "ses-again")
+    const task = createRunningTask("ses-again")
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await poll(manager)
+    setSystemTime(since + 60 * MINUTE)
+    state.messages = [step("msg_1", since + 59 * MINUTE)]
+    state.status = { type: "idle", paused: { ...FAILED, at: since + 60 * MINUTE } }
+    await poll(manager)
+    await manager.shutdown()
+
+    // then
+    expect(wakes).toEqual([])
+    expect(task.failedStepWait?.since).toBe(since + 60 * MINUTE)
+  })
+
+  test("#given a history that cannot be read as another step fails #when the next poll can read it #then the old failure's time does not count for the new one", async () => {
+    // given
+    const since = Date.now()
+    let readable = false
+    const state = {
+      status: { type: "idle", paused: { ...FAILED, at: since } } as Record<string, unknown>,
+      messages: () => {
+        if (!readable) throw new Error("the server is busy")
+        return [step("msg_1", since + 14 * MINUTE)]
+      },
+    }
+    const { manager, wakes } = createManager(state, "ses-unread")
+    const task = createRunningTask("ses-unread")
+    manager["tasks"].set(task.id, task)
+    await poll(manager)
+
+    // when
+    setSystemTime(since + 15 * MINUTE)
+    state.status = { type: "idle", paused: { ...FAILED, at: since + 15 * MINUTE } }
+    await poll(manager)
+    expect(wakes).toEqual([])
+    readable = true
+    await poll(manager)
+    await manager.shutdown()
+
+    // then
+    expect(wakes).toEqual([])
+    expect(task.failedStepWait?.since).toBe(since + 15 * MINUTE)
+  })
+
+  test("#given a child that waits to try a failed step again #when a park takes its place and is gone before it is read #then its parent hears nothing", async () => {
+    // given
+    const state = {
+      status: { type: "idle", paused: { ...FAILED, at: Date.now() } } as Record<string, unknown>,
+      storedPause: () => undefined,
+    }
+    const { manager, wakes } = createManager(state, "ses-parked")
+    const task = createRunningTask("ses-parked")
+    manager["tasks"].set(task.id, task)
+    await poll(manager)
+
+    // when
+    state.status = { type: "idle", paused: { ...PARK, at: Date.now() + 1 } }
+    await poll(manager)
+    state.status = { type: "busy" }
+    await poll(manager)
+    await manager.shutdown()
+
+    // then
+    expect(wakes).toEqual([])
+  })
+
+  test("#given a child cancelled while its step kept failing #when its task goes on in a new run #then its parent hears nothing of the old wait", async () => {
+    // given
+    const state = { status: { type: "idle", paused: { ...FAILED, at: Date.now() } } as Record<string, unknown> }
+    const { manager, wakes } = createManager(state, "ses-new-run")
+    const task = createRunningTask("ses-new-run")
+    manager["tasks"].set(task.id, task)
+    await poll(manager)
+    expect(task.failedStepWait).toBeDefined()
+
+    // when
+    manager["beginTaskRun"](task, { runId: "run_2", status: "running", startedAt: new Date() })
+    state.status = { type: "busy" }
+    await poll(manager)
+    await manager.shutdown()
+
+    // then
+    expect(wakes).toEqual([])
+    expect(task.pausedAt).toBeUndefined()
+  })
+
+  test("#given a child that waits to try a failed step again #when a person pauses it #then the parent is told of that pause at once", async () => {
+    // given
+    const state = { status: { type: "idle", paused: { ...FAILED, at: Date.now() } } as Record<string, unknown> }
+    const { manager, wakes } = createManager(state, "ses-taken")
+    const task = createRunningTask("ses-taken")
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await poll(manager)
+    state.status = { type: "idle", paused: { ...FAILED, at: Date.now() + 1, source: { kind: "tui" }, reason: undefined } }
+    await poll(manager)
+    state.status = { type: "busy" }
+    await poll(manager)
+    await manager.shutdown()
+
+    // then
+    expect(titles(wakes)).toEqual(["[BACKGROUND TASK PAUSED]", "[BACKGROUND TASK RESUMED]"])
+    expect(wakes[0]?.notification).toContain("a person")
   })
 
   test("#given a parked child with no progress for hours #when polled #then its parent hears nothing of its silence, unlike that of a busy child", async () => {
