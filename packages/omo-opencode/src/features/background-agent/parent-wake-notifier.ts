@@ -289,6 +289,12 @@ export class ParentWakeNotifier {
     this.schedulePendingParentWakeFlush(sessionID, delayMs)
   }
 
+  /** Whether this process still follows the notice: queued, being sent, or sent and not confirmed yet. */
+  followsNotice(sessionID: string, notice: string): boolean {
+    for (const [owner, wake] of this.wakeEntries()) if (owner === sessionID && wake?.notifications.includes(notice)) return true
+    return false
+  }
+
   async flushPendingParentWake(sessionID: string): Promise<void> {
     await this.flushRunner.flushPendingParentWake(sessionID)
   }

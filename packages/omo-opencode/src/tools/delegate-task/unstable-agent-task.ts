@@ -40,6 +40,7 @@ export async function executeUnstableAgentTask(
   const { manager, client, syncPollTimeoutMs, sisyphusAgentConfig } = executorCtx
   let cleanupReason: string | undefined
   let launchedTaskID: string | undefined
+  const waiting = Promise.withResolvers<void>()
   /** The child's session now, once it has one. */
   let knownSessionID: string | undefined
   /** The model the child runs on now: a retry moves it to a fallback. */
@@ -89,6 +90,7 @@ ${buildTaskMetadataBlock({ sessionId: knownSessionID, backgroundTaskId: taskID, 
       skillContent: systemContent,
       category: args.category,
       sessionPermission: QUESTION_DENIED_SESSION_PERMISSION,
+      waitedFor: waiting.promise,
     })
     launchedTaskID = task.id
 
@@ -408,5 +410,6 @@ ${taskMetadataBlock()}`
     if (cleanupReason) {
       await cancelUnstableAgentTask(manager, launchedTaskID, cleanupReason)
     }
+    waiting.resolve()
   }
 }

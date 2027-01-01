@@ -26,6 +26,7 @@ const RunningJobSchema = z.object({
   command: z.string().optional(),
   timeoutMs: z.number().optional(),
   outputPath: z.string().optional(),
+  survivesRestart: z.literal(true).optional(),
   notifications: z.array(z.string()).readonly().optional(),
   receipts: z.array(z.object({
     notice: z.string(), part: z.object({ key: z.string().min(1), text: z.string() }),
@@ -81,6 +82,11 @@ export interface RunningJobsLedgerDeps {
   readonly sources: ReadonlyArray<() => RunningJob[]>
   /** Jobs a previous process of the session left unfinished. */
   readonly onLost: (sessionID: string, jobs: RunningJob[]) => void | Promise<void>
+  /**
+   * Whether a bash command an earlier process listed goes on without it, so its session hears how it really ends;
+   * "unknown" when that cannot be read.
+   */
+  readonly runsOn?: (id: string) => boolean | "unknown"
   /** Resolves after deciding and scheduling recovery, without waiting for a parent prompt. */
   readonly recoverInterruptedTaskRuns?: (parentSessionId: string) => Promise<void>
   readonly reserveOwnerWork?: () => Disposable
@@ -93,7 +99,7 @@ export interface RunningJobsLedgerDeps {
 
 /**
  * Background tasks, monitors and background bash commands run inside the opencode process of the session that started
- * them, so they end with it. This ledger writes one file per session that has unfinished jobs, which is what lets
+ * them, so they end with it, except a command marked `survivesRestart`. This ledger writes one file per session that has unfinished jobs, which is what lets
  * Vibeterm hold a restart of that session's tab, and what the next process of the session reads to tell it which jobs
  * were lost and how to resume them. The file stops changing once the process shuts down, so jobs the shutdown itself
  * ends stay recorded; a killed process leaves its last state.
@@ -274,7 +280,7 @@ export class RunningJobsLedger {
         const sessionID = name.endsWith(".json") ? name.slice(0, -".json".length) : ""
         if (!SAFE_SESSION_ID.test(sessionID)) continue
         try {
-          const receipts = this.takeLeft(sessionID, ({ owner, jobs }) => owner.hostname === host && jobs.length > 0 && jobs.every(isOldReceipt))
+          const receipts = this.takeLeft(sessionID, ({ owner, jobs }) => owner.hostname === host && jobs.length > 0 && jobs.every(isOldReceipt) ? jobs : undefined)
             .flatMap((job) => job.receipts ?? [])
           if (receipts.length === 0) continue
           dropped[sessionID] = { receipts: receipts.length, tasks: [...new Set(receipts.flatMap(({ notice }) => tasksIn(notice).map(({ id }) => id)))] }
@@ -303,11 +309,18 @@ export class RunningJobsLedger {
   }
 
   private takeLost(sessionID: string): RunningJob[] {
-    return this.takeLeft(sessionID).filter((job) => job.kind !== "task" || job.runId === undefined)
+    return this.takeLeft(sessionID, ({ jobs }) => jobs.flatMap((job): RunningJob[] => {
+      if (job.kind === "task") return job.runId === undefined ? [job] : []
+      if (job.kind !== "bash") return [job]
+      // Its mark can be missing: a process killed right after the start had no time to write it.
+      const runsOn = job.survivesRestart || this.deps.runsOn?.(job.id)
+      if (runsOn === "unknown") return [{ ...job, unchecked: true }]
+      return runsOn ? [] : [job]
+    }))
   }
 
-  /** Takes over what a process that is gone recorded of a session, and removes its file. */
-  private takeLeft(sessionID: string, wanted: (record: RunningJobsRecord) => boolean = () => true): RunningJobsRecord["jobs"] {
+  /** Takes over what `pick` wants of the record a process that is gone left of a session, and removes its file. Without a pick the file stays. */
+  private takeLeft(sessionID: string, pick: (record: RunningJobsRecord) => RunningJob[] | undefined): RunningJob[] {
     const file = this.path(sessionID)
     let raw: string
     try {
@@ -322,7 +335,9 @@ export class RunningJobsLedger {
     const pid = this.deps.pid ?? process.pid
     const host = this.deps.hostname ?? osHostname()
     if (owner.hostname === host && (owner.pid === pid || (this.deps.isAlive ?? pidAlive)(owner.pid))) return []
-    if (!wanted(parsed.data)) return []
+    // Decided before the record goes, so that a failure loses nothing.
+    const jobs = pick(parsed.data)
+    if (!jobs) return []
     // Claiming by rename means only one process reports the loss, however many open the session at once.
     const claimedFile = `${file}.claimed-${pid}`
     try {
@@ -337,7 +352,7 @@ export class RunningJobsLedger {
       return []
     }
     this.remove(claimedFile)
-    return parsed.data.jobs
+    return jobs
   }
 
   private putBack(claimedFile: string, file: string): void {

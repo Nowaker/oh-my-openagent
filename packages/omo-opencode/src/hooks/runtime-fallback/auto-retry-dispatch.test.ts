@@ -78,10 +78,9 @@ function reserveSession(sessionID: string, holdMs: number): void {
   })
 }
 
+/** Lets everything run that waits for no timer, however many steps it takes. */
 async function flushPromptGateMicrotasks(): Promise<void> {
-  for (let index = 0; index < 5; index += 1) {
-    await Promise.resolve()
-  }
+  await new Promise((resolve) => setImmediate(resolve))
 }
 
 describe("createAutoRetryDispatcher reserved-session retry (#5109)", () => {

@@ -1,7 +1,11 @@
+import type { BackgroundItem } from "../background-agent/background-items"
+
 export type MonitorId = string
 
 export type MonitorMode = "idle" | "live_safe"
 export type MonitorStatus = "starting" | "running" | "exited" | "stopped" | "failed"
+/** Whether a monitor's events start turns, or are stored to be read with the next message. */
+export type MonitorWake = "turn" | "queue"
 export type OutputStreamType = "stdout" | "stderr"
 
 export interface MonitorCounters {
@@ -47,6 +51,15 @@ export interface MonitorRecord {
   outputFile?: string
   /** Events (stdout lines) delivered to the parent so far. */
   eventsDelivered: number
+  endedAt?: Date
+  /** A person ended it, not its source. */
+  stoppedByPerson?: true
+  /** The person's choice for the events not offered yet; they start turns unless it says otherwise. */
+  wake?: MonitorWake
+  /** What the report of the end does, fixed since it was first offered, or that nobody took it. */
+  endOffered?: MonitorWake | "dropped"
+  /** The parent's message that holds the report of the end. */
+  endMessageID?: string
 }
 
 export interface MonitorManager {
@@ -59,6 +72,11 @@ export interface MonitorManager {
   getOutput(id: MonitorId, opts: MonitorOutputQuery): MonitorOutputResult
   stopSessionMonitors(sessionId: string): Promise<void>
   handleEvent(event: MonitorManagerEvent): void
+  /** A part of a message in a parent session, which may be the report of a monitor's end. */
+  observePart(sessionId: string, part: unknown): void
+  listBackgroundItems(sessionId: string): BackgroundItem[]
+  setWake(sessionId: string, id: MonitorId, wake: MonitorWake, stop?: boolean): { wake: MonitorWake; late: boolean } | undefined
+  stopBackgroundItem(sessionId: string, id: MonitorId): Promise<boolean | undefined>
   shutdown(): Promise<void>
 }
 

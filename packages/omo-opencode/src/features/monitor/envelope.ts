@@ -12,6 +12,7 @@ type MonitorEnvelopeRecord = {
   status: string
   exitCode?: number
   signal?: string
+  stoppedByPerson?: true
   timeoutMs?: number
   outputFile?: string
   eventsDelivered?: number
@@ -25,6 +26,14 @@ function formatDuration(ms: number): string {
 
 function endOf(record: MonitorEnvelopeRecord): { header: string; status: string; summary: string; hint?: string } {
   const events = record.eventsDelivered ?? 0
+  if (record.stoppedByPerson) {
+    return {
+      header: "[MONITOR ENDED]",
+      status: "stopped",
+      summary: `Monitor "${record.label}" was stopped by the user`,
+      hint: "Do not start it again unless the user asks for it.",
+    }
+  }
   if (record.signal === MONITOR_EXPIRED_SIGNAL) {
     const after = record.timeoutMs === undefined ? "" : ` after ${formatDuration(record.timeoutMs)}`
     return {

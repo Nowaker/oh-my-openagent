@@ -27,6 +27,8 @@ export type MonitorOutputInjectorDeps = {
   readonly hostNoticeSink?: () => HostNoticeSink | null
   /** How long one handover to the host may take before it is offered again (default `HOST_NOTICE_TIMEOUT_MS`). */
   readonly hostNoticeTimeoutMs?: number
+  /** The report of a monitor's end was offered, so its `wake` no longer changes. */
+  readonly onEndOffered?: (sessionID: string) => void
   readonly now?: () => number
   readonly settleAfterSessionIdle?: () => Promise<void>
   readonly scheduleFlush?: (monitorId: string, delayMs: number, operation: () => Promise<void>) => void

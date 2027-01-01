@@ -418,6 +418,20 @@ describe("BackgroundManager polling a child session that is paused", () => {
     expect(wakes.map((wake) => wake.shouldReply)).toEqual([false])
   })
 
+  test("#given a task whose result a person queued #when its child parks #then the parent is still woken, because only the result is queued", async () => {
+    // given
+    const { manager, wakes } = createManager({ status: { type: "idle", paused: PARK } }, "ses-parked-queued")
+    const task = createRunningTask("ses-parked-queued", { resultWake: "queue" })
+    manager["tasks"].set(task.id, task)
+
+    // when
+    await poll(manager)
+    await manager.shutdown()
+
+    // then
+    expect(wakes.map((wake) => [wake.notification.split("\n")[1], wake.shouldReply])).toEqual([["[BACKGROUND TASK PAUSED]", true]])
+  })
+
   test("#given a pause still draining its step #when polled #then nothing is told until it stops", async () => {
     // given
     const state = { status: { type: "busy", paused: { ...PARK, state: "pending" } } as Record<string, unknown> }
@@ -983,6 +997,25 @@ describe("a child whose pause ended, until it is seen running", () => {
 
     expect({ ended, afterSameStep, afterResult }).toEqual({ ended: "interrupt", afterSameStep: false, afterResult: false })
     expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+  })
+
+  test("#given a person queued the result of a run that was then given up #when the child goes on after all #then the late result is queued too", async () => {
+    const sessionID = "ses-late-answer-queued"
+    const { manager, wakes, told, state, task } = await pausedChild(sessionID, cutOff)
+    task.resultWake = "queue"
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await told(2)
+    const reopen = nextRun(manager)
+    state.messages = answered
+    update(manager, sessionID, answered[2]!)
+    await reopen
+    await poll(manager)
+    await told(3)
+    await manager.shutdown()
+
+    expect(heads(wakes)).toEqual([PAUSED, "[BACKGROUND TASK INTERRUPTED]", "[BACKGROUND TASK COMPLETED]"])
+    expect(wakes.map((wake) => wake.shouldReply)).toEqual([true, false, false])
   })
 
   test("#given a run ended because nothing went on #when the child goes on with its first prompt long after, and its old step is only stored again before that #then the late answer reaches the parent once, as a result", async () => {

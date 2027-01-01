@@ -1,8 +1,17 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { getDataDir } from "../../shared/data-path"
 import { log } from "../../shared/logger"
 import { recoveryPointerRunID, terminalRunIDs } from "../background-agent/parent-wake-run-notice"
 import { formatLostJobNotice } from "./lost-notice"
 import { openedSession, RunningJobsLedger, type RunningJobsRecord } from "./ledger"
 import type { ParentWakeReceipt, RunningJob } from "./types"
+
+/** The version of opencode's and its shell's files about a command that can outlive its opencode. */
+const SHELL_JOBS_PROTOCOL = 2
+
+/** Tells the other plugins of this process that a command that outlives its opencode is not reported lost here. */
+const SHELL_JOBS_KNOWN = Symbol.for("oh-my-openagent.shell-jobs.v2")
 
 /** How long after start a process claims the session it opened: its server must answer before a notice can wake it. */
 export const STARTUP_CLAIM_DELAY_MS = 5_000
@@ -52,7 +61,9 @@ type BashSource = {
     outputPath: string
     startedAt: number
     timeoutMs: number | null
+    survivesRestart?: true
   }>
+  heardOf?(id: string): boolean
 }
 
 export function createRunningJobsLedger(input: {
@@ -61,6 +72,7 @@ export function createRunningJobsLedger(input: {
   readonly bashBackgroundManager: BashSource
   readonly argv?: readonly string[]
   readonly root?: string
+  readonly shellJobsRoot?: string
   readonly pid?: number
   readonly isAlive?: (pid: number) => boolean
   readonly reserveOwnerWork?: () => Disposable
@@ -110,6 +122,7 @@ export function createRunningJobsLedger(input: {
       command: record.command,
       outputPath: record.outputPath,
       ...(record.timeoutMs !== null ? { timeoutMs: record.timeoutMs } : {}),
+      ...(record.survivesRestart ? { survivesRestart: true } : {}),
     }))
 
   const recoverInterruptedTaskRuns = input.backgroundManager.recoverInterruptedTaskRuns?.bind(input.backgroundManager)
@@ -120,6 +133,7 @@ export function createRunningJobsLedger(input: {
     ...(input.isAlive ? { isAlive: input.isAlive } : {}),
     ...(input.reserveOwnerWork ? { reserveOwnerWork: input.reserveOwnerWork } : {}),
     ...(recoverInterruptedTaskRuns ? { recoverInterruptedTaskRuns } : {}),
+    runsOn: (id) => input.bashBackgroundManager.heardOf?.(id) || canBeFollowed(input.shellJobsRoot ?? shellJobsRoot(), id),
     onLost: (sessionID, jobs) => {
       log("[running-jobs] Reporting jobs an earlier process left unfinished:", {
         sessionID,
@@ -143,7 +157,23 @@ export function createRunningJobsLedger(input: {
     },
   })
 
+  Reflect.set(globalThis, SHELL_JOBS_KNOWN, true)
   const opened = input.argv ? openedSession(input.argv, () => undefined) : openedSession()
   if (opened) ledger.scheduleStartupClaim(opened, STARTUP_CLAIM_DELAY_MS)
   return ledger
+}
+
+/** Where the opencode fork keeps, per bash command, what a later opencode needs to follow it. */
+const shellJobsRoot = () => join(getDataDir(), "opencode", "shell-jobs")
+
+/** By the same file opencode itself goes by when it takes a command over, whether or not the command had started. */
+function canBeFollowed(root: string, id: string): boolean | "unknown" {
+  try {
+    const handle: unknown = JSON.parse(readFileSync(join(root, id, "handle.json"), "utf8"))
+    return typeof handle === "object" && handle !== null && "version" in handle && handle.version === SHELL_JOBS_PROTOCOL
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && "code" in error && error.code === "ENOENT")) return false
+    log("[running-jobs] Could not read whether a command still runs:", { id, error: String(error) })
+    return "unknown"
+  }
 }

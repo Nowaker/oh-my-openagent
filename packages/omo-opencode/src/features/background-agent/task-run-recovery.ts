@@ -19,7 +19,7 @@ import { isOnlyUnreadWake, type ParentWakeSessionMessage } from "./parent-wake-s
 import { MAX_SEPARATE_OLD_RESULTS, OLD_RESULT_AGE_MS, RUN_ADOPTION_RETRIES } from "./constants"
 import { TaskRecoveryStore } from "./task-recovery-store"
 import { probeTaskOwner } from "./task-worker-ownership"
-import type { BackgroundTask } from "./types"
+import type { BackgroundTask, BackgroundTaskResultWake } from "./types"
 
 const RETRY_MS = 5_000
 const MAX_RECOVERY_RETRIES = 24
@@ -101,6 +101,7 @@ export class TaskRunRecovery {
       startedAt: prior?.startedAt ?? (task.startedAt ?? task.queuedAt)?.getTime() ?? Date.now(),
       ...(task.sessionId ? {} : { prompt: task.prompt }),
       wake: task.wake,
+      resultWake: task.resultWake,
       adoptAtStart: true,
       ...ownership,
     }
@@ -128,8 +129,17 @@ export class TaskRunRecovery {
     if (!task.runId || !this.local.has(task.runId)) return
     const record = this.store.read(task.parentSessionId, task.runId)
     if (!record || record.terminal) return
-    this.store.write({ ...record, terminal: { notification, shouldReply: true } })
+    this.store.write({ ...record, terminal: { notification, shouldReply: record.resultWake !== "queue" } })
     this.cancelled.add(task.runId)
+  }
+
+  /** Keeps a person's choice for the run's result over a restart. */
+  setResultWake(task: Pick<BackgroundTask, "runId" | "parentSessionId">, resultWake: BackgroundTaskResultWake): void {
+    if (!task.runId || !this.local.has(task.runId)) return
+    const record = this.store.read(task.parentSessionId, task.runId)
+    if (!record) return
+    this.store.write({ ...record, resultWake,
+      ...(record.terminal ? { terminal: { ...record.terminal, shouldReply: resultWake === "turn" } } : {}) })
   }
 
   discard(task: Pick<BackgroundTask, "runId" | "parentSessionId">): void {
@@ -338,7 +348,7 @@ export class TaskRunRecovery {
       const owner = await ownerNow(record)
       if (!owner) continue
       if (this.closed) return
-      const terminal = record.terminal ?? { notification: interruptedNotice(record), shouldReply: true }
+      const terminal = record.terminal ?? { notification: interruptedNotice(record), shouldReply: record.resultWake !== "queue" }
       if (owner === "working") {
         unfinished = true
         const claimedRun = await this.store.claim(record, await this.deps.ownerIdentity())

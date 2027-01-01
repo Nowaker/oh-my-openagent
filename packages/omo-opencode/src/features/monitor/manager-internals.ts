@@ -60,6 +60,8 @@ export interface MonitorManagerOptions {
   /** `background_task.busyParentWakeDelayMs`: how long a batch for a busy parent waits before it goes into the running turn. */
   busyParentWakeDelayMs?: number
   readonly reserveOwnerWork?: () => Disposable
+  /** What `listBackgroundItems` answers for this session may have changed. */
+  readonly onBackgroundItemsChanged?: (sessionID: string) => void
   deps?: MonitorManagerDeps
 }
 
