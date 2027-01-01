@@ -242,6 +242,18 @@ describe("a cancel is recorded before the child's abort", () => {
     expect(await cancelling).toBe(true)
   })
 
+  test("#given a person queued the task's result #when OpenCode ends before the abort is answered #then the stored cancel starts no turn either", async () => {
+    const rig = cancelRig()
+    const task = await runningChild(rig)
+    expect(rig.manager.setResultWake(rig.parent, task.id, "queue")).toEqual({ wake: "queue", late: false })
+
+    const cancelling = rig.manager.cancelTask(task.id)
+
+    expect(new TaskRunStore().list(rig.parent).map(({ terminal }) => terminal?.shouldReply)).toEqual([false])
+    rig.aborts[0]?.resolve(STOPPED)
+    expect(await cancelling).toBe(true)
+  })
+
   test("#given an abort that is not answered yet #when OpenCode ends after a cancel nobody is told about #then the next process finds no run", async () => {
     const rig = cancelRig()
     const task = await runningChild(rig)

@@ -1013,6 +1013,24 @@ describe("a child whose pause ended, until it is seen running", () => {
     expect(heads(wakes)).toEqual([PAUSED, RESUMED])
   })
 
+  test("#given a failed step whose next try nothing takes up #when the child stays idle #then the run ends, and its parent hears of that only", async () => {
+    const sessionID = "ses-try-lost"
+    const state = { status: { type: "idle", paused: { ...paused(Date.now(), "step_failed"), reason: "The connection failed." } } as Record<string, unknown>, messages: cutOff }
+    const { manager, wakes, told } = createManager(state, sessionID)
+    const task = createRunningTask(sessionID, { startedAt: new Date(started), runOutputSince: started })
+    manager["tasks"].set(task.id, task)
+    await poll(manager)
+    expect([task.pausedAt !== undefined, task.pauseReason]).toEqual([true, "The connection failed."])
+
+    state.status = { type: "idle" }
+    await poll(manager, UNANSWERED_PROMPT_IDLE_POLLS)
+    await told(1)
+    await manager.shutdown()
+
+    expect(task.status).toBe("interrupt")
+    expect(heads(wakes)).toEqual(["[BACKGROUND TASK INTERRUPTED]"])
+  })
+
   test("#given a child that waits for a session slot after its unpause #when polled for longer than a slow start takes #then it is not ended, and RESUMED comes when it runs", async () => {
     const { manager, wakes, aborted, state, task } = await pausedChild("ses-slot-wait", cutOff)
 
