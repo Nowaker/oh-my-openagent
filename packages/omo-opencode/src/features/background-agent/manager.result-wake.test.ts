@@ -374,7 +374,7 @@ describe("BackgroundManager result wake", () => {
     test("when a foreground continuation of it goes to the background", async () => {
       const r = rig()
       const { sessionId, before, expectFresh } = again(r)
-      await r.manager.adoptForegroundSession({ taskId: "bg_new", sessionId, parentSessionId: r.parent, description: "job", agent: "explore",
+      await r.manager.adoptForegroundSession({ sessionId, parentSessionId: r.parent, description: "job", agent: "explore",
         wake: "each", startedAt: new Date() })
       expectFresh(before)
     })
