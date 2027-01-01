@@ -19,6 +19,7 @@ import {
   MAX_CONSECUTIVE_FAILURES,
 } from "./constants"
 import { startCountdown } from "./countdown"
+import { decideTodoReminder } from "./host-reminder"
 import { hasUnansweredQuestion } from "./pending-question-detection"
 import { findLatestMessageInfo, resolveLatestMessageInfo } from "./resolve-message-info"
 import type { SessionStateStore } from "./session-state"
@@ -178,18 +179,26 @@ export async function handleSessionIdle(args: {
     return
   }
 
+  let rollbackFailures: (() => void) | undefined
   if (
     state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES &&
     state.lastInjectedAt &&
     Date.now() - state.lastInjectedAt >= FAILURE_RESET_WINDOW_MS
   ) {
+    const previousFailures = state.consecutiveFailures
+    const lastInjectedAt = state.lastInjectedAt
     state.consecutiveFailures = 0
+    rollbackFailures = () => {
+      if (sessionStateStore.getExistingState(sessionID) === state &&
+          state.lastInjectedAt === lastInjectedAt && state.consecutiveFailures === 0) {
+        state.consecutiveFailures = previousFailures
+      }
+    }
     log(`[${HOOK_NAME}] Reset consecutive failures after recovery window`, {
       sessionID,
       failureResetWindowMs: FAILURE_RESET_WINDOW_MS,
     })
   }
-
   if (state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
     log(`[${HOOK_NAME}] Skipped: max consecutive failures reached`, {
       sessionID,
@@ -297,6 +306,12 @@ export async function handleSessionIdle(args: {
     return
   }
 
+  const reminder = decideTodoReminder(sessionID, "countdown")
+  if (reminder === "refuse") {
+    rollbackFailures?.()
+    if (state.countdownTimer !== undefined) sessionStateStore.cancelCountdown(sessionID)
+    return
+  }
   const progressUpdate = sessionStateStore.trackContinuationProgress(sessionID, eligibleCount, eligibleTodos)
   if (state.continuationBlockReason) {
     log(`[${HOOK_NAME}] Skipped: continuation paused at turn boundary`, {
@@ -320,6 +335,9 @@ export async function handleSessionIdle(args: {
     sessionStateStore,
     isContinuationStopped,
     continuationPermit,
+    onReminderRefused: () => {
+      if (progressUpdate.rollback?.()) rollbackFailures?.()
+    },
     transferOwnerWork,
   })
 }

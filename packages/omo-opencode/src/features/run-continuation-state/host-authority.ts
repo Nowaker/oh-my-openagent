@@ -14,15 +14,20 @@ const PlanSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("boulder"), workId: z.string() }),
 ])
 const LeaseSchema = z.object({ binding: BindingSchema, plan: PlanSchema })
+const TodoReminderSchema = z.object({
+  version: z.literal(1), remind: z.boolean(), reason: z.string(), warning: z.literal(true).optional(),
+})
 type Binding = z.infer<typeof BindingSchema>
 export type ContinuationPlan = z.infer<typeof PlanSchema>
 type Lease = z.infer<typeof LeaseSchema>
+type TodoReminderDecision = z.infer<typeof TodoReminderSchema>
 type Bridge = {
   readonly binding: (sessionId: string) => Binding | null
   readonly capture: (sessionId: string, plan: ContinuationPlan) => Lease | null
   readonly validate: (lease: Lease) => boolean
   readonly stop: (sessionId: string) => void
   readonly freshPlan: (sessionId: string, previousWorkId: string | null) => void
+  readonly todoReminder?: (sessionId: string) => TodoReminderDecision
 }
 const BridgeSchema = z.custom<Bridge>(
   (value) =>
@@ -38,6 +43,22 @@ export type ContinuationPermit = { readonly kind: "native" } | { readonly kind: 
 export function continuationBridge(): Bridge | null {
   const parsed = BridgeSchema.safeParse(Reflect.get(globalThis, "__vibetermContinuationAuthorityV1"))
   return parsed.success ? parsed.data : null
+}
+
+export function readTodoReminderDecision(sessionID: string):
+  | { kind: "absent" }
+  | { kind: "unreadable" }
+  | ({ kind: "decided" } & TodoReminderDecision) {
+  try {
+    const bridge = continuationBridge()
+    const todoReminder = bridge?.todoReminder
+    if (todoReminder === undefined) return { kind: "absent" }
+    const decision = TodoReminderSchema.safeParse(todoReminder.call(bridge, sessionID))
+    if (decision.success) return { kind: "decided", ...decision.data }
+  } catch {
+    return { kind: "unreadable" }
+  }
+  return { kind: "unreadable" }
 }
 
 export function authorizeBoulderPlan(directory: string, trackedSessionId: string): void {
