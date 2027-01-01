@@ -19,6 +19,10 @@ const mockRunOpenCodeStartupMigration = mock(() => ({
   migratedFrom: [],
   reloadRequired: false,
   results: [],
+  legacyBackupPaths: [],
+  notImportedKeys: [],
+  sourcesLeftInPlace: [],
+  sourcesBehindLink: [],
   skippedConflictCount: 0,
   targetBackupPaths: [] as string[],
 }))

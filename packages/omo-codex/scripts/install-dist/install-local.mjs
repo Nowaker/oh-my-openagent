@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// omo-codex-install:bcc939fe6f74c30eade0bbd87b84509cdf9297238e021fcc7549e20911b0a874:168430951b074495c72ebc5432e11144a36c550998bc2bd6bf14d9a34d1b11ce
+// omo-codex-install:eacc4704bd205a14c117d580dcbb3ad556bb0019e2a8b18aa5abde5f18bc9eb9:611b60ebba839a4fc4959391017bf4222bd15f5a0bfbd852aa0b78a8e3da82cb
 var __esm = (fn, res, err) => () => {
   if (fn)
     try {
@@ -9127,9 +9127,6 @@ var init_writer2 = __esm(() => {
   init_writer();
 });
 
-// packages/omo-config-core/src/migration/merge.ts
-var init_merge2 = () => {};
-
 // packages/omo-config-core/src/migration/types.ts
 var DEFAULT_MIGRATION_PROCESS, DEFAULT_MIGRATION_FILE_SYSTEM;
 var init_types3 = __esm(() => {
@@ -9167,6 +9164,9 @@ var init_types3 = __esm(() => {
     }
   };
 });
+
+// packages/omo-config-core/src/migration/merge.ts
+var init_merge2 = () => {};
 
 // packages/omo-config-core/src/migration/journal.ts
 var init_journal = () => {};
