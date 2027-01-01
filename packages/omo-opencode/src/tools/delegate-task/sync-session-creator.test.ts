@@ -98,6 +98,7 @@ describe("createSyncSession", () => {
     expect(forkCalls[0]?.body).toEqual({
       unsettled: "exclude",
       history: "context",
+      route: "omo:subagent-fork",
       parentID: "ses_parent",
       title: "test task (@sisyphus fork)",
       permission: [{ permission: "question", action: "deny", pattern: "*" }],
