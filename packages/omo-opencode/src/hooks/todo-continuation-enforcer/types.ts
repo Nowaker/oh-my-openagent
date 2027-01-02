@@ -3,6 +3,7 @@ import type { ToolPermission } from "../../features/hook-message-injector"
 import type { ReserveOwnerWork } from "../../features/running-jobs/owner-idle"
 
 export interface TodoContinuationEnforcerOptions {
+  extraInstructions?: string
   backgroundManager?: BackgroundManager
   skipAgents?: string[]
   isContinuationStopped?: (sessionID: string) => boolean

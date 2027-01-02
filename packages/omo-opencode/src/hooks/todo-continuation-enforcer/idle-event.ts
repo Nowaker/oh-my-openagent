@@ -41,6 +41,7 @@ export async function handleSessionIdle(args: {
   sessionStateStore: SessionStateStore
   backgroundManager?: BackgroundManager
   skipAgents?: string[]
+  extraInstructions?: string
   isContinuationStopped?: (sessionID: string) => boolean
   transferOwnerWork?: TransferCountdownOwnerWork
 }): Promise<void> {
@@ -50,6 +51,7 @@ export async function handleSessionIdle(args: {
     sessionStateStore,
     backgroundManager,
     skipAgents = DEFAULT_SKIP_AGENTS,
+    extraInstructions,
     isContinuationStopped,
     transferOwnerWork,
   } = args
@@ -305,6 +307,7 @@ export async function handleSessionIdle(args: {
     resolvedInfo,
     backgroundManager,
     skipAgents,
+    extraInstructions,
     sessionStateStore,
     isContinuationStopped,
     continuationPermit,

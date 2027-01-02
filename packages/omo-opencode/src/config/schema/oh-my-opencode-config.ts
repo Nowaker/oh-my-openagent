@@ -44,6 +44,11 @@ export const OhMyOpenCodeConfigSchema = z.object({
   disabled_agents: z.array(z.string()).optional(),
   disabled_skills: z.array(z.string()).optional(),
   disabled_hooks: z.array(z.string()).optional(),
+  todo_continuation: z
+    .object({
+      extra_instructions: z.string().optional().describe("Extra instructions before the todo continuation status. Omitted or blank leaves the reminder unchanged."),
+    })
+    .optional(),
   non_interactive_env: z
     .object({
       editor_policy: z.enum(["fail_closed", "inherit"]).optional(),

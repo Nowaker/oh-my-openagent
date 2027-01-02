@@ -20766,6 +20766,16 @@
             "type": "string"
           }
         },
+        "todo_continuation": {
+          "type": "object",
+          "properties": {
+            "extra_instructions": {
+              "description": "Extra instructions before the todo continuation status. Omitted or blank leaves the reminder unchanged.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         "non_interactive_env": {
           "type": "object",
           "properties": {

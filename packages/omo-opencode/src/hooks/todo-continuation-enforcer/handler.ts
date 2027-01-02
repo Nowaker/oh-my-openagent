@@ -62,6 +62,7 @@ export function createTodoContinuationHandler(args: {
   sessionStateStore: SessionStateStore
   backgroundManager?: BackgroundManager
   skipAgents?: string[]
+  extraInstructions?: string
   isContinuationStopped?: (sessionID: string) => boolean
   reserveOwnerWork?: ReserveOwnerWork
 }): (input: { event: { type: string; properties?: unknown } }) => Promise<void> {
@@ -70,6 +71,7 @@ export function createTodoContinuationHandler(args: {
     sessionStateStore,
     backgroundManager,
     skipAgents = DEFAULT_SKIP_AGENTS,
+    extraInstructions,
     isContinuationStopped,
     reserveOwnerWork,
   } = args
@@ -145,6 +147,7 @@ export function createTodoContinuationHandler(args: {
           sessionStateStore,
           backgroundManager,
           skipAgents,
+          extraInstructions,
           isContinuationStopped,
           transferOwnerWork,
         })

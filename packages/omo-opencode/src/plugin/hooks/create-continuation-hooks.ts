@@ -58,6 +58,7 @@ export function createContinuationHooks(args: {
     ? safeHook("todo-continuation-enforcer", () =>
         createTodoContinuationEnforcer(ctx, {
           backgroundManager,
+          extraInstructions: pluginConfig.todo_continuation?.extra_instructions,
           isContinuationStopped: stopContinuationGuard?.isStopped,
           ...admission,
         }),

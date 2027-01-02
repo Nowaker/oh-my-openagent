@@ -51,6 +51,7 @@ export async function injectContinuation(args: {
   sessionID: string
   backgroundManager?: BackgroundManager
   skipAgents?: string[]
+  extraInstructions?: string
   resolvedInfo?: ResolvedMessageInfo
   sessionStateStore: SessionStateStore
   isContinuationStopped?: (sessionID: string) => boolean
@@ -185,7 +186,8 @@ export async function injectContinuation(args: {
 
   const incompleteTodos = todos.filter((todo) => todo.status !== "completed" && todo.status !== "cancelled")
   const todoList = incompleteTodos.map((todo) => `- [${todo.status}] ${todo.content}`).join("\n")
-  const prompt = `${CONTINUATION_PROMPT}
+  const extraInstructions = args.extraInstructions?.trim()
+  const prompt = `${CONTINUATION_PROMPT}${extraInstructions ? `\n\n${extraInstructions}` : ""}
 
 [Status: ${todos.length - freshIncompleteCount}/${todos.length} completed, ${freshIncompleteCount} remaining]
 

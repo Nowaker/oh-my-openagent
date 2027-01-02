@@ -30,6 +30,7 @@ export function startCountdown(args: {
   resolvedInfo?: ResolvedMessageInfo
   backgroundManager?: BackgroundManager
   skipAgents: string[]
+  extraInstructions?: string
   sessionStateStore: SessionStateStore
   isContinuationStopped?: (sessionID: string) => boolean
   continuationPermit?: ContinuationPermit
@@ -42,6 +43,7 @@ export function startCountdown(args: {
     resolvedInfo,
     backgroundManager,
     skipAgents,
+    extraInstructions,
     sessionStateStore,
     isContinuationStopped,
     continuationPermit,
@@ -77,6 +79,7 @@ export function startCountdown(args: {
           sessionID,
           backgroundManager,
           skipAgents,
+          extraInstructions,
           resolvedInfo,
           sessionStateStore,
           isContinuationStopped: admission
