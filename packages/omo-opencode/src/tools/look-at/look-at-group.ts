@@ -94,7 +94,7 @@ function stopAt(manager: BackgroundManager, taskId: string, startedAt: number, t
     const task = manager.getTask(taskId)
     if (!task || task.runId !== runId) return
     const paused = task.pausedAt !== undefined && task.pauseReason ? ` It was paused: ${task.pauseReason}` : ""
-    const ended = task.sessionId ? "and its session was stopped" : "before its session had started"
+    const ended = task.sessionId ? "and its session was asked to stop" : "before its session had started"
     const reason = `timed out after ${timeoutMs / 1000} seconds (look_at.timeout_seconds), ${ended}.${paused}`
     manager.cancelTask(taskId, { source: "look_at timeout", reason, timedOut: true }).catch((error: unknown) => {
       log("[look_at] Could not stop a look that ran out of time", { taskId, error: String(error) })

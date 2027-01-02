@@ -18,7 +18,7 @@ const IDLE_STABILITY_POLLS_REQUIRED = 3
 
 const TERMINAL_STATUSES = new Set(["idle", "interrupted", "error"])
 
-export async function abortChildSession(client: Client, sessionID: string): Promise<void> {
+async function abortChildSession(client: Client, sessionID: string): Promise<void> {
   if (typeof client.session.abort !== "function") {
     return
   }

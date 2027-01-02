@@ -59,7 +59,8 @@ function rig(settings: LookAtSettings = {}, { callerProvider = "anthropic" } = {
     signals.set(key, known)
     return known
   }
-  const engine: { alone: "answers" | "hangs" | "unknown"; runsOn?: string; creates: boolean } = { alone: "answers", creates: true }
+  const engine: { alone: "answers" | "hangs" | "unknown"; runsOn?: string; creates: boolean; stops: boolean } = { alone: "answers", creates: true, stops: true }
+  const created = Promise.withResolvers<void>()
   const live = { settings: { provider_models: PINS, ...settings } }
   const client = {
     app: { agents: async () => ({ data: [{ name: "multimodal-looker", model: { providerID: "openai", modelID: "gpt-6-luna" }, variant: "medium" }] }) },
@@ -67,7 +68,7 @@ function rig(settings: LookAtSettings = {}, { callerProvider = "anthropic" } = {
     session: {
       message: async () => ({ data: { info: { id: "msg_call", role: "assistant", providerID: callerProvider, modelID: "claude-opus-5-6" } } }),
       create: async () => {
-        if (!engine.creates) return new Promise<never>(() => {})
+        if (!engine.creates) await created.promise
         const id = `ses_look_${sessions.size}_${basename(directory)}`
         sessions.set(id, [])
         return { data: { id } }
@@ -80,7 +81,7 @@ function rig(settings: LookAtSettings = {}, { callerProvider = "anthropic" } = {
       abort: async ({ path }: { path: { id: string } }) => {
         busy.delete(path.id)
         signal(stopped, path.id).resolve()
-        return { data: true }
+        return engine.stops ? { data: true } : { error: { name: "UnknownError" } }
       },
       prompt: async ({ path, body, signal: limit }: { path: { id: string }; body: Body; signal: AbortSignal }) => {
         alone.push(body)
@@ -133,7 +134,7 @@ function rig(settings: LookAtSettings = {}, { callerProvider = "anthropic" } = {
     return { session, task: live }
   }
   return {
-    directory, picture, manager, look, notices, alone, prompted, call, busy, paused, live, engine, stopped, noticed: noticed.promise,
+    directory, picture, manager, look, notices, alone, prompted, call, busy, paused, live, engine, created, stopped, noticed: noticed.promise,
     asked: async (model: string) => {
       await taskOf(model)
       return prompted.get(model)?.body
@@ -404,6 +405,16 @@ describe("look_at's named models", () => {
     expect(r.alone.map(({ model }) => model?.providerID)).toEqual(["openai"])
   })
 
+  test.each([[["anthropic", `${OPUS} high`]], [[`${OPUS} high`, "anthropic"]]])("%p is one model where the caller leaves the pin on its provider, and two on a loaner tier", async (models) => {
+    const plain = rig()
+    expect(await plain.look({ models })).toBe("looked alone")
+    expect(plain.alone.map(({ model }) => model?.providerID)).toEqual(["anthropic"])
+
+    const tier = rig({}, { callerProvider: "anthropic-unrestricted" })
+    expect(await tier.look({ models })).toStartWith("2 of 2 models are looking")
+    await Promise.all([tier.asked(OPUS), tier.asked("anthropic-unrestricted/claude-opus-5-6")])
+  })
+
   test("one that the engine doesn't know is not replaced by the one it suggests", async () => {
     const r = rig()
     r.engine.alone = "unknown"
@@ -427,11 +438,25 @@ describe("look_at's named models", () => {
     expect(reply).toContain("openai/gpt-6-luna")
   })
 
-  test("one that hangs alone is stopped when its time is up, and the call returns", async () => {
+  test.each([[true, "was stopped"], [false, "was asked to stop"]])("one that hangs alone is stopped when its time is up, and the call names who wasn't asked (stop confirmed: %p)", async (stops, said) => {
     const r = rig({ look_at: { timeout_seconds: 0.05 } })
-    r.engine.alone = "hangs"
-    expect(await r.look({ models: ["openai"] })).toContain("timed out after 0.05 seconds")
-    expect([r.busy.size, r.stopped.size]).toEqual([0, 1])
+    Object.assign(r.engine, { alone: "hangs", stops })
+    const reply = await r.look({ models: ["openai", "openai/gpt-9"] })
+    expect(reply).toContain("timed out after 0.05 seconds")
+    expect(reply).toContain(said)
+    expect(reply).toContain("Not asked:\n- \"openai/gpt-9\"")
+    expect(r.stopped.size).toBe(1)
+  })
+
+  test("one alone whose session comes only after the time is up is never asked", async () => {
+    const r = rig({ look_at: { timeout_seconds: 0.05 } })
+    r.engine.creates = false
+    const reply = await r.look({ models: ["openai", "openai/gpt-9"] })
+    expect(reply).toContain("timed out after 0.05 seconds (look_at.timeout_seconds) before the model was asked")
+    expect(reply).toContain("Not asked:")
+    r.created.resolve()
+    await Bun.sleep(0)
+    expect(r.alone).toEqual([])
   })
 
   test("the same model listed twice looks once", async () => {

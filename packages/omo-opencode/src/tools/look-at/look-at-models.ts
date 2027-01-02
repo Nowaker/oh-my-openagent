@@ -17,6 +17,7 @@ import { MULTIMODAL_LOOKER_AGENT } from "./constants"
 import type { LookAtInputPart } from "./look-at-input-preparer"
 import { defaultModelsIn } from "./look-at-project"
 import { whyModelCannotLook, whyModelCannotRead } from "./model-input-support"
+import { placeLooker } from "./look-at-session-runner"
 import type { LookAtArgs } from "./types"
 
 /** A model that looks because a call or a setting named it, and that no other model stands in for. */
@@ -26,8 +27,13 @@ export type NamedLooker = {
   readonly model: PinnedModel
   /** The call's `models` named it, so its caller is told when another model answered. */
   readonly listed?: true
-  /** Written out as provider/model, so it runs on exactly that provider, whatever the caller runs on. */
-  readonly exact?: true
+  /**
+   * `model` already names the provider it runs on: as the call wrote it, or for a provider's own model where the
+   * caller's route puts it.
+   */
+  readonly placed?: true
+  /** What the caller is told about that place. */
+  readonly note?: string
   /** The effort an exact entry asks for, which the model has to offer. One in a pin is the settings' matter. */
   readonly effort?: string
 }
@@ -86,12 +92,13 @@ async function listedLookers(models: readonly string[], request: Request): Promi
     models.map(async (entry) => {
       const named = namedLooker(entry, request.settings)
       const problem = "error" in named ? named.error : await whyModelCannotLook(request.ctx.client, named.model, request.inputParts, named.effort)
-      return problem === undefined ? { named } : { problem: `"${entry}": ${problem}` }
+      if ("error" in named || problem !== undefined) return { problem: `"${entry}": ${problem}` }
+      return { named: named.placed ? named : { ...named, ...(await placeLooker(request.ctx, request.toolContext, named)), placed: true as const } }
     }),
   )
   const problems = resolved.flatMap(({ problem }) => problem ?? [])
   const reasons = problems.map((problem) => `- ${problem}`).join("\n")
-  const named = withoutRepeats(resolved.flatMap(({ named }) => (named && "model" in named ? [named] : [])))
+  const named = withoutRepeats(resolved.flatMap(({ named }) => named ?? []))
   if (named.length === 0) return { error: `none of the 'models' can be asked:\n${reasons}` }
   return { named, missing: problems, withNote: (result) => (reasons ? `${result}\n\nNot asked:\n${reasons}` : result) }
 }
@@ -105,12 +112,13 @@ function namedLooker(entry: string, settings: LookAtSettings): NamedLooker | { r
   const model = parseModelString(name)
   if (!model) return { error: `neither a provider (${MODEL_PROVIDERS.join(", ")}) nor an exact provider/model.` }
   // OpenCode gives a prompt without a variant its agent's own, so the model's default is asked for by name.
-  return { provider: model.providerID, model: { ...model, variant: model.variant ?? "default" }, listed: true, exact: true, effort: model.variant }
+  return { provider: model.providerID, model: { ...model, variant: model.variant ?? "default" }, listed: true, placed: true, effort: model.variant }
 }
 
+/** Each model once, by where it runs; an exact entry, which never has a note about its place, goes first. */
 function withoutRepeats(lookers: readonly NamedLooker[]): NamedLooker[] {
   const key = ({ model }: NamedLooker) => `${model.providerID}/${model.modelID} ${model.variant ?? ""}`
-  return [...new Map(lookers.map((looker) => [key(looker), looker])).values()]
+  return [...Map.groupBy(lookers, key).values()].flatMap((same) => same.find(({ note }) => note === undefined) ?? same[0] ?? [])
 }
 
 /** The model a person picked for multimodal-looker in this session. */

@@ -57,6 +57,7 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
       goal: tool.schema.string().describe("What specific information to extract from the file"),
     },
     async execute(rawArgs: LookAtArgs, toolContext) {
+      const startedAt = Date.now()
       const args = normalizeArgs(rawArgs as LookAtArgsWithAlias)
       const validationError = validateArgs(args)
       if (validationError) {
@@ -73,8 +74,8 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
       const { sourceDescription } = preparedInput
       log(`[look_at] Analyzing ${sourceDescription}, goal: ${args.goal}`)
 
+      let withNote = (result: string): string => result
       try {
-        const startedAt = Date.now()
         const settings = options.loadSettings?.() ?? { provider_models: options.providerModels }
         const timeoutMs = (settings.look_at?.timeout_seconds ?? DEFAULT_LOOK_AT_TIMEOUT_SECONDS) * 1000
         const lookers = await resolveLookers(rawArgs, { ctx, toolContext, settings, inputParts: preparedInput.inputParts })
@@ -82,23 +83,24 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
           log(`[look_at] No model to look: ${lookers.error}`)
           return `Error: ${lookers.error}`
         }
-        const { named, missing = [], picked, withNote } = lookers
-        const look = { ctx, toolContext, goal: args.goal, inputParts: preparedInput.inputParts, timeoutMs }
+        withNote = lookers.withNote
+        const { named, missing = [], picked } = lookers
+        const look = { ctx, toolContext, goal: args.goal, inputParts: preparedInput.inputParts, startedAt, timeoutMs }
         if (named.length > 1) {
           if (!options.manager) throw new Error("several models need the background manager")
-          return withNote(await launchLookGroup({ ...look, startedAt, lookers: named, missing, manager: options.manager }))
+          return withNote(await launchLookGroup({ ...look, lookers: named, missing, manager: options.manager }))
         }
         return withNote(await runLookAtSession({ ...look, named: named[0], pickedModel: picked }))
       } catch (error) {
         const missingFilePath = getMissingLookAtFilePath(error, args)
         if (missingFilePath) {
           log(`[look_at] Missing file while analyzing ${sourceDescription}:`, error)
-          return `Error: File not found: ${missingFilePath}`
+          return withNote(`Error: File not found: ${missingFilePath}`)
         }
 
         const errorMessage = error instanceof Error ? error.message : String(error)
         log(`[look_at] Unexpected error analyzing ${sourceDescription}:`, error)
-        return `Error: Failed to analyze ${sourceDescription}: ${errorMessage}`
+        return withNote(`Error: Failed to analyze ${sourceDescription}: ${errorMessage}`)
       } finally {
         preparedInput.cleanup()
       }
