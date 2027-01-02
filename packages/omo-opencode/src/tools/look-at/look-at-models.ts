@@ -32,6 +32,10 @@ export type NamedLooker = {
    * caller's route puts it.
    */
   readonly placed?: true
+  /** The call wrote exactly this model and provider, so it also stays there while it waits for its turn. */
+  readonly exact?: true
+  /** The plain provider it has without the caller's tier, for a look that waits while the caller leaves that tier. */
+  readonly followedFrom?: string
   /** What the caller is told about that place. */
   readonly note?: string
   /** The effort an exact entry asks for, which the model has to offer. One in a pin is the settings' matter. */
@@ -112,7 +116,7 @@ function namedLooker(entry: string, settings: LookAtSettings): NamedLooker | { r
   const model = parseModelString(name)
   if (!model) return { error: `neither a provider (${MODEL_PROVIDERS.join(", ")}) nor an exact provider/model.` }
   // OpenCode gives a prompt without a variant its agent's own, so the model's default is asked for by name.
-  return { provider: model.providerID, model: { ...model, variant: model.variant ?? "default" }, listed: true, placed: true, effort: model.variant }
+  return { provider: model.providerID, model: { ...model, variant: model.variant ?? "default" }, listed: true, placed: true, exact: true, effort: model.variant }
 }
 
 /** Each model once, by where it runs; an exact entry, which never has a note about its place, goes first. */

@@ -186,6 +186,8 @@ export interface LaunchInput {
   model?: DelegatedModelConfig
   /** The provider `model` had before it followed the parent onto a loaner tier; absent when somebody chose the one it has. */
   followedFrom?: string
+  /** The call names exactly this model and provider, so it stays there wherever its parent goes while it waits. */
+  keepModel?: true
   /** Fallback chain for runtime retry on model errors */
   fallbackChain?: FallbackEntry[]
   isUnstableAgent?: boolean

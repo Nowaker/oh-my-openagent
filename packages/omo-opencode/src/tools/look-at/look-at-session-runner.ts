@@ -130,11 +130,11 @@ function otherModelNote(asked: { providerID: string; modelID: string }, answered
 export async function placeLooker(
   ctx: PluginInput,
   toolContext: ToolContext,
-  { model, placed: isPlaced, note }: NamedLooker,
-): Promise<{ readonly model: PinnedModel; readonly note?: string }> {
-  if (isPlaced) return { model, note }
+  { model, placed: isPlaced, note, followedFrom }: NamedLooker,
+): Promise<{ readonly model: PinnedModel; readonly note?: string; readonly followedFrom?: string }> {
+  if (isPlaced) return { model, note, followedFrom }
   const placed = await inheritParentProvider(ctx, toolContext, model)
-  return { model: placed.model ?? model, note: placed.note }
+  return { model: placed.model ?? model, note: placed.note, followedFrom: placed.followedFrom }
 }
 
 /** The looker follows its parent's provider and tier like every other child, also in staying on a picked model (`../../shared/provider-inheritance`). */
@@ -142,7 +142,7 @@ async function inheritParentProvider<T extends { readonly providerID: string; re
   ctx: PluginInput,
   toolContext: ToolContext,
   model: T | undefined,
-): Promise<{ readonly model: T | undefined; readonly note?: string }> {
+): Promise<{ readonly model: T | undefined; readonly note?: string; readonly followedFrom?: string }> {
   if (!model || plainProvider(model.providerID) !== model.providerID) return { model }
   const { model: parent } = await resolveParentContext(toolContext, ctx.client)
   return placeLaunch({ client: ctx.client, parent, model, sessionID: toolContext.sessionID, agent: MULTIMODAL_LOOKER_AGENT })

@@ -10,6 +10,7 @@ import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { BackgroundManager } from "../../features/background-agent"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { ProviderPinRegistry } from "../../shared/provider-pin-registry"
+import { clearSessionModel, setRunningModel } from "../../shared/session-model-state"
 import type { LookAtSettings } from "./look-at-models"
 import { createLookAt } from "./tools"
 
@@ -134,7 +135,7 @@ function rig(settings: LookAtSettings = {}, { callerProvider = "anthropic" } = {
     return { session, task: live }
   }
   return {
-    directory, picture, manager, look, notices, alone, prompted, call, busy, paused, live, engine, created, stopped, noticed: noticed.promise,
+    directory, parent, picture, manager, look, notices, alone, prompted, call, busy, paused, live, engine, created, stopped, noticed: noticed.promise,
     asked: async (model: string) => {
       await taskOf(model)
       return prompted.get(model)?.body
@@ -311,6 +312,24 @@ describe("look_at with several models", () => {
     for (let slot = 0; slot < 5; slot++) await r.manager.acquireSyncSubagentConcurrency(SOL)
     await r.look({ models: ["openai", "anthropic"] })
     expect(await r.asked(SOL)).toBeDefined()
+  })
+
+  test.each([
+    ["a provider's own model leaves the tier", { models: ["openai", "anthropic"] }, {}, "anthropic-unrestricted", "anthropic", "openai-unrestricted/gpt-6.2-sol", SOL],
+    ["the default's model leaves the tier", {}, { look_at: { default_models: "both_providers" } }, "anthropic-unrestricted", "anthropic", "openai-unrestricted/gpt-6.2-sol", SOL],
+    ["a provider's own model follows onto the tier", { models: ["openai", "anthropic"] }, {}, "anthropic", "anthropic-unrestricted", SOL, "openai-unrestricted/gpt-6.2-sol"],
+    ["an exact model stays as written", { models: [SOL, "anthropic"] }, {}, "anthropic", "anthropic-unrestricted", SOL, SOL],
+  ] as const)("while a look waits for its turn and its caller moves, %s", async (_what, args, settings, before, after, waitsOn, runsOn) => {
+    const r = rig(settings, { callerProvider: before })
+    const moveTo = (providerID: string) => setRunningModel(r.parent, `msg_${providerID}`, { providerID, modelID: "claude-opus-5-6" })
+    disposals.push(() => clearSessionModel(r.parent))
+    moveTo(before)
+    for (let slot = 0; slot < 5; slot++) await r.manager.acquireSyncSubagentConcurrency(`look_at:${waitsOn}`)
+    await r.look(args)
+    moveTo(after)
+    r.manager.releaseSyncSubagentConcurrency(`look_at:${waitsOn}`)
+    expect(await r.asked(runsOn)).toBeDefined()
+    expect([...r.prompted.keys()].filter((model) => model.startsWith("openai"))).toEqual([runsOn])
   })
 
   test("a call the person stops before it returns leaves no look and no notice behind", async () => {

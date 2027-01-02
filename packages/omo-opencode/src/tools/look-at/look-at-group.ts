@@ -46,7 +46,7 @@ export async function launchLookGroup(input: LookGroupInput): Promise<string> {
   const groupId = `grp_${crypto.randomUUID().slice(0, 8)}`
   manager.registerTaskGroup(groupId, { size: lookers.length, parentSessionId: toolContext.sessionID })
   const launch = async (looker: NamedLooker): Promise<Look> => {
-    const { model, note } = await placeLooker(ctx, toolContext, looker)
+    const { model, note, followedFrom } = await placeLooker(ctx, toolContext, looker)
     const asked = modelName(model)
     try {
       toolContext.abort.throwIfAborted()
@@ -56,6 +56,8 @@ export async function launchLookGroup(input: LookGroupInput): Promise<string> {
         fileParts,
         agent: MULTIMODAL_LOOKER_AGENT,
         model,
+        followedFrom,
+        keepModel: looker.exact,
         providerPin: looker.provider,
         parentSessionId: toolContext.sessionID,
         parentMessageId: toolContext.messageID,
