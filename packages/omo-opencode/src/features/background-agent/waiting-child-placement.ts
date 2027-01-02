@@ -1,5 +1,5 @@
 import { loadEngineModels } from "../../shared/engine-models"
-import { inheritProviderFallbackChain, inheritProviderModel, loanerTier, type ModelRef } from "../../shared/provider-inheritance"
+import { type ModelListed, inheritProviderFallbackChain, inheritProviderModel, loanerTier, type ModelRef } from "../../shared/provider-inheritance"
 import { getCurrentModel } from "../../shared/session-model-state"
 import type { LaunchInput } from "./types"
 
@@ -20,7 +20,11 @@ export async function placeWaitingChild(client: unknown, input: LaunchInput): Pr
   const parent = movedParent(input)
   if (!parent) return input
   const { model, followedFrom, fallbackChain } = input
-  const context = { sessionID: input.parentSessionId, agent: input.agent, listed: await loadEngineModels(client) }
+  const engineLists = await loadEngineModels(client)
+  // Where it was placed before counts as listed, so an engine that is slow to answer takes no child off a tier its parent is still on.
+  const listed: ModelListed = (modelID, providerID) =>
+    (modelID === model?.modelID && providerID === model.providerID) || engineLists(modelID, providerID)
+  const context = { sessionID: input.parentSessionId, agent: input.agent, listed }
   const own = model && followedFrom ? { ...model, providerID: followedFrom } : model
   const placed = model?.picked ? model : inheritProviderModel(parent, own, context)
   return {

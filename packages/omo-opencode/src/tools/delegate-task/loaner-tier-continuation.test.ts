@@ -182,7 +182,7 @@ function createManager(child: Child, defaultConcurrency = 5) {
   const resume = () => executeBackgroundContinuation(
     args(sessionID, true), context, unsafeTestValue<ExecutorContext>({ manager, client, agentOverrides: child.agentOverrides }), parentContext(child.parent),
   )
-  return { task, bodies, prompted, internals, resume, sessionID }
+  return { client, task, bodies, prompted, internals, resume, sessionID }
 }
 
 async function background(child: Child) {
@@ -434,6 +434,20 @@ describe("a background continuation that waits for a slot", () => {
     await prompted
     expect(bodies.map(({ model, variant }) => ({ model, variant }))).toEqual([{ model: modelOn(after), variant: "high" }])
     expect(task.fallbackChain?.[0]?.providers).toEqual([after])
+  })
+
+  test("goes back with its parent to where it last ran, also when its session cannot be read by then", async () => {
+    const { client, task, bodies, prompted, internals, resume } = createManager({ parent: "openai-unrestricted", current: "openai", first: "openai", stored: "openai" }, 1)
+    const slots = internals.concurrencyManager
+    await slots.acquire(`openai-unrestricted/${SOL}`)
+    await resume()
+    expect(task.model).toMatchObject(modelOn("openai-unrestricted"))
+    spyOn(client.session, "get").mockRejectedValueOnce(new Error("timed out"))
+    setRunningModel("ses_parent", "msg_step", { providerID: "openai", modelID: "parent-model" })
+    slots.release(`openai-unrestricted/${SOL}`)
+    await prompted
+    expect(bodies.map(({ model, variant }) => ({ model, variant }))).toEqual([{ model: modelOn("openai"), variant: "high" }])
+    expect(task).toMatchObject({ concurrencyKey: `openai/${SOL}`, fallbackChain: [{ providers: ["openai"] }, { providers: ["google"] }] })
   })
 })
 

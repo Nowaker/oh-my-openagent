@@ -59,6 +59,8 @@ export interface BackgroundTask {
   status: BackgroundTaskStatus
   queuedAt?: Date
   pendingResume?: object
+  /** Where the child last ran, while a continuation that was given another route has not started: the next one goes from here. */
+  lastRoute?: Pick<BackgroundTask, "model" | "fallbackChain" | "concurrencyGroup">
   startedAt?: Date
   completedAt?: Date
   result?: string

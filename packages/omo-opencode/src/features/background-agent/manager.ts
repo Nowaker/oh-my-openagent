@@ -1106,12 +1106,15 @@ export class BackgroundManager {
         }
 
         const isPending = () => !this.shutdownTriggered && item.task.status === "pending"
-        if (isPending() && movedParent(item.input)) {
+        let requeued = false
+        // Asked again after each placement, whose read of the engine's models the parent can outrun.
+        while (!requeued && isPending() && movedParent(item.input)) {
           const input = await placeWaitingChild(this.client, item.input)
-          if (isPending() && this.requeueUnderNewModel(item, input, key)) {
-            this.concurrencyManager.release(key)
-            continue
-          }
+          requeued = isPending() && this.requeueUnderNewModel(item, input, key)
+        }
+        if (requeued) {
+          this.concurrencyManager.release(key)
+          continue
         }
 
         if (this.shutdownTriggered) {
@@ -2202,6 +2205,7 @@ export class BackgroundManager {
     }
     const { sessionId } = existingTask
     const runId = crypto.randomUUID()
+    if (existingTask.lastRoute) Object.assign(existingTask, existingTask.lastRoute)
     const placed = await input.place?.(existingTask, input.parentModel)
     // The slot follows the model: a child moved to another provider waits with that provider's children.
     const route = placed && {
@@ -2255,6 +2259,9 @@ export class BackgroundManager {
     const admission = this.concurrencyManager.acquire(concurrencyKey, existingTask.id)
     const resumeToken = {}
     existingTask.pendingResume = resumeToken
+    const { model, fallbackChain, concurrencyGroup } = resumeSnapshot
+    const lastRoute = { model, fallbackChain, concurrencyGroup }
+    existingTask.lastRoute = lastRoute
     existingTask.queuedAt = new Date()
     this.updateTaskParent(existingTask, input.parentSessionId)
     existingTask.parentMessageId = input.parentMessageId
@@ -2293,13 +2300,12 @@ export class BackgroundManager {
       }
       let newGeneration = generation
       try {
-        const placed = await input.place?.(existingTask, parentModel)
+        // From where the child last ran, not from where this continuation was to go: that is what "it stays" means.
+        const placed = await input.place?.({ ...existingTask, ...lastRoute }, parentModel)
         if (waits() && placed) {
           existingTask.fallbackChain = placed.fallbackChain
-          if (placed.model) {
-            changePendingModel(existingTask, placed.model)
-            existingTask.concurrencyGroup = this.getRawConcurrencyKeyFromTask(existingTask)
-          }
+          changePendingModel(existingTask, placed.model ?? lastRoute.model)
+          existingTask.concurrencyGroup = placed.model ? this.getRawConcurrencyKeyFromTask(existingTask) : lastRoute.concurrencyGroup
           // Its record names the old route. Writing it again makes a new generation, which the start has to know.
           await this.taskRecovery.persist(existingTask, resumeTools, existingTask.cwd ?? this.directory)
           newGeneration = this.taskRecovery.generation(sessionId)
@@ -2318,15 +2324,15 @@ export class BackgroundManager {
     }
     admission
       .then(() => start(input, concurrencyKey, resumeGeneration))
-      .catch((error: unknown) => {
-        this.logger("[background-agent] Queued resume was not admitted:", {
-          taskId: existingTask.id,
-          error: error instanceof Error ? error.message : String(error),
-        })
-        if (this.shutdownTriggered || existingTask.status !== "pending" || existingTask.pendingResume !== resumeToken)
-          return
+      .catch(async (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        this.logger("[background-agent] Queued resume was not admitted:", { taskId: existingTask.id, error: message })
+        if (!waits()) return
+        // Its parent was told that the child goes on, so it has to hear that it doesn't.
         existingTask.pendingResume = undefined
-        this.restoreTaskAfterSkippedResume(existingTask, resumeSnapshot, "unavailable")
+        await this.interruptTaskFromAsyncPromptFailure(
+          existingTask, `The queued continuation was not started, and its prompt was not sent: ${message}`, "queued continuation", { abort: false },
+        )
       })
     return existingTask
   }
@@ -2398,6 +2404,7 @@ export class BackgroundManager {
     if (!sessionID) throw new Error(`Task has no sessionID: ${existingTask.id}`)
     this.openSummaries.delete(sessionID)
     existingTask.pendingResume = undefined
+    existingTask.lastRoute = undefined
     existingTask.originalPrompt ??= existingTask.prompt
     existingTask.prompt = input.prompt
     existingTask.concurrencyKey = concurrencyKey
@@ -3385,6 +3392,7 @@ export class BackgroundManager {
     // notification queue takes over this count when it receives the prepared result.
     const notificationParentSessionID = task.parentSessionId
     using preparation = this.trackNotificationPreparation(notificationParentSessionID)
+    const wasPending = task.status === "pending"
 
     if (task.currentAttemptID) {
       finalizeAttempt(task, task.currentAttemptID, "interrupt", errorMessage)
@@ -3394,7 +3402,8 @@ export class BackgroundManager {
       task.completedAt = new Date()
     }
 
-    if (task.rootSessionId) {
+    // A continuation that still waits is not counted yet.
+    if (!wasPending && task.rootSessionId) {
       this.unregisterRootDescendant(task.rootSessionId)
     }
     this.taskHistory.record(task.parentSessionId, {

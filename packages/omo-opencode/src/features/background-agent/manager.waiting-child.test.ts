@@ -26,7 +26,7 @@ afterEach(async () => {
 type Created = { providerID: string; id: string; variant?: string } | undefined
 
 /** One slot per model, so that a second child of a model waits. */
-function setUp() {
+function setUp({ notifies = false } = {}) {
   const listed = (modelID: string, providerID: string) => modelID === SOL && providerID.startsWith("openai")
   const engine = spyOn(engineModels, "loadEngineModels").mockResolvedValue(listed)
   const directory = mkdtempSync(join(tmpdir(), "omo-waiting-child-"))
@@ -53,8 +53,11 @@ function setUp() {
   const manager = new BackgroundManager({
     pluginContext: unsafeTestValue<PluginInput>({ directory, client }),
     config: { defaultConcurrency: 1 },
-    enableParentSessionNotifications: false,
+    enableParentSessionNotifications: notifies,
   })
+  const notices: string[] = []
+  const noticed = Promise.withResolvers<void>()
+  manager["queuePendingParentWake"] = (_parent: string, notice: string) => { notices.push(notice); noticed.resolve() }
   cleanups.push(async () => {
     await manager.shutdown()
     engine.mockRestore()
@@ -70,7 +73,13 @@ function setUp() {
     if (prompts.length >= count) resolve()
     else awaited.push({ count, resolve })
   })
-  return { manager, slots, created, prompts, prompted, parentOn, launch }
+  /** The next question for the engine's models waits; `asked` resolves once it is put. */
+  const holdModels = () => {
+    const [asked, answer] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    engine.mockImplementationOnce(async () => { asked.resolve(); await answer.promise; return listed })
+    return { asked: asked.promise, answer: answer.resolve }
+  }
+  return { manager, slots, created, prompts, prompted, parentOn, launch, engine, holdModels, notices, noticed: noticed.promise }
 }
 
 const on = (provider: string) => `${provider}/${SOL}`
@@ -159,6 +168,53 @@ describe("a child that waits for a slot is placed when it starts", () => {
   })
 })
 
+describe("while a waiting child is placed again", () => {
+  test("a cancel stops it and frees its slot", async () => {
+    const { manager, slots, created, parentOn, launch, holdModels } = setUp()
+    parentOn("openai-unrestricted")
+    await slots.acquire(on("openai-unrestricted"))
+    const { id } = await launch({ model: model("openai-unrestricted"), followedFrom: "openai", parentModel: parentModel("openai-unrestricted") })
+    const models = holdModels()
+    parentOn("openai-prioritized")
+    slots.release(on("openai-unrestricted"))
+    await models.asked
+    expect(await manager.cancelTask(id, { skipNotification: true })).toBe(true)
+    models.answer()
+    await slots.acquire(on("openai-unrestricted"))
+    expect(created).toEqual([])
+    expect([slots.tryAcquire(on("openai-prioritized")), slots.tryAcquire(on("openai"))]).toEqual([true, true])
+    expect(manager.getTask(id)).toMatchObject({ status: "cancelled", model: { providerID: "openai-unrestricted" } })
+  })
+
+  test("another change of its parent counts too, also when the first one leaves it where it is", async () => {
+    const { manager, slots, created, prompted, parentOn, launch, holdModels } = setUp()
+    parentOn("anthropic-unrestricted")
+    await slots.acquire(on("openai-unrestricted"))
+    const { id } = await launch({ model: model("openai-unrestricted"), followedFrom: "openai", parentModel: parentModel("anthropic-unrestricted") })
+    const models = holdModels()
+    parentOn("openai-unrestricted")
+    slots.release(on("openai-unrestricted"))
+    await models.asked
+    parentOn("openai")
+    models.answer()
+    await prompted()
+    expect(created.map((entry) => entry?.providerID)).toEqual(["openai"])
+    expect(manager.getTask(id)).toMatchObject({ concurrencyKey: on("openai"), parentModel: { providerID: "openai" } })
+  })
+
+  test("it keeps the tier its parent never left while the engine's models cannot be read", async () => {
+    const { slots, created, prompted, parentOn, launch, engine } = setUp()
+    parentOn("anthropic-unrestricted")
+    await slots.acquire(on("openai-unrestricted"))
+    await launch({ model: model("openai-unrestricted"), followedFrom: "openai", parentModel: parentModel("anthropic-unrestricted") })
+    engine.mockResolvedValue(() => false)
+    parentOn("openai-unrestricted")
+    slots.release(on("openai-unrestricted"))
+    await prompted()
+    expect(created.map((entry) => entry?.providerID)).toEqual(["openai-unrestricted"])
+  })
+})
+
 test("a child launched after the last one in the queue was cancelled still starts", async () => {
   const { manager, slots, created, prompted, launch } = setUp()
   await slots.acquire(on("openai"))
@@ -176,25 +232,40 @@ test("a child launched after the last one in the queue was cancelled still start
 })
 
 describe("a queued continuation is placed again when it starts", () => {
-  async function queued(before: string) {
-    const fixture = setUp()
+  /** A continuation under a parent on `before`, of a child that last ran on `ran`. */
+  async function queued(before: string, ran = before) {
+    const fixture = setUp({ notifies: true })
     const sessionId = `ses_waiting_child_${++children}`
     const task: BackgroundTask = {
       id: `bg_${sessionId}`, sessionId, agent: "explore", status: "completed", description: "continued child", prompt: "original",
-      parentSessionId: PARENT, parentMessageId: "msg_old", completedAt: new Date(), model: model(before),
+      parentSessionId: PARENT, parentMessageId: "msg_old", completedAt: new Date(), model: model(ran), rootSessionId: "ses_waiting_root",
     }
     fixture.manager["tasks"].set(task.id, task)
     fixture.manager["tasksByParentSession"].set(PARENT, new Set([task.id]))
     const asked: Array<string | undefined> = []
+    /** The provider each placement was told the child runs on. */
+    const from: Array<string | undefined> = []
+    const holds: Array<{ asked: () => void; answer: Promise<void> }> = []
     const place: ResumeInput["place"] = async (child, parent) => {
       asked.push(parent?.providerID)
+      from.push(child.model?.providerID)
+      const hold = holds.shift()
+      hold?.asked()
+      await hold?.answer
       return { model: { ...child.model!, providerID: parent!.providerID }, fallbackChain: undefined }
     }
     fixture.parentOn(before)
     await fixture.slots.acquire(on(before))
-    await fixture.manager.resume({ sessionId, prompt: "go on", parentSessionId: PARENT, parentMessageId: "msg_new", parentModel: parentModel(before), place })
+    const resume = (providerID: string) =>
+      fixture.manager.resume({ sessionId, prompt: "go on", parentSessionId: PARENT, parentMessageId: "msg_new", parentModel: parentModel(providerID), place })
+    await resume(before)
     expect(task.status).toBe("pending")
-    return { ...fixture, task, asked, sessionId }
+    const holdPlacement = () => {
+      const [asked, answer] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+      holds.push({ asked: asked.resolve, answer: answer.promise })
+      return { asked: asked.promise, answer: answer.resolve }
+    }
+    return { ...fixture, task, asked, from, holdPlacement, resume, sessionId }
   }
 
   test("off a tier its parent has left, and its recovery record is its own", async () => {
@@ -229,5 +300,74 @@ describe("a queued continuation is placed again when it starts", () => {
     slots.release(on("openai"))
     await slots.acquire(on("openai"))
     expect(prompts).toEqual([])
+  })
+
+  test("tells its parent when it cannot be stored under its new provider, and can be continued from where it last ran", async () => {
+    const { manager, slots, prompts, prompted, parentOn, task, from, resume, notices, noticed } = await queued("openai-unrestricted", "openai-prioritized")
+    manager["rootDescendantCounts"].set("ses_waiting_root", 2)
+    const persist = spyOn(manager["taskRecovery"], "persist").mockRejectedValueOnce(new Error("ownership decision already in progress"))
+    parentOn("openai")
+    slots.release(on("openai-unrestricted"))
+    await noticed
+    persist.mockRestore()
+    expect(task).toMatchObject({ status: "interrupt", pendingResume: undefined, error: expect.stringContaining("ownership decision already in progress") })
+    expect(notices).toEqual([expect.stringContaining(task.id)])
+    expect(prompts).toEqual([])
+    // A continuation that never started was not counted as running.
+    expect(manager["rootDescendantCounts"].get("ses_waiting_root")).toBe(2)
+
+    await resume("openai")
+    await prompted()
+    expect(from).toEqual(["openai-prioritized", "openai-prioritized", "openai-prioritized"])
+    expect(slots.tryAcquire(on("openai-unrestricted"))).toBe(true)
+  })
+
+  test("is placed from where the child last ran, after a cancel too", async () => {
+    const { manager, slots, prompted, parentOn, task, from, resume } = await queued("openai-unrestricted", "openai")
+    await manager.cancelTask(task.id, { skipNotification: true })
+    parentOn("openai")
+    slots.release(on("openai-unrestricted"))
+    await resume("openai")
+    await prompted()
+    expect(from).toEqual(["openai", "openai"])
+    expect(task).toMatchObject({ status: "running", concurrencyKey: on("openai") })
+  })
+
+  test("once started is where the child last ran", async () => {
+    const { manager, slots, prompted, task, from, resume } = await queued("openai-unrestricted", "openai")
+    slots.release(on("openai-unrestricted"))
+    await prompted()
+    await manager.cancelTask(task.id, { skipNotification: true })
+    await slots.acquire(on("openai-unrestricted"))
+    await resume("openai-unrestricted")
+    expect(from).toEqual(["openai", "openai-unrestricted"])
+  })
+
+  test("can be cancelled while it is placed again", async () => {
+    const { manager, slots, prompts, parentOn, task, holdPlacement } = await queued("openai-unrestricted")
+    const placement = holdPlacement()
+    parentOn("openai")
+    slots.release(on("openai-unrestricted"))
+    await placement.asked
+    expect(await manager.cancelTask(task.id, { skipNotification: true })).toBe(true)
+    placement.answer()
+    await slots.acquire(on("openai-unrestricted"))
+    expect(slots.tryAcquire(on("openai"))).toBe(true)
+    expect(prompts).toEqual([])
+    expect(task).toMatchObject({ status: "cancelled", model: { providerID: "openai-unrestricted" } })
+  })
+
+  test("follows another change of its parent while it is placed again", async () => {
+    const { slots, prompts, prompted, parentOn, asked, from, holdPlacement } = await queued("openai-unrestricted", "openai")
+    const placement = holdPlacement()
+    parentOn("openai-prioritized")
+    slots.release(on("openai-unrestricted"))
+    await placement.asked
+    parentOn("openai")
+    placement.answer()
+    await prompted()
+    expect(asked).toEqual(["openai-unrestricted", "openai-prioritized", "openai"])
+    expect(from).toEqual(["openai", "openai", "openai"])
+    expect(prompts.map(({ model }) => model?.providerID)).toEqual(["openai"])
   })
 })
