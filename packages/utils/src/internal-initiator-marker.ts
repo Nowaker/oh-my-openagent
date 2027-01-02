@@ -1,4 +1,4 @@
-import { isDeliveredNotice, noticeMark } from "./background-notice"
+import { isDeliveredNotice, noticeMark, noticeWire, type NoticeMark } from "./background-notice"
 import { isRecord } from "./record-type-guard"
 
 export const OMO_INTERNAL_INITIATOR_MARKER = "<!-- OMO_INTERNAL_INITIATOR -->"
@@ -125,6 +125,18 @@ export function createInternalAgentTextPart(text: string): {
     type: "text",
     text: `${cleanText}\n${OMO_INTERNAL_INITIATOR_MARKER}`,
   }
+}
+
+/** The part to send a background notice in: marked in its metadata, or in its text for a notice in the form used before. */
+export function createNoticeTextPart(notice: string, noReply = false): {
+  type: "text"
+  text: string
+  metadata?: { backgroundNotice: NoticeMark }
+} {
+  const wire = noticeWire(notice)
+  if (wire) return { type: "text", text: wire.text, metadata: { backgroundNotice: { ...wire.mark, ...(noReply && { noReply: true as const }) } } }
+  const part = createInternalAgentTextPart(notice)
+  return noReply ? withInternalNoReplyMarker(part) : part
 }
 
 export type OmoDirectiveKind =

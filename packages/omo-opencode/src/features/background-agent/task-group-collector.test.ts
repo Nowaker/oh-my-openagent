@@ -1,3 +1,4 @@
+import { noticeField, noticeJobs } from "@oh-my-opencode/utils/background-notice"
 import { describe, expect, test } from "bun:test"
 import {
   buildBackgroundTaskNotificationText,
@@ -62,16 +63,10 @@ describe("TaskGroupCollector", () => {
     // then
     expect(last.kind).toBe("deliver")
     const text = last.kind === "deliver" ? last.notification : ""
-    expect(text).toContain("[BACKGROUND TASK GROUP COMPLETE]")
-    expect(text).toContain("[ALL BACKGROUND TASKS COMPLETE]")
-    expect(text).toContain("<group-id>grp_1</group-id>")
-    expect(count(text, "<system-reminder>")).toBe(1)
-    expect(count(text, "<task-notification>")).toBe(1)
-    expect(count(text, "<task>")).toBe(2)
-    expect(text).toContain("answer of bg_a")
-    expect(text).toContain("answer of bg_b")
-    expect(text.indexOf("<task-id>bg_b</task-id>")).toBeLessThan(text.indexOf("<task-id>bg_a</task-id>"))
-    expect(text).not.toContain("[BACKGROUND TASK COMPLETED]")
+    expect(noticeField(text, "status")).toBe("2 completed")
+    expect(noticeField(text, "all_done")).toBe("true")
+    expect(noticeJobs(text).map(({ id }) => id)).toEqual(["bg_b", "bg_a"])
+    expect(text).toEndWith("--- bg_b ---\n\nanswer of bg_b\n\n--- bg_a ---\n\nanswer of bg_a")
     expect(groups.isGrouped(member("bg_a"))).toBe(false)
   })
 
@@ -93,7 +88,7 @@ describe("TaskGroupCollector", () => {
 
     // then
     const text = last.kind === "deliver" ? last.notification : ""
-    expect(text).toContain("<error>boom</error>")
+    expect(noticeJobs(text).map(({ fields }) => fields.error)).toEqual([undefined, "boom"])
     expect(
       isFailureParentWake({ notifications: [text], shouldReply: true } as Parameters<typeof isFailureParentWake>[0]),
     ).toBe(true)
@@ -115,8 +110,10 @@ describe("TaskGroupCollector", () => {
     expect(text).toContain("answer of bg_a")
     expect(text).toContain("answer of bg_b")
     // Its members reported while another task was open; what counts is what is open now.
-    expect(text).toContain("[ALL BACKGROUND TASKS COMPLETE]")
-    expect(ready?.notificationWith({ allComplete: false, remainingCount: 0, unconfirmed: [{ id: "bg_new", description: "Later" }] })).toContain("bg_new")
+    expect(noticeField(text ?? "", "all_done")).toBe("true")
+    const later = ready?.notificationWith({ allComplete: false, remainingCount: 0, unconfirmed: [{ id: "bg_new", description: "Later" }] }) ?? ""
+    expect([noticeField(later, "all_done"), noticeField(later, "still_running")]).toEqual([undefined, undefined])
+    expect(noticeField(later, "still_open")).toStartWith("bg_new (Later); not confirmed")
   })
 
   test("#given a task outside any group #when it finishes #then its own notice is delivered", () => {

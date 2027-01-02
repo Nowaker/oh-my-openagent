@@ -57,7 +57,7 @@ export class TaskGroupCollector {
     group.size = size
     if (group.members.length < size || !group.lastTask) return undefined
     this.groups.delete(groupId)
-    return { task: group.lastTask, notificationWith: (siblings) => buildTaskGroupNotificationText(groupId, group.members, siblings) }
+    return { task: group.lastTask, notificationWith: (siblings) => buildTaskGroupNotificationText(group.members, siblings) }
   }
 
   clear(): void {
@@ -67,6 +67,6 @@ export class TaskGroupCollector {
   private release(groupId: string, group: TaskGroup): GroupedNotice | undefined {
     if (group.members.length < group.size) return undefined
     this.groups.delete(groupId)
-    return { kind: "deliver", notification: buildTaskGroupNotificationText(groupId, group.members) }
+    return { kind: "deliver", notification: buildTaskGroupNotificationText(group.members) }
   }
 }

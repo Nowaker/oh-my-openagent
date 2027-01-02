@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { BackgroundManager } from "./manager"
@@ -237,7 +238,7 @@ describe("a background child whose compaction summary fails", () => {
     expect(child.calls).not.toContain("create")
     expect(child.models()).toEqual(["openai"])
     expect(child.task.status).toBe("completed")
-    expect(child.notices.join()).not.toContain("RETRYING")
+    expect(child.notices.join()).not.toContain("queued again on a fallback model")
   })
 
   test.each(reports)("#given a turn that goes on #when %s reports it #then the child stays, and a later failure of its own step moves it", async (_how, events) => {
@@ -251,7 +252,7 @@ describe("a background child whose compaction summary fails", () => {
     child.manager.handleEvent(child.nextStep({ error: NO_ACCOUNT }))
     await child.firstNotice()
     await child.manager.shutdown()
-    expect(child.notices[0]).toContain("[BACKGROUND TASK RETRYING]")
+    expect(child.notices[0]).toContain("status: queued again on a fallback model")
     expect(child.models()).toEqual(["openai", "anthropic"])
   })
 
@@ -288,7 +289,7 @@ describe("a background child whose compaction summary fails", () => {
     await child.manager.resume({ sessionId: sessionID, prompt: "go on", parentSessionId: "ses_parent", parentMessageId: "msg_next" })
     child.manager.handleEvent(child.fails)
     await child.noticeCount(2)
-    expect(child.notices[1]).toContain("[BACKGROUND TASK RETRYING]")
+    expect(child.notices[1]).toContain("status: queued again on a fallback model")
     expect(child.task.model?.providerID).toBe("anthropic")
     await child.manager.shutdown()
   })
@@ -301,7 +302,7 @@ describe("a background child whose compaction summary fails", () => {
     child.manager.handleEvent(child.nextStep())
     await poll(child.manager, 1)
     await child.firstNotice()
-    expect(child.notices[0]).toContain("[BACKGROUND TASK RETRYING]")
+    expect(child.notices[0]).toContain("status: queued again on a fallback model")
     await child.manager.shutdown()
   })
 
@@ -316,7 +317,7 @@ describe("a background child whose compaction summary fails", () => {
     expect(child.calls).toEqual([])
     child.manager.handleEvent({ type: "session.error", properties: { sessionID, error } })
     await child.firstNotice()
-    expect(child.notices[0]).toContain("[BACKGROUND TASK RETRYING]")
+    expect(child.notices[0]).toContain("status: queued again on a fallback model")
     expect(child.models()).toEqual(["openai", "anthropic"])
     await child.manager.shutdown()
   })
@@ -357,7 +358,7 @@ test("#given a runtime fallback #when message.updated brings a child's error fir
 
     settleRuntimeFallbackRecoveryClaim(failed, "declined")
     await child.firstNotice()
-    expect(child.notices[0]).toContain("[BACKGROUND TASK RETRYING]")
+    expect(child.notices[0]).toContain("status: queued again on a fallback model")
   } finally {
     _resetRuntimeFallbackRecoveryForTesting()
     await child.manager.shutdown()
@@ -378,7 +379,7 @@ describe("a background child whose run ended on an error", () => {
     await child.manager.shutdown()
 
     // then
-    expect(child.notices[0]).toContain("[BACKGROUND TASK RETRYING]")
+    expect(child.notices[0]).toContain("status: queued again on a fallback model")
     expect(child.task.attempts?.map(({ providerId, modelId }) => `${providerId}/${modelId}`)).toEqual(["openai/gpt-6.2-sol", "anthropic/claude-opus-5-5"])
   })
 
@@ -402,7 +403,7 @@ describe("a background child whose run ended on an error", () => {
 
     // then
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[0]).toContain("\nstatus: failed\n")
     expect(child.notices[0]).toContain(UNSENDABLE)
     expect(child.task.status).toBe("error")
     expect(child.task.error).toContain(UNSENDABLE)
@@ -443,7 +444,7 @@ describe("a background child whose run ended on an error", () => {
 
     // then
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[0]).toContain("\nstatus: failed\n")
     expect(child.notices[0]).toContain(UNSENDABLE)
     expect(child.task.status).toBe("error")
     expect(child.releases()).toBe(1)
@@ -471,9 +472,9 @@ describe("a background child whose run ended on an error", () => {
 
     // then
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[0]).toContain("\nstatus: failed\n")
     expect(child.notices[0]).toContain(OUTCOME_UNKNOWN)
-    expect(child.notices[0]).not.toContain("[BACKGROUND TASK PAUSED]")
+    expect(child.notices[0]).not.toContain("\nstatus: paused\n")
     expect(child.task.status).toBe("error")
     expect(child.task.error).toContain(OUTCOME_UNKNOWN)
     expect(child.releases()).toBe(1)
@@ -497,7 +498,7 @@ describe("a background child whose run ended on an error", () => {
 
     // then
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[0]).toContain("\nstatus: failed\n")
     expect(child.notices[0]).toContain(TOO_LARGE)
     expect(child.task.status).toBe("error")
     expect(child.releases()).toBe(1)
@@ -525,7 +526,7 @@ describe("a background child whose run ended on an error", () => {
     // then
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[0]).toContain("\nstatus: completed\n")
   })
 
   test.each([
@@ -573,7 +574,7 @@ describe("a background child whose run ended on an error", () => {
     // then
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[0]).toContain("\nstatus: completed\n")
   })
 
   test("#given a later step refused as too large and a failed compaction after it #when it stays idle #then it ends ERROR with the refused step's error", async () => {
@@ -653,7 +654,7 @@ describe("a background child whose run ended on an error", () => {
 
     // then
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK PAUSED]")
+    expect(child.notices[0]).toContain("\nstatus: paused\n")
     expect(child.task.status).toBe("running")
     expect(calls).toEqual([])
   })
@@ -750,7 +751,7 @@ describe("a background child whose run ended on an error", () => {
     // then it was never seen running, so its result is all the parent hears
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(2)
-    expect(child.notices[1]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[1]).toContain("\nstatus: completed\n")
   })
 
   test("#given a parked child whose status read has failed for hours #when the poll runs #then it is still not given up", async () => {
@@ -831,8 +832,8 @@ describe("a background child whose run ended on an error", () => {
     // then
     expect(status).toBe("completed")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toMatch(/<note>.+<\/note>/)
-    expect(child.notices[0]).not.toContain("ACTION REQUIRED")
+    expect(child.notices[0]).toMatch(/^(?:ended_early|answered|open_todos): /m)
+    expect(child.notices[0]).not.toContain("\nnext: ")
     expect(child.notices[0]?.includes("Partial words")).toBe(output === "partial")
   })
 
@@ -853,7 +854,7 @@ describe("a background child whose run ended on an error", () => {
 
     // then
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[0]).toContain("\nstatus: failed\n")
     expect(child.notices[0]).toContain(TOO_LARGE)
     expect(child.task.status).toBe("error")
     expect(calls.filter((call) => call !== "abort")).toEqual([])
@@ -882,7 +883,7 @@ describe("a background child whose run ended on an error", () => {
     // then
     expect(afterIdle).toBe("running")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[0]).toContain("\nstatus: failed\n")
     expect(child.task.status).toBe("error")
   })
 
@@ -904,7 +905,7 @@ describe("a background child whose run ended on an error", () => {
     // then
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[0]).toContain("\nstatus: completed\n")
     expect(calls.filter((call) => call !== "abort")).toEqual([])
   })
 
@@ -1080,7 +1081,7 @@ describe("a background child whose run ended on an error", () => {
     expect(child.task.runId).not.toBe(firstRun)
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(2)
-    expect(child.notices[1]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[1]).toContain("\nstatus: completed\n")
     expect(calls.filter((call) => call !== "abort")).toEqual([])
   })
 
@@ -1120,7 +1121,7 @@ describe("a background child whose run ended on an error", () => {
     expect(child.task.runId).not.toBe(secondRun)
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(3)
-    expect(child.notices[2]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[2]).toContain("\nstatus: completed\n")
     expect(calls.filter((call) => call !== "abort")).toEqual([])
   })
 
@@ -1148,10 +1149,10 @@ describe("a background child whose run ended on an error", () => {
     await child.manager.shutdown()
 
     // then
-    expect(firstNotice).toContain("[BACKGROUND TASK ERROR]")
+    expect(firstNotice).toContain("\nstatus: failed\n")
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(2)
-    expect(child.notices[1]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[1]).toContain("\nstatus: completed\n")
     expect(calls.filter((call) => call !== "abort")).toEqual([])
   })
 
@@ -1182,7 +1183,7 @@ describe("a background child whose run ended on an error", () => {
     expect(beforeWait).toEqual({ status: "running", notices: 1 })
     expect(child.task.status).toBe("error")
     expect(child.notices).toHaveLength(2)
-    expect(child.notices[1]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[1]).toContain("\nstatus: failed\n")
   })
 
   test("#given OMO's own retry prompt that the wait ended on #when it is answered later #then the answer is its own run and the task keeps its prompt", async () => {
@@ -1373,7 +1374,7 @@ describe("a background child whose run ended on an error", () => {
       // then
       expect(child.task.status).toBe("completed")
       expect(child.notices[0]).toContain("The last answer")
-      expect(/<note>.*\b2\b.*<\/note>/.test(child.notices[0] ?? "")).toBe(marked)
+      expect(/^answered: 2 prompts\b/m.test(child.notices[0] ?? "")).toBe(marked)
     })
 
     test("#given a prompt stored while an earlier turn runs on #when that turn's answer arrives, then session.idle and a poll #then the child is held for the prompt", async () => {
@@ -1432,7 +1433,7 @@ describe("a background child whose run ended on an error", () => {
       expect(status).toBe("completed")
       expect(child.notices).toHaveLength(1)
       expect(child.notices[0]).toContain("Partial words")
-      expect(child.notices[0]).toMatch(/<note>.+<\/note>/)
+      expect(child.notices[0]).toMatch(/^(?:ended_early|answered|open_todos): /m)
     })
 
     test.each([
@@ -1487,7 +1488,7 @@ describe("a background child whose run ended on an error", () => {
         expect(child.notices).toHaveLength(1)
         expect(child.notices[0]).toContain("Partial words")
         expect(child.notices[0]).not.toContain("Something newer")
-        expect(child.notices[0]).toContain('"Check the docs"')
+        expect(noticeField(child.notices[0] ?? "", "open_todos")).toContain('"Check the docs"')
         expect(child.notices[0]).not.toContain('"Measure"')
       })
 
@@ -1651,7 +1652,7 @@ describe("a background child whose run ended on an error", () => {
     expect(before).toEqual({ status: "running", calls: [] })
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[0]).toContain("\nstatus: completed\n")
   })
 
   test.each([["a first run", false], ["a resumed child", true]] as const)("#given %s that stays idle after a tool-calls step #when the prompt wait is over #then it completes, not before", async (_name, resumed) => {
@@ -1676,7 +1677,7 @@ describe("a background child whose run ended on an error", () => {
     expect(before).toEqual({ status: "running", calls: [] })
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[0]).toContain("\nstatus: completed\n")
   })
 
   test("#given two waiting prompts #when one reply answers the newer one #then both count as answered and that run's end aborts", async () => {
@@ -1795,7 +1796,7 @@ describe("a background child whose run ended on an error", () => {
     // then
     expect(child.task.status).toBe("error")
     expect(child.notices).toHaveLength(2)
-    expect(child.notices[1]).toContain("[BACKGROUND TASK ERROR]")
+    expect(child.notices[1]).toContain("\nstatus: failed\n")
     expect(child.notices[1]).toContain("aborted")
   })
 
@@ -1830,7 +1831,7 @@ describe("a background child whose run ended on an error", () => {
     expect(afterUnreadable).toEqual({ status: "running", notices: 0 })
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[0]).toContain("\nstatus: completed\n")
   })
 
   describe("history reads", () => {
@@ -1951,7 +1952,7 @@ describe("a background child whose run ended on an error", () => {
     // then
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(2)
-    expect(child.notices[1]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[1]).toContain("\nstatus: completed\n")
   })
 
   test("#given a trailing prompt held in Vibeterm's start queue #when it stays idle past the prompt wait #then the child keeps running", async () => {
@@ -1971,8 +1972,8 @@ describe("a background child whose run ended on an error", () => {
     // then
     expect(child.task.status).toBe("running")
     for (const notice of child.notices) {
-      expect(notice).not.toContain("[BACKGROUND TASK COMPLETED]")
-      expect(notice).not.toContain("[BACKGROUND TASK ERROR]")
+      expect(notice).not.toContain("\nstatus: completed\n")
+      expect(notice).not.toContain("\nstatus: failed\n")
     }
     expect(calls.filter((call) => call !== "abort")).toEqual([])
   })
@@ -2006,7 +2007,7 @@ describe("a background child whose run ended on an error", () => {
     expect(whileWaiting).toEqual({ status: "running", notices: 0 })
     expect(child.task.status).toBe("completed")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK COMPLETED]")
+    expect(child.notices[0]).toContain("\nstatus: completed\n")
     expect(calls.filter((call) => call !== "abort")).toEqual([])
   })
 
@@ -2034,7 +2035,7 @@ describe("a background child whose run ended on an error", () => {
     expect(afterIdle).toBe("running")
     expect(child.task.status).toBe("running")
     expect(child.notices).toHaveLength(1)
-    expect(child.notices[0]).toContain("[BACKGROUND TASK PAUSED]")
+    expect(child.notices[0]).toContain("\nstatus: paused\n")
   })
 
   test("#given a client without a status method #when session.idle fires on a child with output #then it completes as before", async () => {

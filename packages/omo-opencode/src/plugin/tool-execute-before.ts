@@ -14,7 +14,7 @@ import type { BackgroundManager } from "../features/background-agent"
 
 const BACKGROUND_WAIT_BLOCK_MESSAGE = [
   "Background task wait is already managed by the plugin.",
-  "End this response now and wait for the <system-reminder> completion notification.",
+  "End this response now and wait for the completion notice.",
   "After that reminder arrives, call background_output with the task_id from the launch result.",
 ].join(" ")
 

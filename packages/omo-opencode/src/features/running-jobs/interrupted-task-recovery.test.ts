@@ -5,11 +5,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { createOpencodeClient } from "@opencode-ai/sdk"
+import { noticeJobs } from "@oh-my-opencode/utils/background-notice"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { releasePromptAsyncReservation } from "../../shared/prompt-async-gate"
 import { BackgroundManager } from "../background-agent"
-import { identifyRunWakePart, recoveryPointerText, runWakePromptPart } from "../background-agent/parent-wake-run-notice"
-import { stripInternalInitiatorMarkers } from "../../shared/internal-initiator-marker"
+import { identifyRunWakePart, recoveryPointerText, runWakePromptPart, storedNotice } from "../background-agent/parent-wake-run-notice"
 import { withRunningJobsClaim } from "./claim-on-message"
 import { createRunningJobsLedger } from "./wiring"
 
@@ -76,6 +76,8 @@ test.each([
   const childStarted = Promise.withResolvers<void>()
   type ParentDelivery = {
     readonly messageID: string
+    /** The whole notice, with what its text leaves out. */
+    readonly notice: string
     readonly created: number
     readonly noReply: boolean
     readonly text: string
@@ -122,7 +124,8 @@ test.each([
         const messageID = body?.messageID ?? `msg_000000000003${suffix}_${parentDeliveries.length}`
         parentHistory.push({ info: { id: messageID, sessionID: parentID, role: "user", time: { created } },
           parts: parts.map((part, index) => ({ ...part, id: part.id ?? `prt_${parentDeliveries.length}_${index}` })) })
-        const delivery = { messageID, created, noReply: body?.noReply === true, text: parts.map((part) => part.text).join("\n") }
+        const delivery = { messageID, created, noReply: body?.noReply === true, text: parts.map((part) => part.text).join("\n"),
+          notice: parts.map(storedNotice).join("\n") }
         admissions[parentDeliveries.length]?.resolve(delivery)
         parentDeliveries.push(delivery)
       }
@@ -220,18 +223,9 @@ test.each([
 
     // then
     expect(delivery.noReply).toBe(false)
-    expect(delivery.text).toContain("<task-notification>")
     if (!task.runId) throw new Error("missing run identity")
-    const noticeFields = [...delivery.text.matchAll(/<(task-id|session-id|run-id|status)>([^<]+)<\/\1>/g)].map(
-      ([, field, value]) => [field, value] as const,
-    )
-    expect(Object.fromEntries(noticeFields)).toEqual({
-      "task-id": task.id,
-      "session-id": childID,
-      "run-id": task.runId,
-      status: "interrupted",
-    })
-    expect(noticeFields).toHaveLength(4)
+    expect(noticeJobs(delivery.notice)).toMatchObject([{ id: task.id, runs: [task.runId], fields: { session: childID, status: "interrupted" } }])
+    expect(delivery.text).not.toContain(task.runId)
 
     if (acknowledged) acknowledge(reopened.manager, delivery)
     const displaced = _scenario === "admitted before another unread input" || _scenario === "admitted before an unrelated answered input"
@@ -274,7 +268,7 @@ test.each([
       if (!pointer) throw new Error("missing recovery reference")
       expect(pointer.noReply).toBe(false)
       expect(pointer.text.match(/<resume-run-id>([^<]+)<\/resume-run-id>/)?.[1]).toBe(task.runId)
-      expect(pointer.text).not.toContain("<task-notification>")
+      expect(pointer.text).not.toContain("status: interrupted")
       await replay.manager.recoverInterruptedTaskRuns(parentID)
       await replay.manager["flushPendingParentWake"](parentID)
       expect(parentDeliveries).toHaveLength(2)
@@ -291,7 +285,7 @@ test.each([
       _scenario === "present in an unkeyed grouped notice") {
       if (_scenario === "already followed by an admitted pointer") {
         const pointer = recoveryPointerText(task.runId)
-        const identity = identifyRunWakePart(parentID, stripInternalInitiatorMarkers(delivery.text), pointer)
+        const identity = identifyRunWakePart(parentID, delivery.notice, pointer)
         parentHistory.push({ info: { id: "msg_live_pointer", sessionID: parentID, role: "user", time: { created: delivery.created + 1 } },
           parts: [{ ...runWakePromptPart(identity, false), id: "prt_live_pointer" }] })
       }
@@ -317,7 +311,7 @@ test.each([
       const pointer = await awaitWithinTestBudget(pointerAdmitted.promise, "the recovery pointer after the receipt check")
       expect(pointer.noReply).toBe(false)
       expect(pointer.text.match(/<resume-run-id>([^<]+)<\/resume-run-id>/)?.[1]).toBe(task.runId)
-      expect(pointer.text).not.toContain("<task-notification>")
+      expect(pointer.text).not.toContain("status: interrupted")
       acknowledge(replay.manager, pointer)
       await closeHost(replay)
     }

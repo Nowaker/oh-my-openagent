@@ -1,3 +1,4 @@
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import { describe, expect, test } from "bun:test"
 import type { MonitorRecord, OutputBatch } from "./types"
 import { undeliveredNotices } from "./undelivered"
@@ -34,9 +35,9 @@ describe("undeliveredNotices", () => {
   test("#given output that fits #then every batch is one notice, oldest first", () => {
     const notices = undeliveredNotices(record, [batch(1, "one"), batch(2, "two"), batch(3, "", { lines: [], stillRunning: false })], 64 * 1024)
 
-    expect(notices.map((notice) => /<batch>(\d+)<\/batch>/.exec(notice)?.[1])).toEqual(["1", "2", "3"])
-    expect(notices[2]).toContain("[MONITOR ENDED]")
-    expect(notices.join("\n")).not.toContain("events suppressed")
+    expect(notices.map((notice) => noticeField(notice, "batch"))).toEqual(["1", "2", "3"])
+    expect(noticeField(notices[2] ?? "", "status")).toBe("ended, exit code 0")
+    expect(notices.map((notice) => noticeField(notice, "suppressed"))).toEqual([undefined, undefined, undefined])
   })
 
   test("#given more than the limit #then the oldest go first and the first one kept says how many events are missing", () => {
@@ -53,9 +54,8 @@ describe("undeliveredNotices", () => {
     const notices = undeliveredNotices(record, batches, limit)
 
     // then: 4 + 1 events from the first batch, 1 from the second, and the one the third had left out itself
-    expect(notices.map((notice) => /<batch>(\d+)<\/batch>/.exec(notice)?.[1])).toEqual(["3", "4"])
-    expect(notices[0]).toContain("[7 events suppressed")
-    expect(notices[1]).not.toContain("events suppressed")
+    expect(notices.map((notice) => noticeField(notice, "batch"))).toEqual(["3", "4"])
+    expect(notices.map((notice) => noticeField(notice, "suppressed"))).toEqual([expect.stringMatching(/^7 events/), undefined])
     expect(recordedBytes(notices)).toBeLessThanOrEqual(limit)
   })
 
@@ -63,7 +63,7 @@ describe("undeliveredNotices", () => {
     const notices = undeliveredNotices(record, [batch(1, "one"), batch(2, "x".repeat(2_000), { stillRunning: false })], 1_000)
 
     expect(notices).toHaveLength(1)
-    expect(notices[0]).toContain("[MONITOR ENDED]")
-    expect(notices[0]).toContain("[1 events suppressed")
+    expect(noticeField(notices[0] ?? "", "status")).toBe("ended, exit code 0")
+    expect(noticeField(notices[0] ?? "", "suppressed")).toMatch(/^1 events/)
   })
 })

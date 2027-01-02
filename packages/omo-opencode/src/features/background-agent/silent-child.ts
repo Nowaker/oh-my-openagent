@@ -1,7 +1,7 @@
 import type { BackgroundTaskConfig } from "../../config/schema"
 import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import { isRecord, log } from "../../shared"
-import { childNoticeHeader, readChildPause } from "./child-pause"
+import { childNotice, readChildPause } from "./child-pause"
 import { DEFAULT_MESSAGE_STALENESS_TIMEOUT_MS, DEFAULT_STALE_TIMEOUT_MS, TASK_TTL_MS } from "./constants"
 import type { OpencodeClient } from "./opencode-client"
 import { getSessionActivityFromClient } from "./session-activity"
@@ -17,8 +17,9 @@ const POLL_GAP_MS = 5 * 60_000
 const READ_DEADLINE_MS = 5_000
 /** A child whose check failed is read again after this long. */
 const CHECK_INTERVAL_MS = 60_000
-const TITLE = "BACKGROUND TASK SILENT"
 const SILENT_STATUS = "running, but silent"
+/** How such a notice opened before it had a head; one can still wait in a queue an older process left. */
+const OLD_OPENING = "<system-reminder>\n[BACKGROUND TASK SILENT]"
 
 type StageNode = { readonly name: string; readonly detail?: string; readonly since?: number }
 
@@ -93,12 +94,11 @@ function readRetryError(status: unknown): string | undefined {
   return (typeof status.message === "string" && status.message.replace(/\s+/g, " ").trim()) || "not reported"
 }
 
-function describeWork(status: unknown, lastError: string | undefined): string {
+function describeWork(status: unknown): string {
   const work = readStage(status).path.at(-1)
-  const doing = work
-    ? `\`${work.name}\`${work.detail ? ` (${work.detail})` : ""}${work.since ? ` since ${new Date(work.since).toISOString()}` : ""}`
+  return work
+    ? `${work.name}${work.detail ? ` (${work.detail})` : ""}${work.since ? ` since ${new Date(work.since).toISOString()}` : ""}`
     : "not known"
-  return lastError === undefined ? doing : `retrying a failed model request, now ${doing}\n- Last error: ${lastError}`
 }
 
 function isIdle(status: unknown): boolean {
@@ -114,15 +114,13 @@ export function childSilentNotice(task: BackgroundTask, since: number, status: u
         `The task still counts as running and takes a slot; nothing was stopped. You decide: leave it, or read what it has with \`background_output(task_id="${task.id}", full_session=true, from_end=true, message_limit=5)\` and end it with ${cancel}, which frees the slot.`,
       ]
     : [
-        describeWork(status, lastError),
+        lastError === undefined ? describeWork(status) : `retrying a failed model request, now ${describeWork(status)}`,
         `The task still runs; nothing was stopped. It may only be slow. You decide: leave it running, or stop it with ${cancel} and start the work again, on another model if this one does not answer.`,
       ]
-  return `${childNoticeHeader(task, TITLE)}
-- Silent since: ${new Date(since).toISOString()} (about ${minutes} min)
-- Doing: ${doing}
-
-${advice} You are told once per silence, and its result arrives as usual.
-</system-reminder>`
+  return childNotice(task, SILENT_STATUS, [
+    ["silent_since", `${new Date(since).toISOString()}, about ${minutes} min`], ["doing", doing],
+    ["last_error", isIdle(status) ? undefined : lastError, 1000],
+  ], `${advice} You are told once per silence, and its result arrives as usual.`)
 }
 
 /** What a status says about the child: the stage it is in, and whether that stage may be silent. */
@@ -292,7 +290,7 @@ export function createSilentChildWatch(deps: {
 
     /** Whether a queued notice speaks of a silence that has ended since. */
     isOutdated(notice: string): boolean {
-      if (!notice.startsWith(`<system-reminder>\n[${TITLE}]`) && noticeField(notice, "status") !== SILENT_STATUS) return false
+      if (noticeField(notice, "status") !== SILENT_STATUS && !notice.startsWith(OLD_OPENING)) return false
       for (const task of deps.tasks()) {
         const silence = silences.get(task)
         if (silence?.notice === notice) return !goesOn(task, silence)

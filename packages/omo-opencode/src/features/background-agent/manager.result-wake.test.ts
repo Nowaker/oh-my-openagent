@@ -448,7 +448,7 @@ describe("BackgroundManager result wake", () => {
     r.pausedAt.set(task.sessionId ?? "", Date.now() - agoMs)
     await r.manager["pollRunningTasks"]()
     await r.flush()
-    expect(r.prompts.map((prompt) => [prompt.text.includes("[BACKGROUND TASK PAUSED]"), prompt.noReply])).toEqual([[true, noReply]])
+    expect(r.prompts.map((prompt) => [prompt.text.includes("\nstatus: paused\n"), prompt.noReply])).toEqual([[true, noReply]])
   })
 
   test.each(["it was stored in", "it had started"] as const)("a result is sent again, once, after an undo took back the stopped turn %s", async (how) => {
@@ -535,7 +535,7 @@ describe("a person's Stop on a parent whose child runs on its loaner tier", () =
       r.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { id: "msg_child", sessionID, role: "assistant", parentID: "msg_work", error: NO_ACCOUNT, time: { created: Date.now() } } } })
       await awaitWithinTestBudget(r.childPrompted, "the prompt to the child's fallback")
     }
-    return { ...r, task, parentOn, fallsBack, results: () => r.prompts.filter(({ text }) => text.includes("COMPLETE")) }
+    return { ...r, task, parentOn, fallsBack, results: () => r.prompts.filter(({ text }) => text.includes("\nstatus: completed\n")) }
   }
 
   test("the child goes to its fallback on that tier, which starts no turn; its result then does, once", async () => {
@@ -553,7 +553,7 @@ describe("a person's Stop on a parent whose child runs on its loaner tier", () =
     await r.flush()
     await r.flush()
     expect(r.results().map(({ noReply }) => noReply)).toEqual([false])
-    expect(r.prompts.map(({ text }) => text).join()).toContain("[BACKGROUND TASK RETRYING]")
+    expect(r.prompts.map(({ text }) => text).join()).toContain("status: queued again on a fallback model")
   })
 
   test("after an undo the child stays where it runs, its fallback goes by what the parent runs on since, and its result comes once", async () => {

@@ -1,9 +1,9 @@
 import {
-  createInternalAgentTextPart,
+  createNoticeTextPart,
   isAmbiguousPostDispatchPromptFailure,
   log,
-  withInternalNoReplyMarker,
 } from "../../shared"
+import { formatBackgroundNotice } from "@oh-my-opencode/utils/background-notice"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../../hooks/shared/prompt-async-gate"
 import type { PromptDispatchClient, PromptMessagesQuery } from "@oh-my-opencode/utils/prompt-async-gate/types"
 import { promptNonAdmissionReason } from "@oh-my-opencode/utils/prompt-async-gate/session-idle-dispatch"
@@ -66,10 +66,10 @@ type ParentWakePromptDispatchInput = {
   readonly sightings?: NoticeSightings
 }
 
-const REPLY_ONLY_REMINDER = `<system-reminder>
-[BACKGROUND TASK RESULTS PENDING]
-[SYSTEM NOTIFICATION - NOT USER INPUT] Review any background task results that still need attention. This is not a message from the user and approves nothing.
-</system-reminder>`
+const REPLY_ONLY_REMINDER = formatBackgroundNotice({
+  call: "background_reminder", status: "results you have not acted on yet", from: "none",
+  fields: [["next", "review any background results that still need attention"]],
+})
 
 /* Notices an earlier admit-only dispatch already put in the parent are not repeated; when nothing new is left, a reply
    dispatch still owes the parent a turn and sends a short pointer instead. */
@@ -142,8 +142,8 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     const noReply = input.forceNoReply === true || !sending.some(wantsReply)
     const legacyText = legacy.length ? notificationsFor({ ...wake, notifications: legacy }, noReply) : []
     const parts = presentRunWakeParts(runParts, noReply)
-    const legacyPart = legacyText.length > 0 && runParts.length === 0 ? createInternalAgentTextPart(legacyText.join("\n\n")) : undefined
-    if (!legacyPart && legacyText.length > 0) {
+    const legacyParts = runParts.length === 0 ? legacyText.map((notice) => createNoticeTextPart(notice, noReply)) : []
+    if (legacyParts.length === 0 && legacyText.length > 0) {
       held.push(...legacy)
       heldWithoutRetry = true
     }
@@ -154,7 +154,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
       if (!input.retainPendingWake) input.requeueWake({ ...wake, notifications: held, shouldReply: held.some(wantsReply) })
       input.scheduleFlush(delayMs)
     }
-    if (parts.length === 0 && !legacyPart) {
+    if (parts.length === 0 && legacyParts.length === 0) {
       // Every held notice waits out a failed-reply back-off: check again when the earliest one ends, not every few seconds.
       keepHeld(!heldWithoutRetry && retryAts.length > 0 ? Math.max(0, Math.min(...retryAts) - Date.now()) : undefined)
       if (history && held.length > 0) {
@@ -204,7 +204,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
         body: {
           noReply,
           ...withSessionRoute(input.latestWake.promptContext, route),
-          parts: legacyPart ? [...parts, noReply ? withInternalNoReplyMarker(legacyPart) : legacyPart] : parts,
+          parts: [...parts, ...legacyParts],
         },
         query: historyQuery,
       },
@@ -272,9 +272,9 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     delete input.latestWake.sentAgainAt
     delete input.latestWake.gateHoldExpiresAt
     delete wake.gateHistoryLimit
-    markRetainedNoReplyAdmission(input, dispatchStartedAt, [...(legacyPart ? legacy : []), ...runParts.map(({ notice }) => notice)])
+    markRetainedNoReplyAdmission(input, dispatchStartedAt, [...(legacyParts.length > 0 ? legacy : []), ...runParts.map(({ notice }) => notice)])
     trackRunParts()
-    if (legacyPart) input.trackDispatchedWake(createTrackedDispatchedWake(input, legacy, noReply), dispatchStartedAt)
+    if (legacyParts.length > 0) input.trackDispatchedWake(createTrackedDispatchedWake(input, legacy, noReply), dispatchStartedAt)
     keepHeld()
 
     function trackRunParts(): void {

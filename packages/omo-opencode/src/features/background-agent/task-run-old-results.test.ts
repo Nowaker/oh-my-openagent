@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
+import { noticeOfPart } from "@oh-my-opencode/utils/background-notice"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store"
 import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
@@ -143,7 +144,7 @@ test("three old results go in one by one, a fourth turns them into one list that
   expect(list?.shouldReply).toBe(false)
   expect([...terminalRunIDs(list?.notice ?? "")].sort()).toEqual(runs.map(({ record }) => record.runId).sort())
   for (const { record, finishedAt } of runs) {
-    for (const value of [record.agent, record.description, record.childSessionId ?? "", `task_id="${record.taskId}"`, new Date(finishedAt).toISOString()]) {
+    for (const value of [record.description, record.childSessionId ?? "", `id: ${record.taskId}`, `last_active: ${new Date(finishedAt).toISOString().slice(0, 16)}Z`]) {
       expect(list?.notice).toContain(value)
     }
   }
@@ -315,7 +316,7 @@ test("an old receipt without a run record is listed once when a compaction cut i
       for (let turn = 0; turn < 3; turn++) await new Promise<void>((resolve) => realImmediate(resolve))
     }
     expect(bodies.map(({ noReply }) => noReply)).toEqual([true])
-    expect(terminalRunIDs(bodies[0]?.parts[0]?.text.replace(/\n?<!--[^]*$/, "") ?? "")).toEqual([record.runId])
+    expect(terminalRunIDs(noticeOfPart(bodies[0]?.parts[0] ?? {}) ?? "")).toEqual([record.runId])
     expect(bodies[0]?.parts[0]?.text).toContain("ses_receipt")
     expect(notifier.hasRunReceipts(parent)).toBe(false)
   } finally {

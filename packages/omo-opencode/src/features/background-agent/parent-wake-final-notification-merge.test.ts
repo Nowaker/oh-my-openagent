@@ -54,11 +54,9 @@ function createNotifier(): {
 }
 
 function getPromptText(call: PromptAsyncCall | undefined): string {
-  const firstPart = call?.body.parts?.[0]
-  if (!firstPart || typeof firstPart !== "object" || !("text" in firstPart)) {
-    throw new Error("Missing text part in promptAsync call")
-  }
-  return firstPart.text
+  const parts = call?.body.parts ?? []
+  if (parts.length === 0) throw new Error("Missing text part in promptAsync call")
+  return parts.map(({ text }) => text).join("\n")
 }
 
 function countOccurrences(text: string, needle: string): number {

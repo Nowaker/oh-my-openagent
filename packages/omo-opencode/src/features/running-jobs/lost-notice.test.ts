@@ -1,3 +1,4 @@
+import { noticeJobs } from "@oh-my-opencode/utils/background-notice"
 import { describe, expect, test } from "bun:test"
 import { formatLostJobNotice, resumeCallFor } from "./lost-notice"
 import type { RunningJob } from "./types"
@@ -5,7 +6,7 @@ import type { RunningJob } from "./types"
 const base = { sessionId: "ses_parent", description: "ticks", startedAt: "2026-11-10T00:00:00.000Z" }
 
 describe("lost job notice", () => {
-  test("#given each kind #when formatted #then it carries its sentinel and the call that resumes it", () => {
+  test("#given each kind #when formatted #then it says what was lost and gives the call that resumes it", () => {
     const task: RunningJob = {
       ...base,
       kind: "task",
@@ -22,10 +23,10 @@ describe("lost job notice", () => {
     }
     const bash: RunningJob = { ...base, kind: "bash", id: "bash_1", command: "make build", outputPath: "/tmp/out" }
 
-    expect(formatLostJobNotice(task).split("\n")[1]).toBe("[BACKGROUND TASK LOST]")
-    expect(formatLostJobNotice(monitor).split("\n")[1]).toBe("[MONITOR LOST]")
-    expect(formatLostJobNotice(bash).split("\n")[1]).toBe("[BASH COMMAND LOST]")
-    expect(formatLostJobNotice(task)).toContain(`<resume>${resumeCallFor(task)}</resume>`)
+    expect(noticeJobs(formatLostJobNotice(task))[0]?.fields).toMatchObject({ status: expect.stringMatching(/^lost/), id: "bg_1", session: "ses_child", task: "ticks" })
+    expect(noticeJobs(formatLostJobNotice(monitor))[0]?.fields).toMatchObject({ id: "mon_1", monitor: "ticks" })
+    expect(noticeJobs(formatLostJobNotice(bash))[0]?.fields).toMatchObject({ id: "bash_1", command: "make build", output_so_far: "/tmp/out" })
+    expect(formatLostJobNotice(task)).toEndWith(`\n\n${resumeCallFor(task)}`)
     expect(resumeCallFor(task)).toStartWith(
       'task(task_id="ses_child", subagent_type="Sisyphus-Junior", run_in_background=true',
     )
@@ -33,7 +34,6 @@ describe("lost job notice", () => {
       'monitor(description="ticks", command="for i in 1 2; do echo $i; done", timeout_ms=60000)',
     )
     expect(resumeCallFor(bash)).toBe('bash(command="make build", description="ticks", run_in_background=true)')
-    expect(formatLostJobNotice(bash)).toContain("/tmp/out")
   })
 
   test("#given a task that never started #then the call starts it again with its prompt", () => {

@@ -713,9 +713,8 @@ process does. OMO records each session's unfinished jobs in
 of a change, removed when the session has none, left as it is when the process
 shuts down). The next process of the session (the session it opens with `-s`,
 or a session's first message in it) reads a file left by a process that is no
-longer running and wakes the session with one `<task-notification>` per job,
-headed `[BACKGROUND TASK LOST]`, `[MONITOR LOST]` or `[BASH COMMAND LOST]`,
-whose `<resume>` holds the exact call that resumes it: `task(task_id=...)` for a
+longer running and wakes the session with one notice per job, whose `status`
+starts with `lost` and whose text ends with the exact call that resumes it: `task(task_id=...)` for a
 task, the original `monitor(...)` or `bash(..., run_in_background=true)` call
 otherwise. A tool that restarts tabs can read the same file to hold a restart
 while a session has jobs running.
@@ -727,8 +726,8 @@ older than 14 days. That gives up such a notice even if it never arrived; one
 line in the log names the sessions and task IDs.
 
 The file also lists notices the session has not been given yet as `wake`
-entries, and the next process delivers them again under
-`[BACKGROUND NOTICE UNDELIVERED]`: one entry for finished tasks, and one for
+entries, and the next process delivers them again in one notice that says they
+are sent again: one entry for finished tasks, and one for
 each finished monitor with waiting output. A monitor's entry holds at most
 64 KiB, and a session's monitors 128 KiB together: the oldest events go first,
 the first notice kept says how many are missing, and the end of the watch

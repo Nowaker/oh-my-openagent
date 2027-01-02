@@ -226,7 +226,7 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
     const manager = new BackgroundManager({ pluginContext: unsafeTestValue({ client, directory: tmpdir() }) })
     const completed = Promise.withResolvers<string>()
     manager["queuePendingParentWake"] = (_parent: string, notification: string) => {
-      if (notification.includes("[BACKGROUND TASK COMPLETED]")) completed.resolve(notification)
+      if (notification.includes("\nstatus: completed\n")) completed.resolve(notification)
     }
 
     try {
@@ -254,7 +254,7 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
 
       // then
       const notice = await completed.promise
-      expect(notice).toContain(`<task-id>${task?.id}</task-id>`)
+      expect(notice).toContain(`\nid: ${task?.id}\n`)
       expect(notice).toContain("The diff looks right")
     } finally {
       Date.now = originalDateNow

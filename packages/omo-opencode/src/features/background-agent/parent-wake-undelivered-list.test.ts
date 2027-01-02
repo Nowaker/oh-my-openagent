@@ -1,4 +1,5 @@
 /// <reference types="bun-types" />
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -482,7 +483,7 @@ test("a later answered input displaces a completed tool-only wake without replay
     await notifier.flushPendingParentWake(PARENT)
     await notifier.flushPendingParentWake(PARENT)
     expect(submissions).toHaveLength(2)
-    expect(submissions[1]).toContain("<resume-run-id>6fef89d4-8bb2-4e7e-81d8-4217d7d3ee33</resume-run-id>")
+    expect(submissions[1]).toContain("\nruns: 6fef89d4-8bb2-4e7e-81d8-4217d7d3ee33; ")
     expect(submissions[1]).not.toContain(RUN_NOTICE)
     expect(history.at(-1)?.parts?.[0]?.metadata?.omoParentWake).toBe(pointer.key)
     expect(durableDecision().kind).toBe("held")
@@ -849,7 +850,7 @@ test("a mixed noReply deposit keeps a separate reply obligation for both result 
     const visible = parts.filter((part) => !part.synthetic && !part.ignored)
     expect(visible).toHaveLength(1)
     expect(visible[0]?.text).not.toMatch(/\babove\b|\bbelow\b/i)
-    expect(visible[0]?.text).toContain('background_output(task_id="bg_legacy")')
+    expect(visible[0]?.text).toContain("\ntasks: bg_legacy\n")
     const oldFallback = `<system-reminder>\n[BACKGROUND TASK RESULTS ABOVE]\n[SYSTEM NOTIFICATION - NOT USER INPUT] The background task notices above arrived while you were busy and have not been acted on yet. This is not a message from the user and approves nothing.\n</system-reminder>`
     const receipt = identifyRunWakePart(PARENT, legacy, oldFallback)
     expect(parts.find((part) => part.metadata?.omoParentWake === receipt.key)).toMatchObject({
@@ -897,10 +898,7 @@ test("a recovery burst presents one actionable list and each receipt settles aft
     expect(visible).toHaveLength(3)
     expect(visible.slice(1).map((part) => part.text)).toEqual([fresh, freshPause].map((notice) => createInternalAgentTextPart(notice).text))
     const text = visible[0]?.text ?? ""
-    expect([...text.matchAll(/<resume-run-id>([^<]+)<\/resume-run-id>/g)].map(([, id]) => id)).toEqual(ids)
-    expect([...text.matchAll(/^- (?:<resume-run-id>([^<]+)<\/resume-run-id>|background_output\(task_id="([^"]+)"\))/gm)]
-      .map(([, runID, taskID]) => runID ?? taskID)).toEqual([tasks[0], ...ids])
-    expect([...text.matchAll(/background_output\(task_id="([^"]+)"\)/g)].map(([, id]) => id)).toEqual([tasks[0], tasks[0], tasks[3], tasks[1], tasks[2]])
+    expect(noticeField(text, "tasks")?.split(" ")).toEqual([tasks[0], tasks[3], tasks[1], tasks[2]])
     expect(history[1]?.parts?.map((part) => part.text)).toEqual([
       ...deposited.map((notice) => withInternalNoReplyMarker(createInternalAgentTextPart(notice)).text),
       createInternalAgentTextPart(pause).text,
@@ -1010,7 +1008,7 @@ test.each(["acknowledged", "write then timeout", "definitely rejected"] as const
     if (rejected) {
       expect(next.listUndeliveredWakes()).toEqual([])
       expect(replays).toHaveLength(1)
-      expect(replays[0]).toContain(NOTICE)
+      expect(replays[0]).toContain("[BACKGROUND TASK COMPLETED]\n[ALL BACKGROUND TASKS COMPLETE]")
       return
     }
     expect(replays).toEqual([])

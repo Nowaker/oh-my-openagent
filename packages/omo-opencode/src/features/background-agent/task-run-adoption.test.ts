@@ -75,7 +75,7 @@ test("at owner start a run whose owner died is adopted while its child still wor
 
   expect(seen.adopted.sort()).toEqual(["ses_busy", "ses_parked"])
   expect(seen.notices).toHaveLength(1)
-  expect(seen.notices[0]).toContain("INTERRUPTED")
+  expect(seen.notices[0]).toContain("\nstatus: interrupted\n")
   expect(seen.notices[0]).toContain(records.stopped.taskId)
   for (const record of [records.busy, records.parked]) {
     const claimed = store.read(parent, record.runId)
@@ -160,7 +160,7 @@ test("a run whose adoption fails is reported interrupted, not left unowned", () 
   recovering.close()
 
   expect(seen.notices).toHaveLength(1)
-  expect(seen.notices[0]).toContain("INTERRUPTED")
+  expect(seen.notices[0]).toContain("\nstatus: interrupted\n")
 }))
 
 test("recovery that parent activity starts still waits for a working child to stop instead of adopting it", () => inScratchData(async () => {
@@ -322,7 +322,7 @@ test("a run whose owner goes away while the parent is read is reported by the ne
   recovering.close()
 
   expect(reports.some((notice) => notice.includes(left.taskId))).toBe(true)
-  expect(new TaskRunStore().read(parent, left.runId)?.terminal?.notification).toContain("INTERRUPTED")
+  expect(new TaskRunStore().read(parent, left.runId)?.terminal?.notification).toContain("\nstatus: interrupted\n")
 }))
 
 test.each(["works", "fails"] as const)("a run whose owner goes away during a read that %s is reported although the retries had run out", (reading) => inScratchData(async () => {
@@ -465,7 +465,7 @@ test.each([["working", { type: "busy" }], ["stopped", { type: "idle" }]] as cons
 
   expect(atStart).toEqual({ adopted: [], notices: 0 })
   expect(seen.adopted).toEqual(status.type === "busy" ? ["ses_locked"] : [])
-  expect(seen.notices.map((notice) => notice.includes("INTERRUPTED"))).toEqual(status.type === "busy" ? [] : [true])
+  expect(seen.notices.map((notice) => notice.includes("\nstatus: interrupted\n"))).toEqual(status.type === "busy" ? [] : [true])
 }))
 
 test("two owners that both retry after the old one is gone adopt its child once", () => inScratchData(async () => {

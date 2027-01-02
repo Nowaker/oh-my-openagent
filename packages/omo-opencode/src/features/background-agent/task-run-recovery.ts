@@ -437,7 +437,7 @@ export class TaskRunRecovery {
             unfinished = true
             oldResults.push({ notice, storedBefore: standing === "unseen", finishedAt: lastActive,
               result: { taskId: record.taskId, runId: record.runId, sessionId: record.childSessionId,
-                summary: `${record.agent}: "${record.description}", last active ${new Date(lastActive).toISOString()}` } })
+                title: record.description, at: lastActive } })
           }
         }
         this.retry(parentSessionId, startup)

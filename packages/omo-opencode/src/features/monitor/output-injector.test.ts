@@ -30,7 +30,7 @@ type FakeMessage = {
   role?: string
   finish?: string
   time?: { created?: unknown }
-  parts?: Array<{ type?: string; text?: string; synthetic?: boolean; content?: unknown; state?: { status?: unknown } }>
+  parts?: Array<{ type?: string; text?: string; metadata?: Record<string, unknown>; synthetic?: boolean; content?: unknown; state?: { status?: unknown } }>
 }
 
 const baseCounters = {
@@ -279,15 +279,17 @@ describe("MonitorOutputInjector", () => {
   })
 
   describe("#given dispatch fails ambiguously after OpenCode may have accepted the message", () => {
-    test("#when session history contains the accepted monitor message #then it does not double-inject", async () => {
+    const head = "[vibeterm_metadata]\ncall: vibeterm_monitor_event\nstatus: running\nid: mon_1\nbatch: 7\n[/vibeterm_metadata]"
+    test.each([
+      ["in the form used before", { text: "<system-reminder>\n[MONITOR EVENT]\n<task-notification>\n<task-id>mon_1</task-id>\n<batch>7</batch>\n</task-notification>\n</system-reminder>\n<!-- OMO_INTERNAL_INITIATOR -->" }],
+      ["with its facts in a head", { text: `${head}\n\n---\n\nready`, metadata: { backgroundNotice: { head } } }],
+    ])("#when session history contains the accepted monitor message %s #then it does not double-inject", async (_form, accepted) => {
       // given
       const record = createRecord()
       const batch = createBatch(7)
-      const acceptedText =
-        "<system-reminder>\n[MONITOR EVENT]\n<task-notification>\n<task-id>mon_1</task-id>\n<batch>7</batch>\n</task-notification>\n</system-reminder>\n<!-- OMO_INTERNAL_INITIATOR -->"
       const { injector, calls } = createHarness({
         dispatchResults: [{ status: "failed", error: new Error("unexpected eof"), dispatchAttempted: true }],
-        messages: [{ role: "user", time: { created: 1_000 }, parts: [{ type: "text", text: acceptedText }] }],
+        messages: [{ role: "user", time: { created: 1_000 }, parts: [{ type: "text", ...accepted }] }],
         now: 1_000,
       })
       injector.queueBatch(record, batch)

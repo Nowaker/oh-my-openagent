@@ -78,7 +78,7 @@ test("#given a recorded run whose owner died while its child is parked #when an 
     expect(task?.concurrencyKey).toBeUndefined()
     expect(prompts).toEqual([])
     expect(wakes).toHaveLength(1)
-    expect(wakes[0]).toContain("[BACKGROUND TASK PAUSED]")
+    expect(wakes[0]).toContain("\nstatus: paused\n")
     expect(wakes[0]).toContain("bg_recorded")
     expect(new TaskRunStore().read(parent, runId)?.terminal).toBeUndefined()
   } finally {

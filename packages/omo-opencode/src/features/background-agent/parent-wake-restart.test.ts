@@ -127,7 +127,7 @@ describe("a restart between a run's end and its parent's answer", () => {
     expect(run.sent).toEqual([])
     expect(run.records()).toEqual([run.task.runId])
     run.before.close()
-    if (change === "edited") run.edit(300, "COMPLETED", "CANCELLED")
+    if (change === "edited") run.edit(300, "status: completed", "status: cancelled")
     if (change === "removed") run.history.splice(300, 2)
     run.serving.failAfter = Infinity
     const after = run.open(liveOwner())
@@ -144,7 +144,7 @@ describe("a restart between a run's end and its parent's answer", () => {
 
   test("#given a group's stored notice that was edited but still names the run #when the next process recovers #then the run's own result is sent", async () => {
     const run = parentAfterRestart()
-    run.storeAt(300, run.notice.replace("</system-reminder>", "- another member\n</system-reminder>"))
+    run.storeAt(300, `${run.notice}\n\nanother member`)
     run.edit(300, "another member", "")
     run.before.close()
     const after = run.open(liveOwner())

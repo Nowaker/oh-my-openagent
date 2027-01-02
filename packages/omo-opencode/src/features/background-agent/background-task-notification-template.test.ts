@@ -1,18 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { buildBackgroundTaskNotificationText, buildTaskGroupNotificationText } from "./background-task-notification-template"
+import { noticeField, noticeJobs, noticeOfPart, noticeWire } from "@oh-my-opencode/utils/background-notice"
+import { buildBackgroundTaskNotificationText, buildOldResultsNotificationText, buildTaskGroupNotificationText } from "./background-task-notification-template"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 
-function headerLines(notification: string): string[] {
-  return notification
-    .split("\n")
-    .slice(1)
-    .filter((line) => /^\[[A-Z ]+[^\]]*\]$/.test(line))
-}
-
-function tag(notification: string, name: string): string | undefined {
-  const match = notification.match(new RegExp(`<${name}>\\n?([\\s\\S]*?)\\n?</${name}>`))
-  return match?.[1]
-}
+const body = (notification: string) => notification.split("\n\n---\n\n").slice(1).join("\n\n---\n\n")
 
 describe("buildBackgroundTaskNotificationText", () => {
   describe("#given a completed task while siblings still run", () => {
@@ -29,12 +20,11 @@ describe("buildBackgroundTaskNotificationText", () => {
       })
 
       // then
-      expect(headerLines(notification)).toEqual(["[BACKGROUND TASK COMPLETED]"])
-      expect(tag(notification, "task-id")).toBe("bg_1")
-      expect(tag(notification, "session-id")).toBe("ses_1")
-      expect(tag(notification, "status")).toBe("completed")
-      expect(tag(notification, "result")).toBe("found 3 call sites")
-      expect(tag(notification, "usage")).toContain("tool calls: 7")
+      expect(noticeJobs(notification)[0]?.fields).toMatchObject({
+        status: "completed", took: "42s, 7 tool calls", id: "bg_1", session: "ses_1", task: "Index repo", still_running: expect.stringMatching(/^1 other task, at work or queued;/),
+      })
+      expect(noticeField(notification, "all_done")).toBeUndefined()
+      expect(body(notification)).toBe("found 3 call sites")
     })
   })
 
@@ -51,8 +41,8 @@ describe("buildBackgroundTaskNotificationText", () => {
       })
 
       // then
-      expect(tag(notification, "note")).toBeTruthy()
-      expect(tag(notification, "result")).toBeUndefined()
+      expect(noticeField(notification, "ended_early")).toBeTruthy()
+      expect(body(notification)).toBe("")
     })
   })
 
@@ -69,33 +59,28 @@ describe("buildBackgroundTaskNotificationText", () => {
     test("#when building its notice, alone or in a group #then it keeps its note and status, and only another failure asks for a decision", () => {
       // when
       const alone = buildBackgroundTaskNotificationText(member("bg_1", "cancel"))
-      const group = buildTaskGroupNotificationText("grp_1", [member("bg_1", "cancel")])
-      const withFailure = buildTaskGroupNotificationText("grp_1", [member("bg_1", "cancel"), member("bg_2")])
+      const group = buildTaskGroupNotificationText([member("bg_1", "cancel")])
+      const withFailure = buildTaskGroupNotificationText([member("bg_1", "cancel"), member("bg_2")])
 
       // then
-      expect(tag(alone, "status")).toBe("error")
-      for (const notification of [alone, group, withFailure]) expect(tag(notification, "note")).toBeTruthy()
-      for (const notification of [alone, group]) expect(notification).not.toContain("ACTION REQUIRED")
-      expect(withFailure).toContain("ACTION REQUIRED")
+      expect(noticeField(alone, "status")).toBe("failed")
+      for (const notification of [alone, group, withFailure]) expect(noticeJobs(notification)[0]?.fields.ended_early).toBeTruthy()
+      for (const notification of [alone, group]) expect(noticeField(notification, "next")).toBeUndefined()
+      expect(noticeField(withFailure, "next")).toBeTruthy()
     })
 
-    test("#when building its notice, alone or in a group #then continuing it is no next step, but its session ID is there", () => {
+    test("#when building its notice, alone or in a group #then its session ID is there", () => {
       // when
       const alone = buildBackgroundTaskNotificationText(member("bg_1", "cancel"))
-      const group = buildTaskGroupNotificationText("grp_1", [member("bg_1", "cancel")])
-      const mixed = buildTaskGroupNotificationText("grp_1", [member("bg_1", "cancel"), member("bg_2")])
+      const group = buildTaskGroupNotificationText([member("bg_1", "cancel")])
 
       // then
-      for (const notification of [alone, group]) {
-        expect(tag(notification, "session-id")).toBe("ses_bg_1")
-        expect(notification).not.toContain("task(task_id=")
-      }
-      expect(mixed).toContain("task(task_id=")
+      for (const notification of [alone, group]) expect(noticeJobs(notification)[0]?.fields.session).toBe("ses_bg_1")
     })
   })
 
   describe("#given the last of the parent's tasks", () => {
-    test("#when building its notice #then it adds the all-complete sentinel", () => {
+    test("#when building its notice #then it carries the flag for that, which only OMO reads", () => {
       // given
       const notification = buildBackgroundTaskNotificationText({
         task: { id: "bg_2", description: "Trace", status: "completed" },
@@ -106,8 +91,9 @@ describe("buildBackgroundTaskNotificationText", () => {
       })
 
       // then
-      expect(headerLines(notification)).toEqual(["[BACKGROUND TASK COMPLETED]", "[ALL BACKGROUND TASKS COMPLETE]"])
-      expect(tag(notification, "result")).toBeUndefined()
+      expect(noticeField(notification, "all_done")).toBe("true")
+      expect(noticeWire(notification)?.text).not.toContain("all_done")
+      expect(body(notification)).toBe("")
     })
   })
 
@@ -123,9 +109,8 @@ describe("buildBackgroundTaskNotificationText", () => {
       })
 
       // then
-      expect(headerLines(notification)[0]).toBe("[BACKGROUND TASK ERROR]")
-      expect(tag(notification, "status")).toBe("error")
-      expect(tag(notification, "error")).toBe("provider 500")
+      expect(noticeField(notification, "status")).toBe("failed")
+      expect(noticeField(notification, "error")).toBe("provider 500")
     })
   })
 
@@ -142,12 +127,12 @@ describe("buildBackgroundTaskNotificationText", () => {
       })
 
       // then
-      expect(notification).toContain('background_output(task_id="bg_4")')
+      expect(noticeField(notification, "cut")).toContain('background_output(task_id="bg_4")')
     })
   })
 
   describe("#given an undefined description", () => {
-    test("#when building its notice #then the summary uses the task id", () => {
+    test("#when building its notice #then it is named by its id", () => {
       // given
       const notification = buildBackgroundTaskNotificationText({
         task: { id: "bg_xyz789", description: unsafeTestValue<string>(undefined), status: "completed" },
@@ -159,7 +144,7 @@ describe("buildBackgroundTaskNotificationText", () => {
 
       // then
       expect(notification).not.toContain("undefined")
-      expect(tag(notification, "summary")).toContain("bg_xyz789")
+      expect(noticeField(notification, "task")).toBe("bg_xyz789")
     })
   })
 
@@ -198,9 +183,25 @@ describe("buildBackgroundTaskNotificationText", () => {
       })
 
       // then
-      expect(notification).toContain("  - Attempt 1: ERROR - genai-proxy-openai/gpt-5.6-luna-fast - ses-primary")
-      expect(notification).toContain("    Error: Forbidden")
-      expect(notification).toContain("  - Attempt 2: COMPLETED - anthropic/claude-haiku-4.5 - ses-fallback")
+      expect(noticeField(notification, "attempts")).toBe(
+        "1 error on genai-proxy-openai/gpt-5.6-luna-fast in ses-primary (Forbidden); 2 completed on anthropic/claude-haiku-4.5 in ses-fallback",
+      )
     })
   })
+})
+
+test("a list of old results has one entry per task, with a plain title, and keeps every run for recovery", () => {
+  const at = Date.parse("2026-12-23T22:02:44.169Z")
+  const list = buildOldResultsNotificationText([
+    { taskId: "bg_1", runId: "run-a", sessionId: "ses_1", title: "[deep-high] Fork: wind down (@Sisyphus-Junior subagent)", at },
+    { taskId: "bg_2", runId: "run-b", title: "[lock-fix] Read the lock" },
+    { taskId: "bg_1", runId: "run-c", sessionId: "ses_1", title: "Fork: wind down", at: at - 1 },
+  ])
+  expect(noticeJobs(list).map(({ id, runs, fields }) => [id, runs, fields.task, fields.last_active])).toEqual([
+    ["bg_1", ["run-a", "run-c"], "Fork: wind down", "2026-12-23T22:02Z"],
+    ["bg_2", ["run-b"], "[lock-fix] Read the lock", undefined],
+  ])
+  const wire = noticeWire(list)
+  expect(wire?.text).not.toContain("run-a")
+  expect(noticeOfPart({ text: wire?.text, metadata: { backgroundNotice: wire?.mark } })).toBe(list)
 })
