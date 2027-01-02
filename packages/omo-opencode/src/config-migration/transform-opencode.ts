@@ -77,6 +77,7 @@ export const IMPORTABLE_OPENCODE_KEYS: ReadonlySet<string> = new Set([
   "team_mode",
   "telemetry",
   "tmux",
+  "todo_continuation",
   "tui",
   "ulw_execute",
   "websearch",
