@@ -72,12 +72,10 @@ export async function executeSyncTask(
     })
 
     if (!createSessionResult.ok) {
-      spawnReservation?.rollback()
       return createSessionResult.error
     }
 
     const sessionID = createSessionResult.sessionID
-    spawnReservation?.commit()
     syncSessionID = sessionID
 
     const registerSyncSession = async (newSessionID: string): Promise<void> => {
@@ -153,6 +151,7 @@ export async function executeSyncTask(
         sessionID,
         anchorMessageCount: createSessionResult.anchorMessageCount,
         spawnDepth: spawnContext.childDepth,
+        rootSessionID: spawnContext.rootSessionID,
         taskId,
         startTime,
         syncPollTimeoutMs,
@@ -177,7 +176,6 @@ export async function executeSyncTask(
       }
     }
   } catch (error) {
-    spawnReservation?.rollback()
     const errorToFormat = error instanceof Error ? error : String(error)
     return formatDetailedError(errorToFormat, {
       operation: "Execute task",
@@ -187,6 +185,7 @@ export async function executeSyncTask(
       category: args.category,
     })
   } finally {
+    spawnReservation?.release()
     // A child handed to the background keeps running; the background manager owns its cleanup now.
     if (syncSessionID && !handedOff) {
       cleanupSyncSessionSideEffects(syncSessionID, executorCtx)

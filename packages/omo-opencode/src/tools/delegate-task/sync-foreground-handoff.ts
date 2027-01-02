@@ -52,6 +52,8 @@ export async function handOffSyncTask(input: {
   readonly startTime: Date
   /** The model whose slot the call holds for the child; it is the background task's once this resolves. */
   readonly heldSlot?: string
+  /** The root of the session tree, for a child the call created. */
+  readonly rootSessionID?: string
   /** The child showed no activity for the whole limit of the wait. */
   readonly silent?: boolean
   /** The call's abort. It wins over the handover until the call answers: the child is then stopped. */
@@ -69,6 +71,7 @@ export async function handOffSyncTask(input: {
     wake: input.args.wake ?? "each",
     startedAt: input.startTime,
     ...(input.heldSlot !== undefined ? { heldSlot: input.heldSlot } : {}),
+    ...(input.rootSessionID !== undefined ? { rootSessionId: input.rootSessionID } : {}),
   })
   const task = await adopting.catch((error: unknown) => {
     if (!input.abort?.aborted) input.leaveRunning?.()

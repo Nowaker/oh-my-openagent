@@ -306,7 +306,6 @@ describe("a queued continuation is placed again when it starts", () => {
 
   test("tells its parent when it cannot be stored under its new provider, and can be continued from where it last ran", async () => {
     const { manager, slots, prompts, prompted, parentOn, task, from, resume, notices, noticed } = await queued("openai-unrestricted", "openai-prioritized")
-    manager["rootDescendantCounts"].set("ses_waiting_root", 2)
     const persist = spyOn(manager["taskRecovery"], "persist").mockRejectedValueOnce(new Error("ownership decision already in progress"))
     parentOn("openai")
     slots.release(on("openai-unrestricted"))
@@ -315,8 +314,6 @@ describe("a queued continuation is placed again when it starts", () => {
     expect(task).toMatchObject({ status: "interrupt", pendingResume: undefined, error: expect.stringContaining("ownership decision already in progress") })
     expect(notices).toEqual([expect.stringContaining(task.id)])
     expect(prompts).toEqual([])
-    // A continuation that never started was not counted as running.
-    expect(manager["rootDescendantCounts"].get("ses_waiting_root")).toBe(2)
 
     await resume("openai")
     await prompted()

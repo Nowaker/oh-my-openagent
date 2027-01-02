@@ -33,14 +33,12 @@ const DEFAULT_AGENTS = [
   { name: "librarian", mode: "subagent" },
 ]
 
-const reserveCommitMock = mock(() => 1)
-const reserveRollbackMock = mock(() => {})
+const reserveReleaseMock = mock(() => {})
 const reserveSubagentSpawnMock = mock(() =>
   Promise.resolve({
     spawnContext: { rootSessionID: "root-session", parentDepth: 0, childDepth: 1 },
     descendantCount: 1,
-    commit: reserveCommitMock,
-    rollback: reserveRollbackMock,
+    release: reserveReleaseMock,
   }),
 )
 
@@ -54,19 +52,17 @@ const toolCtx = {
 beforeEach(() => {
   clearCallableAgentsCache()
   reserveSubagentSpawnMock.mockClear()
-  reserveCommitMock.mockClear()
-  reserveRollbackMock.mockClear()
+  reserveReleaseMock.mockClear()
 })
 
 describe("createCallOmoAgent edge cases", () => {
   describe("#given spawn reservation succeeds but sync execution fails", () => {
-    test("#then rollback is called to release the reservation", async () => {
+    test("#then the reservation is released", async () => {
       const mockCtx = createMockCtx(DEFAULT_AGENTS)
       reserveSubagentSpawnMock.mockResolvedValueOnce({
         spawnContext: { rootSessionID: "root-session", parentDepth: 0, childDepth: 1 },
         descendantCount: 1,
-        commit: reserveCommitMock,
-        rollback: reserveRollbackMock,
+        release: reserveReleaseMock,
       })
       const mockManager = {
         assertCanSpawn: mock(() => Promise.resolve(undefined)),
@@ -87,7 +83,7 @@ describe("createCallOmoAgent edge cases", () => {
         toolCtx,
       )
 
-      expect(reserveRollbackMock).toHaveBeenCalled()
+      expect(reserveReleaseMock).toHaveBeenCalled()
       expect(result).toContain("Error:")
     })
   })

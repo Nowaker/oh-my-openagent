@@ -53,14 +53,12 @@ const DEFAULT_AGENTS = [
 ]
 
 const assertCanSpawnMock = mock(() => Promise.resolve(undefined))
-const reserveCommitMock = mock(() => 1)
-const reserveRollbackMock = mock(() => {})
+const reserveReleaseMock = mock(() => {})
 const reserveSubagentSpawnMock = mock(() =>
   Promise.resolve({
     spawnContext: { rootSessionID: "root-session", parentDepth: 0, childDepth: 1 },
     descendantCount: 1,
-    commit: reserveCommitMock,
-    rollback: reserveRollbackMock,
+    release: reserveReleaseMock,
   }),
 )
 
@@ -90,8 +88,7 @@ beforeEach(() => {
   clearCallableAgentsCache()
   assertCanSpawnMock.mockClear()
   reserveSubagentSpawnMock.mockClear()
-  reserveCommitMock.mockClear()
-  reserveRollbackMock.mockClear()
+  reserveReleaseMock.mockClear()
 })
 
 describe("createCallOmoAgent", () => {

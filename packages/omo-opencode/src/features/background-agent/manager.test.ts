@@ -319,12 +319,8 @@ function getCompletionTimers(manager: BackgroundManager): Map<string, ReturnType
   return cast<{ completionTimers: Map<string, ReturnType<typeof setTimeout>> }>(manager).completionTimers
 }
 
-function getRootDescendantCounts(manager: BackgroundManager): Map<string, number> {
-  return cast<{ rootDescendantCounts: Map<string, number> }>(manager).rootDescendantCounts
-}
-
-function getPreStartDescendantReservations(manager: BackgroundManager): Set<string> {
-  return cast<{ preStartDescendantReservations: Set<string> }>(manager).preStartDescendantReservations
+function countLiveDescendants(manager: BackgroundManager, rootSessionID: string): number {
+  return cast<{ countLiveDescendants: (rootSessionID: string) => number }>(manager).countLiveDescendants(rootSessionID)
 }
 
 function getQueuesByKey(
@@ -662,14 +658,12 @@ describe("BackgroundManager prompt rejection fallback routing", () => {
       reserveSubagentSpawn: () => Promise<{
         spawnContext: { rootSessionID: string; parentDepth: number; childDepth: number }
         descendantCount: number
-        commit: () => number
-        rollback: () => void
+        release: () => void
       }>
     }>(manager).reserveSubagentSpawn = async () => ({
       spawnContext: { rootSessionID: "parent-session", parentDepth: 0, childDepth: 1 },
       descendantCount: 1,
-      commit: () => 1,
-      rollback: () => {},
+      release: () => {},
     })
     const retried: Array<{ taskId: string; errorInfo: { name?: string; message?: string }; source: string }> = []
     const retryObserved = Promise.withResolvers<void>()
@@ -732,14 +726,12 @@ describe("BackgroundManager prompt rejection fallback routing", () => {
       reserveSubagentSpawn: () => Promise<{
         spawnContext: { rootSessionID: string; parentDepth: number; childDepth: number }
         descendantCount: number
-        commit: () => number
-        rollback: () => void
+        release: () => void
       }>
     }>(manager).reserveSubagentSpawn = async () => ({
       spawnContext: { rootSessionID: "parent-session", parentDepth: 0, childDepth: 1 },
       descendantCount: 1,
-      commit: () => 1,
-      rollback: () => {},
+      release: () => {},
     })
     const retried: string[] = []
     cast<{
@@ -4459,7 +4451,7 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
       expect(retryTask.status).toBe("pending")
     })
 
-    test("should only roll back the failed task reservation once when siblings still exist", async () => {
+    test("a task that could not be started no longer counts, its siblings do", async () => {
       // given
       const concurrencyKey = "test-agent"
       const task = createMockTask({
@@ -4482,8 +4474,9 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
 
       getTaskMap(manager).set(task.id, task)
       getQueuesByKey(manager).set(concurrencyKey, [{ task, input }])
-      getRootDescendantCounts(manager).set("session-root", 2)
-      getPreStartDescendantReservations(manager).add(task.id)
+      const sibling = createMockTask({ id: "task-running-sibling", sessionId: "session-running-sibling", parentSessionId: "session-root", status: "running", rootSessionId: "session-root" })
+      getTaskMap(manager).set(sibling.id, sibling)
+      expect(countLiveDescendants(manager, "session-root")).toBe(2)
       stubNotifyParentSession(manager)
 
       cast<{
@@ -4496,7 +4489,7 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
       await processKeyForTest(manager, concurrencyKey)
 
       // then
-      expect(getRootDescendantCounts(manager).get("session-root")).toBe(1)
+      expect(countLiveDescendants(manager, "session-root")).toBe(1)
     })
 
     test("should keep the next queued task when the first task is cancelled during session creation", async () => {
@@ -4832,7 +4825,7 @@ describe("BackgroundManager - Non-blocking Queue Integration", () => {
         expect(promptAsyncSessionIDs).toContain(createdSessionID)
         expect(abortCalls).toEqual([])
         expect(getConcurrencyManager(manager).getCount("test-agent")).toBe(0)
-        expect(getRootDescendantCounts(manager).has("parent-session")).toBe(false)
+        expect(countLiveDescendants(manager, "parent-session")).toBe(0)
         expect(subagentSessions.has(createdSessionID)).toBe(true)
       } finally {
         childPromptResponse.resolve()
@@ -8510,14 +8503,12 @@ describe("BackgroundManager.launch - attempt state initialization", () => {
       reserveSubagentSpawn: () => Promise<{
         spawnContext: { rootSessionID: string; parentDepth: number; childDepth: number }
         descendantCount: number
-        commit: () => number
-        rollback: () => void
+        release: () => void
       }>
     }>(manager).reserveSubagentSpawn = async () => ({
       spawnContext: { rootSessionID: "parent-session", parentDepth: 0, childDepth: 1 },
       descendantCount: 1,
-      commit: () => 1,
-      rollback: () => {},
+      release: () => {},
     })
 
     //#when

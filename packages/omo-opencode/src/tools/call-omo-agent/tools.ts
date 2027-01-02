@@ -282,12 +282,10 @@ export function createCallOmoAgent(
       }
 
       if (!args.session_id) {
-        let spawnReservation: Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>> | undefined
         try {
-          spawnReservation = await backgroundManager.reserveSubagentSpawn(toolCtx.sessionID)
+          const spawnReservation = await backgroundManager.reserveSubagentSpawn(toolCtx.sessionID)
           return noted(await runSync(fallbackChain, resolvedModel, spawnReservation, parent?.providerID))
         } catch (error) {
-          spawnReservation?.rollback()
           return `Error: ${error instanceof Error ? error.message : String(error)}`
         }
       }
