@@ -1125,6 +1125,102 @@ describe("executeSyncTask - cleanup on error paths", () => {
     expect(result).toContain("Result from ses_second")
   })
 
+  test("#given a runtime fallback #when the poll names a status 503 #then only that sends the child on", async () => {
+    const mockClient = {
+      session: {
+        create: async () => ({ data: { id: "ignored" } }),
+      },
+    }
+
+    const { executeSyncTask } = require("./sync-task")
+    const { registerRuntimeFallbackRecoveryOwner } = require("../../shared/runtime-fallback-recovery")
+    const createdSessions: string[] = []
+    const attemptedModels: Array<{ providerID: string; modelID: string; variant?: string } | undefined> = []
+    const polledSessions: string[] = []
+
+    const deps = {
+      createSyncSession: async (_client: unknown) => {
+        const sessionID = createdSessions.length === 0 ? "ses_first" : "ses_second"
+        createdSessions.push(sessionID)
+        return { ok: true as const, sessionID }
+      },
+      sendSyncPrompt: async (
+        _client: unknown,
+        input: { categoryModel?: { providerID: string; modelID: string; variant?: string } },
+      ) => {
+        attemptedModels.push(input.categoryModel)
+        return null
+      },
+      pollSyncSession: async (_ctx: unknown, _client: unknown, input: { sessionID: string; onErrorStatus?: (status: number | undefined) => void }) => {
+        polledSessions.push(input.sessionID)
+        if (input.sessionID !== "ses_first") return null
+        input.onErrorStatus?.(503)
+        return "No currently eligible profile in the requested loaner tier"
+      },
+      fetchSyncResult: async (_client: unknown, sessionID: string) => ({
+        ok: true as const,
+        textContent: `Result from ${sessionID}`,
+      }),
+    }
+
+    const metadataCalls: CapturedMetadata[] = []
+    const mockCtx = {
+      sessionID: "parent-session",
+      callID: "call-123",
+      metadata: (input: { title?: string; metadata?: Record<string, unknown> }) => {
+        metadataCalls.push(input as CapturedMetadata)
+      },
+    }
+
+    const mockExecutorCtx = {
+      client: mockClient,
+      directory: "/tmp",
+      onSyncSessionCreated: null,
+      modelFallbackControllerAccessor: {
+        setSessionFallbackChain: () => {},
+        clearSessionFallbackChain: () => {},
+      },
+    }
+
+    const args = {
+      prompt: "test prompt",
+      description: "test task",
+      category: "quick",
+      load_skills: [],
+      run_in_background: false,
+      command: null,
+    }
+
+    const initialModel = {
+      providerID: "genai-proxy-openai",
+      modelID: "gpt-5.6-luna-fast",
+      variant: undefined,
+    }
+    const fallbackChain = [
+      { providers: ["genai-proxy-openai"], model: "gpt-5.6-luna-fast" },
+      { providers: ["genai-proxy-aws"], model: "us.anthropic.claude-haiku-4-5-20251001-v1:0" },
+    ]
+
+    const release = registerRuntimeFallbackRecoveryOwner()
+    const result = await executeSyncTask(
+      args,
+      mockCtx,
+      mockExecutorCtx,
+      {
+        sessionID: "parent-session",
+      },
+      "sisyphus-junior",
+      initialModel,
+      undefined,
+      undefined,
+      fallbackChain,
+      deps,
+    ).finally(release)
+
+    expect(createdSessions).toEqual(["ses_first"])
+    expect(result).toContain("No currently eligible profile")
+  })
+
   test("#given sync poll hits subscription quota exhaustion #when a fallback chain exists #then retries on the next fallback model", async () => {
     //#given
     const mockClient = {

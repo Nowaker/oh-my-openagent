@@ -4,6 +4,7 @@ import type { ModelFallbackInfo } from "../../features/task-toast-manager/types"
 import type { ModelFallbackState } from "../../hooks/model-fallback/hook"
 import type { FallbackEntry } from "../../shared/model-requirements"
 import { shouldRetryError } from "../../shared/model-error-classifier"
+import { hasRuntimeFallbackRecoveryOwner } from "../../shared/runtime-fallback-recovery"
 import { getDeliverableTag } from "./constants"
 import type { ExecutorContext, ParentContext } from "./executor-types"
 import { buildRecoveredSyncTaskCompletion, buildSyncTaskCompletion } from "./sync-completion-message"
@@ -75,7 +76,8 @@ function addRetryTaskToast(input: {
 }
 
 function shouldRetryPollErrorWithFallback(pollError: string, statusCode: number | undefined, deps: SyncTaskDeps): boolean {
-  const errorInfo = { message: pollError, statusCode }
+  // The runtime fallback goes by the status too, and then sends the child on in its own session.
+  const errorInfo = { message: pollError, statusCode: hasRuntimeFallbackRecoveryOwner() ? undefined : statusCode }
   return shouldRetryError(errorInfo) || (deps.isProviderExhaustionFallbackEligible?.(errorInfo) ?? false)
 }
 

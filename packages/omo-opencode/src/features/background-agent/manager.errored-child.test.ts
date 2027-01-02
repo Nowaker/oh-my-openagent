@@ -68,7 +68,6 @@ function setUp(input: {
   storedPause?: unknown
   messages: Message[]
   resumed: boolean
-  refusePrompt?: () => unknown
   todos?: unknown[] | (() => Promise<unknown>)
   /** When the run started; without it, at its first message. A second read of the clock could date it after its own messages. */
   started?: number
@@ -89,7 +88,7 @@ function setUp(input: {
     },
     todo: async () => (typeof input.todos === "function" ? input.todos() : { data: input.todos ?? [] }),
     prompt: async () => { calls.push("prompt"); return {} },
-    promptAsync: async () => { calls.push("promptAsync"); return input.refusePrompt?.() ?? {} },
+    promptAsync: async () => { calls.push("promptAsync"); return {} },
     create: async () => { calls.push("create"); return { data: { id: "ses_new" } } },
     abort: async () => { calls.push("abort"); return {} },
   }
@@ -193,7 +192,7 @@ const cases = [
 const NO_ACCOUNT = { name: "APIError", data: { message: "No currently eligible profile in the requested loaner tier", statusCode: 503, isRetryable: true } }
 
 /** A child whose turn has answered (`stop`) or still goes on (`tool-calls`) when the compaction behind it fails. */
-function failedSummary(sessionID: string, finish: "stop" | "tool-calls", error: { name: string; data: object } = NO_ACCOUNT, refusePrompt?: () => unknown) {
+function failedSummary(sessionID: string, finish: "stop" | "tool-calls", error: { name: string; data: object } = NO_ACCOUNT, status: Record<string, unknown> = { type: "idle" }) {
   const started = Date.now() - 60_000
   const info = (id: string, role: string, at: number, extra: object = {}) => ({ id, sessionID, role, time: { created: started + at }, ...extra })
   const messages: Message[] = [
@@ -203,7 +202,7 @@ function failedSummary(sessionID: string, finish: "stop" | "tool-calls", error: 
     { info: info("msg_3", "user", 40), parts: [{ type: "compaction" }] },
     { info: info("msg_4", "assistant", 50, { parentID: "msg_3", summary: true, error, finish: "error", time: { created: started + 50, completed: started + 60 } }), parts: [] },
   ]
-  const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages, refusePrompt })
+  const child = setUp({ sessionID, status, resumed: false, messages })
   const updated = (row: object) => ({ type: "message.updated", properties: { sessionID, info: row } })
   return {
     ...child, messages,
@@ -222,7 +221,9 @@ describe("a background child whose compaction summary fails", () => {
   const reports = [
     ["session.error", ["begins", "fails"]],
     ["message.updated", ["begins", "stored"]],
+    ["message.updated, then session.error", ["begins", "stored", "fails"]],
     ["a retry whose words name a limit", ["begins", "retries"]],
+    ["a retry seen after it failed", ["begins", "stored", "retries"]],
     ["all of them, as the engine sends them", ["begins", "retries", "fails", "stored"]],
   ] as const
 
@@ -278,20 +279,45 @@ describe("a background child whose compaction summary fails", () => {
     expect(child.task).toMatchObject({ status: "completed" })
   })
 
-  test("#given a child whose closing summary failed #when its continuation is refused #then that moves it", async () => {
+  test("#given a child whose closing summary failed #when its continuation fails alike before its first step is stored #then that moves it", async () => {
     const sessionID = `ses_summary_${crypto.randomUUID()}`
-    let refusals = 0
-    const child = failedSummary(sessionID, "stop", NO_ACCOUNT, () => {
-      if (refusals++ === 0) throw Object.assign(new Error("No account"), { statusCode: 503 })
-      return undefined
-    })
+    const child = failedSummary(sessionID, "stop")
     child.manager.handleEvent(child.begins)
     child.manager.handleEvent(child.stored)
     await child.manager["tryCompleteTask"](child.task, "test")
     await child.manager.resume({ sessionId: sessionID, prompt: "go on", parentSessionId: "ses_parent", parentMessageId: "msg_next" })
+    child.manager.handleEvent(child.fails)
     await child.noticeCount(2)
     expect(child.notices[1]).toContain("[BACKGROUND TASK RETRYING]")
     expect(child.task.model?.providerID).toBe("anthropic")
+    await child.manager.shutdown()
+  })
+
+  test("#given a summary OpenCode tries again #when the poll sees that #then the child stays", async () => {
+    const child = failedSummary("ses_summary_polled", "stop", NO_ACCOUNT, { type: "retry", attempt: 1, message: "Rate limit exceeded", next: 1 })
+    child.manager.handleEvent(child.begins)
+    await poll(child.manager, 1)
+    expect(child.calls).toEqual([])
+    child.manager.handleEvent(child.nextStep())
+    await poll(child.manager, 1)
+    await child.firstNotice()
+    expect(child.notices[0]).toContain("[BACKGROUND TASK RETRYING]")
+    await child.manager.shutdown()
+  })
+
+  test.each([
+    ["words", { ...NO_ACCOUNT, data: { ...NO_ACCOUNT.data, message: "Another account failed" } }],
+    ["name", { ...NO_ACCOUNT, name: "AnotherError" }],
+  ])("#given a failed summary #when the turn then fails with other %s before its next step is stored #then the child moves", async (what, error) => {
+    const sessionID = `ses_summary_then_${what}`
+    const child = failedSummary(sessionID, "tool-calls")
+    for (const event of [child.begins, child.fails, child.stored]) child.manager.handleEvent(event)
+    await poll(child.manager, 1)
+    expect(child.calls).toEqual([])
+    child.manager.handleEvent({ type: "session.error", properties: { sessionID, error } })
+    await child.firstNotice()
+    expect(child.notices[0]).toContain("[BACKGROUND TASK RETRYING]")
+    expect(child.models()).toEqual(["openai", "anthropic"])
     await child.manager.shutdown()
   })
 

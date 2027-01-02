@@ -483,10 +483,11 @@ export class BackgroundManager {
   /** The newest user message of each child that events showed; a reply to an older one may leave it unanswered. */
   private readonly newestPrompts = new Map<string, string>()
   /**
-   * Sessions whose newest assistant message is a compaction summary that runs or has failed. Its errors and retries are
-   * not the turn's: what the child wrote before it stays its result, and the engine goes on with an unfinished turn.
+   * Sessions whose newest assistant message is a compaction summary that runs or has failed, with the error it failed on.
+   * Its errors and retries are not the turn's: what the child wrote before it stays its result, and the engine goes on
+   * with an unfinished turn.
    */
-  private readonly openSummaries = new Set<string>()
+  private readonly openSummaries = new Map<string, { readonly error?: unknown }>()
   /** The whole history of a child whose newest messages decided nothing, by the ids of those newest messages. */
   private readonly wholeHistories = new WeakMap<BackgroundTask, { newest: string; history: Promise<ChildHistory | "unreadable"> }>()
   /**
@@ -2909,7 +2910,7 @@ The fallback retry session is now created and can be inspected directly.
       const compactionSummary = role === "assistant" && info.summary === true
       if (role === "assistant") {
         const succeeded = !info.error && isRecord(info.time) && typeof info.time.completed === "number"
-        if (compactionSummary && !succeeded) this.openSummaries.add(sessionID)
+        if (compactionSummary && !succeeded) this.openSummaries.set(sessionID, { error: info.error })
         else this.openSummaries.delete(sessionID)
       }
 
@@ -2950,7 +2951,7 @@ The fallback retry session is now created and can be inspected directly.
         return
       }
 
-      if (hasRuntimeFallbackRecoveryOwner()) return
+      if (compactionSummary || hasRuntimeFallbackRecoveryOwner()) return
       const errorInfo = {
         name: extractErrorName(assistantError),
         message: extractErrorMessage(assistantError),
@@ -3174,7 +3175,7 @@ The fallback retry session is now created and can be inspected directly.
         errorName,
         task,
         // Asked now: runtime-fallback may decide only once the turn goes on with its next step.
-        ofSummary: this.openSummaries.has(sessionID),
+        ofSummary: this.isSummaryError(sessionID, errorObj),
       }).catch((error) => {
         log("[background-agent] Error handling session.error event:", {
           error,
@@ -3268,6 +3269,8 @@ The fallback retry session is now created and can be inspected directly.
       const { task } = resolved
       if (task.status !== "running") return
 
+      // A step's retry comes after its message, which takes the summary's place.
+      if (this.openSummaries.has(sessionID)) return
       const errorMessage = typeof status.message === "string" ? status.message : undefined
       const errorInfo = { name: "SessionRetry", message: errorMessage }
       void this.tryFallbackRetry(task, errorInfo, "session.status").catch((error) => {
@@ -3397,6 +3400,14 @@ The fallback retry session is now created and can be inspected directly.
         log("[background-agent] Failed to notify on async prompt failure:", { taskId: task.id, error: err })
       })
       .finally(() => this.updateBackgroundTaskMarker(notificationParentSessionID))
+  }
+
+  /** Whether a `session.error` is the one the newest summary fails on. A later one before the next step is the turn's own. */
+  private isSummaryError(sessionID: string, error: unknown): boolean {
+    const summary = this.openSummaries.get(sessionID)
+    if (!summary) return false
+    return !summary.error || (extractErrorName(error) === extractErrorName(summary.error) &&
+      extractErrorMessage(error) === extractErrorMessage(summary.error))
   }
 
   private async handleSessionErrorEvent(args: {
@@ -3589,7 +3600,6 @@ The fallback retry session is now created and can be inspected directly.
   ): Promise<boolean> {
     if (task.sessionId && this.resumeHandoffs.has(task.sessionId)) return false
     if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) return false
-    if (task.sessionId && this.openSummaries.has(task.sessionId)) return false
     const previousSessionID = task.sessionId
     let retryingNotification: string | undefined
     let preparation: Disposable | undefined
@@ -5104,7 +5114,7 @@ The task was re-queued on a fallback model after a retryable failure.
           if (!pause) await this.endFailedStepWait(task, sessionID)
           if (!isCurrent()) continue
           // Handle retry before checking running state
-          if (sessionStatus?.type === "retry") {
+          if (sessionStatus?.type === "retry" && !this.openSummaries.has(sessionID)) {
             const retryMessage =
               typeof (sessionStatus as { message?: string }).message === "string"
                 ? (sessionStatus as { message?: string }).message
