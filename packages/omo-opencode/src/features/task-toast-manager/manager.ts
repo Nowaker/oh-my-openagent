@@ -1,14 +1,14 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import { t } from "../../shared/i18n"
 import type { ConcurrencyManager } from "../background-agent/concurrency"
-import type { ModelFallbackInfo, TaskStatus, TrackedTask } from "./types"
+import type { ModelFallbackInfo, TaskStatus, ToastPart, TrackedTask } from "./types"
 
 type OpencodeClient = PluginInput["client"]
 
 type ClientWithTui = {
   tui?: {
     showToast: (opts: {
-      body: { title: string; message: string; variant: string; duration: number }
+      body: { title: string; message: string; parts?: ToastPart[]; variant: string; duration: number }
     }) => Promise<unknown>
   }
 }
@@ -107,19 +107,19 @@ export class TaskToastManager {
     return t("toast.concurrency_info", { total, limit })
   }
 
-  private buildTaskListMessage(newTask: TrackedTask): string {
+  private buildTaskListParts(newTask: TrackedTask): ToastPart[] {
     const running = this.getRunningTasks()
     const queued = this.getQueuedTasks()
     const concurrencyInfo = this.getConcurrencyInfo()
 
-    const formatTaskIdentifier = (task: TrackedTask): string => {
+    const formatTaskIdentifier = (task: TrackedTask): ToastPart[] => {
       const modelName = task.modelInfo?.model?.split("/").pop()
-      if (modelName && task.category) return `${modelName}: ${task.category}`
-      if (modelName) return modelName
-      if (task.category) return `${task.agent}/${task.category}`
-      return task.agent
+      if (modelName && task.category) return [` (${modelName}: ${task.category})`]
+      if (modelName) return [` (${modelName})`]
+      if (task.category) return [" (", { agent: task.agent, after: "/" }, `${task.category})`]
+      return [{ agent: task.agent, before: " (", after: ")" }]
     }
-    const lines: string[] = []
+    const lines: ToastPart[][] = []
 
     const isFallback =
       newTask.modelInfo &&
@@ -133,42 +133,43 @@ export class TaskToastManager {
         "runtime-fallback": t("toast.fallback_runtime"),
       }
       const suffix = suffixMap[newTask.modelInfo!.type as "inherited" | "system-default" | "runtime-fallback"]
-      lines.push(t("toast.fallback_prefix", { model: newTask.modelInfo!.model, suffix }))
-      lines.push("")
+      lines.push([t("toast.fallback_prefix", { model: newTask.modelInfo!.model, suffix })])
+      lines.push([])
     }
 
     if (running.length > 0) {
-      lines.push(t("toast.task_list_running", { count: running.length }) + concurrencyInfo)
+      lines.push([t("toast.task_list_running", { count: running.length }) + concurrencyInfo])
       for (const task of running) {
         const duration = this.formatDuration(task.startedAt)
         const bgIcon = task.isBackground ? "[BG]" : "[RUN]"
         const isNew = task.id === newTask.id ? t("toast.task_list_new") : ""
         const taskId = formatTaskIdentifier(task)
         const skillsInfo = task.skills?.length ? ` [${task.skills.join(", ")}]` : ""
-        lines.push(`${bgIcon} ${task.description} (${taskId})${skillsInfo} - ${duration}${isNew}`)
+        lines.push([`${bgIcon} ${task.description}`, ...taskId, `${skillsInfo} - ${duration}${isNew}`])
       }
     }
 
     if (queued.length > 0) {
-      if (lines.length > 0) lines.push("")
-      lines.push(t("toast.task_list_queued", { count: queued.length }))
+      if (lines.length > 0) lines.push([])
+      lines.push([t("toast.task_list_queued", { count: queued.length })])
       for (const task of queued) {
         const bgIcon = task.isBackground ? "[Q]" : "[W]"
         const taskId = formatTaskIdentifier(task)
         const skillsInfo = task.skills?.length ? ` [${task.skills.join(", ")}]` : ""
         const isNew = task.id === newTask.id ? t("toast.task_list_new") : ""
-        lines.push(`${bgIcon} ${task.description} (${taskId})${skillsInfo} - ${t("toast.status_queued")}${isNew}`)
+        lines.push([`${bgIcon} ${task.description}`, ...taskId, `${skillsInfo} - ${t("toast.status_queued")}${isNew}`])
       }
     }
 
-    return lines.join("\n")
+    if (lines.length === 0) return [newTask.description, { agent: newTask.agent, before: " (", after: ")" }]
+    return lines.flatMap((line, index) => (index === 0 ? line : ["\n", ...line]))
   }
 
   private showTaskListToast(newTask: TrackedTask): void {
     const tuiClient = this.client as ClientWithTui
     if (!tuiClient.tui?.showToast) return
 
-    const message = this.buildTaskListMessage(newTask)
+    const parts = this.buildTaskListParts(newTask)
     const running = this.getRunningTasks()
     const queued = this.getQueuedTasks()
 
@@ -178,7 +179,8 @@ export class TaskToastManager {
       .showToast({
         body: {
           title,
-          message: message || `${newTask.description} (${newTask.agent})`,
+          message: fullText(parts),
+          parts,
           variant: "info",
           duration: running.length + queued.length > 2 ? 5000 : 3000,
         },
@@ -211,6 +213,12 @@ export class TaskToastManager {
       })
       .catch(() => {})
   }
+}
+
+function fullText(parts: readonly ToastPart[]): string {
+  return parts
+    .map((part) => (typeof part === "string" ? part : `${part.before ?? ""}${part.agent}${part.after ?? ""}`))
+    .join("")
 }
 
 let instance: TaskToastManager | null = null

@@ -392,6 +392,53 @@ describe("TaskToastManager", () => {
     })
   })
 
+  describe("agent names in the message", () => {
+    test("should say where the message names agents, and keep the message complete", () => {
+      // given - tasks named by agent, by agent and category, and by model
+      const task = { isBackground: true, agent: "Hephaestus - deep agent" }
+      toastManager.addTask({ ...task, id: "a", description: "By agent", skills: ["git-master"] })
+      toastManager.addTask({ ...task, id: "b", description: "By category", category: "quick", status: "queued" })
+      toastManager.addTask({
+        ...task,
+        id: "c",
+        description: "By model",
+        status: "queued",
+        modelInfo: { model: "openai/gpt-5.5", type: "category-default" },
+      })
+
+      // when - the last toast is read back
+      const { message, parts } = mockClient.tui.showToast.mock.calls[2][0].body
+
+      // then - only the agents are apart from the text, each with what surrounds it
+      expect(parts.filter((part: unknown) => typeof part !== "string")).toEqual([
+        { agent: "Hephaestus - deep agent", before: " (", after: ")" },
+        { agent: "Hephaestus - deep agent", after: "/" },
+      ])
+      const lines = message.split("\n")
+      expect(lines[1]).toMatch(/^\[BG\] By agent \(Hephaestus - deep agent\) \[git-master\] - \d+s$/)
+      expect(lines[2]).toBe("")
+      expect(lines[4]).toContain("[Q] By category (Hephaestus - deep agent/quick) - ")
+      expect(lines[5]).toContain("[Q] By model (gpt-5.5) - ")
+      const hidden = parts.map((part: unknown) => (typeof part === "string" ? part : "")).join("").split("\n")
+      expect(hidden[1]).toMatch(/^\[BG\] By agent \[git-master\] - \d+s$/)
+      expect(hidden[4]).toContain("[Q] By category (quick) - ")
+    })
+
+    test("should name the agent of a task that is no longer in the list", () => {
+      // given - a finished task
+      toastManager.addTask({ id: "a", sessionID: "ses_1", description: "Done", agent: "explore", isBackground: true })
+      toastManager.updateTask("a", "completed")
+
+      // when - its model is updated
+      toastManager.updateTaskModelBySession("ses_1", { model: "openai/gpt-5.5", type: "category-default" })
+
+      // then
+      const { message, parts } = mockClient.tui.showToast.mock.calls[1][0].body
+      expect(message).toBe("Done (explore)")
+      expect(parts).toEqual(["Done", { agent: "explore", before: " (", after: ")" }])
+    })
+  })
+
   describe("updateTaskModelBySession", () => {
     test("updates task model info and shows fallback toast", () => {
       // given - task without model info
