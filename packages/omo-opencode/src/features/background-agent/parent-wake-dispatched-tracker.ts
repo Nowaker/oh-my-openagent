@@ -1,4 +1,5 @@
 import { log } from "../../shared"
+import { isRecord } from "../../shared/record-type-guard"
 import { TaskRunStore } from "../running-jobs/task-run-store"
 import { buildOldResultsNotificationText, tasksInNotice, type OldTaskResult } from "./background-task-notification-template"
 import type { NoticeSightings } from "./notice-sightings"
@@ -32,6 +33,8 @@ export class ParentWakeDispatchedTracker {
   private readonly runWakes = new Map<string, Set<PendingParentWake>>()
   private readonly runWakeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly receiptCheckDelays = new Map<string, number>()
+  /** By session, the message that holds each notice whose receipt is open, by the notice's key. */
+  private readonly storedIn = new Map<string, Map<string, string>>()
   // Sessions whose wake has left the pending queue but is still mid-dispatch
   // (the `await dispatchInternalPrompt(...)` window, which can span the prompt
   // gate's status/message checks plus the dispatch itself). The pending entry is
@@ -180,8 +183,35 @@ export class ParentWakeDispatchedTracker {
     return retry
   }
 
+  /** A part stored in a parent. Its event can come before the send returns, and so before there is a receipt. */
+  observeStoredPart(sessionID: string, part: unknown): void {
+    if (!this.hasRunWakes(sessionID) && !this.hasInFlight(sessionID)) return
+    if (!isRecord(part) || typeof part.messageID !== "string" || !isRecord(part.metadata) || typeof part.metadata.omoParentWake !== "string") return
+    const stored = this.storedIn.get(sessionID) ?? new Map<string, string>()
+    stored.set(part.metadata.omoParentWake, part.messageID)
+    this.storedIn.set(sessionID, stored)
+  }
+
+  /**
+   * An undo took this message back. No later check can find the notices it held, so their receipts would stay open and
+   * hold up everything else the parent is owed. A result goes back to its run's record, which sends it again.
+   */
+  settleRemovedMessage(sessionID: string, messageID: string): void {
+    const receipts = this.runWakes.get(sessionID)
+    const stored = this.storedIn.get(sessionID)
+    if (!receipts || !stored) return
+    for (const wake of receipts) {
+      const key = wake.dispatchedRunPrompt?.key
+      if (key === undefined || stored.get(key) !== messageID) continue
+      receipts.delete(wake)
+      this.options.onLetGo?.(sessionID, wake.notifications)
+    }
+    this.clearEmptyRunWakes(sessionID, receipts)
+  }
+
   private clearEmptyRunWakes(sessionID: string, receipts: ReadonlySet<PendingParentWake>): void {
     if (receipts.size === 0) {
+      this.storedIn.delete(sessionID)
       this.runWakes.delete(sessionID)
       this.receiptCheckDelays.delete(sessionID)
       clearTimeout(this.runWakeTimers.get(sessionID))
@@ -336,6 +366,7 @@ export class ParentWakeDispatchedTracker {
     for (const timer of this.runWakeTimers.values()) clearTimeout(timer)
     this.runWakeTimers.clear()
     this.receiptCheckDelays.clear()
+    this.storedIn.clear()
     this.runWakes.clear()
     for (const timer of this.dispatchedParentWakeTimers.values()) {
       clearTimeout(timer)

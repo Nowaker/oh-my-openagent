@@ -564,6 +564,29 @@ describe("BackgroundManager result wake", () => {
     expect(recorded()).toBe(false)
   })
 
+  test.each([["waits quietly", "queue", true], ["starts a turn", "turn", false]] as const)("a result that %s and is undone before its receipt was checked is sent again once", async (_name, wake, noReply) => {
+    const r = rig()
+    const task = r.task("bg_1")
+    const recovery = r.manager["taskRunRecovery"]
+    recovery.start(task, { owner: { id: crypto.randomUUID(), hostname: "127.0.0.1", port: 1 } })
+    disposals.push(() => new TaskRunStore().remove(r.parent, task.runId ?? ""))
+    r.set("bg_1", wake)
+    await r.end(task)
+    await r.flush()
+    expect(r.manager.hasPendingParentWake(r.parent)).toBe(true)
+    r.manager.handleEvent({ type: "message.removed", properties: { sessionID: r.parent, messageID: "msg_unrelated" } })
+    expect(r.manager.hasPendingParentWake(r.parent)).toBe(true)
+
+    r.undoAndGoOn()
+    expect(r.manager.hasPendingParentWake(r.parent)).toBe(false)
+    for (let round = 0; round < 3; round++) {
+      setSystemTime(Date.now() + 5_000)
+      await recovery.recover(r.parent)
+      await r.flush()
+    }
+    expect(r.prompts.map((prompt) => prompt.noReply)).toEqual([noReply, noReply])
+  })
+
   test("the record of a quiet result that no turn reads goes after a day, also while its process runs on", async () => {
     const r = rig()
     const task = r.task("bg_1")

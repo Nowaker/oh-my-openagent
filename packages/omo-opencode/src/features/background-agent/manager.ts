@@ -3011,6 +3011,7 @@ export class BackgroundManager {
       const partInfo = resolveMessagePartInfo(props)
       const sessionID = resolveMessageEventSessionID(props)
       if (!sessionID) return
+      if (event.type === "message.part.updated") this.parentWakeNotifier.observeStoredPart(sessionID, props?.part)
       if (event.type === "message.part.updated" && this.taskResults.observePart(sessionID, props?.part)) {
         this.onBackgroundItemsChanged?.(sessionID)
       }
@@ -3131,6 +3132,12 @@ export class BackgroundManager {
           })
         }
       }
+    }
+
+    if (event.type === "message.removed") {
+      const sessionID = resolveMessageEventSessionID(props)
+      if (sessionID && typeof props?.messageID === "string") this.parentWakeNotifier.settleRemovedMessage(sessionID, props.messageID)
+      return
     }
 
     if (event.type === "todo.updated") {

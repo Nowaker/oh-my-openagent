@@ -279,6 +279,14 @@ export class ParentWakeNotifier {
     this.dispatchedTracker.settleRunNotice(sessionID, notice)
   }
 
+  observeStoredPart(sessionID: string, part: unknown): void {
+    this.dispatchedTracker.observeStoredPart(sessionID, part)
+  }
+
+  settleRemovedMessage(sessionID: string, messageID: string): void {
+    this.dispatchedTracker.settleRemovedMessage(sessionID, messageID)
+  }
+
   recordParentSessionActivity(sessionID: string): void {
     this.sessionInspector.recordActivity(sessionID)
   }
