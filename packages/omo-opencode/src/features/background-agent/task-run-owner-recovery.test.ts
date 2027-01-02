@@ -34,7 +34,8 @@ test.each(["arming", "firing"] as const)("keeps durable run recovery for a later
   const recovery = new TaskRunRecovery({
     client: unsafeTestValue<OpencodeClient>({ session: { messages: async () => {
       historyReads++
-      return { data: [{ info: { id: "msg_notice", role: "user" }, parts: [{ ...receipt, id: "prt_notice" }] }] }
+      return { data: [{ info: { id: "msg_notice", role: "user" }, parts: [{ ...receipt, id: "prt_notice" }] },
+        { info: { id: "msg_answer", role: "assistant", parentID: "msg_notice", finish: "stop", time: { created: 1, completed: 2 } }, parts: [{ id: "prt_answer", type: "text", text: "Read it." }] }] }
     } } }),
     directory: tmpdir(),
     ownerIdentity: async () => ({ owner }),

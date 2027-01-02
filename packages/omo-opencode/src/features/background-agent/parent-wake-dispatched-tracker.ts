@@ -151,10 +151,11 @@ export class ParentWakeDispatchedTracker {
       const displaced = evidence.displacedToolReply && !isRunRecoveryPointer(part.text) &&
         wake.notifications.some((notice) => terminalRunIDs(notice).length > 0)
       const isStored = state === "no-reply" || state === "reply" || state === "failed-reply"
-      if (isStored && stoppedAt !== undefined && noticesBeforeStop(wake, stoppedAt).length === wake.notifications.length) {
+      const isFromBeforeStop = stoppedAt !== undefined && noticesBeforeStop(wake, stoppedAt).length === wake.notifications.length
+      if (isStored && (!wake.shouldReply || isFromBeforeStop)) {
         receipts.delete(wake)
         this.options.onLetGo?.(sessionID, wake.notifications)
-      } else if (state === "consumed" || (!wake.shouldReply && isStored)) {
+      } else if (state === "consumed") {
         receipts.delete(wake)
       } else if (wake.shouldReply && history?.complete &&
         (displaced || state === "failed-reply" || (state === "no-reply" && wake.noReplyAdmittedAt !== undefined))) {

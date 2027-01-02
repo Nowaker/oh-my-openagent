@@ -47,7 +47,7 @@ export type ParentWakeNotifierDeps = {
   readonly isOutdatedNotice?: (notice: string) => boolean
   /** Lets receipt timers skip the read of a history that has not changed; without it every check reads. */
   readonly historyChanges?: ParentHistoryChanges
-  /** These notices came in before a person's Stop: once they are stored, nothing here follows them until they are answered. */
+  /** These notices start no turn: once they are stored, nothing here follows them until they are answered. */
   readonly onLetGo?: (sessionID: string, notices: readonly string[]) => void
   /** Shared with run recovery, which decides on the same notices. */
   readonly sightings?: NoticeSightings

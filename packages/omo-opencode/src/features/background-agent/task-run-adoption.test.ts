@@ -5,8 +5,11 @@ import { join } from "node:path"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store"
 import { noticeField, noticeJobs } from "@oh-my-opencode/utils/background-notice"
-import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
 import { RUN_ADOPTION_RETRIES } from "./constants"
+import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
+import { ParentHistoryChanges } from "./parent-wake-history-changes"
+import { identifyRunWakePart, runWakePromptPart } from "./parent-wake-run-notice"
+import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
 import { TaskRunRecovery } from "./task-run-recovery"
 import { TaskWorkerOwnership } from "./task-worker-ownership"
 
@@ -581,3 +584,80 @@ describe("the looks of one look_at call that an earlier process left", () => {
     }
   }))
 })
+
+/** A parent in which quiet results are stored, and a recovery that stores what it sends. */
+function quietParent() {
+  const rows: ParentWakeSessionMessage[] = []
+  const sent: string[] = []
+  const store = (notice: string) => rows.push({ info: { id: `msg_${rows.length}`, role: "user", time: { created: Date.now() } },
+    parts: [{ ...runWakePromptPart(identifyRunWakePart(parent, notice), true), id: `prt_${rows.length}` }] })
+  const recovering = new TaskRunRecovery({
+    client: unsafeTestValue({ session: {
+      status: async () => ({ data: {} }),
+      get: async () => ({ data: { id: parent, time: {} } }),
+      messages: async () => ({ data: structuredClone(rows) }),
+    } }),
+    directory, ownerIdentity: async () => newOwner, hasPendingWake: () => false, historyChanges: new ParentHistoryChanges(),
+    queue: async (_sessionID, notice) => { sent.push(notice); store(notice) },
+  })
+  const terminalOf = ({ taskId, runId }: TaskRunRecord, shouldReply = false) => ({ shouldReply, notification: buildBackgroundTaskNotificationText({
+    task: { id: taskId, runId, description: "Read", status: "completed" }, duration: "1s", statusText: "COMPLETED", allComplete: true, remainingCount: 0 }) })
+  /** A run of this process that has ended. */
+  const end = (shouldReply: boolean) => {
+    const record = run(`ses_${crypto.randomUUID()}`, { startedAt: Date.now() })
+    const task = { id: record.taskId, runId: record.runId, sessionId: record.childSessionId, parentSessionId: parent, parentMessageId: "msg_0",
+      agent: "explore", description: "Read", prompt: "Read", status: "completed" as const }
+    recovering.start(task, newOwner)
+    const terminal = terminalOf(record, shouldReply)
+    recovering.terminal(task, terminal)
+    return terminal.notification
+  }
+  return { rows, sent, store, recovering, terminalOf, end }
+}
+
+test("checks that find only unread quiet results come to an end and leave the others their own", () => inScratchData(async () => {
+  using retries = heldRetries()
+  const { recovering, end, store } = quietParent()
+  store(end(false))
+  const runs = await runRetries(recovering, retries)
+  expect(runs).toBeGreaterThan(20)
+  expect(runs).toBeLessThan(30)
+  expect(recovering["retries"].get(parent) ?? 0).toBeLessThanOrEqual(1)
+  recovering.close()
+}))
+
+test("a run that ends starts the checks over after earlier ones had used them up", () => inScratchData(async () => {
+  using retries = heldRetries()
+  const { recovering, end } = quietParent()
+  // Waits for its group: nothing sends it from here.
+  end(true)
+  await runRetries(recovering, retries)
+  expect(retries.pending).toEqual([])
+
+  end(true)
+  expect(retries.pending).toHaveLength(1)
+  recovering.close()
+}))
+
+test("a quiet result of an earlier process is sent again after the very prompt with which an undo takes it back", () => inScratchData(async () => {
+  using retries = heldRetries()
+  const { recovering, rows, sent, store, terminalOf } = quietParent()
+  const record = run("ses_child", { startedAt: Date.now() })
+  const terminal = terminalOf(record)
+  new TaskRunStore().write({ ...record, terminal })
+  store(terminal.notification)
+  // Nobody can undo anything before they write, and that starts the checks.
+  await recovering.startup(parent)
+  expect(retries.pending).toEqual([])
+  await recovering.recover(parent)
+  await runRetries(recovering, retries)
+  expect(sent).toEqual([])
+
+  // OpenCode deletes the undone rows just after the prompt's own check.
+  await recovering.recover(parent)
+  rows.splice(0)
+  recovering["deps"].historyChanges?.record({ type: "message.removed", properties: { sessionID: parent, messageID: "msg_0" } })
+  await runRetries(recovering, retries)
+  expect(sent).toEqual([terminal.notification])
+  recovering.close()
+}))
