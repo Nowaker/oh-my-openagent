@@ -14,6 +14,7 @@ export interface BackgroundTaskNotificationTask {
   attempts?: BackgroundTaskAttempt[]
   /** What to say of todos the child left open when it ended its turn. */
   openTodosNote?: string
+  stoppedByPerson?: true
 }
 
 /** The child's final answer, already cut to the notification cap. */
@@ -112,6 +113,7 @@ function taskFields({ task, duration, result, usage, answeredPrompts = 0 }: Back
     ["cut", result?.truncated ? `the end of the result is missing below; background_output(task_id="${task.id}") reads all of it` : undefined],
     ["ended_early", result?.ended && endedEarlyNote(result.ended), MAX_NOTE_LENGTH],
     ["open_todos", task.openTodosNote, MAX_NOTE_LENGTH],
+    ["next", task.stoppedByPerson && "do not start it again unless the user asks for it"],
   ]
 }
 
@@ -130,9 +132,9 @@ function remainingFields({ allComplete, remainingCount, unconfirmed = [] }: Open
   ]
 }
 
-/** Whether the parent has to decide about a failed task; not when a person ended it, which its note says to respect. */
-function needsDecision({ statusText, result }: BackgroundTaskNotificationInput): boolean {
-  return statusText !== "COMPLETED" && !result?.ended
+/** Whether the parent has to decide about a failed task; not when a person ended it, which its notice says to respect. */
+function needsDecision({ statusText, result, task }: BackgroundTaskNotificationInput): boolean {
+  return statusText !== "COMPLETED" && !result?.ended && !task.stoppedByPerson
 }
 
 const DECIDE = "decide whether to retry it, cancel related tasks or go on"

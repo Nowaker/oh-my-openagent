@@ -377,13 +377,14 @@ describe("BackgroundManager result wake", () => {
 
   describe("a new run of a task does not take over what was chosen for the run before", () => {
     const again = (r: ReturnType<typeof rig>) => {
-      const task = r.task("bg_1", { status: "completed", completedAt: new Date(), resultWake: "queue" })
+      const task = r.task("bg_1", { status: "completed", completedAt: new Date(), resultWake: "queue", stoppedByPerson: true })
       const recovery = r.manager["taskRecovery"]
       spyOn(recovery, "owns").mockReturnValue(true)
       spyOn(recovery, "persist").mockResolvedValue(undefined)
       const sessionId = task.sessionId ?? ""
       const expectFresh = (before: string | undefined) => {
         expect(task.runId).not.toBe(before)
+        expect(task.stoppedByPerson).toBeUndefined()
         const record = new TaskRunStore().read(r.parent, task.runId ?? "")
         expect(record).toMatchObject({ taskId: "bg_1" })
         expect(record).not.toHaveProperty("resultWake")

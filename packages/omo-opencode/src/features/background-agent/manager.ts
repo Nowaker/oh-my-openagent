@@ -1667,7 +1667,7 @@ export class BackgroundManager {
   /** Stops a task because a person asked. Undefined for one that is not this session's or has ended; false when it could not be stopped. */
   async stopBackgroundItem(parentSessionID: string, taskId: string): Promise<boolean | undefined> {
     const task = this.backgroundTasksOf(parentSessionID).find((task) => task.id === taskId)
-    return task && this.cancelTask(task.id, { source: "background.stop", reason: "Stopped by the user" })
+    return task && this.cancelTask(task.id, { source: "background.stop", reason: "Stopped by the user", byPerson: true })
   }
 
   private updateBackgroundTaskMarker(parentSessionID: string): void {
@@ -2068,6 +2068,7 @@ export class BackgroundManager {
     task.result = undefined
     task.groupId = undefined
     task.resultWake = undefined
+    task.stoppedByPerson = undefined
     task.attemptCount = 0
     task.retryNotification = undefined
     task.currentAttemptID = undefined
@@ -4010,6 +4011,8 @@ export class BackgroundManager {
       reason?: string
       abortSession?: boolean
       skipNotification?: boolean
+      /** A person asked for it, so the notice does not ask the agent whether to retry. */
+      byPerson?: true
       /** Runs once the task is cancelled for good, also when the cleanup after it then fails. */
       onCancelled?: () => void
     },
@@ -4055,6 +4058,7 @@ export class BackgroundManager {
         task.error = reason
       }
     }
+    task.stoppedByPerson = options?.byPerson
     options?.onCancelled?.()
     // A cancelled task takes no more runs: an answer to a prompt it was waiting on must not start one.
     this.directPrompts.delete(task)
@@ -4128,7 +4132,8 @@ export class BackgroundManager {
     try {
       if (!told) this.taskRunRecovery.discard(task)
       else if (this.enableParentSessionNotifications) this.taskRunRecovery.cancel(task, buildBackgroundTaskNotificationText({
-        task: { id: task.id, runId: task.runId, sessionId: task.sessionId, description: task.description, status: task.status, error: task.error },
+        task: { id: task.id, runId: task.runId, sessionId: task.sessionId, description: task.description, status: task.status, error: task.error,
+          stoppedByPerson: task.stoppedByPerson },
         duration: formatDuration(task.startedAt ?? new Date(), task.completedAt),
         statusText: "CANCELLED",
         allComplete: true,
@@ -4536,6 +4541,7 @@ export class BackgroundManager {
         status: task.status,
         error: task.error,
         openTodosNote: task.openTodosNote,
+        stoppedByPerson: task.stoppedByPerson,
         attempts: task.attempts?.filter((attempt) => !attempt.runId || attempt.runId === task.runId),
       },
       duration,

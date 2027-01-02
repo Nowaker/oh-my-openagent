@@ -97,6 +97,23 @@ describe("buildBackgroundTaskNotificationText", () => {
     })
   })
 
+  describe("#given a task a person stopped", () => {
+    const stopped = {
+      task: { id: "bg_stopped", description: "Index repo", status: "cancelled" as const, error: "Stopped by the user", stoppedByPerson: true as const },
+      duration: "9s", statusText: "CANCELLED" as const, allComplete: true, remainingCount: 0,
+    }
+    const failed = { ...stopped, task: { id: "bg_failed", description: "Run tests", status: "error" as const, error: "boom" }, statusText: "ERROR" as const }
+    const leave = "do not start it again unless the user asks for it"
+
+    test("#when building its notice, alone or in a group #then only another failure asks for a decision", () => {
+      expect(noticeField(buildBackgroundTaskNotificationText(stopped), "next")).toBe(leave)
+      expect(noticeField(buildTaskGroupNotificationText([stopped]), "next")).toBeUndefined()
+      const both = buildTaskGroupNotificationText([stopped, failed])
+      expect(noticeField(both, "next")).toStartWith("decide about each task")
+      expect(noticeJobs(both).map(({ fields }) => fields.next)).toEqual([leave, undefined])
+    })
+  })
+
   describe("#given a failed task", () => {
     test("#when building its notice #then the failure header and error are present", () => {
       // given

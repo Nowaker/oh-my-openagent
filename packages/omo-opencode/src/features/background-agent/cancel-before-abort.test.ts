@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 
+import { noticeField } from "@oh-my-opencode/utils/background-notice"
 import { afterEach, describe, expect, jest, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -240,6 +241,22 @@ describe("a cancel is recorded before the child's abort", () => {
     expect(rig.stored()).toEqual([expect.stringContaining("half an answer")])
     rig.aborts[0]?.resolve(STOPPED)
     expect(await cancelling).toBe(true)
+  })
+
+  test("#given a person stops the task #then the stored cancel and the final notice say not to start it again", async () => {
+    const rig = cancelRig()
+    const task = await runningChild(rig)
+
+    const stopping = rig.manager.stopBackgroundItem(rig.parent, task.id)
+    const next = () => noticeField(rig.stored()[0] ?? "", "next")
+    const atAbort = next()
+    await rig.parentPrompted
+    rig.aborts[0]?.resolve(STOPPED)
+
+    expect(await stopping).toBe(true)
+    expect(rig.parentPrompts[0]).toContain("half an answer")
+    expect([atAbort, next()]).toEqual(Array(2).fill("do not start it again unless the user asks for it"))
+    expect(noticeField(rig.parentPrompts[0] ?? "", "status")).toBe("cancelled")
   })
 
   test("#given a person queued the task's result #when OpenCode ends before the abort is answered #then the stored cancel starts no turn either", async () => {

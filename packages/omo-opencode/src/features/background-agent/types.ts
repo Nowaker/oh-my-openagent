@@ -84,6 +84,8 @@ export interface BackgroundTask {
   wake?: BackgroundTaskWake
   /** The person's choice for the current run's result, over `wake`. */
   resultWake?: BackgroundTaskResultWake
+  /** A person ended the current run from the list of background items. */
+  stoppedByPerson?: true
   /** A fan-out group whose members report together once all of them have finished. */
   groupId?: string
   /** A fork child: when its copy of the parent finished. Only messages created from then on are the child's own. */
