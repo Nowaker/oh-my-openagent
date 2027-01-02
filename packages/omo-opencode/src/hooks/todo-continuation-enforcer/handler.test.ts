@@ -37,6 +37,9 @@ function createRecordingStateStore(): {
       cancelCountdown: (sessionID: string) => {
         cancelCalls.push(sessionID)
       },
+      withdrawReminder: (sessionID: string) => {
+        cancelCalls.push(sessionID)
+      },
       cleanup: () => {},
       cancelAllCountdowns: () => {},
       shutdown: () => {},

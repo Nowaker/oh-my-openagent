@@ -33,6 +33,8 @@ export interface SessionStateStore {
   trackContinuationProgress: (sessionID: string, incompleteCount: number, todos?: Todo[]) => ContinuationProgressUpdate
   resetContinuationProgress: (sessionID: string) => void
   cancelCountdown: (sessionID: string) => void
+  /** Cancels the countdown and also holds back a reminder whose countdown has ended but which is not sent yet. */
+  withdrawReminder: (sessionID: string) => void
   cleanup: (sessionID: string) => void
   cancelAllCountdowns: () => void
   shutdown: () => void
@@ -228,7 +230,6 @@ export function createSessionStateStore(): SessionStateStore {
     if (!tracked) return
 
     const state = tracked.state
-    state.cancelCount = (state.cancelCount ?? 0) + 1
     if (state.countdownTimer !== undefined) {
       clearTimeout(state.countdownTimer)
       state.countdownTimer = undefined
@@ -246,15 +247,21 @@ export function createSessionStateStore(): SessionStateStore {
     hold?.[Symbol.dispose]()
   }
 
-  function cleanup(sessionID: string): void {
+  function withdrawReminder(sessionID: string): void {
+    const state = sessions.get(sessionID)?.state
+    if (state) state.withdrawCount = (state.withdrawCount ?? 0) + 1
     cancelCountdown(sessionID)
+  }
+
+  function cleanup(sessionID: string): void {
+    withdrawReminder(sessionID)
     sessions.get(sessionID)?.state.stopAwaitingWake?.()
     sessions.delete(sessionID)
   }
 
   function cancelAllCountdowns(): void {
     for (const sessionID of sessions.keys()) {
-      cancelCountdown(sessionID)
+      withdrawReminder(sessionID)
     }
   }
 
@@ -293,6 +300,7 @@ export function createSessionStateStore(): SessionStateStore {
     },
     resetContinuationProgress,
     cancelCountdown,
+    withdrawReminder,
     cleanup,
     cancelAllCountdowns,
     shutdown,

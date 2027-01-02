@@ -120,7 +120,7 @@ export function createTodoContinuationHandler(args: {
       }
 
       if (shouldCancelCountdown) {
-        sessionStateStore.cancelCountdown(sessionID)
+        sessionStateStore.withdrawReminder(sessionID)
       }
       log(`[${HOOK_NAME}] session.error`, { sessionID })
       return

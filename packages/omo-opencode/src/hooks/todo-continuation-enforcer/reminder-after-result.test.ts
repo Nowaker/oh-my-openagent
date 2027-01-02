@@ -431,3 +431,18 @@ test.each(["a person's Stop, stored with the turn", "a person's Stop, as an abor
     await goOn()
     expect(parent.reminders()).toBe(0)
   })
+
+test.each(["the answer's closing update", "a last part of the answer", "an update of the message it answered"])(
+  "the reminder still goes out when %s is reported during the gate's last look", async (what) => {
+    parent = parentSession()
+    parent.answer()
+    await parent.idles()
+    await parent.release()
+    const goOn = await parent.untilLastLook()
+    const { sessionID } = parent
+    if (what === "a last part of the answer") await parent.emit("message.part.updated", { part: { id: "prt_last", messageID: "msg_answer1", sessionID, type: "step-finish" } })
+    else if (what === "an update of the message it answered") await parent.emit("message.updated", { info: { id: "msg_user0", sessionID, role: "user" } })
+    else await parent.emit("message.updated", { info: { id: "msg_answer1", sessionID, role: "assistant", finish: "stop", time: { completed: Date.now() } } })
+    await goOn()
+    expect(parent.reminders()).toBe(1)
+  })

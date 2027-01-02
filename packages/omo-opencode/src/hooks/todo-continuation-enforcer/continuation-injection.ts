@@ -73,7 +73,7 @@ export async function injectContinuation(args: {
   } = args
 
   const state = sessionStateStore.getExistingState(sessionID)
-  const cancelCount = state?.cancelCount
+  const withdrawCount = state?.withdrawCount
   if (state?.isRecovering) {
     log(`[${HOOK_NAME}] Skipped injection: in recovery`, { sessionID })
     return
@@ -262,7 +262,7 @@ ${todoList}`
         !isContinuationStopped?.(sessionID) &&
         (await continuationPermitCurrent(ctx, sessionID, permit)),
       admitTransport: () => {
-        if (state?.cancelCount !== cancelCount) {
+        if (state?.withdrawCount !== withdrawCount) {
           log(`[${HOOK_NAME}] Skipped injection: stopped or taken over just before it was sent`, { sessionID })
           return false
         }
