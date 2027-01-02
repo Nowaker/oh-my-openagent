@@ -473,8 +473,13 @@ describe("BackgroundManager result wake", () => {
       const r = rig()
       const task = r.task("bg_1", options)
       if (!("wake" in options)) r.task("bg_2")
+      const store = new TaskRunStore()
+      r.manager["taskRunRecovery"].start(task, { owner: { id: crypto.randomUUID(), hostname: "127.0.0.1", port: 1 } })
+      disposals.push(() => store.remove(r.parent, task.runId ?? ""))
       r.endTurnOf(task)
       await r.end(task)
+      // Nor after a restart, when only the record is left.
+      expect(store.read(r.parent, task.runId ?? "")?.terminal?.shouldReply).toBe(false)
       await r.flush()
       expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
     })
