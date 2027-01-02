@@ -23,6 +23,8 @@ type ParentWakeDispatchedTrackerOptions = {
   readonly onFailureRequeueWindowElapsed: (sessionID: string, wake: PendingParentWake) => void
   readonly onReceiptCheckDue: (sessionID: string) => void
   readonly onLetGo?: (sessionID: string, notices: readonly string[]) => void
+  /** An undo took the message with these notices back, and nothing holds them any more. */
+  readonly onTakenBack?: (sessionID: string, notices: readonly string[]) => void
   readonly onWakeGone?: (sessionID: string) => void
   readonly sightings?: NoticeSightings
 }
@@ -33,8 +35,8 @@ export class ParentWakeDispatchedTracker {
   private readonly runWakes = new Map<string, Set<PendingParentWake>>()
   private readonly runWakeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly receiptCheckDelays = new Map<string, number>()
-  /** By session, the message that holds each notice whose receipt is open, by the notice's key. */
-  private readonly storedIn = new Map<string, Map<string, string>>()
+  /** By session, the message that holds each notice whose receipt is open, by the notice's key; `removed` when an undo took it back. */
+  private readonly storedIn = new Map<string, Map<string, { readonly messageID: string; removed?: true }>>()
   // Sessions whose wake has left the pending queue but is still mid-dispatch
   // (the `await dispatchInternalPrompt(...)` window, which can span the prompt
   // gate's status/message checks plus the dispatch itself). The pending entry is
@@ -187,26 +189,29 @@ export class ParentWakeDispatchedTracker {
   observeStoredPart(sessionID: string, part: unknown): void {
     if (!this.hasRunWakes(sessionID) && !this.hasInFlight(sessionID)) return
     if (!isRecord(part) || typeof part.messageID !== "string" || !isRecord(part.metadata) || typeof part.metadata.omoParentWake !== "string") return
-    const stored = this.storedIn.get(sessionID) ?? new Map<string, string>()
-    stored.set(part.metadata.omoParentWake, part.messageID)
+    const stored = this.storedIn.get(sessionID) ?? new Map<string, { readonly messageID: string }>()
+    stored.set(part.metadata.omoParentWake, { messageID: part.messageID })
     this.storedIn.set(sessionID, stored)
   }
 
   /**
    * An undo took this message back. No later check can find the notices it held, so their receipts would stay open and
-   * hold up everything else the parent is owed. A result goes back to its run's record, which sends it again.
+   * hold up everything else the parent is owed. A result goes back to its run's record, which sends it again. One whose
+   * send has not returned yet gets no receipt then.
    */
   settleRemovedMessage(sessionID: string, messageID: string): void {
+    for (const stored of this.storedIn.get(sessionID)?.values() ?? []) if (stored.messageID === messageID) stored.removed = true
     const receipts = this.runWakes.get(sessionID)
-    const stored = this.storedIn.get(sessionID)
-    if (!receipts || !stored) return
-    for (const wake of receipts) {
-      const key = wake.dispatchedRunPrompt?.key
-      if (key === undefined || stored.get(key) !== messageID) continue
-      receipts.delete(wake)
-      this.options.onLetGo?.(sessionID, wake.notifications)
-    }
+    if (!receipts) return
+    const takenBack = [...receipts].filter((wake) => this.wasRemoved(sessionID, wake))
+    if (takenBack.length === 0) return
+    for (const wake of takenBack) receipts.delete(wake)
     this.clearEmptyRunWakes(sessionID, receipts)
+    this.options.onTakenBack?.(sessionID, takenBack.flatMap(({ notifications }) => notifications))
+  }
+
+  private wasRemoved(sessionID: string, { dispatchedRunPrompt }: PendingParentWake): boolean {
+    return dispatchedRunPrompt !== undefined && this.storedIn.get(sessionID)?.get(dispatchedRunPrompt.key)?.removed === true
   }
 
   private clearEmptyRunWakes(sessionID: string, receipts: ReadonlySet<PendingParentWake>): void {
@@ -251,6 +256,8 @@ export class ParentWakeDispatchedTracker {
   }
 
   markInFlight(sessionID: string, wake: PendingParentWake): void {
+    // What was removed before this send says nothing about it.
+    for (const [key, { removed }] of this.storedIn.get(sessionID) ?? []) if (removed) this.storedIn.get(sessionID)?.delete(key)
     this.inFlightDispatches.set(sessionID, wake)
   }
 
@@ -322,6 +329,10 @@ export class ParentWakeDispatchedTracker {
     const dispatchedWake = cloneParentWake(wake)
     dispatchedWake.dispatchedAt = dispatchedAt
     if (dispatchedWake.dispatchedRunPrompt) {
+      if (this.wasRemoved(sessionID, dispatchedWake)) {
+        this.options.onTakenBack?.(sessionID, dispatchedWake.notifications)
+        return
+      }
       const receipts = this.runWakes.get(sessionID) ?? new Set<PendingParentWake>()
       receipts.add(dispatchedWake)
       this.runWakes.set(sessionID, receipts)

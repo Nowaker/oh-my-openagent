@@ -49,6 +49,7 @@ export type ParentWakeNotifierDeps = {
   readonly historyChanges?: ParentHistoryChanges
   /** Nothing here follows these notices any more: they are stored and start no turn, or an undo took them back. */
   readonly onLetGo?: (sessionID: string, notices: readonly string[]) => void
+  readonly onTakenBack?: (sessionID: string, notices: readonly string[]) => void
   /** Shared with run recovery, which decides on the same notices. */
   readonly sightings?: NoticeSightings
 }

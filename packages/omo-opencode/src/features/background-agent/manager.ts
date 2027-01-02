@@ -603,6 +603,12 @@ export class BackgroundManager {
         reserveOwnerWork: this.reserveOwnerWork,
         historyChanges: this.parentHistoryChanges,
         onLetGo: (sessionID, notices) => this.taskRunRecovery.letGo(sessionID, notices.flatMap(terminalRunIDs)),
+        // The person's message, which makes the undo final, started the run's checks before opencode removed anything.
+        onTakenBack: (sessionID, notices) => {
+          this.taskRunRecovery.letGo(sessionID, notices.flatMap(terminalRunIDs))
+          this.taskRunRecovery.recover(sessionID).catch((error: unknown) =>
+            log("[background-agent] Could not check the results an undo took back:", { sessionID, error: String(error) }))
+        },
         sightings: this.noticeSightings,
         isOutdatedNotice: (notice) => this.silentChildren.isOutdated(notice),
       },

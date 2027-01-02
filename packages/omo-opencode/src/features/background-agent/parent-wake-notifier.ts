@@ -48,6 +48,7 @@ export class ParentWakeNotifier {
     this.dispatchedTracker = new ParentWakeDispatchedTracker({
       sightings,
       ...(deps.onLetGo ? { onLetGo: deps.onLetGo } : {}),
+      ...(deps.onTakenBack ? { onTakenBack: deps.onTakenBack } : {}),
       ...(deps.onWakeGone ? { onWakeGone: deps.onWakeGone } : {}),
       failureRequeueWindowMs: options.failureRequeueWindowMs,
       onReceiptCheckDue: (sessionID) => {

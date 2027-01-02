@@ -42,6 +42,8 @@ function rig({ newChildBusy = true } = {}) {
   const changed: string[] = []
   // Runs while the notice's prompt is on its way.
   let beforeSend: (() => void) | undefined
+  let onceStored: (() => void) | undefined
+  let late: Array<() => void> | undefined
   let refuse = false
   const manager: BackgroundManager = new BackgroundManager({
     onBackgroundItemsChanged: (sessionID) => changed.push(sessionID),
@@ -77,8 +79,11 @@ function rig({ newChildBusy = true } = {}) {
           const parts = body.parts.map((part, index) => ({ ...part, id: `prt_${id}_${index}` }))
           messages.push({ info: { id, sessionID: parent, role: "user", time: { created: Date.now() } }, parts })
           for (const part of parts) {
-            manager.handleEvent({ type: "message.part.updated", properties: { sessionID: parent, part: { ...part, sessionID: parent, messageID: id } } })
+            const tell = () => manager.handleEvent({ type: "message.part.updated", properties: { sessionID: parent, part: { ...part, sessionID: parent, messageID: id } } })
+            if (late) late.push(tell)
+            else tell()
           }
+          onceStored?.()
           return { data: {} }
         },
       } },
@@ -139,6 +144,16 @@ function rig({ newChildBusy = true } = {}) {
           output: "(no output)\n\n<shell_metadata>\nUser aborted the command\n</shell_metadata>", time: { start: created + 1, end: created + 2 } } }] },
       )
       manager.handleEvent({ type: "message.updated", properties: { sessionID: parent, info: messages.at(-1)?.info } })
+    },
+    /** Once opencode has stored the notice, before its request has returned. */
+    beforeItReturns: (run: () => void) => {
+      onceStored = () => { onceStored = undefined; run() }
+    },
+    /** From now on opencode's events of a stored notice come only when this is called, after its request has returned. */
+    tellLate: () => {
+      const events: Array<() => void> = []
+      late = events
+      return () => { for (const tell of events.splice(0)) tell() }
     },
     whileSending: (run: () => void) => {
       beforeSend = () => { beforeSend = undefined; run() }
@@ -583,6 +598,55 @@ describe("BackgroundManager result wake", () => {
       setSystemTime(Date.now() + 5_000)
       await recovery.recover(r.parent)
       await r.flush()
+    }
+    expect(r.prompts.map((prompt) => prompt.noReply)).toEqual([noReply, noReply])
+  })
+
+  const undoable = async (wake: "turn" | "queue") => {
+    const r = rig()
+    const task = r.task("bg_1")
+    const recovery = r.manager["taskRunRecovery"]
+    recovery.start(task, { owner: { id: crypto.randomUUID(), hostname: "127.0.0.1", port: 1 } })
+    disposals.push(() => new TaskRunStore().remove(r.parent, task.runId ?? ""))
+    r.set("bg_1", wake)
+    await r.end(task)
+    /** What the recovery does by itself, without another message or a timer. */
+    const settled = async () => {
+      await recovery["checking"].get(r.parent)
+      await r.flush()
+    }
+    return { ...r, recovery, settled }
+  }
+
+  test.each([["queue", true], ["turn", false]] as const)("a result (%s) undone after its run's checks had run out is sent again with this message, not only the next", async (wake, noReply) => {
+    const r = await undoable(wake)
+    await r.flush()
+    clearTimeout(r.recovery["timers"].get(r.parent))
+    r.recovery["timers"].delete(r.parent)
+    r.recovery["retries"].set(r.parent, 1_000)
+    setSystemTime(Date.now() + 5_000)
+
+    // opencode tells of the person's message first and deletes what the undo took back then.
+    await r.manager.recoverInterruptedTaskRuns(r.parent)
+    expect(r.recovery["timers"].has(r.parent)).toBe(false)
+    r.undoAndGoOn()
+    await r.settled()
+    expect(r.prompts.map((prompt) => prompt.noReply)).toEqual([noReply, noReply])
+  })
+
+  test.each([["queue", true], ["turn", false]] as const)("a result (%s) undone before its request has returned is sent again once", async (wake, noReply) => {
+    const r = await undoable(wake)
+    r.beforeItReturns(r.undoAndGoOn)
+    await r.flush()
+    expect(r.manager.hasPendingParentWake(r.parent)).toBe(false)
+    const tell = r.tellLate()
+    for (let round = 0; round < 3; round++) {
+      setSystemTime(Date.now() + 5_000)
+      await r.recovery.recover(r.parent, false, true)
+      await r.flush()
+      // The one sent again is followed like any other.
+      if (round === 0) expect(r.manager.hasPendingParentWake(r.parent)).toBe(true)
+      tell()
     }
     expect(r.prompts.map((prompt) => prompt.noReply)).toEqual([noReply, noReply])
   })
