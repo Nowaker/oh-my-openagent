@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { noticeField, noticeJobs, noticeOfPart, noticeWire } from "@oh-my-opencode/utils/background-notice"
-import { buildBackgroundTaskNotificationText, buildOldResultsNotificationText, buildTaskGroupNotificationText } from "./background-task-notification-template"
+import { buildBackgroundTaskNotificationText, buildOldResultsNotificationText, buildTaskGroupNotificationText, mergeAnalysisNotices } from "./background-task-notification-template"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 
 const body = (notification: string) => notification.split("\n\n---\n\n").slice(1).join("\n\n---\n\n")
@@ -111,6 +111,17 @@ describe("buildBackgroundTaskNotificationText", () => {
       const both = buildTaskGroupNotificationText([stopped, failed])
       expect(noticeField(both, "next")).toStartWith("decide about each task")
       expect(noticeJobs(both).map(({ fields }) => fields.next)).toEqual([leave, undefined])
+    })
+
+    test("#when the looks an earlier process left are merged #then only another failure asks for a decision", () => {
+      const turnEnded = { ...stopped, task: { ...stopped.task, error: undefined }, result: { text: "", truncated: false, ended: "cancel" as const } }
+      const rejected = { ...failed, result: { text: "", truncated: false, ended: "reject" as const } }
+      const merged = (...members: Array<Parameters<typeof buildBackgroundTaskNotificationText>[0]>) =>
+        noticeField(mergeAnalysisNotices(members.map(buildBackgroundTaskNotificationText), { of: members.length, missing: [] }), "next")
+      for (const left of [stopped, turnEnded, rejected]) {
+        expect(merged(left)).toBeUndefined()
+        expect(merged(left, failed)).toStartWith("decide whether to retry it")
+      }
     })
   })
 

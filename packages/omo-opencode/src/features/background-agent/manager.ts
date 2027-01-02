@@ -220,7 +220,7 @@ function isFinishedStep(step: { readonly finish?: unknown; readonly time?: unkno
 type ResumeTaskSnapshot = {
   run: Pick<
     BackgroundTask,
-    "runId" | "runOutputSince" | "earlierMessages" | "wake" | "groupId" | "result" | "attempts" | "currentAttemptID" | "attemptCount" | "retryNotification"
+    "runId" | "runOutputSince" | "earlierMessages" | "wake" | "groupId" | "stoppedByPerson" | "result" | "attempts" | "currentAttemptID" | "attemptCount" | "retryNotification"
   >
   prompt: string
   originalPrompt?: string
@@ -836,6 +836,7 @@ export class BackgroundManager {
         earlierMessages: task.earlierMessages,
         wake: task.wake,
         groupId: task.groupId,
+        stoppedByPerson: task.stoppedByPerson,
         result: task.result,
         attempts: task.attempts,
         currentAttemptID: task.currentAttemptID,

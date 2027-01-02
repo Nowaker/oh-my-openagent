@@ -130,7 +130,7 @@ function taskFields({ task, duration, result, usage, answeredPrompts = 0 }: Back
     ["cut", result?.truncated ? `the end of the result is missing below; background_output(task_id="${task.id}") reads all of it` : undefined],
     ["ended_early", result?.ended && endedEarlyNote(result.ended), MAX_NOTE_LENGTH],
     ["open_todos", task.openTodosNote, MAX_NOTE_LENGTH],
-    ["next", task.stoppedByPerson && "do not start it again unless the user asks for it"],
+    ["next", task.stoppedByPerson && LEAVE],
   ]
 }
 
@@ -155,6 +155,7 @@ function needsDecision({ statusText, result, task }: BackgroundTaskNotificationI
 }
 
 const DECIDE = "decide whether to retry it, cancel related tasks or go on"
+const LEAVE = "do not start it again unless the user asks for it"
 
 export interface OldTaskResult {
   readonly taskId: string
@@ -257,12 +258,15 @@ export function mergeAnalysisNotices(notices: readonly string[], analysis: Pick<
   const members = notices.flatMap((notice) => noticeJobs(notice).map(({ id, fields }) => ({ id, fields, text: noticeBody(notice) })))
   const statuses = notices.map((notice) => noticeField(notice, "status") ?? "")
   const answered = statuses.filter((status) => status === SHOWN_STATUS.COMPLETED).length
+  // As in `needsDecision`, read from what the notices say.
+  const undecided = notices.some((notice) => noticeField(notice, "status") !== SHOWN_STATUS.COMPLETED &&
+    noticeField(notice, "ended_early") === undefined && noticeField(notice, "next") !== LEAVE)
   return formatBackgroundNotice({
     call: "background_task", status: tally(statuses), from: "subagent",
     fields: [
       ...answeredFields(answered, analysis),
       ["all_done", true],
-      ["next", answered < notices.length ? DECIDE : undefined],
+      ["next", undecided ? DECIDE : undefined],
       ["tasks", members.map(({ fields }) => Object.entries(fields).filter(([key]) => !NOT_OF_THE_TASK.has(key))
         .map(([key, value]): NoticeField => [key, value, MAX_NOTE_LENGTH]))],
     ],

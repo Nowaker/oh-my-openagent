@@ -3246,6 +3246,7 @@ describe("BackgroundManager.resume promptAsync gate state", () => {
       startedAt: new Date(Date.now() - 1000),
       completedAt: new Date(),
       error: "previous-terminal-note-sentinel",
+      stoppedByPerson: true,
       concurrencyGroup: "explore",
     }
     const originalCompletedAt = task.completedAt
@@ -3265,6 +3266,7 @@ describe("BackgroundManager.resume promptAsync gate state", () => {
     expect(task.status).toBe("completed")
     expect(task.completedAt).toBe(originalCompletedAt)
     expect(task.error).toBe("previous-terminal-note-sentinel")
+    expect(task.stoppedByPerson).toBe(true)
     expect(task.parentSessionId).toBe("parent-session-original")
     expect(task.parentMessageId).toBe("msg-original")
     expect(task.concurrencyKey).toBeUndefined()
