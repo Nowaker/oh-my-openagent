@@ -1,6 +1,6 @@
 # Notices about background work: a short head, the output below
 
-**Going back to `974c66e3e8`** (the version before this one, or any older one). Do these in order, on each machine:
+**Going back to `974c66e3e8`** (the version before this one, or an older one that contains `b10e387019`). Do these in order, on each machine:
 
 1. Let background commands end, and let the results of subagents and monitors arrive. The old version reports every command that still runs as lost, although it goes on. It also skips the record of a subagent whose result a person switched in the list of background items, so that result never arrives.
 2. Close or restart every tab onto the old version.

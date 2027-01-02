@@ -9,6 +9,7 @@ import { pollSyncSession } from "../../tools/delegate-task/sync-session-poller"
 import { __resetTimingConfig, __setTimingConfig } from "../../tools/delegate-task/timing"
 import { createRunningJobsLedger } from "../running-jobs/wiring"
 import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
+import { childResumedNotice } from "./child-pause"
 import { ParentWakeNotifier } from "./parent-wake-notifier"
 
 const PARENT = "ses_parent"
@@ -16,8 +17,12 @@ const noticeOf = (id: string, runId: string) => buildBackgroundTaskNotificationT
   task: { id, runId, description: "Read", status: "completed" }, duration: "1s", statusText: "COMPLETED", allComplete: true, remainingCount: 0 })
 const RESULT = noticeOf("bg_1", "6fef89d4-8bb2-4e7e-81d8-4217d7d3ee33")
 const SECOND = noticeOf("bg_2", "0c7d2b1e-3c55-4a8f-9d55-0b1f4ee2a9a1")
-/** Names no run, so nothing but its text tells that it is stored. */
-const PAUSED = "<system-reminder>\n[BACKGROUND TASK PAUSED]\n**ID:** `bg_3`\n</system-reminder>"
+/** They name no run, so nothing but their text tells that they are stored. */
+const WITHOUT_RUN = [
+  ["a notice without a run", childResumedNotice(unsafeTestValue<Parameters<typeof childResumedNotice>[0]>({ id: "bg_3", sessionId: "ses_3", description: "Read" }), Date.parse("2027-01-01T12:00:00Z"))],
+  ["a notice without a run, in the old form", "<system-reminder>\n[BACKGROUND TASK PAUSED]\n**ID:** `bg_3`\n</system-reminder>"],
+] as const
+const NOTICES = [["a result", RESULT], ...WITHOUT_RUN] as const
 
 type Info = { readonly id: string; readonly role: string; readonly time: { readonly created: number; readonly completed?: number }; readonly [key: string]: unknown }
 type Row = { readonly info: Info; readonly parts: readonly Record<string, unknown>[] }
@@ -116,7 +121,7 @@ function parentAtRest() {
 }
 
 describe("a notice that is stored when a person stops its parent", () => {
-  for (const [kind, notice] of [["a result", RESULT], ["a notice without a run", PAUSED]] as const) {
+  for (const [kind, notice] of NOTICES) {
     test.each(PERSON_STOPS)(`gets no reminder: ${kind}, stopped %s`, async (_name, end) => {
       const parent = parentAtRest()
       await parent.storeInTurn(notice, end)
@@ -140,7 +145,7 @@ describe("a notice that is stored when a person stops its parent", () => {
   }
 
   test("gets none either when the turn the person stopped was the one it started", async () => {
-    for (const notice of [RESULT, PAUSED]) {
+    for (const [, notice] of NOTICES) {
       const parent = parentAtRest()
       await parent.deliver(notice)
       expect(parent.started()).toEqual([true])
@@ -176,20 +181,20 @@ test("a result that comes in after a person's Stop starts a turn unless its swit
   expect(JSON.stringify(parent.sent[1]?.parts)).not.toContain("bg_1")
 })
 
-test("a notice after the Stop that reads like one stored before it is a new one", async () => {
+test.each(WITHOUT_RUN)("a notice after the Stop that reads like one stored before it is a new one: %s", async (_kind, notice) => {
   const parent = parentAtRest()
-  await parent.storeInTurn(PAUSED, { finish: "stop" })
+  await parent.storeInTurn(notice, { finish: "stop" })
   parent.answerLater()
   await parent.flush()
   expect(parent.notifier.getPendingParentWakes().size).toBe(0)
   parent.rows.splice(0, parent.rows.length, ...parent.rows.map((row) => ({ ...row, info: { ...row.info, time: { created: row.info.time.created - 120_000, completed: row.info.time.created - 119_990 } } })))
   parent.step({ ...PERSON_STOP, time: { created: Date.now() - 50, completed: Date.now() - 40 } })
-  await parent.deliver(PAUSED)
+  await parent.deliver(notice)
   expect(parent.started()).toEqual([false, true])
 })
 
 describe("a notice that comes in after a person's Stop", () => {
-  for (const [kind, notice] of [["a result", RESULT], ["a notice without a run", PAUSED]] as const) {
+  for (const [kind, notice] of NOTICES) {
     test.each(PERSON_STOPS)(`starts its turn at once, three seconds later: ${kind}, stopped %s`, async (_name, end) => {
       const parent = parentAtRest()
       parent.personStops(end, 3_000)
@@ -223,7 +228,7 @@ describe("a notice that comes in after a person's Stop", () => {
 })
 
 describe("a notice that still waits to be stored when a person stops its parent", () => {
-  for (const [kind, notice] of [["a result", RESULT], ["a notice without a run", PAUSED]] as const) {
+  for (const [kind, notice] of NOTICES) {
     test(`is stored without a turn: ${kind}`, async () => {
       const parent = parentAtRest()
       parent.queue(notice)
@@ -245,18 +250,18 @@ describe("a notice that still waits to be stored when a person stops its parent"
   }
 })
 
-test("a notice without a run that was stored before the Stop is not sent again when the tab reopens", async () => {
+test.each(WITHOUT_RUN)("%s that was stored before the Stop is not sent again when the tab reopens", async (_kind, notice) => {
   const root = mkdtempSync(join(tmpdir(), "omo-person-stop-"))
   try {
     const parent = parentAtRest()
-    await parent.storeInTurn(PAUSED, PERSON_STOP)
+    await parent.storeInTurn(notice, PERSON_STOP)
     await parent.flush()
     const common = { root, argv: [], isAlive: () => false, bashBackgroundManager: { listAll: () => [] } }
     createRunningJobsLedger({ ...common, backgroundManager: { listUnfinishedTasks: () => [], queueSessionNotice: async () => {},
       listUndeliveredParentWakes: () => parent.notifier.listUndeliveredWakes() } }).flush()
     const replayed: string[] = []
     await createRunningJobsLedger({ ...common, pid: process.pid + 1, backgroundManager: { listUnfinishedTasks: () => [],
-      queueSessionNotice: async (_sessionID, notice) => { replayed.push(notice) } } }).claimSession(PARENT)
+      queueSessionNotice: async (_sessionID, sentAgain) => { replayed.push(sentAgain) } } }).claimSession(PARENT)
     expect(replayed).toEqual([])
   } finally {
     rmSync(root, { recursive: true, force: true })

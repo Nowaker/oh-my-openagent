@@ -219,7 +219,7 @@ export function buildTaskGroupNotificationText(
     call: "background_task", status: tally.join(", "), from: "subagent",
     fields: [
       ...remainingFields(siblings),
-      ["next", members.some(needsDecision) ? "decide about each task that did not complete: retry it, cancel related tasks or go on" : undefined],
+      ["next", members.some(needsDecision) ? "decide about each task that did not complete and has no `next` of its own: retry it, cancel related tasks or go on" : undefined],
       ["tasks", members.map((member): NoticeField[] => [["status", SHOWN_STATUS[member.statusText]], ...taskFields(member)])],
     ],
     body: groupBody(members.map(({ task, result }) => ({ id: task.id, text: result?.text ?? "" }))),
