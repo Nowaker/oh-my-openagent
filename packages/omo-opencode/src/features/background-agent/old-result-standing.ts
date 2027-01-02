@@ -28,6 +28,11 @@ function completedCompactions(messages: readonly ParentWakeSessionMessage[]): Co
   })
 }
 
+/** The index of the last message that asked for a compaction which finished; -1 without one. */
+export function lastCompactionIndex(messages: readonly ParentWakeSessionMessage[]): number {
+  return completedCompactions(messages).at(-1)?.at ?? -1
+}
+
 function wasRead(messages: readonly ParentWakeSessionMessage[], notice: number, compactions: readonly Compaction[]): boolean {
   const storedAt = messages[notice]?.info?.time?.created
   const cut = compactions.find(({ at, keptFrom }) => at > notice && keptFrom > notice)

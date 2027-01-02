@@ -14,7 +14,7 @@ type Part = { readonly type: string; readonly text?: string; readonly metadata?:
 type Message = {
   readonly info: { readonly id: string; readonly sessionID: string; readonly role: string; readonly parentID?: string
     readonly time: { readonly created: number; readonly completed?: number }; readonly error?: Record<string, unknown>
-    readonly finish?: string; readonly ended?: string }
+    readonly finish?: string; readonly ended?: string; readonly summary?: true }
   readonly parts: Part[]
 }
 type Prompt = { readonly noReply: boolean; readonly text: string }
@@ -104,6 +104,12 @@ function rig() {
       messages.push({ info: { id: "msg_more", sessionID: parent, role: "user", time: { created } }, parts: [{ id: "prt_more", type: "text", text: "and now?" }] },
         { info: { id: "msg_more_answer", sessionID: parent, role: "assistant", parentID: "msg_more", finish: "stop", time: { created: created + 1, completed: created + 2 } }, parts: [{ id: "prt_more_answer", type: "text", text: "Done" }] })
       for (const { info } of messages.slice(-2)) manager.handleEvent({ type: "message.updated", properties: { sessionID: parent, info } })
+    },
+    /** opencode's request for a compaction and its summary. */
+    compact: (end: Pick<Message["info"], "error" | "finish">) => {
+      const created = Date.now()
+      messages.push({ info: { id: "msg_compaction", sessionID: parent, role: "user", time: { created } }, parts: [{ type: "compaction" }] },
+        { info: { id: "msg_summary", sessionID: parent, role: "assistant", parentID: "msg_compaction", summary: true, time: { created: created + 1, completed: created + 2 }, ...end }, parts: [{ type: "text", text: "Summary" }] })
     },
     /** opencode deletes what an undo cut when the next prompt comes; here that is everything. */
     undoAndGoOn: () => {
@@ -565,6 +571,23 @@ describe("BackgroundManager result wake", () => {
     setSystemTime(Date.now() + 25 * 60 * 60_000)
     await recovery.recover(r.parent)
     expect(recorded()).toBe(false)
+    expect(r.prompts).toHaveLength(1)
+  })
+
+  test.each([["finished", { finish: "stop" }, false], ["failed", { error: { name: "APIError" } }, true]] as const)("the record of a quiet result no turn has read after a compaction that %s", async (_how, end, kept) => {
+    const r = rig()
+    const task = r.task("bg_1")
+    const recovery = r.manager["taskRunRecovery"]
+    recovery.start(task, { owner: { id: crypto.randomUUID(), hostname: "127.0.0.1", port: 1 } })
+    const store = new TaskRunStore()
+    disposals.push(() => store.remove(r.parent, task.runId ?? ""))
+    r.set("bg_1", "queue")
+    await r.end(task)
+    await r.flush()
+    await r.flush()
+    r.compact(end)
+    await recovery.recover(r.parent)
+    expect(store.read(r.parent, task.runId ?? "") !== undefined).toBe(kept)
     expect(r.prompts).toHaveLength(1)
   })
 })
