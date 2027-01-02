@@ -10,6 +10,7 @@ import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt
 import { notePersonMessage } from "../../hooks/shared/last-turn-messages"
 import { clearSessionModel, setRunningModel } from "../../shared/session-model-state"
 import { TaskRunStore } from "../running-jobs/task-run-store"
+import { ensureCurrentAttempt } from "./attempt-lifecycle"
 import { BackgroundManager } from "./manager"
 import type { BackgroundTask } from "./types"
 
@@ -35,6 +36,7 @@ function rig({ newChildBusy = true } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "omo-result-wake-"))
   const parent = `ses_parent_${basename(directory)}`
   const messages: Message[] = []
+  const childMessages = new Map<string, Message[]>()
   const prompts: Prompt[] = []
   const childPrompts: unknown[] = []
   const childPrompted = Promise.withResolvers<void>()
@@ -61,7 +63,7 @@ function rig({ newChildBusy = true } = {}) {
         },
         status: async () => ({ data: Object.fromEntries([...active].map((id) => [id, pausedAt.has(id)
           ? { type: "idle", paused: { at: pausedAt.get(id), state: "paused", mode: "soft", source: { kind: "tui" } } } : { type: "busy" }])) }),
-        messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === parent ? [...messages] : [] }),
+        messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === parent ? [...messages] : childMessages.get(path.id) ?? [] }),
         todo: async () => ({ data: [] }),
         abort: async () => ({ data: true }),
         promptAsync: async ({ path, body }: { path: { id: string }; body: { noReply?: boolean; parts: Part[]; model?: unknown } }) => {
@@ -114,6 +116,11 @@ function rig({ newChildBusy = true } = {}) {
     set: (id: string, wake: "turn" | "queue") => manager.setResultWake(parent, id, wake),
     /** What opencode says before it stops an item a person named. */
     stopping: (id: string) => manager.setResultWake(parent, id, "queue", true),
+    /** A person ends the child's own turn, and opencode stores it there. */
+    endTurnOf: ({ sessionId = "" }: BackgroundTask, text = "Partial words") => {
+      childMessages.set(sessionId, [{ info: { id: `msg_${sessionId}`, sessionID: sessionId, role: "assistant", finish: "tool-calls", ended: "cancel",
+        time: { created: 2_000, completed: 3_000 } }, parts: text ? [{ type: "text", text }] : [] }])
+    },
     refuseOnce: () => { refuse = true },
     /** The model answers the newest notice. */
     answerNotice: () => {
@@ -458,6 +465,62 @@ describe("BackgroundManager result wake", () => {
       r.manager["directChildTurns"].set(task, unsafeTestValue(candidate))
       await r.manager["confirmDirectChildTurn"](task, sessionId, unsafeTestValue(candidate))
       expectFresh(before)
+    })
+  })
+
+  describe("a task a person stopped reads cancelled, also when opencode ended its child's turn", () => {
+    test("in its notice, the list and the history, with the text it had", async () => {
+      const r = rig()
+      const task = r.task("bg_1")
+      const attempt = ensureCurrentAttempt(task)
+      r.stopping("bg_1")
+      r.endTurnOf(task)
+      await r.end(task)
+      await r.flush()
+
+      expect(task).toMatchObject({ status: "cancelled", stoppedByPerson: true })
+      expect(attempt.status).toBe("cancelled")
+      expect(r.list()).toMatchObject([{ id: "bg_1", status: "cancelled", wake: "queue" }])
+      expect(r.manager.taskHistory.getByParentSession(r.parent)).toMatchObject([{ id: "bg_1", status: "cancelled" }])
+      expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
+      expect(r.prompts[0]?.text).toMatch(/^status: cancelled$/m)
+      expect(r.prompts[0]?.text).toMatch(/^next: /m)
+      expect(r.prompts[0]?.text).toContain("Partial words")
+    })
+
+    test("a fork that had written nothing did not fail", async () => {
+      const r = rig()
+      const task = r.task("bg_1", { ownMessagesSince: 1_500 })
+      r.endTurnOf(task, "")
+      await r.end(task)
+      expect({ status: task.status, error: task.error }).toEqual({ status: "cancelled", error: undefined })
+    })
+
+    // It is no failure, which would start one.
+    test.each([["another task is at work", {}], ["its result was to start none", { wake: "none" }]] as const)("and starts no turn when %s", async (_when, options) => {
+      const r = rig()
+      const task = r.task("bg_1", options)
+      if (!("wake" in options)) r.task("bg_2")
+      const store = new TaskRunStore()
+      r.manager["taskRunRecovery"].start(task, { owner: { id: crypto.randomUUID(), hostname: "127.0.0.1", port: 1 } })
+      disposals.push(() => store.remove(r.parent, task.runId ?? ""))
+      r.endTurnOf(task)
+      await r.end(task)
+      // Nor after a restart, when only the record is left.
+      expect(store.read(r.parent, task.runId ?? "")?.terminal?.shouldReply).toBe(false)
+      await r.flush()
+      expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
+    })
+
+    test("and a run the child began meanwhile keeps its own status", async () => {
+      const r = rig()
+      const task = r.task("bg_1")
+      r.endTurnOf(task)
+      const ending = r.end(task)
+      Object.assign(task, { runId: crypto.randomUUID(), status: "running" })
+      await ending
+      expect(task.status).toBe("running")
+      expect(task.stoppedByPerson).toBeUndefined()
     })
   })
 

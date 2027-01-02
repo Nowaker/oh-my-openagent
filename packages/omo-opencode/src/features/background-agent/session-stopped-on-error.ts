@@ -69,6 +69,14 @@ export function lastTurnEndedEarly(
   return endedEarly(messages.findLast((message) => message.info?.role === "assistant" && !isCompaction(message))?.info)
 }
 
+/** The same for a task, which knows when a person stopped it, also when the abort in its child names nobody. */
+export function taskEndedEarly(
+  { stoppedByPerson }: { readonly stoppedByPerson?: true },
+  messages: Parameters<typeof lastTurnEndedEarly>[0],
+): EndedEarly | undefined {
+  return lastTurnEndedEarly(messages) ?? (stoppedByPerson && "cancel")
+}
+
 /** What to tell whoever reads the text of a turn that ended early. */
 export function endedEarlyNote(ended: EndedEarly): string {
   const how = ended === "reject" ? "they rejected a permission it asked for or dismissed its question" : "they cancelled it"

@@ -1,6 +1,6 @@
 import type { BackgroundTask } from "../../features/background-agent"
 import { extractErrorMessage } from "../../features/background-agent/error-classifier"
-import { endedEarlyNote, isCompaction, lastTurnEndedEarly } from "../../features/background-agent/session-stopped-on-error"
+import { endedEarlyNote, isCompaction, taskEndedEarly } from "../../features/background-agent/session-stopped-on-error"
 import { consumeNewMessages } from "../../shared/session-cursor"
 import type { BackgroundOutputClient, BackgroundOutputMessagesResult } from "./clients"
 import { extractMessages, getErrorMessage } from "./session-messages"
@@ -68,7 +68,7 @@ Session ID: ${task.sessionId}
   })
 
   // Only the last turn decides: an error the child went on from is not how it ended.
-  const ended = lastTurnEndedEarly(sortedMessages)
+  const ended = taskEndedEarly(task, sortedMessages)
   const note = ended ? `${endedEarlyNote(ended)}\n\n` : ""
   const lastError = sortedMessages.findLast((message) => message.info?.role === "assistant")?.info?.error
   const sessionError = lastError && !ended ? extractErrorMessage(lastError) : undefined

@@ -46,8 +46,9 @@ function monitor(input: {
   readonly messages: (limit: unknown) => unknown[]
   readonly syncPollTimeoutMs?: number
   readonly cancelTask?: () => Promise<boolean>
+  readonly settled?: object
 }) {
-  const task = { id: "bg_paused", sessionId: "ses_paused", description: "paused task", agent: "sisyphus-junior", status: "running" }
+  const task = { id: "bg_paused", sessionId: "ses_paused", description: "paused task", agent: "sisyphus-junior", status: "running", ...input.settled }
   return executeUnstableAgentTask(
     args,
     { sessionID: "ses_parent", messageID: "msg_parent", agent: "sisyphus", abort: new AbortController().signal },
@@ -302,6 +303,17 @@ describe("executeUnstableAgentTask with a child that is paused or stopped mid-tu
     expect(output).toContain("ses_paused")
     // Atlas presents finished work as such; this is none.
     expect(await seenByAtlas(output)).toBe(output)
+  })
+
+  test("#given the manager already settled a child a person stopped #when it is monitored #then its partial text comes back, not a failure", async () => {
+    // when
+    const step = { ...TOOL_STEP, info: { ...TOOL_STEP.info, ended: "cancel" } }
+    const output = await monitor({ status: () => ({ type: "idle" }), messages: () => [USER, step], settled: { status: "cancelled", stoppedByPerson: true } })
+
+    // then
+    expect(output).not.toContain("SUPERVISED TASK FAILED")
+    expect(output).toContain(endedEarlyNote("cancel"))
+    expect(output).toContain("Reading the first file")
   })
 
   test("#given a child that finished and quotes the note about a person's end #when it is monitored #then Atlas asks to verify its work", async () => {

@@ -241,14 +241,13 @@ describe("BackgroundManager polling a child session that is paused", () => {
 
     // when
     await poll(manager)
-    const status = task.status
     await manager.shutdown()
 
     // then
-    expect(status).toBe("completed")
+    expect(task.status).toBe("cancelled")
     expect(wakes.map((wake) => noticeField(wake.notification, "status"))).toEqual([
       ...(announcedFirst ? ["paused"] : []),
-      "completed",
+      "cancelled",
     ])
     expect(wakes.at(-1)?.notification).toMatch(/^(?:ended_early|answered|open_todos): /m)
   })
