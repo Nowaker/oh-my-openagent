@@ -4569,15 +4569,24 @@ export class BackgroundManager {
 
     const result = await notice.result
     const fork = task.ownMessagesSince !== undefined
-    if ((fork || task.analysis) && task.status === "completed" && this.enableParentSessionNotifications && !result?.text.trim()) {
-      task.status = "error"
-      task.error = fork
-        ? "The fork ended without an answer of its own: nothing it wrote after the fork point could be read."
-        : "no report: the model ended its turn without one that could be read"
-      if (liveTask.runId === task.runId && liveTask.status === "completed") {
-        liveTask.status = task.status
-        liveTask.error = task.error
+    const settleAs = (end: Pick<BackgroundTask, "status" | "error" | "stoppedByPerson">) => {
+      const isCurrent = liveTask.runId === task.runId && liveTask.status === "completed"
+      for (const ended of isCurrent ? [task, liveTask] : [task]) {
+        Object.assign(ended, end)
+        const attempt = getCurrentAttempt(ended)
+        if (attempt) attempt.status = end.status
       }
+      if (!isCurrent) return
+      const { id, agent, description, status } = liveTask
+      this.taskHistory.record(liveTask.parentSessionId, { id, agent, description, status })
+    }
+    // A task a person stopped is cancelled, also when the engine ended its child's turn and left OMO nothing to cancel.
+    const turnStopped = task.status === "completed" && result?.ended === "cancel"
+    if (turnStopped) settleAs({ status: "cancelled", stoppedByPerson: true })
+    else if ((fork || task.analysis) && task.status === "completed" && this.enableParentSessionNotifications && !result?.text.trim()) {
+      settleAs({ status: "error", error: fork
+        ? "The fork ended without an answer of its own: nothing it wrote after the fork point could be read."
+        : "no report: the model ended its turn without one that could be read" })
     }
     // A fork that ended without its own answer failed, unless it was cancelled.
     const statusText =
@@ -4615,7 +4624,7 @@ export class BackgroundManager {
     if (this.enableParentSessionNotifications) {
       this.taskRunRecovery.terminal(task, {
         notification: buildBackgroundTaskNotificationText({ ...terminal, grouped: false }),
-        shouldReply: this.shouldReplyToParentNotice(task, { noneActive: siblings.active.every(isQueuedByPerson), isFailure: statusText !== "COMPLETED" }),
+        shouldReply: this.shouldReplyToParentNotice(task, { noneActive: siblings.active.every(isQueuedByPerson), isFailure: statusText !== "COMPLETED" && !turnStopped }),
       })
     }
     const grouped = this.taskGroups.collect(task, terminal)

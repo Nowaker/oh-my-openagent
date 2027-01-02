@@ -1,4 +1,4 @@
-import { noticeField } from "@oh-my-opencode/utils/background-notice"
+import { noticeField, noticeJobs } from "@oh-my-opencode/utils/background-notice"
 import { resolveRegisteredAgentName } from "../claude-code-session-state"
 import type { ParentWakeReceipt } from "../running-jobs/types"
 import type { RunWakePart } from "./parent-wake-run-notice"
@@ -139,8 +139,10 @@ export function isFailureParentWake(wake: Pick<PendingParentWake, "shouldReply" 
 
 function isFailureNotice(notification: string): boolean {
   const status = noticeField(notification, "call") === "background_task" ? noticeField(notification, "status") : undefined
-  return status === undefined ? getSystemReminderHeaderLines(notification).some(isBackgroundTaskFailureHeader)
-    : /\b(?:failed|cancelled|interrupted)\b/.test(status)
+  if (status === undefined) return getSystemReminderHeaderLines(notification).some(isBackgroundTaskFailureHeader)
+  // A turn a person ended is no news to them, so it starts one no sooner than an answer does.
+  const ends = noticeJobs(notification).map(({ fields }) => fields.status === "cancelled" && fields.ended_early ? "" : fields.status ?? status)
+  return (ends.length > 0 ? ends : [status]).some((end) => /\b(?:failed|cancelled|interrupted)\b/.test(end))
 }
 
 function isBackgroundTaskFailureHeader(line: string): boolean {

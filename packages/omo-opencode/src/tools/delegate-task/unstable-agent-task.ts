@@ -161,8 +161,14 @@ ${buildTaskMetadataBlock({ sessionId: knownSessionID, backgroundTaskId: taskID, 
     let answered = false
     /** The child's own subagents still run, or one's result is on its way to it: it goes on after this turn. */
     const childGoesOn = () => manager.hasActiveChildTasks?.(sessionID) || manager.hasPendingParentWake?.(sessionID)
+    /** Also by a person: then what it had written comes back, marked as such. */
+    const settled = () => {
+      const { status, stoppedByPerson } = manager.getTask(task.id) ?? task
+      return status === "completed" || stoppedByPerson === true
+    }
     const failure = () => {
       const { status, error } = manager.getTask(task.id) ?? task
+      if (settled()) return undefined
       return status === "interrupt" || status === "error" || status === "cancelled" ? { status, error } : undefined
     }
     const failedText = ({ status, error }: { status: string; error?: string }) => `SUPERVISED TASK FAILED (${status})
@@ -216,7 +222,7 @@ ${taskMetadataBlock()}`
       }
       terminalStatus = failure()
       if (terminalStatus) break
-      if (currentTask?.status === "completed" && !childGoesOn()) {
+      if (settled() && !childGoesOn()) {
         messages = await readAnswer()
         if (messages !== "goes-on") {
           completedDuringMonitoring = true
@@ -295,7 +301,7 @@ ${taskMetadataBlock()}`
     // A child that ended just as the wait did has a result to return. A failure the manager knows of comes before an
     // answer read earlier.
     terminalStatus ??= failure()
-    if (!terminalStatus && !retried() && !childGoesOn() && (answered || manager.getTask(task.id)?.status === "completed")) {
+    if (!terminalStatus && !retried() && !childGoesOn() && (answered || settled())) {
       completedDuringMonitoring = true
     }
 

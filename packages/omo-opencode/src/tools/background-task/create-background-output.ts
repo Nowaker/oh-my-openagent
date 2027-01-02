@@ -220,7 +220,8 @@ export function createBackgroundOutput(
           return didTimeoutWhileActive ? appendTimeoutNote(output, timeoutMs) : output
         }
 
-        if (resolvedTask.status === "completed") {
+        // What a child had written when a person stopped it is worth reading too.
+        if (resolvedTask.status === "completed" || (resolvedTask.stoppedByPerson && resolvedTask.sessionId)) {
           recordBackgroundOutputConsumption(ctx.sessionID, ctx.messageID, resolvedTask.sessionId)
           return await formatTaskResult(resolvedTask, client)
         }
