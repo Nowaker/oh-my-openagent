@@ -51,10 +51,7 @@ type ExecuteSyncDeps = {
   waitLimitMs?: number
 }
 
-type SpawnReservation = {
-  commit: () => number
-  rollback: () => void
-}
+type SpawnReservation = Pick<Awaited<ReturnType<BackgroundManager["reserveSubagentSpawn"]>>, "spawnContext" | "release">
 
 const defaultDeps: ExecuteSyncDeps = {
   createOrGetSession,
@@ -165,10 +162,6 @@ export async function executeSync(
     syncSubagentSessions.add(sessionID)
     handedBackSyncSessions.delete(sessionID)
 
-    if (session.isNew) {
-      spawnReservation?.commit()
-    }
-
     if (fallbackChain && fallbackChain.length > 0) {
       deps.setSessionFallbackChain(sessionID, fallbackChain)
       appliedFallbackChain = true
@@ -217,6 +210,7 @@ export async function executeSync(
         agentToUse: normalizedSubagentType,
         startTime,
         abort: toolContext.abort,
+        ...(spawnReservation ? { rootSessionID: spawnReservation.spawnContext.rootSessionID } : {}),
         leaveRunning: () => {
           handedOff = true
         },
@@ -328,10 +322,8 @@ export async function executeSync(
         ? `The child ${sessionID} stopped before its turn was finished, so this text may be incomplete.\n\n`
         : ""
     return stopped + responseText + "\n\n" + ["<task_metadata>", `session_id: ${sessionID}`, "</task_metadata>"].join("\n")
-  } catch (error) {
-    spawnReservation?.rollback()
-    throw error
   } finally {
+    spawnReservation?.release()
     handoffTimer?.cancel()
     // A child handed to the background keeps running; the background manager cleans up after it.
     if (!handedOff && sessionID && appliedFallbackChain) {

@@ -143,13 +143,11 @@ describe("executeSyncTask - cleanup on error paths", () => {
 
     const { executeSyncTask } = require("./sync-task")
 
-    const commit = mock(() => 1)
-    const rollback = mock(() => {})
+    const release = mock(() => {})
     const reserveSubagentSpawn = mock(async () => ({
       spawnContext: { rootSessionID: "parent-session", parentDepth: 0, childDepth: 1 },
       descendantCount: 1,
-      commit,
-      rollback,
+      release,
     }))
 
     const deps = {
@@ -200,8 +198,7 @@ describe("executeSyncTask - cleanup on error paths", () => {
     //#then
     expect(result).toBe("Failed to create session")
     expect(reserveSubagentSpawn).toHaveBeenCalledWith("parent-session")
-    expect(commit).toHaveBeenCalledTimes(0)
-    expect(rollback).toHaveBeenCalledTimes(1)
+    expect(release).toHaveBeenCalledTimes(1)
   })
 
   test("recovers from MessageAbortedError poll error when result already exists", async () => {
@@ -663,16 +660,14 @@ describe("executeSyncTask - cleanup on error paths", () => {
       metadata: () => {},
     }
 
-    const commit = mock(() => 1)
-    const rollback = mock(() => {})
+    const release = mock(() => {})
 
     const mockExecutorCtx = {
       manager: {
         reserveSubagentSpawn: mock(async () => ({
           spawnContext: { rootSessionID: "parent-session", parentDepth: 0, childDepth: 1 },
           descendantCount: 1,
-          commit,
-          rollback,
+          release,
         })),
       },
       client: mockClient,
@@ -708,8 +703,7 @@ describe("executeSyncTask - cleanup on error paths", () => {
     //#then - should complete and cleanup resources
     expect(result).toContain("Task completed")
     expect(mockExecutorCtx.manager.reserveSubagentSpawn).toHaveBeenCalledWith("parent-session")
-    expect(commit).toHaveBeenCalledTimes(1)
-    expect(rollback).toHaveBeenCalledTimes(0)
+    expect(release).toHaveBeenCalledTimes(1)
     expect(removeTaskCalls.length).toBe(1)
     expect(removeTaskCalls[0]).toBe("sync_ses_test")
     expect(deleteCalls.length).toBe(1)
@@ -746,8 +740,7 @@ describe("executeSyncTask - cleanup on error paths", () => {
         reserveSubagentSpawn: mock(async () => ({
           spawnContext: { rootSessionID: "parent-session", parentDepth: 0, childDepth: 1 },
           descendantCount: 1,
-          commit: mock(() => 1),
-          rollback: mock(() => {}),
+          release: mock(() => {}),
         })),
       },
       client: mockClient,
@@ -817,8 +810,7 @@ describe("executeSyncTask - cleanup on error paths", () => {
         reserveSubagentSpawn: mock(async () => ({
           spawnContext: { rootSessionID: "parent-session", parentDepth: 0, childDepth: 1 },
           descendantCount: 1,
-          commit: mock(() => 1),
-          rollback: mock(() => {}),
+          release: mock(() => {}),
         })),
         adoptForegroundSession: async (input: Record<string, unknown>) => {
           adoptCalls.push(input)
@@ -887,8 +879,7 @@ describe("executeSyncTask - cleanup on error paths", () => {
         reserveSubagentSpawn: mock(async () => ({
           spawnContext: { rootSessionID: "parent-session", parentDepth: 0, childDepth: 1 },
           descendantCount: 1,
-          commit: mock(() => 1),
-          rollback: mock(() => {}),
+          release: mock(() => {}),
         })),
         adoptForegroundSession: mock(async () => ({})),
       },
@@ -1714,16 +1705,14 @@ describe("executeSyncTask - cleanup on error paths", () => {
     const { executeSyncTask } = require("./sync-task")
 
     let reservedDepth: number | undefined
-    const commit = mock(() => 1)
-    const rollback = mock(() => {})
+    const release = mock(() => {})
     const reserveSubagentSpawn = mock(async () => {
       // Return a depth that proves the real manager was consulted
       reservedDepth = 3
       return {
         spawnContext: { rootSessionID: "root", parentDepth: 2, childDepth: 3 },
         descendantCount: 5,
-        commit,
-        rollback,
+        release,
       }
     })
 

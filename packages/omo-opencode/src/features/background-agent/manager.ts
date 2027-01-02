@@ -189,6 +189,7 @@ type ExternalTaskInput = {
   readonly wake?: BackgroundTaskWake
   /** A foreground call's child, for which a restart needs the record that a launched one gets with its session. */
   readonly adopted?: true
+  readonly rootSessionId?: string
 }
 
 type DirectChildTurn = {
@@ -503,8 +504,8 @@ export class BackgroundManager {
   /** Whether a session has a subagent, a result on its way, a command or a monitor of its own, which will prompt it again. */
   private readonly hasOwnWork: (sessionID: string) => boolean
   private observedIncompleteTodosBySession: Map<string, boolean> = new Map()
-  private rootDescendantCounts: Map<string, number>
-  private preStartDescendantReservations: Set<string>
+  /** The root session of each subagent a call is about to start, or waits for in the foreground. */
+  private readonly spawnReservations = new Map<symbol, string>()
   private enableParentSessionNotifications: boolean
   private modelFallbackControllerAccessor?: ModelFallbackControllerAccessor
   private logger: typeof log
@@ -586,8 +587,6 @@ export class BackgroundManager {
     this.onSubagentSessionCreated = options?.onSubagentSessionCreated
     this.onSubagentSessionDeleted = options?.onSubagentSessionDeleted
     this.onShutdown = options?.onShutdown
-    this.rootDescendantCounts = new Map()
-    this.preStartDescendantReservations = new Set()
     this.enableParentSessionNotifications = options?.enableParentSessionNotifications ?? true
     this.modelFallbackControllerAccessor = options?.modelFallbackControllerAccessor
     this.logger = options?.log ?? log
@@ -691,15 +690,17 @@ export class BackgroundManager {
     return spawnContext
   }
 
+  /**
+   * Counts a subagent that is no task yet. Release it once it is one, could not be started, or has ended in the foreground.
+   */
   async reserveSubagentSpawn(parentSessionID: string): Promise<{
     spawnContext: SubagentSpawnContext
     descendantCount: number
-    commit: () => number
-    rollback: () => void
+    release: () => void
   }> {
     const spawnContext = await this.assertCanSpawn(parentSessionID)
     const maxDescendants = getMaxLiveDescendantsPerRoot(this.config)
-    const currentCount = this.rootDescendantCounts.get(spawnContext.rootSessionID) ?? 0
+    const currentCount = this.countLiveDescendants(spawnContext.rootSessionID)
     if (maxDescendants !== 0 && currentCount >= maxDescendants) {
       throw createSubagentDescendantLimitError({
         descendantCount: currentCount,
@@ -708,20 +709,14 @@ export class BackgroundManager {
         rootSessionID: spawnContext.rootSessionID,
       })
     }
-    const descendantCount = this.registerRootDescendant(spawnContext.rootSessionID)
-    let settled = false
+    const reservation = Symbol(spawnContext.rootSessionID)
+    this.spawnReservations.set(reservation, spawnContext.rootSessionID)
 
     return {
       spawnContext,
-      descendantCount,
-      commit: () => {
-        settled = true
-        return descendantCount
-      },
-      rollback: () => {
-        if (settled) return
-        settled = true
-        this.unregisterRootDescendant(spawnContext.rootSessionID)
+      descendantCount: currentCount + 1,
+      release: () => {
+        this.spawnReservations.delete(reservation)
       },
     }
   }
@@ -741,40 +736,15 @@ export class BackgroundManager {
     this.concurrencyManager.release(model)
   }
 
-  private registerRootDescendant(rootSessionID: string): number {
-    const nextCount = (this.rootDescendantCounts.get(rootSessionID) ?? 0) + 1
-    this.rootDescendantCounts.set(rootSessionID, nextCount)
-    return nextCount
-  }
-
-  private unregisterRootDescendant(rootSessionID: string): void {
-    const currentCount = this.rootDescendantCounts.get(rootSessionID) ?? 0
-    if (currentCount <= 1) {
-      this.rootDescendantCounts.delete(rootSessionID)
-      return
-    }
-
-    this.rootDescendantCounts.set(rootSessionID, currentCount - 1)
-  }
-
-  private markPreStartDescendantReservation(task: BackgroundTask): void {
-    this.preStartDescendantReservations.add(task.id)
-  }
-
-  private settlePreStartDescendantReservation(task: BackgroundTask): void {
-    this.preStartDescendantReservations.delete(task.id)
-  }
-
-  private rollbackPreStartDescendantReservation(task: BackgroundTask): void {
-    if (!this.preStartDescendantReservations.delete(task.id)) {
-      return
-    }
-
-    if (!task.rootSessionId) {
-      return
-    }
-
-    this.unregisterRootDescendant(task.rootSessionId)
+  /**
+   * The subagents under this root that run or wait to start, with those a call is about to start or waits for. A waiting
+   * continuation is not among them: its child has ended.
+   */
+  private countLiveDescendants(rootSessionID: string): number {
+    const reserved = [...this.spawnReservations.values()].filter((root) => root === rootSessionID)
+    const tasks = [...this.tasks.values()].filter((task) => task.rootSessionId === rootSessionID &&
+      (task.status === "running" || (task.status === "pending" && !task.pendingResume)))
+    return reserved.length + tasks.length
   }
 
   private addTask(task: BackgroundTask): void {
@@ -1068,8 +1038,7 @@ export class BackgroundManager {
         })
       }
 
-      spawnReservation.commit()
-      this.markPreStartDescendantReservation(task)
+      spawnReservation.release()
 
       // Signal CLI run mode that background tasks are active
       this.updateBackgroundTaskMarker(input.parentSessionId)
@@ -1079,7 +1048,7 @@ export class BackgroundManager {
 
       return { ...task }
     } catch (error) {
-      spawnReservation.rollback()
+      spawnReservation.release()
       throw error
     }
   }
@@ -1102,7 +1071,6 @@ export class BackgroundManager {
         } catch (error) {
           if (this.shutdownTriggered) return
           if (item.task.status === "cancelled" || item.task.status === "error" || item.task.status === "interrupt") {
-            this.rollbackPreStartDescendantReservation(item.task)
             continue
           }
           throw error
@@ -1125,7 +1093,6 @@ export class BackgroundManager {
           return
         }
         if (item.task.status === "cancelled" || item.task.status === "error" || item.task.status === "interrupt") {
-          this.rollbackPreStartDescendantReservation(item.task)
           this.concurrencyManager.release(key)
           continue
         }
@@ -1135,7 +1102,6 @@ export class BackgroundManager {
           await this.startTask(item)
         } catch (error) {
           log("[background-agent] Error starting task:", error)
-          this.rollbackPreStartDescendantReservation(item.task)
 
           // Mark task as error so the parent polling loop detects the failure
           // instead of leaving it in a zombie "running" state with no prompt sent
@@ -1287,7 +1253,6 @@ export class BackgroundManager {
     }
 
     await input.onSessionCreated?.(sessionID)
-    this.settlePreStartDescendantReservation(task)
     subagentSessions.add(sessionID)
     setSessionAgent(sessionID, input.agent)
 
@@ -1296,9 +1261,6 @@ export class BackgroundManager {
       clearSessionAgent(sessionID)
       await this.abortSessionWithLogging(sessionID, "cancelled during launch setup")
       subagentSessions.delete(sessionID)
-      if (task.rootSessionId) {
-        this.unregisterRootDescendant(task.rootSessionId)
-      }
       this.concurrencyManager.release(concurrencyKey)
       return
     }
@@ -1309,9 +1271,6 @@ export class BackgroundManager {
       clearSessionAgent(sessionID)
       await this.abortSessionWithLogging(sessionID, "stale attempt binding cleanup")
       subagentSessions.delete(sessionID)
-      if (task.rootSessionId) {
-        this.unregisterRootDescendant(task.rootSessionId)
-      }
       this.concurrencyManager.release(concurrencyKey)
       return
     }
@@ -1543,9 +1502,6 @@ export class BackgroundManager {
             existingTask.status = "interrupt"
             existingTask.error = terminalError
             existingTask.completedAt = new Date()
-          }
-          if (existingTask.rootSessionId) {
-            this.unregisterRootDescendant(existingTask.rootSessionId)
           }
           if (existingTask.concurrencyKey) {
             this.concurrencyManager.release(existingTask.concurrencyKey)
@@ -1900,6 +1856,7 @@ export class BackgroundManager {
       id: input.taskId,
       runId: crypto.randomUUID(),
       sessionId: input.sessionId,
+      rootSessionId: input.rootSessionId,
       parentSessionId: input.parentSessionId,
       parentMessageId: "",
       description: input.description,
@@ -1967,6 +1924,8 @@ export class BackgroundManager {
     wake: BackgroundTaskWake
     startedAt: Date
     heldSlot?: string
+    /** Set for a child the call created, which counts among its root's live subagents from here on. */
+    rootSessionId?: string
   }): Promise<BackgroundTask> {
     using ownerWork = this.reserveOwnerWork?.()
     if (!this.taskRecovery.owns(input.sessionId)) throw new TaskRecoveryError(input.sessionId, "ownership changed")
@@ -2408,7 +2367,6 @@ export class BackgroundManager {
       this.concurrencyManager.release(task.concurrencyKey)
       task.concurrencyKey = undefined
     }
-    if (task.rootSessionId) this.unregisterRootDescendant(task.rootSessionId)
     for (const timers of [this.completionTimers, this.idleDeferralTimers]) {
       clearTimeout(timers.get(task.id))
       timers.delete(task.id)
@@ -2624,9 +2582,6 @@ export class BackgroundManager {
           startedAt: existingTask.startedAt,
           completedAt: existingTask.completedAt,
         })
-        if (existingTask.rootSessionId) {
-          this.unregisterRootDescendant(existingTask.rootSessionId)
-        }
 
         // Release concurrency on error to prevent slot leaks
         if (existingTask.concurrencyKey) {
@@ -2931,7 +2886,6 @@ export class BackgroundManager {
     task.progress = { toolCalls: 0, lastUpdate: new Date() }
     this.clearSessionOutputObserved(sessionID)
     this.clearSessionTodoObservation(sessionID)
-    if (task.rootSessionId) this.registerRootDescendant(task.rootSessionId)
     subagentSessions.add(sessionID)
     setSessionAgent(sessionID, task.agent)
     const pending = this.pendingByParent.get(task.parentSessionId) ?? new Set<string>()
@@ -3334,7 +3288,6 @@ export class BackgroundManager {
         this.clearTaskHistoryWhenParentTasksGone(parentSessionID)
       }
 
-      this.rootDescendantCounts.delete(sessionID)
       clearDelegatedChildSessionBootstrap(sessionID)
       clearSessionAgent(sessionID)
       SessionCategoryRegistry.remove(sessionID)
@@ -3440,10 +3393,6 @@ export class BackgroundManager {
       task.completedAt = new Date()
     }
 
-    // A continuation that still waits is not counted.
-    if (!wasPending && task.rootSessionId) {
-      this.unregisterRootDescendant(task.rootSessionId)
-    }
     this.taskHistory.record(task.parentSessionId, {
       id: task.id,
       sessionID: task.sessionId,
@@ -3629,9 +3578,6 @@ export class BackgroundManager {
       task.status = "error"
       task.error = errorMsg
       task.completedAt = new Date()
-    }
-    if (task.rootSessionId) {
-      this.unregisterRootDescendant(task.rootSessionId)
     }
     this.taskHistory.record(task.parentSessionId, {
       id: task.id,
@@ -4143,7 +4089,6 @@ export class BackgroundManager {
           }
         }
       }
-      this.rollbackPreStartDescendantReservation(task)
       this.concurrencyManager.cancelWaiter(rawKey, taskId)
       log("[background-agent] Cancelled pending task:", { taskId, key })
     }
@@ -4165,9 +4110,6 @@ export class BackgroundManager {
     // A cancelled task takes no more runs: an answer to a prompt it was waiting on must not start one.
     this.directPrompts.delete(task)
     this.directChildTurns.delete(task)
-    if (wasRunning && task.rootSessionId) {
-      this.unregisterRootDescendant(task.rootSessionId)
-    }
     this.taskHistory.record(task.parentSessionId, {
       id: task.id,
       sessionID: task.sessionId,
@@ -4484,9 +4426,6 @@ export class BackgroundManager {
         completedAt: task.completedAt,
       })
 
-      if (task.rootSessionId) {
-        this.unregisterRootDescendant(task.rootSessionId)
-      }
 
       removeTaskToastTracking(task.id)
 
@@ -4951,9 +4890,6 @@ export class BackgroundManager {
         task.status = "error"
         task.error = errorMessage
         task.completedAt = new Date()
-        if (!wasPending && task.rootSessionId) {
-          this.unregisterRootDescendant(task.rootSessionId)
-        }
         this.taskHistory.record(task.parentSessionId, {
           id: task.id,
           sessionID: task.sessionId,
@@ -5031,9 +4967,6 @@ export class BackgroundManager {
       task.status = "error"
       task.error = errorMessage
       task.completedAt = new Date()
-    }
-    if (task.rootSessionId) {
-      this.unregisterRootDescendant(task.rootSessionId)
     }
     this.taskHistory.record(task.parentSessionId, {
       id: task.id,
@@ -5489,7 +5422,7 @@ export class BackgroundManager {
     this.pendingNotifications.clear()
     this.pendingByParent.clear()
     this.notificationQueueByParent.clear()
-    this.rootDescendantCounts.clear()
+    this.spawnReservations.clear()
     this.queuesByKey.clear()
     this.processingKeys.clear()
     this.taskHistory.clearAll()

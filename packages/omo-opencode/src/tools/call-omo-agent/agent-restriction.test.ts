@@ -40,8 +40,7 @@ function createBackgroundManager() {
         Promise.resolve({
           spawnContext: { rootSessionID: "root", parentDepth: 0, childDepth: 1 },
           descendantCount: 1,
-          commit: mock(() => undefined),
-          rollback: mock(() => undefined),
+          release: mock(() => undefined),
         }),
       ),
     },

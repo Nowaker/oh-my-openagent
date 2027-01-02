@@ -32,6 +32,7 @@ type SyncTaskRunnerInput = {
   /** A fork child's copied message count; only messages after it are the child's. */
   readonly anchorMessageCount?: number
   readonly spawnDepth: number
+  readonly rootSessionID: string
   readonly taskId: string
   readonly startTime: Date
   readonly syncPollTimeoutMs: number | undefined
@@ -197,6 +198,7 @@ export async function runSyncTaskLoop(input: SyncTaskRunnerInput): Promise<strin
         silent: pollError === SYNC_POLL_SILENT,
         abort: ctx.abort,
         leaveRunning: input.onHandedOff,
+        rootSessionID: input.rootSessionID,
         ...(input.heldSlot !== undefined ? { heldSlot: input.heldSlot } : {}),
       })
       input.onSlotHandedOver?.()

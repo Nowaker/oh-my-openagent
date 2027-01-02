@@ -954,21 +954,24 @@ describe("executeSync", () => {
     expect(deps.processMessages).toHaveBeenCalledTimes(1)
   })
 
-  test("commits reserved descendant quota after creating a new sync session", async () => {
+  test("holds the reserved place of a new child until the call ends", async () => {
     //#given
     const { executeSync } = require("./sync-executor")
 
     const deps = {
       createOrGetSession: mock(async () => ({ sessionID: "ses-test-789", isNew: true })),
       waitForCompletion: mock(async () => {}),
-      processMessages: mock(async () => "agent response"),
+      processMessages: mock(async () => {
+        expect(spawnReservation.release).toHaveBeenCalledTimes(0)
+        return "agent response"
+      }),
       setSessionFallbackChain: mock(() => {}),
       clearSessionFallbackChain: mock(() => {}),
     }
 
     const spawnReservation = {
-      commit: mock(() => 1),
-      rollback: mock(() => {}),
+      spawnContext: { rootSessionID: "parent-session", parentDepth: 0, childDepth: 1 },
+      release: mock(() => {}),
     }
 
     const args = {
@@ -998,8 +1001,7 @@ describe("executeSync", () => {
     await executeSync(args, toolContext, unsafeTestValue(ctx), deps, undefined, spawnReservation)
 
     //#then
-    expect(spawnReservation.commit).toHaveBeenCalledTimes(1)
-    expect(spawnReservation.rollback).toHaveBeenCalledTimes(0)
+    expect(spawnReservation.release).toHaveBeenCalledTimes(1)
   })
 
   test("strips legacy ZWSP-prefixed agent names from persisted sync prompt body (GH-3259)", async () => {
