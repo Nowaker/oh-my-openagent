@@ -3,13 +3,14 @@ import type { CompactionAgentConfigCheckpoint } from "../../shared/compaction-ag
 import { log } from "../../shared/logger"
 import { normalizeSDKResponse } from "../../shared/normalize-sdk-response"
 import { normalizePromptTools } from "../../shared/prompt-tools"
-import { scanSessionMessagePages } from "../../shared/recent-session-messages"
+import { messageResponseHeader, scanSessionMessagePages } from "../../shared/recent-session-messages"
 import { getSessionModel } from "../../shared/session-model-state"
 import { getSessionTools } from "../../shared/session-tools-store"
 import { isCompactionAgent } from "./session-id"
 import { resolveValidatedModel } from "./validated-model"
 
 type SessionMessage = {
+  parts?: unknown[]
   info?: {
     id?: string
     agent?: string
@@ -26,7 +27,7 @@ type SessionMessage = {
 type ResolverContext = {
   client: {
     session: {
-      messages: (input: { path: { id: string }; query?: { limit?: number } }) => Promise<unknown>
+      messages: (input: { path: { id: string }; query?: { limit?: number; parts?: false } }) => Promise<unknown>
     }
   }
   directory: string
@@ -35,6 +36,7 @@ type ResolverContext = {
 export async function resolveSessionPromptConfig(
   ctx: ResolverContext,
   sessionID: string,
+  caller = "capture",
 ): Promise<CompactionAgentConfigCheckpoint> {
   const storedModel = getSessionModel(sessionID)
   const initialConfig: CompactionAgentConfigCheckpoint = {
@@ -42,11 +44,31 @@ export async function resolveSessionPromptConfig(
     tools: getSessionTools(sessionID),
   }
   let promptConfig = { ...initialConfig }
+  let pages = 0
+  let bytes = 0
+  let unmeasuredPages = 0
+  let stopReason = "error"
 
   try {
-    await scanSessionMessagePages<SessionMessage>(
+    stopReason = await scanSessionMessagePages<SessionMessage>(
       ctx.client,
-      { sessionID, caller: "resolveSessionPromptConfig" },
+      {
+        sessionID,
+        caller: "resolveSessionPromptConfig",
+        parts: false,
+        onResponse: (response) => {
+          pages++
+          const length = messageResponseHeader(response, "content-length")
+          if (length !== undefined && /^\d+$/.test(length)) bytes += Number(length)
+          else {
+            const page = normalizeSDKResponse(response, [] as SessionMessage[])
+            // Some in-process responses have no length. Don't re-encode old engines' full parts to measure them.
+            if (page.every((message) => Array.isArray(message.parts) && message.parts.length === 0)) {
+              bytes += Buffer.byteLength(JSON.stringify(page))
+            } else unmeasuredPages++
+          }
+        },
+      },
       (recent, { firstPage }) => {
         if (firstPage) promptConfig = { ...initialConfig }
         fillPromptConfig(promptConfig, recent)
@@ -60,6 +82,13 @@ export async function resolveSessionPromptConfig(
       error: String(error),
     })
     throw error
+  } finally {
+    log("[compaction-context-injector] Prompt config lookup", {
+      sessionID, caller, pages, stopReason,
+      responseBytes: unmeasuredPages === 0 ? bytes : undefined,
+      unmeasuredPages,
+      missingFields: [!promptConfig.agent && "agent", !promptConfig.model && !storedModel && "model", !promptConfig.tools && "tools"].filter(Boolean),
+    })
   }
 
   if (!promptConfig.model && storedModel) {
@@ -90,7 +119,7 @@ export async function resolveLatestSessionPromptConfig(
   sessionID: string,
 ): Promise<CompactionAgentConfigCheckpoint> {
   try {
-    const response = await ctx.client.session.messages({ path: { id: sessionID }, query: { limit: 1 } })
+    const response = await ctx.client.session.messages({ path: { id: sessionID }, query: { limit: 1, parts: false } })
     const messages = normalizeSDKResponse(response, [] as SessionMessage[], {
       preferResponseOnMissingData: true,
     })

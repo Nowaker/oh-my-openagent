@@ -1,0 +1,5 @@
+# Compaction looks up message info without loading parts
+
+The compaction context injector selects the latest usable agent, model and explicit tools override from message info. Its paged lookup, compatibility fallback and most recent message check now request `parts=false`. An older OpenCode can ignore the option and return parts as before. The field selection and scan stop rules are unchanged, so an old explicit override still wins over newer messages that omit it. Capture, automatic continuation and the completion event do not share a cache.
+
+On an isolated OpenCode HTTP server, the real compaction capture handler made two info-only requests to find an explicit denial on row 51 and issued zero part-table queries. On a separate copy of a 2,263-message session, the same 19 HTTP pages fell from 44.0 MB to 1.95 MB. The new lookup log gives the caller, pages, response bytes when measurable, stop reason and missing fields. It does not re-serialize a legacy response full of parts simply to calculate its length.

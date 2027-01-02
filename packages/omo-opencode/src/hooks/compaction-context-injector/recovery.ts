@@ -46,7 +46,7 @@ export function createRecoveryLogic(
 
     let currentPromptConfig: Awaited<ReturnType<typeof resolveSessionPromptConfig>>
     try {
-      currentPromptConfig = await resolveSessionPromptConfig(ctx, sessionID)
+      currentPromptConfig = await resolveSessionPromptConfig(ctx, sessionID, reason)
     } catch (error) {
       if (!(error instanceof Error)) throw error
       return false

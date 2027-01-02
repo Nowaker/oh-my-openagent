@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test"
+import { createOpencodeClient } from "@opencode-ai/sdk"
 
 import { _resetForTesting } from "../../features/claude-code-session-state"
 import { clearSessionModel, setSessionModel } from "../../shared/session-model-state"
@@ -38,6 +39,28 @@ describe("session prompt config resolver", () => {
     _resetForTesting()
     clearSessionModel(sessionID)
     clearSessionTools()
+  })
+
+  it.each([false, true])("sends parts=false through the SDK and preserves a legacy override (engine omits parts: %s)", async (omitParts) => {
+    const urls: URL[] = []
+    const client = createOpencodeClient({
+      baseUrl: "http://127.0.0.1:1234",
+      fetch: async (request) => {
+        const url = new URL(request.url)
+        urls.push(url)
+        const older = url.searchParams.has("before")
+        const info = older ? { tools: { bash: false } } : { agent: "plan", providerID: "openai", modelID: "gpt-5" }
+        return Response.json([{ info, parts: omitParts ? [] : [{ type: "text", text: "legacy payload" }] }], {
+          headers: older ? {} : { "x-next-cursor": "older" },
+        })
+      },
+    })
+
+    expect(await resolveSessionPromptConfig({ client, directory: "/tmp/test" }, sessionID)).toEqual({
+      agent: "plan", model: { providerID: "openai", modelID: "gpt-5" }, tools: { bash: false },
+    })
+    expect(urls.map((url) => [url.pathname, url.searchParams.get("parts"), url.searchParams.get("before")]))
+      .toEqual([[`/session/${sessionID}/message`, "false", null], [`/session/${sessionID}/message`, "false", "older"]])
   })
 
   it("prefers the latest non-compaction model over poisoned session state", async () => {
@@ -124,7 +147,7 @@ describe("session prompt config resolver", () => {
     expect(await resolveSessionPromptConfig(ctx, sessionID)).toEqual({
       agent: "sisyphus", model: { providerID: "openai", modelID: "gpt-5" }, tools: { bash: true },
     })
-    expect(requests).toEqual([{ limit: 50 }, { limit: 50, before: "msg_750" }])
+    expect(requests).toEqual([{ limit: 50, parts: false }, { limit: 50, before: "msg_750", parts: false }])
 
     requests.length = 0
     includeMetadata = false
@@ -132,7 +155,7 @@ describe("session prompt config resolver", () => {
     expect(await resolveSessionPromptConfig(ctx, sessionID)).toEqual({
       agent: undefined, tools: undefined, model: { providerID: "openai", modelID: "cached" },
     })
-    expect(requests.slice(10)).toEqual([{ limit: 200, before: "msg_300" }, { limit: 200, before: "msg_100" }])
+    expect(requests.slice(10)).toEqual([{ limit: 200, before: "msg_300", parts: false }, { limit: 200, before: "msg_100", parts: false }])
   })
 
   it("keeps the newest route and finds a tool denial beyond row 500 after an anchor is deleted", async () => {
@@ -155,8 +178,8 @@ describe("session prompt config resolver", () => {
     expect(await resolveSessionPromptConfig({ client: { session: { messages } }, directory: "/tmp/test" }, sessionID))
       .toEqual({ agent: "plan", model: { providerID: "openai", modelID: "gpt-5" }, tools: { bash: false } })
     expect(requests).toHaveLength(11)
-    expect(requests[1]).toEqual({ before: "cursor-550", limit: 50 })
-    expect(requests[10]).toEqual({ before: "cursor-100", limit: 200 })
+    expect(requests[1]).toEqual({ before: "cursor-550", limit: 50, parts: false })
+    expect(requests[10]).toEqual({ before: "cursor-100", limit: 200, parts: false })
   })
 
   it("tries the full read once and fails closed if a cursor repeats and the full read fails", async () => {
@@ -180,7 +203,7 @@ describe("session prompt config resolver", () => {
     const requests: Array<{ before?: string; limit?: number } | undefined> = []
     const messages = async ({ query }: { query?: NonNullable<(typeof requests)[number]> }) => {
       requests.push(query)
-      if (!query) return { data: rows }
+      if (!query?.limit) return { data: rows }
       const headers = new Headers({ "x-total-count": "51" })
       if (query.before === "older") return { data: rows.slice(0, 1), response: { headers } }
       if (hasLink) headers.set("link", '<http://localhost/messages?before=older>; rel="next"')
@@ -188,7 +211,7 @@ describe("session prompt config resolver", () => {
     }
     expect(await resolveSessionPromptConfig({ client: { session: { messages } }, directory: "/tmp/test" }, sessionID))
       .toEqual({ agent: "plan", model: { providerID: "openai", modelID: "gpt-5" }, tools: { bash: false } })
-    expect(requests).toEqual([{ limit: 50 }, hasLink ? { limit: 50, before: "older" } : undefined])
+    expect(requests).toEqual([{ limit: 50, parts: false }, hasLink ? { limit: 50, before: "older", parts: false } : { parts: false }])
   })
 
   it("omits a compaction model from the latest prompt config", async () => {

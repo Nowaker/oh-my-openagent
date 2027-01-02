@@ -84,7 +84,8 @@ describe("createCompactionContextInjector", () => {
       expect(promptAsync).not.toHaveBeenCalled()
       expect(getSessionTools(sessionID)).toEqual({ bash: false })
       expect(messages.mock.calls).toEqual([
-        [{ path: { id: sessionID }, query: { limit: 50 } }], [{ path: { id: sessionID } }],
+        [{ path: { id: sessionID }, query: { limit: 50, parts: false } }],
+        [{ path: { id: sessionID }, query: { parts: false } }],
       ])
 
       await injector.capture(sessionID)

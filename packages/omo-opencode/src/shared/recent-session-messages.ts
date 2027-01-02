@@ -7,12 +7,12 @@ export const SESSION_MESSAGE_PAGE_SIZE = 50
 const LOOKUP_PAGES = 10
 const DEEP_PAGE_SIZE = 200
 
-type MessageQuery = { directory?: string; limit?: number; before?: string; after?: string; order?: "asc" }
+type MessageQuery = { directory?: string; limit?: number; before?: string; after?: string; order?: "asc"; parts?: false }
 type SessionMessagesClient = {
   session: { messages: (input: { path: { id: string }; query?: MessageQuery }) => Promise<unknown> }
 }
 type MessageRow = { info?: { id?: string } }
-type ScanInput = { sessionID: string; directory?: string; caller: string; oldestFirst?: boolean }
+type ScanInput = { sessionID: string; directory?: string; caller: string; oldestFirst?: boolean; parts?: false; onResponse?: (response: unknown) => void }
 type PageState = { atEnd: boolean; afterBudget: boolean; firstPage: boolean }
 type PageVisitor<T> = (page: T[], state: PageState) => "stop" | "limit" | void
 
@@ -45,10 +45,14 @@ export async function scanSessionMessagePages<T extends MessageRow>(
   const seenCursors = new Set<string>()
   const seenBoundaries = new Set<string>()
   const path = { id: input.sessionID }
-  const directory = input.directory === undefined ? {} : { directory: input.directory }
+  const query = {
+    ...(input.directory === undefined ? {} : { directory: input.directory }),
+    ...(input.parts === false ? { parts: false as const } : {}),
+  }
   async function readFullHistory(reason: string): Promise<"end"> {
     log(`[${input.caller}] Falling back to full session history`, { sessionID: input.sessionID, reason })
-    const response = await client.session.messages({ path, ...(input.directory !== undefined && { query: { directory: input.directory } }) })
+    const response = await client.session.messages({ path, ...(Object.keys(query).length > 0 && { query }) })
+    input.onResponse?.(response)
     if (!isPage(response)) throw new Error(`Reading full session history failed: ${reason}`, { cause: response })
     visit(normalizeSDKResponse(response, [] as T[]), { atEnd: true, afterBudget: false, firstPage: true })
     return "end"
@@ -63,7 +67,7 @@ export async function scanSessionMessagePages<T extends MessageRow>(
     try {
       response = await client.session.messages({
         path,
-        query: { ...directory, limit,
+        query: { ...query, limit,
           ...(cursor !== undefined ? { [direction]: cursor } : input.oldestFirst ? { order: "asc" } : {}),
         },
       })
@@ -71,6 +75,7 @@ export async function scanSessionMessagePages<T extends MessageRow>(
       if (!(error instanceof Error)) throw error
       return readFullHistory(String(error))
     }
+    input.onResponse?.(response)
     if (!isPage(response)) {
       return readFullHistory(`Reading messages ${cursor === undefined ? `for ${input.sessionID}` : `${direction} ${cursor}`} failed`)
     }
