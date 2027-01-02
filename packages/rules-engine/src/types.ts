@@ -19,6 +19,8 @@ export interface RuleFileCandidate {
   readonly relativePath: string
   readonly source: RuleSource
   readonly isSingleFile?: boolean
+  /** The project that holds the rule, which its patterns are relative to. Absent for a user rule: its patterns are relative to the target's project. */
+  readonly projectRoot?: string
 }
 
 export type RuleSource =

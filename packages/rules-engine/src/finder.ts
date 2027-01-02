@@ -9,6 +9,7 @@ import {
   USER_RULE_DIR,
 } from "./constants"
 import { sortCandidates } from "./ordering"
+import { findProjectRoot, findRepositoryRoot } from "./project-root"
 import { findRuleFilesRecursive, safeRealpathSync } from "./scanner"
 import type { DirectoryScanEntry, FindRuleFilesOptions, RuleFileCandidate, RuleScanCache, RuleSource } from "./types"
 
@@ -42,19 +43,22 @@ export function findRuleFiles(
   const candidates: RuleFileCandidate[] = []
   const seenRealPaths = new Set<string>()
   addProjectRuleCandidates(effectiveProjectRoot, startDir, candidates, seenRealPaths, cache)
-  addProjectSingleFileCandidates(effectiveProjectRoot, candidates, seenRealPaths)
+  for (const root of new Set([projectRoot ?? effectiveProjectRoot, effectiveProjectRoot])) {
+    addProjectSingleFileCandidates(root, effectiveProjectRoot, candidates, seenRealPaths)
+  }
   addUserRuleCandidates(homeDir || userHomeDir(), skipClaudeUserRules, candidates, seenRealPaths, cache)
   const sorted = sortCandidates(candidates)
   cache?.set(cacheKey, sorted)
   return sorted
 }
 
+/** A package inside a repository also follows the repository's rules, so the walk goes on to the repository's root. */
 function resolveEffectiveProjectRoot(
   projectRoot: string | null,
   workspaceDirectory: string | undefined,
   startDir: string,
 ): string {
-  if (projectRoot) return projectRoot
+  if (projectRoot) return findRepositoryRoot(projectRoot) ?? projectRoot
   if (!workspaceDirectory) return startDir
   const workspaceRoot = resolve(workspaceDirectory)
   return isSameOrChildPath(startDir, workspaceRoot) ? workspaceRoot : startDir
@@ -71,6 +75,7 @@ function addProjectRuleCandidates(
   let currentDir = startDir
   let distance = 0
   while (true) {
+    const ruleProjectRoot = findProjectRoot(currentDir) ?? projectRoot
     for (const [parent, subdir] of PROJECT_RULE_SUBDIRS) {
       const source = `${parent}/${subdir}` as RuleSource
       const ruleDir = join(currentDir, parent, subdir)
@@ -85,6 +90,7 @@ function addProjectRuleCandidates(
           isGlobal: false,
           distance,
           relativePath: normalizePath(relative(projectRoot, entry.path)),
+          projectRoot: ruleProjectRoot,
         })
       }
     }
@@ -98,6 +104,7 @@ function addProjectRuleCandidates(
 
 function addProjectSingleFileCandidates(
   projectRoot: string,
+  effectiveProjectRoot: string,
   candidates: RuleFileCandidate[],
   seenRealPaths: Set<string>,
 ): void {
@@ -114,7 +121,8 @@ function addProjectSingleFileCandidates(
       isGlobal: false,
       distance: 0,
       isSingleFile: true,
-      relativePath: normalizePath(ruleFile),
+      relativePath: normalizePath(relative(effectiveProjectRoot, filePath)),
+      projectRoot,
     })
   }
 }
@@ -153,11 +161,13 @@ function scanDirectoryWithCache(
   cache: RuleScanCache | undefined,
   boundaryRealPath?: string,
 ): readonly DirectoryScanEntry[] {
-  const cached = cache?.getDirScan(dir)
+  // What a scan keeps depends on the boundary, so a scan under one must not answer for another.
+  const cacheKey = boundaryRealPath === undefined ? dir : `${boundaryRealPath}\0${dir}`
+  const cached = cache?.getDirScan(cacheKey)
   if (cached) return cached
   const entries: DirectoryScanEntry[] = []
   findRuleFilesRecursive(dir, entries, new Set<string>(), boundaryRealPath)
-  cache?.setDirScan(dir, entries)
+  cache?.setDirScan(cacheKey, entries)
   return entries
 }
 

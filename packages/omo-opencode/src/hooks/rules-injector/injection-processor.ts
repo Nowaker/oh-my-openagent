@@ -95,7 +95,7 @@ export function createRuleInjectionProcessor(deps: CreateRuleInjectionProcessorD
         const matchReason = getRuleMatchReason({
           matchDecisionCache,
           isSingleFile: candidate.isSingleFile,
-          projectRoot,
+          projectRoot: candidate.projectRoot ?? projectRoot,
           resolved,
           realPath: candidate.realPath,
           statFingerprint,

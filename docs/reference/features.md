@@ -1220,7 +1220,8 @@ Supports:
 - `.md` and `.mdc` files
 - `globs` field for pattern matching
 - `alwaysApply: true` for unconditional rules
-- Walks upward from file to project root, plus `~/.claude/rules/`
+- Walks upward from the file to the root of its Git repository, over any packages in between, plus `~/.claude/rules/`. Without a repository the walk ends at the nearest project root, such as a folder with a `package.json`
+- Patterns are relative to the project that holds the rule: a package's rules to the package, the repository's to the repository
 
 ## Claude Code Compatibility
 

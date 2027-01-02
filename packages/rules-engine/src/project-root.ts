@@ -1,20 +1,33 @@
 import { existsSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { PROJECT_MARKERS } from "./constants"
+import { PROJECT_MARKERS, REPOSITORY_MARKERS } from "./constants"
 
-const projectRootCache = new Map<string, string | null>()
+type RootCache = Map<string, string | null>
+
+const projectRootCache: RootCache = new Map()
+const repositoryRootCache: RootCache = new Map()
 
 export function clearProjectRootCache(): void {
   projectRootCache.clear()
+  repositoryRootCache.clear()
 }
 
 export function findProjectRoot(startPath: string): string | null {
-  const cached = projectRootCache.get(startPath)
+  return findMarkedAncestor(startPath, PROJECT_MARKERS, projectRootCache)
+}
+
+/** The Git checkout a path is in, over any packages in between. A worktree, submodule or nested repository is one of its own. */
+export function findRepositoryRoot(startPath: string): string | null {
+  return findMarkedAncestor(startPath, REPOSITORY_MARKERS, repositoryRootCache)
+}
+
+function findMarkedAncestor(startPath: string, markers: readonly string[], cache: RootCache): string | null {
+  const cached = cache.get(startPath)
   if (cached !== undefined) return cached
   const startDir = resolveStartDir(startPath)
-  const cachedStartDir = projectRootCache.get(startDir)
+  const cachedStartDir = cache.get(startDir)
   if (cachedStartDir !== undefined) {
-    projectRootCache.set(startPath, cachedStartDir)
+    cache.set(startPath, cachedStartDir)
     return cachedStartDir
   }
 
@@ -22,13 +35,13 @@ export function findProjectRoot(startPath: string): string | null {
   let current = startDir
   let resolved: string | null = null
   while (true) {
-    const cachedAncestor = projectRootCache.get(current)
+    const cachedAncestor = cache.get(current)
     if (cachedAncestor !== undefined) {
       resolved = cachedAncestor
       break
     }
     visited.push(current)
-    if (hasProjectMarker(current)) {
+    if (markers.some((marker) => existsSync(join(current, marker)))) {
       resolved = current
       break
     }
@@ -37,8 +50,8 @@ export function findProjectRoot(startPath: string): string | null {
     current = parent
   }
 
-  for (const directory of visited) projectRootCache.set(directory, resolved)
-  projectRootCache.set(startPath, resolved)
+  for (const directory of visited) cache.set(directory, resolved)
+  cache.set(startPath, resolved)
   return resolved
 }
 
@@ -48,8 +61,4 @@ function resolveStartDir(startPath: string): string {
   } catch {
     return dirname(startPath)
   }
-}
-
-function hasProjectMarker(directory: string): boolean {
-  return PROJECT_MARKERS.some((marker) => existsSync(join(directory, marker)))
 }

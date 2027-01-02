@@ -44,8 +44,8 @@ tool.execute.after (read/write/edit/multiedit, apply_patch)
 
 Priority (closest → farthest from target file):
 1. Same directory as target file
-2. Parent directories up to project root
-3. Project root itself
+2. Parent directories up to the root of the Git repository, past a package's own root (without a repository: up to the project root)
+3. That root itself
 
 Same-distance tie: all injected. Per-session dedup prevents re-injection.
 

@@ -28,6 +28,7 @@
 
 Discovery (`finder.ts` / `engine/finder.ts`)
   Walk UP from cwd toward project root
+    `finder.ts` goes on past a package's root to the root of its Git repository; `engine/finder.ts` takes the project root it is given
     Scan `.omo/rules`, `.claude/rules`, `.cursor/rules`, `.github/instructions`
     Collect `.md` / `.mdc` files + single-file rules (`.github/copilot-instructions.md`, `CONTEXT.md`)
   Walk user home: `~/.omo/rules`, `~/.opencode/rules`, `~/.claude/rules`

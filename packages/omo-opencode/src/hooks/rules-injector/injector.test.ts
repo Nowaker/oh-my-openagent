@@ -131,6 +131,38 @@ describe("createRuleInjectionProcessor", () => {
     }
   })
 
+  it("matches a package's rules against its own paths, and the repository's against the repository's", async () => {
+    // given
+    const packageRoot = join(projectRoot, "plugin")
+    const packageFile = join(packageRoot, "src", "a.ts")
+    mkdirSync(join(packageRoot, "src"), { recursive: true })
+    writeFileSync(join(packageRoot, "package.json"), "{}")
+    writeFileSync(packageFile, "export {}\n")
+    for (const [root, name, pattern] of [
+      [packageRoot, "own", "src/*.ts"],
+      [projectRoot, "repository", "plugin/src/*.ts"],
+      [projectRoot, "elsewhere", "src/*.ts"],
+    ] as const) {
+      mkdirSync(join(root, ".claude", "rules"), { recursive: true })
+      writeFileSync(join(root, ".claude", "rules", `${name}.md`), `---\npaths: "${pattern}"\n---\n${name}-rule\n`)
+    }
+    const sessionCache = { contentHashes: new Set<string>(), realPaths: new Set<string>() }
+    const processor = createRuleInjectionProcessor({
+      workspaceDirectory: projectRoot,
+      truncator: { truncate: async (_sessionID: string, content: string) => ({ result: content, truncated: false }) },
+      getSessionCache: () => sessionCache,
+      homedir: () => homeRoot,
+      saveInjectedRules: () => {},
+    })
+    const output = createOutput()
+
+    // when
+    await processor.processFilePathForInjection(packageFile, "session-package", output)
+
+    // then
+    expect(output.output.match(/\w+-rule/g)).toEqual(["own-rule", "repository-rule"])
+  })
+
   it("reads and parses same file once when stat is unchanged", async () => {
     // given
     statSnapshots = [

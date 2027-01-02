@@ -274,7 +274,42 @@ describe("rules-core", () => {
 
     // then
     expect(first).toEqual(second)
-    expect(cache.stats()).toEqual({ candidateEntries: 1, directoryEntries: 11 })
+    // The home is the project here, and its folders are scanned once as the project's and once as the user's.
+    expect(cache.stats()).toEqual({ candidateEntries: 1, directoryEntries: 14 })
+  })
+
+  describe("#given a repository with a package in it", () => {
+    function createRepositoryWithPackage() {
+      const root = createTestRoot("rules-core-package")
+      const repository = join(root, "repo")
+      const home = join(root, "home")
+      const pkg = join(repository, "plugin")
+      const file = join(pkg, "src", "a.ts")
+      for (const dir of [home, join(repository, ".git"), join(repository, ".claude", "rules"), join(pkg, ".claude", "rules"), join(pkg, "src")]) {
+        mkdirSync(dir, { recursive: true })
+      }
+      writeFileSync(join(pkg, "package.json"), "{}")
+      writeFileSync(join(repository, ".claude", "rules", "repo.md"), "repo")
+      writeFileSync(join(pkg, ".claude", "rules", "plugin.md"), "plugin")
+      const find = (target: string, cache = createRuleScanCache()) =>
+        findRuleFiles(findProjectRoot(target), home, target, undefined, cache).map(({ relativePath, projectRoot }) => [relativePath, projectRoot])
+      return { repository, pkg, file, find }
+    }
+
+    it("#when finding rules for a file in the package #then the package's come first and the repository's after them", () => {
+      const { repository, pkg, file, find } = createRepositoryWithPackage()
+      expect(find(file)).toEqual([["plugin/.claude/rules/plugin.md", pkg], [".claude/rules/repo.md", repository]])
+    })
+
+    it("#when the package is a repository of its own #then only its own are found, and the outer repository keeps its rules afterwards", () => {
+      const { repository, pkg, file, find } = createRepositoryWithPackage()
+      writeFileSync(join(pkg, ".git"), "gitdir: elsewhere")
+      const cache = createRuleScanCache()
+      // A target that is the folder itself is looked up from the folder above, which is outside its repository.
+      expect(find(pkg, cache)).toEqual([])
+      expect(find(file, cache)).toEqual([[".claude/rules/plugin.md", pkg]])
+      expect(find(join(repository, "b.ts"), cache)).toEqual([[".claude/rules/repo.md", repository]])
+    })
   })
 
   it("#given nested project markers #when finding project root #then memoizes ancestor lookups", () => {

@@ -1,6 +1,7 @@
 import type { RuleSource } from "./types"
 
 export const PROJECT_MARKERS = [".git", "pyproject.toml", "package.json", "Cargo.toml", "go.mod", ".venv"] as const
+export const REPOSITORY_MARKERS = [".git"] as const
 
 export const PROJECT_RULE_SUBDIRS = [
   [".omo", "rules"],
