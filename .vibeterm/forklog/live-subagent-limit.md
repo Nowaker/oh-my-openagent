@@ -10,4 +10,5 @@ By [`ses_d5c9230c6ffex3nvkIMjBWedmH`](https://portal.vibeterm.mini.ts.nowaker.ne
 The number is now worked out when it is needed: the tasks of that root that run or wait to start, and the calls that are about to start a child or wait for one in the foreground (`reserveSubagentSpawn`, which has one way out, `release`). A foreground child that moves to the background takes its root along and counts until it ends there.
 
 - A continuation counts while it runs but is never refused, as before. One that still waits for a slot does not count.
-- Not counted, as before: a child continued in the foreground, and a task taken over after a restart, whose record does not name its root.
+- A child that is paused or parked does not count from the poll that sees it (every 3 s) until it goes on, which may pass the limit. 24 of them waiting for an account would otherwise block a session in which nobody works.
+- Not counted, as before: a child continued in the foreground, a `look_at` with one model, and a task taken over after a restart, whose record does not name its root.

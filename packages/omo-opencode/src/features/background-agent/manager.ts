@@ -737,13 +737,13 @@ export class BackgroundManager {
   }
 
   /**
-   * The subagents under this root that run or wait to start, with those a call is about to start or waits for. A waiting
-   * continuation is not among them: its child has ended.
+   * The subagents under this root that run or wait to start, with those a call is about to start or waits for. Not
+   * among them: a waiting continuation, whose child has ended, and a child known to be paused, for an account for example.
    */
   private countLiveDescendants(rootSessionID: string): number {
     const reserved = [...this.spawnReservations.values()].filter((root) => root === rootSessionID)
     const tasks = [...this.tasks.values()].filter((task) => task.rootSessionId === rootSessionID &&
-      (task.status === "running" || (task.status === "pending" && !task.pendingResume)))
+      ((task.status === "running" && task.pausedAt === undefined) || (task.status === "pending" && !task.pendingResume)))
     return reserved.length + tasks.length
   }
 

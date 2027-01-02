@@ -17,6 +17,8 @@ const LIMIT = "background_task.maxLiveDescendantsPerRoot=2"
 let directory: string
 let manager: BackgroundManager
 let children: number
+/** What the engine says of its sessions. */
+let statuses: Record<string, object>
 /** Resolved by the next prompt a background child gets. */
 let prompted: PromiseWithResolvers<void>
 /** Called with the child's session while its foreground call waits for it. */
@@ -25,13 +27,14 @@ let whileRunning: (sessionID: string) => unknown
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "omo-live-descendants-"))
   children = 0
+  statuses = {}
   prompted = Promise.withResolvers()
   whileRunning = () => undefined
   manager = new BackgroundManager({
     pluginContext: unsafeTestValue<PluginInput>({ directory, client: { session: {
       get: async ({ path }: { path: { id: string } }) => ({ data: { id: path.id, directory } }),
       create: async () => ({ data: { id: `ses_live_child_${++children}` } }),
-      status: async () => ({ data: {} }), messages: async () => ({ data: [] }), todo: async () => ({ data: [] }),
+      status: async () => ({ data: statuses }), messages: async () => ({ data: [] }), todo: async () => ({ data: [] }),
       promptAsync: async () => { prompted.resolve(); return { data: {} } }, abort: async () => ({ data: true }),
     } } }),
     config: { defaultConcurrency: 10, maxLiveDescendantsPerRoot: 2 },
@@ -134,6 +137,25 @@ test("a waiting launch counts, a waiting continuation does not", async () => {
   const other = await manager.reserveSubagentSpawn(ROOT)
   await expect(manager.reserveSubagentSpawn(ROOT)).rejects.toThrow(LIMIT)
   other.release()
+})
+
+test("a subagent that is paused or parked does not count until it goes on, also past the limit", async () => {
+  const poll = () => unsafeTestValue<{ pollRunningTasks(): Promise<void> }>(manager).pollRunningTasks()
+  const waiting = [await launch(), await launch()]
+  await expect(manager.reserveSubagentSpawn(ROOT)).rejects.toThrow(LIMIT)
+
+  const paused = { at: 1, state: "paused", reason: "no account left", source: { kind: "api" } }
+  statuses = Object.fromEntries(waiting.map(({ sessionId }) => [sessionId, { type: "idle", paused }]))
+  await poll()
+  expect(waiting.map(({ status }) => status)).toEqual(["running", "running"])
+  const other = await launch()
+  statuses[other.sessionId!] = { type: "busy" }
+  ;(await manager.reserveSubagentSpawn(ROOT)).release()
+
+  for (const { sessionId } of waiting) statuses[sessionId!] = { type: "busy" }
+  await poll()
+  await finish(other)
+  await expect(manager.reserveSubagentSpawn(ROOT)).rejects.toThrow(LIMIT)
 })
 
 test("the subagents of another root do not count", async () => {
