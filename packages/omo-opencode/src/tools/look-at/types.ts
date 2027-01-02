@@ -5,4 +5,6 @@ export interface LookAtArgs {
   image_data_list?: string[]
   goal: string
   provider?: string
+  /** Providers (their pins) or exact `provider/model` names; every one of them looks. */
+  models?: string[]
 }

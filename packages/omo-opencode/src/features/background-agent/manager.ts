@@ -1018,6 +1018,7 @@ export class BackgroundManager {
         onSessionCreated: input.onSessionCreated,
         wake: input.wake,
         groupId: input.groupId,
+        analysis: input.analysis,
       }
       const firstAttempt = startAttempt(task, input.model)
       await this.beginDurableRun(task)
@@ -1278,7 +1279,7 @@ export class BackgroundManager {
     const sessionID = createResult.data.id
     if (input.forkFromParent) task.ownMessagesSince = Date.now()
 
-    if (this.shutdownTriggered || task.status === "cancelled") {
+    if (this.shutdownTriggered || TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) {
       clearDelegatedChildSessionBootstrap(sessionID)
       await this.abortSessionWithLogging(sessionID, "cancelled pre-start cleanup")
       this.concurrencyManager.release(concurrencyKey)
@@ -1290,7 +1291,7 @@ export class BackgroundManager {
     subagentSessions.add(sessionID)
     setSessionAgent(sessionID, input.agent)
 
-    if (this.shutdownTriggered || this.tasks.get(task.id)?.status === "cancelled") {
+    if (this.shutdownTriggered || TERMINAL_BACKGROUND_TASK_STATUSES.has(this.tasks.get(task.id)?.status ?? "pending")) {
       clearDelegatedChildSessionBootstrap(sessionID)
       clearSessionAgent(sessionID)
       await this.abortSessionWithLogging(sessionID, "cancelled during launch setup")
@@ -1385,6 +1386,7 @@ export class BackgroundManager {
       ...getAgentToolRestrictions(input.agent, {
         includeTeamToolDenylist: input.teamRunId === undefined,
       }),
+      ...(input.analysis && { read: false, call_omo_agent: false, look_at: false }),
     }
     setSessionTools(sessionID, launchTools)
     await this.taskRecovery.persist(task, launchTools, childDirectory)
@@ -1426,7 +1428,7 @@ export class BackgroundManager {
       ...(launchVariant ? { variant: launchVariant } : {}),
       system: input.skillContent,
       tools: launchTools,
-      parts: [createInternalAgentTextPart(input.prompt)],
+      parts: [createInternalAgentTextPart(input.prompt), ...(input.fileParts ?? [])],
     }
     const promptOrigin = createPromptOrigin("subagent")
 
@@ -1824,13 +1826,13 @@ export class BackgroundManager {
   }
 
   private getRawConcurrencyKeyFromInput(input: LaunchInput): string {
-    const modelKey = input.model ? `${input.model.providerID}/${input.model.modelID}` : input.agent
-
-    return modelKey
+    return this.getRawConcurrencyKeyFromTask(input)
   }
 
-  private getRawConcurrencyKeyFromTask(task: Pick<BackgroundTask, "model" | "agent">): string {
-    return task.model ? `${task.model.providerID}/${task.model.modelID}` : task.agent
+  /** A look waits for no subtask of its model, which can hold a slot for hours; its own time limit frees its slot. */
+  private getRawConcurrencyKeyFromTask(task: Pick<BackgroundTask, "model" | "agent" | "analysis">): string {
+    const modelKey = task.model ? `${task.model.providerID}/${task.model.modelID}` : task.agent
+    return task.analysis ? `look_at:${modelKey}` : modelKey
   }
 
   /**
@@ -3750,7 +3752,7 @@ export class BackgroundManager {
     shouldReply: boolean,
     signal?: AbortSignal,
   ): Promise<(notification: string, since?: number) => void> {
-    if (!this.enableParentSessionNotifications) return () => {}
+    if (!this.enableParentSessionNotifications || task.analysis) return () => {}
     const parentPromptContext = await this.resolveParentWakePromptContext(task, signal)
     return (notification, since) =>
       this.queuePendingParentWake(task.parentSessionId, notification, parentPromptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS, undefined, since)
@@ -4111,6 +4113,8 @@ export class BackgroundManager {
       skipNotification?: boolean
       /** A person asked for it, so the notice does not ask the agent whether to retry. */
       byPerson?: true
+      /** The task ran out of time, so it ends as failed, with `reason`. */
+      timedOut?: true
       /** Runs once the task is cancelled for good, also when the cleanup after it then fails. */
       onCancelled?: () => void
     },
@@ -4148,9 +4152,9 @@ export class BackgroundManager {
     // Recorded before the abort, as a completion is: every other end of a run leaves a task alone that is not running,
     // and a prompt about to be sent to it is refused. A cancel is never taken back; an abort that fails is repeated.
     if (task.currentAttemptID) {
-      finalizeAttempt(task, task.currentAttemptID, "cancelled", reason)
+      finalizeAttempt(task, task.currentAttemptID, options?.timedOut ? "error" : "cancelled", reason)
     } else {
-      task.status = "cancelled"
+      task.status = options?.timedOut ? "error" : "cancelled"
       task.completedAt = new Date()
       if (reason) {
         task.error = reason
@@ -4169,7 +4173,7 @@ export class BackgroundManager {
       sessionID: task.sessionId,
       agent: task.agent,
       description: task.description,
-      status: "cancelled",
+      status: task.status,
       category: task.category,
       startedAt: task.startedAt,
       completedAt: task.completedAt,
@@ -4231,9 +4235,9 @@ export class BackgroundManager {
       if (!told) this.taskRunRecovery.discard(task)
       else if (this.enableParentSessionNotifications) this.taskRunRecovery.cancel(task, buildBackgroundTaskNotificationText({
         task: { id: task.id, runId: task.runId, sessionId: task.sessionId, description: task.description, status: task.status, error: task.error,
-          stoppedByPerson: task.stoppedByPerson },
+          stoppedByPerson: task.stoppedByPerson, analysis: task.analysis },
         duration: formatDuration(task.startedAt ?? new Date(), task.completedAt),
-        statusText: "CANCELLED",
+        statusText: task.status === "error" ? "ERROR" : "CANCELLED",
         allComplete: true,
         remainingCount: 0,
       }))
@@ -4559,6 +4563,7 @@ export class BackgroundManager {
         ? readTaskNotificationResult(this.client, task.sessionId, task.cwd ?? this.directory, {
             since: taskOutputSince(task),
             until: task.completedAt?.getTime(),
+            ...(task.analysis && { maxChars: Infinity }),
           })
         : undefined,
     }
@@ -4610,9 +4615,11 @@ export class BackgroundManager {
 
     const result = await notice.result
     const fork = task.ownMessagesSince !== undefined
-    if (fork && task.status === "completed" && this.enableParentSessionNotifications && !result?.text) {
+    if ((fork || task.analysis) && task.status === "completed" && this.enableParentSessionNotifications && !result?.text.trim()) {
       task.status = "error"
-      task.error = "The fork ended without an answer of its own: nothing it wrote after the fork point could be read."
+      task.error = fork
+        ? "The fork ended without an answer of its own: nothing it wrote after the fork point could be read."
+        : "no report: the model ended its turn without one that could be read"
       if (liveTask.runId === task.runId && liveTask.status === "completed") {
         liveTask.status = task.status
         liveTask.error = task.error
@@ -4640,6 +4647,7 @@ export class BackgroundManager {
         error: task.error,
         openTodosNote: task.openTodosNote,
         stoppedByPerson: task.stoppedByPerson,
+        analysis: task.analysis,
         attempts: task.attempts?.filter((attempt) => !attempt.runId || attempt.runId === task.runId),
       },
       duration,

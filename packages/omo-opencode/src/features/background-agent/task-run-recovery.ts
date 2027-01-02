@@ -4,7 +4,7 @@ import { personStoppedAt } from "../../hooks/shared/last-turn-messages"
 import { log } from "../../shared/logger"
 import { isSyntheticOrInternalTextPart } from "../../shared/internal-initiator-marker"
 import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store"
-import { buildBackgroundTaskNotificationText, buildOldResultsNotificationText, type OldTaskResult } from "./background-task-notification-template"
+import { buildBackgroundTaskNotificationText, buildOldResultsNotificationText, mergeAnalysisNotices, type OldTaskResult } from "./background-task-notification-template"
 import { formatDuration } from "./duration-formatter"
 import type { OpencodeClient } from "./opencode-client"
 import { type ParentHistoryChanges, UnchangedHistory } from "./parent-wake-history-changes"
@@ -38,6 +38,8 @@ const HOME = z.object({ vibeterm: z.object({ lastExecution: z.object({ machineId
 type PreviousOwner = "live" | "stopped" | "working" | "unknown"
 
 type OldResult = { readonly notice: string; readonly storedBefore: boolean; readonly finishedAt: number; readonly result: OldTaskResult }
+
+type AnalysisResult = { readonly record: TaskRunRecord; readonly notice: string; readonly wantsReply: boolean }
 
 type RecoveryDeps = {
   readonly client: OpencodeClient
@@ -111,6 +113,7 @@ export class TaskRunRecovery {
       wake: task.wake,
       resultWake: task.resultWake,
       adoptAtStart: true,
+      ...(task.analysis && task.groupId ? { analysis: { group: task.groupId, ...task.analysis } } : {}),
       ...ownership,
     }
     try {
@@ -354,6 +357,7 @@ export class TaskRunRecovery {
     const undelivered = (record: TaskRunRecord) => !owedBefore.has(record.runId) && !this.isOwed(record)
     let retryAt = Infinity
     const oldResults: OldResult[] = []
+    const looks: AnalysisResult[] = []
     const history = await readParentWakeSessionMessages(this.deps.client, { sessionID: parentSessionId,
       directory: this.deps.directory, scanOlder: true, since: historyFloorFromRunStarts(actionable.map((record) => record.startedAt)) })
     if (this.closed) return
@@ -397,6 +401,7 @@ export class TaskRunRecovery {
         }
         this.local.add(record.runId)
         this.recovered.add(record.runId)
+        if (record.analysis && !record.terminal) await this.stopLook(record)
       }
       const stored = storedResultForRun(parentSessionId, record.runId, history.messages)
       if (stored?.kind === "legacy-group") {
@@ -464,15 +469,37 @@ export class TaskRunRecovery {
       if (decision.kind === "send" && (displaced || (undelivered(record) && (recovered || this.letGoRuns.has(record.runId) || decision.part.text !== shownNotice(notice))))) {
         this.holds.delete(record.runId)
         unfinished = true
-        await this.deps.queue(parentSessionId, notice, wantsReply,
+        if (record.analysis && !stored) looks.push({ record, notice, wantsReply })
+        else await this.deps.queue(parentSessionId, notice, wantsReply,
           displaced || decision.part.text !== shownNotice(notice) ? true : undefined, this.letGoRuns.has(record.runId) ? true : undefined)
       }
       this.retry(parentSessionId, startup)
     }
+    await this.queueLooks(parentSessionId, looks, records)
     await this.queueOldResults(parentSessionId, oldResults)
     await lookAgain()
     if (revision !== undefined && history.complete && !unfinished && state === this.passState(parentSessionId, this.records(parentSessionId, startup))) {
       unchanged?.checked(parentSessionId, revision, state, retryAt)
+    }
+  }
+
+  /** One notice per `look_at` call, once this pass has every look of it that is left; until then the next pass tries again. */
+  private async queueLooks(parentSessionId: string, looks: readonly AnalysisResult[], records: readonly TaskRunRecord[]): Promise<void> {
+    for (const [group, members] of Map.groupBy(looks, ({ record }) => record.analysis?.group)) {
+      if (this.closed) return
+      if (members.length < records.filter(({ analysis }) => analysis?.group === group).length) continue
+      const analysis = { of: members.length, missing: [], ...members[0]?.record.analysis }
+      await this.deps.queue(parentSessionId, mergeAnalysisNotices(members.map(({ notice }) => notice), analysis), members.some(({ wantsReply }) => wantsReply))
+    }
+  }
+
+  /** Nobody waits for a look whose owner is gone, and nothing would end it: its time limit went with the owner. */
+  private async stopLook({ childSessionId, childDirectory, directory }: TaskRunRecord): Promise<void> {
+    if (!childSessionId) return
+    try {
+      await this.deps.client.session.abort({ path: { id: childSessionId }, query: { directory: childDirectory ?? directory } })
+    } catch (error) {
+      log("[background-agent] Could not stop a look of an earlier process:", { childSessionId, error: String(error) })
     }
   }
 
@@ -540,7 +567,8 @@ export class TaskRunRecovery {
 
   /**
    * "live" unless the run's owner, and its child's owner, are proven dead: an owner on another machine never is. Then
-   * "working" while the child runs or waits in a pause, "stopped" once it is idle or gone.
+   * "working" while the child runs or waits in a pause, "stopped" once it is idle or gone. A look is
+   * always "stopped": its answer is cheap to get again, and nobody would hold it to its time limit.
    */
   private async previousOwner(record: TaskRunRecord): Promise<PreviousOwner> {
     const previousOwner = await probeTaskOwner({
@@ -562,7 +590,7 @@ export class TaskRunRecovery {
     if (!statuses.success) return "unknown"
     const status = statuses.data[record.childSessionId]
     if (status === undefined || status.type === "interrupted") return "stopped"
-    return status.type === "idle" && status.paused === undefined ? "stopped" : "working"
+    return record.analysis || (status.type === "idle" && status.paused === undefined) ? "stopped" : "working"
   }
 
   close(): void {
@@ -599,6 +627,7 @@ function interruptedNotice(record: TaskRunRecord): string {
       description: record.description,
       status: "interrupt",
       error: "The previous OpenCode process stopped before this background run reported its result.",
+      analysis: record.analysis,
     },
     duration: formatDuration(new Date(record.startedAt)),
     statusText: "INTERRUPTED",

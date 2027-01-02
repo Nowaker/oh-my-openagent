@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { basename } from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import type { LookAtArgs } from "./types"
 import { extractBase64Data, inferMimeTypeFromBase64, inferMimeTypeFromFilePath } from "./mime-type-inference"
 import { needsConversion, convertImageToJpeg, convertBase64ImageToJpeg, cleanupConvertedImage } from "./image-converter"
@@ -73,6 +73,15 @@ function cleanupTempFiles(tempFiles: readonly string[]): void {
   for (const temporaryFile of tempFiles) {
     cleanupConvertedImage(temporaryFile)
   }
+}
+
+/** The files as data, read now: every model of a call gets the same bytes, however long it waits for its turn. */
+export function withFileContents(parts: readonly LookAtInputPart[]): LookAtInputPart[] {
+  return parts.map((part) =>
+    part.type === "file" && part.url.startsWith("file:")
+      ? { ...part, url: `data:${part.mime};base64,${readFileSync(fileURLToPath(part.url)).toString("base64")}` }
+      : part,
+  )
 }
 
 export function prepareLookAtInput(args: LookAtArgs): PrepareLookAtInputResult {

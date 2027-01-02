@@ -43,6 +43,8 @@ const TaskRunRecordSchema = z
     terminal: z.strictObject({ notification: z.string(), shouldReply: z.boolean() }).readonly().optional(),
     /** Written by owners that adopt runs at start; a record without it predates that and is left to parent activity. */
     adoptAtStart: z.literal(true).optional(),
+    /** A look of `look_at`, with the group it reports in. An owner from before this field cannot read a record that has it. */
+    analysis: z.strictObject({ group: z.string().min(1), asked: z.string(), of: z.number().int().positive(), missing: z.array(z.string()).readonly() }).readonly().optional(),
   })
   .refine((record) => record.childSessionId === undefined || record.prompt === undefined, {
     path: ["prompt"],

@@ -1,4 +1,3 @@
-import type { ModelProvider } from "../config/schema/provider-models"
 import type { ModelFallbackControllerAccessor } from "../hooks/model-fallback"
 import { createInternalAgentTextPart } from "./internal-initiator-marker"
 import type { FallbackEntry } from "./model-requirements"
@@ -43,7 +42,7 @@ export function registerDelegatedChildSessionBootstrap(_args: {
   category?: string
   system?: string
   tools?: Record<string, boolean>
-  providerPin?: ModelProvider
+  providerPin?: string
   /** Whose provider decides the tier of the child's fallbacks. */
   parent?: ChildParent
   modelFallbackControllerAccessor?: ModelFallbackControllerAccessor

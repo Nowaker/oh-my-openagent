@@ -58,6 +58,7 @@ export const IMPORTABLE_OPENCODE_KEYS: ReadonlySet<string> = new Set([
   "hashline_edit",
   "i18n",
   "keyword_detector",
+  "look_at",
   "mcp_env_allowlist",
   "model_capabilities",
   "model_fallback",

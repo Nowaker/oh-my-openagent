@@ -8,6 +8,7 @@ export function mergeConfigs(base: OhMyOpenCodeConfig, override: Partial<OhMyOpe
     agents: deepMerge(base.agents, override.agents),
     categories: deepMerge(base.categories, override.categories),
     provider_models: deepMerge(base.provider_models, override.provider_models),
+    look_at: deepMerge(base.look_at, override.look_at),
     team_mode: deepMerge(base.team_mode, override.team_mode),
     agent_definitions: mergeUniqueStrings(base.agent_definitions, override.agent_definitions),
     disabled_agents: mergeUniqueStrings(base.disabled_agents, override.disabled_agents),

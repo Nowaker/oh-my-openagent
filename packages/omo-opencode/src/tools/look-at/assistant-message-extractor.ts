@@ -1,3 +1,6 @@
+import { extractErrorMessage } from "../../features/background-agent/error-classifier"
+import { answerModel } from "../../shared/answer-model"
+
 type MessageTime = { created?: number }
 
 type MessageInfo = {
@@ -116,6 +119,24 @@ function extractTextFromParts(parts: MessagePart[]): string | null {
       .filter((text): text is string => text !== null)
       .join("\n") || null
   )
+}
+
+/** What is stored about the message whose text `extractLatestAssistantText` takes. */
+function latestAnswerInfo(messages: readonly unknown[]): unknown {
+  const answers = messages.filter((message) => asSessionMessage(message)?.info?.role === "assistant")
+  const created = (message: unknown) => getCreatedTime(asSessionMessage(message) ?? {})
+  const latest = answers.toSorted((a, b) => created(b) - created(a))[0]
+  return isObject(latest) ? latest["info"] : undefined
+}
+
+export function latestAnswerModel(messages: readonly unknown[]): string | undefined {
+  return answerModel(latestAnswerInfo(messages))
+}
+
+/** Why the model ended without an answer, by its own message. */
+export function latestAnswerError(messages: readonly unknown[]): string | undefined {
+  const info = latestAnswerInfo(messages)
+  return isObject(info) && info["error"] ? extractErrorMessage(info["error"]) : undefined
 }
 
 export function extractLatestAssistantText(messages: unknown): string | null {

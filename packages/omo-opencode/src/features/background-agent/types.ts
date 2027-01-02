@@ -1,4 +1,3 @@
-import type { ModelProvider } from "../../config/schema/provider-models"
 import type { FallbackEntry } from "../../shared/model-requirements"
 import type { DelegatedModelConfig } from "../../shared/model-resolution-types"
 import type { SessionPermissionRule } from "../../shared/question-denied-session-permission"
@@ -9,6 +8,18 @@ export type BackgroundTaskWake = "each" | "none"
 export type BackgroundTaskResultWake = "turn" | "queue"
 
 export type BackgroundTaskStatus = "pending" | "running" | "completed" | "error" | "cancelled" | "interrupt"
+
+/** One model's look at files for `look_at`, asked beside the other models of the same call, which report together. */
+export interface MediaAnalysis {
+  /** The model it was sent to, as `provider/model variant`. */
+  readonly asked: string
+  /** How many models the call named. */
+  readonly of: number
+  /** The ones that could not be asked, each with its reason. */
+  readonly missing: readonly string[]
+}
+
+export type PromptFilePart = { readonly type: "file"; readonly mime: string; readonly url: string; readonly filename: string }
 
 export interface ToolCallWindow {
   lastSignature: string
@@ -90,6 +101,8 @@ export interface BackgroundTask {
   stoppedByPerson?: true
   /** A fan-out group whose members report together once all of them have finished. */
   groupId?: string
+  /** Set for a look of `look_at`: it has slots of its own, tells the parent of nothing but its end, and is reported whole. */
+  analysis?: MediaAnalysis
   /** A fork child: when its copy of the parent finished. Only messages created from then on are the child's own. */
   ownMessagesSince?: number
   /** A resumed task: when its current run started. Output written before then is an earlier run's, not this one's. */
@@ -179,8 +192,8 @@ export interface LaunchInput {
   skills?: string[]
   skillContent?: string
   category?: string
-  /** Set when task was called with provider: the model came from that provider's pin set and must not be swapped. */
-  providerPin?: ModelProvider
+  /** The provider of a model that the call named, by its pin or exactly: it must not be swapped. */
+  providerPin?: string
   sessionPermission?: SessionPermissionRule[]
   /** Directory the child session is created and prompted in; defaults to the parent session directory */
   cwd?: string
@@ -189,6 +202,9 @@ export interface LaunchInput {
   userPermission?: Record<string, "ask" | "allow" | "deny">
   wake?: BackgroundTaskWake
   groupId?: string
+  analysis?: MediaAnalysis
+  /** Files sent with the prompt. */
+  fileParts?: readonly PromptFilePart[]
   /** Pending while the launching call waits for the task, which is no background work until then. */
   waitedFor?: Promise<void>
   /** Create the child as a copy of the parent session (`task(subagent_type: "fork")`) instead of an empty one. */
