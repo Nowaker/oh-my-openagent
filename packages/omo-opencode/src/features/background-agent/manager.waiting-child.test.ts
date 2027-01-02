@@ -31,6 +31,8 @@ function setUp({ notifies = false } = {}) {
   const engine = spyOn(engineModels, "loadEngineModels").mockResolvedValue(listed)
   const directory = mkdtempSync(join(tmpdir(), "omo-waiting-child-"))
   const created: Created[] = []
+  /** What every session has stored. */
+  const history: object[] = []
   const awaited: Array<{ count: number; resolve: () => void }> = []
   const prompts: Array<{ id: string; model?: { providerID: string; modelID: string }; variant?: string }> = []
   const prompt = async ({ path, body }: { path: { id: string }; body: { model?: { providerID: string; modelID: string }; variant?: string } }) => {
@@ -45,7 +47,7 @@ function setUp({ notifies = false } = {}) {
       created.push(body.model)
       return { data: { id: `ses_waiting_child_${++children}` } }
     },
-    messages: async () => ({ data: [] }),
+    messages: async () => ({ data: history }),
     todo: async () => ({ data: [] }),
     prompt, promptAsync: prompt,
     abort: async () => ({}),
@@ -79,7 +81,7 @@ function setUp({ notifies = false } = {}) {
     engine.mockImplementationOnce(async () => { asked.resolve(); await answer.promise; return listed })
     return { asked: asked.promise, answer: answer.resolve }
   }
-  return { manager, slots, created, prompts, prompted, parentOn, launch, engine, holdModels, notices, noticed: noticed.promise }
+  return { manager, slots, created, prompts, prompted, parentOn, launch, engine, history, holdModels, notices, noticed: noticed.promise }
 }
 
 const on = (provider: string) => `${provider}/${SOL}`
@@ -233,12 +235,12 @@ test("a child launched after the last one in the queue was cancelled still start
 
 describe("a queued continuation is placed again when it starts", () => {
   /** A continuation under a parent on `before`, of a child that last ran on `ran`. */
-  async function queued(before: string, ran = before) {
+  async function queued(before: string, ran = before, fallbackChain?: BackgroundTask["fallbackChain"]) {
     const fixture = setUp({ notifies: true })
     const sessionId = `ses_waiting_child_${++children}`
     const task: BackgroundTask = {
       id: `bg_${sessionId}`, sessionId, agent: "explore", status: "completed", description: "continued child", prompt: "original",
-      parentSessionId: PARENT, parentMessageId: "msg_old", completedAt: new Date(), model: model(ran), rootSessionId: "ses_waiting_root",
+      parentSessionId: PARENT, parentMessageId: "msg_old", completedAt: new Date(), model: model(ran), fallbackChain, rootSessionId: "ses_waiting_root",
     }
     fixture.manager["tasks"].set(task.id, task)
     fixture.manager["tasksByParentSession"].set(PARENT, new Set([task.id]))
@@ -257,7 +259,7 @@ describe("a queued continuation is placed again when it starts", () => {
     fixture.parentOn(before)
     await fixture.slots.acquire(on(before))
     const resume = (providerID: string) =>
-      fixture.manager.resume({ sessionId, prompt: "go on", parentSessionId: PARENT, parentMessageId: "msg_new", parentModel: parentModel(providerID), place })
+      fixture.manager.resume({ sessionId: task.sessionId ?? sessionId, prompt: "go on", parentSessionId: PARENT, parentMessageId: "msg_new", parentModel: parentModel(providerID), place })
     await resume(before)
     expect(task.status).toBe("pending")
     const holdPlacement = () => {
@@ -341,6 +343,31 @@ describe("a queued continuation is placed again when it starts", () => {
     await slots.acquire(on("openai-unrestricted"))
     await resume("openai-unrestricted")
     expect(from).toEqual(["openai", "openai-unrestricted"])
+  })
+
+  test("once cancelled leaves no trace after a run a person's prompt started, which then moved to a fallback", async () => {
+    const { manager, prompted, history, task, from, resume, sessionId } =
+      await queued("openai-unrestricted", "openai", [{ providers: ["openai-prioritized"], model: SOL }])
+    await manager.cancelTask(task.id, { skipNotification: true })
+    const begun = Promise.withResolvers<void>()
+    const begin = manager["beginTaskRun"].bind(manager)
+    manager["beginTaskRun"] = (...run) => { begin(...run); begun.resolve() }
+    const created = Date.now() + 1
+    const asked = { id: "msg_person", sessionID: sessionId, role: "user", time: { created } }
+    history.push({ info: asked, parts: [{ type: "text", text: "and this" }] })
+    const updated = (info: object) => manager.handleEvent(unsafeTestValue({ type: "message.updated", properties: { sessionID: sessionId, info } }))
+    updated(asked)
+    const answer = { id: "msg_answer", sessionID: sessionId, role: "assistant", parentID: "msg_person", time: { created: created + 1 } }
+    updated(answer)
+    await begun.promise
+    expect(task).toMatchObject({ status: "running", model: { providerID: "openai" } })
+
+    updated({ ...answer, error: { name: "APIError", data: { message: "No account", statusCode: 503 } } })
+    await prompted()
+    expect(task).toMatchObject({ status: "running", model: { providerID: "openai-prioritized" } })
+    await manager.cancelTask(task.id, { skipNotification: true })
+    await resume("openai-unrestricted")
+    expect(from).toEqual(["openai", "openai-prioritized"])
   })
 
   test("can be cancelled while it is placed again", async () => {

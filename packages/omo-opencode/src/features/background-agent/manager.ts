@@ -2079,10 +2079,18 @@ export class BackgroundManager {
     return true
   }
 
+  /** Undoes the route of a continuation that never started, once. */
+  private returnToLastRoute(task: BackgroundTask): void {
+    Object.assign(task, task.lastRoute)
+    task.lastRoute = undefined
+  }
+
   private beginTaskRun(
     task: BackgroundTask,
     run: { runId: string; status: "pending" | "running"; startedAt?: Date },
   ): void {
+    // Also a run that is no continuation goes on from where the child last ran, and may take it elsewhere.
+    this.returnToLastRoute(task)
     // The run it was cancelled in is over: a direct prompt or a foreground call has started another.
     const stopping = task.sessionId ? this.stoppingChildren.get(task.sessionId) : undefined
     if (stopping) this.releaseStoppingChild(stopping)
@@ -2205,7 +2213,7 @@ export class BackgroundManager {
     }
     const { sessionId } = existingTask
     const runId = crypto.randomUUID()
-    if (existingTask.lastRoute) Object.assign(existingTask, existingTask.lastRoute)
+    this.returnToLastRoute(existingTask)
     const placed = await input.place?.(existingTask, input.parentModel)
     // The slot follows the model: a child moved to another provider waits with that provider's children.
     const route = placed && {
@@ -3402,7 +3410,7 @@ export class BackgroundManager {
       task.completedAt = new Date()
     }
 
-    // A continuation that still waits is not counted yet.
+    // A continuation that still waits is not counted.
     if (!wasPending && task.rootSessionId) {
       this.unregisterRootDescendant(task.rootSessionId)
     }

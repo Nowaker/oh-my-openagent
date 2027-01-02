@@ -39,6 +39,7 @@ The engine runs a prompt whose text carries OMO's internal marker on the profile
 
 ## Known limits
 
+- Where a child last ran is kept in memory while a queued continuation that was cancelled or failed has not been followed by another run. After a restart, or about 10 minutes after the task ended, when it is cleaned up, the next continuation goes from the route its record names. If the child's session can't be read at that moment, it can stay on a tier that only its parent's earlier model had put it on. Accepted on Jan 2: a field in the record would make an older OMO refuse it.
 - Someone who puts a child back on its first tier leaves no trace, so the next continuation moves it with its parent. An unpause that rewrites the child's first message leaves none either.
 - A prompt with a model of its own counts as a deliberate choice, whoever sent it.
 - A background continuation is machine input for the engine. When a person's own prompt waits in the child at the same time, that prompt goes first and the continuation is answered with it, on the person's agent and model instead of its own route (found in the review of the fork's `32662804d5`).
