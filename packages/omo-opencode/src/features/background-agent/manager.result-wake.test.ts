@@ -7,6 +7,7 @@ import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import * as engineModels from "../../shared/engine-models"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
+import { notePersonMessage } from "../../hooks/shared/last-turn-messages"
 import { clearSessionModel, setRunningModel } from "../../shared/session-model-state"
 import { TaskRunStore } from "../running-jobs/task-run-store"
 import { BackgroundManager } from "./manager"
@@ -114,6 +115,13 @@ function rig({ newChildBusy = true } = {}) {
     /** What opencode says before it stops an item a person named. */
     stopping: (id: string) => manager.setResultWake(parent, id, "queue", true),
     refuseOnce: () => { refuse = true },
+    /** The model answers the newest notice. */
+    answerNotice: () => {
+      const created = Date.now()
+      const info = { id: "msg_notice_answer", sessionID: parent, role: "assistant", parentID: messages.at(-1)?.info.id, finish: "stop", time: { created, completed: created + 1 } }
+      messages.push({ info, parts: [{ id: "prt_notice_answer", type: "text", text: "Read" }] })
+      manager.handleEvent({ type: "message.updated", properties: { sessionID: parent, info } })
+    },
     /** A person writes again, and the model answers. */
     answerNext: () => {
       const created = Date.now()
@@ -127,8 +135,13 @@ function rig({ newChildBusy = true } = {}) {
       messages.push({ info: { id: "msg_compaction", sessionID: parent, role: "user", time: { created } }, parts: [{ type: "compaction" }] },
         { info: { id: "msg_summary", sessionID: parent, role: "assistant", parentID: "msg_compaction", summary: true, time: { created: created + 1, completed: created + 2 }, ...end }, parts: [{ type: "text", text: "Summary" }] })
     },
+    /** The same when that prompt is not a person's. */
+    removeUndone: () => {
+      for (const { info } of messages.splice(0)) manager.handleEvent({ type: "message.removed", properties: { sessionID: parent, messageID: info.id } })
+    },
     /** opencode deletes what an undo cut when the next prompt comes; here that is everything. */
     undoAndGoOn: () => {
+      notePersonMessage(parent)
       for (const { info } of messages.splice(0)) manager.handleEvent({ type: "message.removed", properties: { sessionID: parent, messageID: info.id } })
       const created = Date.now() - 10_000
       messages.push({ info: { id: "msg_next", sessionID: parent, role: "user", time: { created } }, parts: [{ type: "text", text: "something else" }] },
@@ -649,6 +662,37 @@ describe("BackgroundManager result wake", () => {
       tell()
     }
     expect(r.prompts.map((prompt) => prompt.noReply)).toEqual([noReply, noReply])
+  })
+
+  // Seen in review on 2027-01-02: the Stop goes with the message that held it, and the result started a turn again.
+  test.each(["turn", "queue"] as const)("a result whose turn a person stopped and undid starts no other when a later result (%s) makes the undo final", async (wake) => {
+    const r = await undoable("turn")
+    const later = async () => {
+      setSystemTime(Date.now() + 5_000)
+      await r.recovery.recover(r.parent, false, true)
+      await r.flush()
+    }
+    const other = r.task("bg_2")
+    await r.flush()
+    r.stop(undefined, 0)
+    await later()
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([false])
+
+    r.set("bg_2", wake)
+    r.whileSending(r.removeUndone)
+    await r.end(other)
+    await r.flush()
+    if (wake === "turn") r.answerNotice()
+    for (let round = 0; round < 4; round++) await later()
+    const sent = () => r.prompts.map(({ text, noReply }) => [text.includes("bg_2") ? "bg_2" : "bg_1", noReply])
+    expect(sent()).toEqual([["bg_1", false], ["bg_2", wake === "queue"], ["bg_1", true]])
+
+    // The model reads both with the person's next message.
+    notePersonMessage(r.parent)
+    setSystemTime(Date.now() + 5_000)
+    r.answerNext()
+    for (let round = 0; round < 2; round++) await later()
+    expect(sent()).toHaveLength(3)
   })
 
   test("the record of a quiet result that no turn reads goes after a day, also while its process runs on", async () => {
