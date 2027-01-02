@@ -51,6 +51,8 @@ export interface SessionState {
   stagnationCount: number
   consecutiveFailures: number
   allTodosCompletedAt?: number
+  /** The session went idle while a background result's receipt was still open, and no turn has started since. */
+  idleBeforeWakeSettled?: boolean
   recentCompactionAt?: number
   recentCompactionEpoch?: number
   acknowledgedCompactionEpoch?: number

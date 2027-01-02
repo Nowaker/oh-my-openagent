@@ -14,6 +14,8 @@ session.idle
   → No abort detected recently? (ABORT_WINDOW_MS = 3s)
   → Todos still incomplete? (todo.ts)
   → No background tasks running?
+  → No background result on its way, and the receipt of the last one settled? If not, this asks once more as soon as
+    that is so, unless a turn has started by then (BackgroundManager.onceParentWakeSettled)
   → Cooldown passed? (CONTINUATION_COOLDOWN_MS = 5s, exponential backoff)
   → Failure count < max? (MAX_CONSECUTIVE_FAILURES = 5)
   → Not paused at turn boundary? (continuationBlockReason)
@@ -77,6 +79,7 @@ interface SessionState {
   continuationResponseObserved?: boolean       // Assistant replied to injection
   continuationBlockReason?: "directive-response" | "user-interruption"
   pendingUserMessageID?: string                // Deferred user msg pending part classification
+  idleBeforeWakeSettled?: boolean              // Idle, and asks again once the background result is settled
   countdownStartedAt?: number
   inFlight?: boolean                           // Injection in progress
   allTodosCompletedAt?: number

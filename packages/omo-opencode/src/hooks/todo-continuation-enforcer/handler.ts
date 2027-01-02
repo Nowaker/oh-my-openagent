@@ -76,7 +76,7 @@ export function createTodoContinuationHandler(args: {
     reserveOwnerWork,
   } = args
 
-  return async ({ event }: { event: { type: string; properties?: unknown } }): Promise<void> => {
+  const handler = async ({ event }: { event: { type: string; properties?: unknown } }): Promise<void> => {
     const props = event.properties as Record<string, unknown> | undefined
 
     if (event.type === "session.error") {
@@ -150,6 +150,14 @@ export function createTodoContinuationHandler(args: {
           extraInstructions,
           isContinuationStopped,
           transferOwnerWork,
+          askAgain: () => {
+            void handler({ event: { type: "session.idle", properties: { sessionID } } }).catch((error: unknown) => {
+              log(`[${HOOK_NAME}] Failed to ask again once the background result was settled`, {
+                sessionID,
+                error: error instanceof Error ? error : String(error),
+              })
+            })
+          },
         })
       } finally {
         ownerWork?.[Symbol.dispose]()
@@ -182,4 +190,5 @@ export function createTodoContinuationHandler(args: {
       sessionStateStore,
     })
   }
+  return handler
 }

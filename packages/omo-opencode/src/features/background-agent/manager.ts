@@ -509,6 +509,7 @@ export class BackgroundManager {
   private loggedSessionStatusUnavailable = false
   readonly taskHistory = new TaskHistory()
   private cachedCircuitBreakerSettings?: CircuitBreakerSettings
+  private readonly parentWakeSettledListeners = new Map<string, () => void>()
   private readonly scheduledFlushSettledCounts = new Map<string, number>()
   private readonly scheduledFlushSettledWaiters = new Map<string, Array<() => void>>()
   private readonly taskRecovery: TaskRecovery
@@ -1595,6 +1596,21 @@ export class BackgroundManager {
   hasPendingParentWake(sessionID: string): boolean {
     return this.hasUndeliveredParentWake(sessionID) || this.notificationQueueByParent.has(sessionID) ||
       this.parentWakeNotifier.hasDispatchedParentWake(sessionID)
+  }
+
+  /**
+   * Calls `listener` once, when `hasPendingParentWake` turns false for this session. A session has one listener: a later
+   * one takes its place.
+   */
+  onceParentWakeSettled(sessionID: string, listener: () => void): void {
+    this.parentWakeSettledListeners.set(sessionID, listener)
+  }
+
+  private reportParentWakeSettled(sessionID: string): void {
+    const listener = this.parentWakeSettledListeners.get(sessionID)
+    if (!listener || this.shutdownTriggered || this.hasPendingParentWake(sessionID)) return
+    this.parentWakeSettledListeners.delete(sessionID)
+    listener()
   }
 
   private hasUndeliveredParentWake(sessionID: string): boolean {
@@ -4469,7 +4485,10 @@ export class BackgroundManager {
   private trackNotificationPreparation(sessionID: string): Disposable | undefined {
     if (!sessionID) return undefined
     this.parentWakeNotifier.reserveNotificationPreparation(sessionID)
-    return { [Symbol.dispose]: () => this.parentWakeNotifier.releaseNotificationPreparation(sessionID) }
+    return { [Symbol.dispose]: () => {
+      this.parentWakeNotifier.releaseNotificationPreparation(sessionID)
+      this.reportParentWakeSettled(sessionID)
+    } }
   }
 
   private enqueueTaskNotice(task: BackgroundTask, captured?: TaskNotice): Promise<void> {
@@ -4757,6 +4776,7 @@ export class BackgroundManager {
         waiter()
       }
     }
+    this.reportParentWakeSettled(sessionID)
   }
 
   /**
@@ -5409,6 +5429,7 @@ export class BackgroundManager {
     const cleanupQueueEntry = (): void => {
       if (this.notificationQueueByParent.get(parentSessionID) === current) {
         this.notificationQueueByParent.delete(parentSessionID)
+        this.reportParentWakeSettled(parentSessionID)
       }
     }
 

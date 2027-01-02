@@ -100,6 +100,15 @@ export function handleNonIdleEvent(args: {
 }): void {
   const { eventType, properties, sessionStateStore } = args
 
+  if (eventType === "session.status") {
+    const sessionID = resolveSessionEventID(properties)
+    const status = properties?.status as { type?: string } | undefined
+    const state = sessionID ? sessionStateStore.getExistingState(sessionID) : undefined
+    // That turn's own end asks for the reminder.
+    if (state && status?.type !== "idle") state.idleBeforeWakeSettled = false
+    return
+  }
+
   if (eventType === "message.updated") {
     const info = properties?.info as Record<string, unknown> | undefined
     const sessionID = resolveMessageEventSessionID(properties)
