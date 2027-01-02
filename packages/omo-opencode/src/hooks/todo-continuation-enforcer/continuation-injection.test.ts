@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 
 import { injectContinuation } from "./continuation-injection"
+import { CONTINUATION_PROMPT } from "./constants"
 import { OMO_INTERNAL_INITIATOR_MARKER } from "../../shared/internal-initiator-marker"
 import {
   dispatchInternalPrompt,
@@ -90,7 +91,15 @@ describe("injectContinuation", () => {
     expect(capturedAgent).not.toContain("\u200B")
   })
 
-  test("inherits tools from resolved message info when reinjecting", async () => {
+  test.each([
+    { name: "omitted", options: {}, paragraph: "" },
+    { name: "blank", options: { extraInstructions: " \n\t " }, paragraph: "" },
+    {
+      name: "configured",
+      options: { extraInstructions: "  Check the work log before continuing.\n" },
+      paragraph: "\n\nCheck the work log before continuing.",
+    },
+  ])("dispatches the reminder with $name extra instructions and inherits resolved tools", async ({ options, paragraph }) => {
     // given
     let capturedTools: Record<string, boolean> | undefined
     let capturedPart:
@@ -134,6 +143,7 @@ describe("injectContinuation", () => {
     await injectContinuation({
       ctx: ctx as never,
       sessionID: "ses_continuation_tools",
+      ...options,
       resolvedInfo: {
         agent: "Hephaestus",
         model: { providerID: "openai", modelID: "gpt-5.5" },
@@ -145,7 +155,9 @@ describe("injectContinuation", () => {
     // then
     expect(capturedTools).toEqual({ question: false, bash: true })
     expect(capturedNoReply).toBeUndefined()
-    expect(capturedPart?.text).toContain(OMO_INTERNAL_INITIATOR_MARKER)
+    expect(capturedPart?.text).toBe(
+      `${CONTINUATION_PROMPT}${paragraph}\n\n[Status: 0/1 completed, 1 remaining]\n\nRemaining tasks:\n- [pending] todo\n${OMO_INTERNAL_INITIATOR_MARKER}`,
+    )
     expect(capturedPart?.synthetic).toBe(true)
     expect(capturedPart?.metadata?.compaction_continue).toBe(true)
   })

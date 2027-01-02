@@ -37,6 +37,7 @@ export function createTodoContinuationEnforcer(
     sessionStateStore,
     backgroundManager,
     skipAgents,
+    extraInstructions: options.extraInstructions,
     isContinuationStopped,
     reserveOwnerWork,
   })

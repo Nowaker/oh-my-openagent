@@ -1021,6 +1021,20 @@ Guard hooks such as `team-tool-gating`, `write-existing-file-guard`, `bash-file-
 - `directory-agents-injector` - auto-disabled on OpenCode 1.1.37+ (native AGENTS.md support)
 - `startup-toast` is a sub-feature of `auto-update-checker`. Disable just the toast by adding `startup-toast` to `disabled_hooks`.
 
+#### Todo continuation instructions (OpenCode)
+
+Set `todo_continuation.extra_instructions` in `[opencode]` to add a paragraph to the automatic reminder for unfinished todos. It appears after the built-in instructions and before the status line. Omitting the setting or leaving it blank preserves the original reminder. This setting changes only the text, not when the reminder is sent.
+
+```jsonc
+{
+  "[opencode]": {
+    "todo_continuation": {
+      "extra_instructions": "Check the work log before continuing."
+    }
+  }
+}
+```
+
 #### Agent bash environment (OpenCode)
 
 The `non-interactive-env` hook supplies environment defaults to each agent bash child without changing the command text. It requires a host that tags `shell.env` calls with `source: "tool"`; hosts without this field receive no overlay rather than risking user-shell changes. User `!` shell commands and interactive PTYs are excluded. The parent process environment is never modified.
