@@ -6,7 +6,7 @@ import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store"
 import { noticeField, noticeJobs } from "@oh-my-opencode/utils/background-notice"
 import { RUN_ADOPTION_RETRIES } from "./constants"
-import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
+import { buildBackgroundTaskNotificationText, mergeAnalysisNotices } from "./background-task-notification-template"
 import { ParentHistoryChanges } from "./parent-wake-history-changes"
 import { identifyRunWakePart, runWakePromptPart } from "./parent-wake-run-notice"
 import type { ParentWakeSessionMessage } from "./parent-wake-session-message"
@@ -659,5 +659,33 @@ test("a quiet result of an earlier process is sent again after the very prompt w
   recovering["deps"].historyChanges?.record({ type: "message.removed", properties: { sessionID: parent, messageID: "msg_0" } })
   await runRetries(recovering, retries)
   expect(sent).toEqual([terminal.notification])
+  recovering.close()
+}))
+
+test("the quiet looks of one look_at call are sent again as one notice after an undo, and not taken for a double of the first", () => inScratchData(async () => {
+  using retries = heldRetries()
+  const { recovering, rows, store } = quietParent()
+  const sent: Array<{ readonly notice: string; readonly shouldReply: boolean; readonly sentAgain: true | undefined }> = []
+  recovering["deps"].queue = async (_sessionID, notice, shouldReply, _displaced, sentAgain) => { sent.push({ notice, shouldReply, sentAgain }); store(notice) }
+  const notices = ["openai/gpt-6.2-sol", "anthropic/claude-opus-5-6"].map((asked, index) => {
+    const analysis = { group: "grp_1", asked, of: 2, missing: [] }
+    const record = run(`ses_look_${index}`, { analysis, startedAt: Date.now() })
+    const notification = buildBackgroundTaskNotificationText({ task: { id: record.taskId, runId: record.runId, description: record.description, status: "completed", analysis },
+      duration: "9s", statusText: "COMPLETED", allComplete: true, remainingCount: 0, result: { text: `seen by ${asked}`, truncated: false, answeredBy: asked } })
+    new TaskRunStore().write({ ...record, terminal: { shouldReply: false, notification } })
+    return notification
+  })
+  store(mergeAnalysisNotices(notices, { asked: "openai/gpt-6.2-sol", of: 2, missing: [] }))
+  await recovering.startup(parent)
+  await recovering.recover(parent)
+  await runRetries(recovering, retries)
+  expect(sent).toEqual([])
+
+  await recovering.recover(parent)
+  rows.splice(0)
+  recovering["deps"].historyChanges?.record({ type: "message.removed", properties: { sessionID: parent, messageID: "msg_0" } })
+  await runRetries(recovering, retries)
+  expect(sent).toMatchObject([{ shouldReply: false, sentAgain: true }])
+  expect(noticeJobs(sent[0]?.notice ?? "")).toHaveLength(2)
   recovering.close()
 }))

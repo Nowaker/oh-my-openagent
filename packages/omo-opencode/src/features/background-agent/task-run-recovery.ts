@@ -523,7 +523,8 @@ export class TaskRunRecovery {
       if (this.closed) return
       if (members.length < records.filter(({ analysis }) => analysis?.group === group).length) continue
       const analysis = { of: members.length, missing: [], ...members[0]?.record.analysis }
-      await this.deps.queue(parentSessionId, mergeAnalysisNotices(members.map(({ notice }) => notice), analysis), members.some(({ wantsReply }) => wantsReply))
+      await this.deps.queue(parentSessionId, mergeAnalysisNotices(members.map(({ notice }) => notice), analysis), members.some(({ wantsReply }) => wantsReply),
+        undefined, members.some(({ record }) => this.letGoRuns.has(record.runId)) ? true : undefined)
     }
   }
 
