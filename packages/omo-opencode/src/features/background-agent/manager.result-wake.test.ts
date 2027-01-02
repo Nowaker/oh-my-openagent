@@ -98,6 +98,13 @@ function rig() {
     /** What opencode says before it stops an item a person named. */
     stopping: (id: string) => manager.setResultWake(parent, id, "queue", true),
     refuseOnce: () => { refuse = true },
+    /** A person writes again, and the model answers. */
+    answerNext: () => {
+      const created = Date.now()
+      messages.push({ info: { id: "msg_more", sessionID: parent, role: "user", time: { created } }, parts: [{ id: "prt_more", type: "text", text: "and now?" }] },
+        { info: { id: "msg_more_answer", sessionID: parent, role: "assistant", parentID: "msg_more", finish: "stop", time: { created: created + 1, completed: created + 2 } }, parts: [{ id: "prt_more_answer", type: "text", text: "Done" }] })
+      for (const { info } of messages.slice(-2)) manager.handleEvent({ type: "message.updated", properties: { sessionID: parent, info } })
+    },
     /** opencode deletes what an undo cut when the next prompt comes; here that is everything. */
     undoAndGoOn: () => {
       for (const { info } of messages.splice(0)) manager.handleEvent({ type: "message.removed", properties: { sessionID: parent, messageID: info.id } })
@@ -502,5 +509,62 @@ describe("BackgroundManager result wake", () => {
     await r.manager["notifyParentSession"](task, notice)
     await r.flush()
     expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
+  })
+
+  test.each([["waits quietly", "queue", false], ["ended while a sibling ran", "turn", true]] as const)("a result that %s is stored again, once and without a turn, after an undo, and its record goes once a later turn has answered", async (_name, wake, sibling) => {
+    const r = rig()
+    const task = r.task("bg_1")
+    const other = sibling ? r.task("bg_2") : undefined
+    const recovery = r.manager["taskRunRecovery"]
+    recovery.start(task, { owner: { id: crypto.randomUUID(), hostname: "127.0.0.1", port: 1 } })
+    const store = new TaskRunStore()
+    const recorded = () => store.read(r.parent, task.runId ?? "") !== undefined
+    disposals.push(() => store.remove(r.parent, task.runId ?? ""))
+    const later = async () => {
+      setSystemTime(Date.now() + 5_000)
+      await recovery.recover(r.parent)
+      await r.flush()
+    }
+    if (!other) r.set("bg_1", wake)
+    await r.end(task)
+    await r.flush()
+    await later()
+    await later()
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
+    expect(recorded()).toBe(true)
+
+    r.undoAndGoOn()
+    await later()
+    await later()
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true, true])
+    expect(recorded()).toBe(true)
+
+    setSystemTime(Date.now() + 5_000)
+    r.answerNext()
+    await later()
+    expect(r.prompts).toHaveLength(2)
+    expect(recorded()).toBe(false)
+  })
+
+  test("the record of a quiet result that no turn reads goes after a day, also while its process runs on", async () => {
+    const r = rig()
+    const task = r.task("bg_1")
+    const recovery = r.manager["taskRunRecovery"]
+    recovery.start(task, { owner: { id: crypto.randomUUID(), hostname: "127.0.0.1", port: 1 } })
+    const store = new TaskRunStore()
+    const recorded = () => store.read(r.parent, task.runId ?? "") !== undefined
+    disposals.push(() => store.remove(r.parent, task.runId ?? ""))
+    r.set("bg_1", "queue")
+    await r.end(task)
+    await r.flush()
+    // Settles the receipt of the stored result, as its own check does after 5 s.
+    await r.flush()
+    await recovery.recover(r.parent)
+    expect(recorded()).toBe(true)
+
+    setSystemTime(Date.now() + 25 * 60 * 60_000)
+    await recovery.recover(r.parent)
+    expect(recorded()).toBe(false)
+    expect(r.prompts).toHaveLength(1)
   })
 })

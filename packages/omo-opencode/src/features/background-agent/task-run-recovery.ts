@@ -64,8 +64,8 @@ export class TaskRunRecovery {
   /** Cancelled runs whose stored notice has no result yet; the final notice replaces it. */
   private readonly cancelled = new Set<string>()
   /**
-   * Runs whose stored notice nothing follows any more, because it came in before a person's Stop. An undo of that turn
-   * deletes it with the next prompt; a missing one is then sent again, unlike one that still waits for its group.
+   * Runs whose stored notice nothing follows any more, because it starts no turn: it waits quietly, or it came in before
+   * a person's Stop. An undo of that turn deletes it with the next prompt; a missing one is then sent again, unlike one that still waits for its group.
    * Each with its parent.
    */
   private readonly letGoRuns = new Map<string, string>()
@@ -446,6 +446,13 @@ export class TaskRunRecovery {
       const displaced = recovered && !old && ordinary.kind === "held" && ordinary.unansweredMessageID !== undefined &&
         this.resumed.get(record.runId) !== ordinary.unansweredMessageID && !isOnlyUnreadWake(history.messages, ordinary.unansweredMessageID)
       const decision = displaced ? reconcileRunNotice({ ...input, recoverDisplaced: true }) : ordinary
+      const storedAt = stored?.at ?? record.startedAt
+      if (decision.kind === "settled" && decision.unread && Date.now() - storedAt <= OLD_RESULT_AGE_MS) {
+        // Nothing is owed, but an undo can still take it back before a turn has read it.
+        this.holds.delete(record.runId)
+        this.retry(parentSessionId, startup)
+        continue
+      }
       if (decision.kind === "settled") {
         this.deps.settleReceipts?.(parentSessionId, notice)
         this.discard(record)
@@ -574,7 +581,7 @@ export class TaskRunRecovery {
 }
 
 function storedResultForRun(sessionID: string, runID: string, history: readonly ParentWakeSessionMessage[]):
-  { readonly kind: "keyed"; readonly notice: string } | { readonly kind: "legacy-group" } | undefined {
+  { readonly kind: "keyed"; readonly notice: string; readonly at?: number } | { readonly kind: "legacy-group" } | undefined {
   let legacyGroup = false
   for (const message of history) {
     if ((message.info?.role ?? message.role) !== "user") continue
@@ -582,7 +589,7 @@ function storedResultForRun(sessionID: string, runID: string, history: readonly 
       if (part.type !== "text" || !part.text) continue
       const notice = storedNotice(part)
       if (!terminalRunIDs(notice).includes(runID)) continue
-      if (identifyRunWakePart(sessionID, notice).key === part.metadata?.omoParentWake) return { kind: "keyed", notice }
+      if (identifyRunWakePart(sessionID, notice).key === part.metadata?.omoParentWake) return { kind: "keyed", notice, at: getParentWakeMessageCreatedAt(message) }
       if (part.metadata?.omoParentWake === undefined && isSyntheticOrInternalTextPart(part) &&
         /^<system-reminder>\r?\n\[BACKGROUND TASK GROUP COMPLETE\]/.test(notice)) legacyGroup = true
     }

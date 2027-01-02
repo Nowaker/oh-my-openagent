@@ -6,7 +6,9 @@ const FAILED_REPLY_BACKOFF_BASE_MS = 60_000
 const FAILED_REPLY_BACKOFF_MAX_MS = 60 * 60_000
 
 type RunWakeDecision =
-  | { readonly kind: "settled" }
+  | { readonly kind: "settled"
+    /** It is stored, as quietly as it was meant to be, and no turn has read it yet. */
+    readonly unread?: true }
   | { readonly kind: "held"; readonly reason: string; readonly unansweredMessageID?: string; readonly retryAt?: number
     /** Only that no earlier reminder is stored further back is left to show. */
     readonly reminderUnproven?: true }
@@ -34,9 +36,8 @@ export function reconcileRunNotice(input: {
   const evidence: { unansweredMessageID?: string; displacedToolReply?: boolean; failedAt?: number } = {}
   const admission = storedRunNotice(result, messages, evidence, undefined, input.sightings)
   if (admission === "conflicting") return { kind: "held", reason: "stored-notice-conflict" }
-  if (admission === "consumed" || (!wantsReply && (admission === "no-reply" || admission === "reply" || admission === "failed-reply"))) {
-    return { kind: "settled" }
-  }
+  if (admission === "consumed") return { kind: "settled" }
+  if (!wantsReply && (admission === "no-reply" || admission === "reply" || admission === "failed-reply")) return { kind: "settled", unread: true }
   const runIDs = terminalRunIDs(notice)
   const displacedToolReply = complete && runIDs.length > 0 && evidence.displacedToolReply
   if (tracked && !input.recoverDisplaced && !displacedToolReply) return { kind: "held", reason: admission === "absent" ? "admission-unconfirmed" : "admitted-awaiting-consumption" }
