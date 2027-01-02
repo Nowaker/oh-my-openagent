@@ -1,4 +1,5 @@
 import { log, normalizeSDKResponse } from "../../shared"
+import { answerModel } from "../../shared/answer-model"
 import type { BackgroundTaskNotificationResult } from "./background-task-notification-template"
 import type { OpencodeClient } from "./opencode-client"
 import { isCompaction, lastTurnEndedEarly } from "./session-stopped-on-error"
@@ -12,8 +13,8 @@ const RESULT_MESSAGE_WINDOW = 20
 type ResultPart = { type?: string; text?: string; synthetic?: boolean }
 type ResultMessage = { info?: { role?: string; time?: { created?: number }; ended?: unknown; error?: unknown; summary?: unknown }; parts?: ResultPart[] }
 
-/** The text of the newest assistant message that has any, without compaction summaries, reasoning or synthetic parts. */
-export function finalAssistantText(messages: readonly ResultMessage[]): string | undefined {
+/** The newest assistant message that has any text, and that text without compaction summaries, reasoning or synthetic parts. */
+function finalAnswer(messages: readonly ResultMessage[]): { readonly text: string; readonly message: ResultMessage } | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
     if (message?.info?.role !== "assistant" || isCompaction(message)) continue
@@ -22,9 +23,13 @@ export function finalAssistantText(messages: readonly ResultMessage[]): string |
       .map((part) => part.text!.trim())
       .filter((part) => part.length > 0)
       .join("\n\n")
-    if (text) return text
+    if (text) return { text, message }
   }
   return undefined
+}
+
+export function finalAssistantText(messages: readonly ResultMessage[]): string | undefined {
+  return finalAnswer(messages)?.text
 }
 
 export function capNotificationResult(
@@ -47,7 +52,7 @@ export async function readTaskNotificationResult(
   client: OpencodeClient,
   sessionID: string,
   directory: string,
-  window?: { readonly since?: number; readonly until?: number },
+  window?: { readonly since?: number; readonly until?: number; readonly maxChars?: number },
 ): Promise<BackgroundTaskNotificationResult | undefined> {
   const read = async (limit?: number): Promise<ResultMessage[]> => {
     const response = await client.session.messages({
@@ -73,10 +78,11 @@ export async function readTaskNotificationResult(
       all = await read()
     }
     const own = ofRun(all)
-    const text = finalAssistantText(own)
+    const answer = finalAnswer(own)
     const ended = lastTurnEndedEarly(own)
-    if (text === undefined && !ended) return undefined
-    return { ...capNotificationResult(text ?? ""), ...(ended && { ended }) }
+    if (answer === undefined && !ended) return undefined
+    const answeredBy = answerModel(answer?.message.info)
+    return { ...capNotificationResult(answer?.text ?? "", window?.maxChars), ...(answeredBy && { answeredBy }), ...(ended && { ended }) }
   } catch (error) {
     log("[background-agent] Could not read the child's final answer for its notification:", {
       sessionID,

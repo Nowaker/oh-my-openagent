@@ -9,6 +9,8 @@ export interface PromptRetryOptions {
   /** See `promptOriginDispatchOptions`. */
   readonly oneTurnRoute?: boolean
   timeoutMs?: number
+  /** The model is not to be replaced, also not by the one the engine suggests for an unknown one. */
+  readonly keepModel?: boolean
   queueBehavior?: "enqueue" | "defer"
   checkStatus?: boolean
   checkToolState?: boolean

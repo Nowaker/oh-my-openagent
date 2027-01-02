@@ -1,9 +1,11 @@
-import { expect, spyOn, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
 import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store"
+import { noticeField, noticeJobs } from "@oh-my-opencode/utils/background-notice"
+import { buildBackgroundTaskNotificationText } from "./background-task-notification-template"
 import { RUN_ADOPTION_RETRIES } from "./constants"
 import { TaskRunRecovery } from "./task-run-recovery"
 import { TaskWorkerOwnership } from "./task-worker-ownership"
@@ -33,7 +35,7 @@ function run(child: string, over: Partial<TaskRunRecord> = {}): TaskRunRecord {
   }
 }
 
-type Seen = { adopted: string[]; notices: string[]; read?: string[] }
+type Seen = { adopted: string[]; notices: string[]; read?: string[]; stopped?: string[] }
 
 /** What the SDK returns for a session that no longer exists. */
 const GONE = { error: { name: "NotFoundError" }, response: { status: 404 } }
@@ -46,6 +48,10 @@ function recovery(statuses: Record<string, unknown>, seen: Seen, sessions: Recor
       messages: async ({ path }: { path: { id: string } }) => {
         seen.read?.push(path.id)
         return { data: [] }
+      },
+      abort: async ({ path }: { path: { id: string } }) => {
+        seen.stopped?.push(path.id)
+        return { data: true }
       },
     } }),
     directory,
@@ -521,3 +527,57 @@ test("a startup pass that keeps failing gives up after its retries and leaves th
   expect(seen).toEqual({ adopted: [], notices: [] })
   expect(new TaskRunStore().read(parent, record.runId)).toEqual(record)
 }))
+
+describe("the looks of one look_at call that an earlier process left", () => {
+  const SOL = "openai/gpt-6.2-sol"
+  const OPUS = "anthropic/claude-opus-5-6"
+  const look = (child: string, asked: string, over: Partial<TaskRunRecord> = {}) =>
+    run(child, { analysis: { group: "grp_1", asked, of: 3, missing: ["openai/gpt-9 is not available"] }, wake: "each", startedAt: Date.now(), ...over })
+  const answered = (record: TaskRunRecord, text: string): TaskRunRecord => ({ ...record, terminal: { shouldReply: true, notification: buildBackgroundTaskNotificationText({
+    task: { id: record.taskId, runId: record.runId, description: record.description, status: "completed", analysis: record.analysis },
+    duration: "9s", statusText: "COMPLETED", allComplete: true, remainingCount: 0, result: { text, truncated: false, answeredBy: record.analysis?.asked },
+  }) } })
+
+  test("come as one notice: the finished report whole, and the one that still ran stopped and named", () => inScratchData(async () => {
+    const done = answered(look("ses_done", SOL), "the button\n\n---\n\nis missing")
+    const cut = look("ses_cut", OPUS)
+    for (const record of [done, cut]) new TaskRunStore().write(record)
+    const seen: Seen = { adopted: [], notices: [], stopped: [] }
+    const recovering = recovery({ ses_done: { type: "idle" }, ses_cut: { type: "idle", paused: { at: 1, state: "paused", source: { kind: "tui" } } } }, seen)
+    await recovering.startup(parent)
+    recovering.close()
+
+    expect(seen).toMatchObject({ adopted: [], stopped: ["ses_cut"] })
+    expect(seen.notices).toHaveLength(1)
+    const [notice = ""] = seen.notices
+    expect(noticeField(notice, "answered")).toBe("1 of 3 models")
+    expect(noticeField(notice, "not_asked")).toContain("openai/gpt-9")
+    expect(noticeField(notice, "status")).toContain("1 completed")
+    expect(new Set(noticeJobs(notice).flatMap(({ runs }) => runs))).toEqual(new Set([done.runId, cut.runId]))
+    expect(noticeJobs(notice).map(({ id, fields }) => [id, fields.status, fields.model ?? fields.asked]).sort()).toEqual([
+      ["bg_ses_cut", "interrupted", OPUS], ["bg_ses_done", "completed", SOL],
+    ])
+    // Where the caller can read what the interrupted one had written.
+    expect(noticeJobs(notice).find(({ id }) => id === "bg_ses_cut")?.fields.session).toBe("ses_cut")
+    expect(notice).toEndWith(`--- bg_ses_done, ${SOL} ---\n\nthe button\n\n---\n\nis missing`)
+  }))
+
+  test("wait for each other: nothing is sent while one of them cannot be taken over yet", () => inScratchData(async () => {
+    const live = new TaskWorkerOwnership(async () => "owned")
+    try {
+      const records = [answered(look("ses_done", SOL), "a"), look("ses_live", OPUS, { owner: await live.open(), ownerProcess: undefined })]
+      for (const record of records) new TaskRunStore().write(record)
+      const seen: Seen = { adopted: [], notices: [], stopped: [] }
+      const recovering = recovery({}, seen)
+      await recovering.startup(parent)
+      expect(seen).toEqual({ adopted: [], notices: [], stopped: [] })
+
+      live.close()
+      await recovering.startup(parent)
+      recovering.close()
+      expect(seen.notices).toHaveLength(1)
+    } finally {
+      live.close()
+    }
+  }))
+})

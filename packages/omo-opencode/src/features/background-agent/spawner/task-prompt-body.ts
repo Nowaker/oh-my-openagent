@@ -1,5 +1,5 @@
 import { createInternalAgentTextPart, getAgentToolRestrictions } from "../../../shared"
-import type { LaunchInput } from "../types"
+import type { LaunchInput, PromptFilePart } from "../types"
 
 type PromptModel = LaunchInput["model"]
 
@@ -33,7 +33,7 @@ export type TaskPromptBody = {
     readonly type: "text"
     readonly text: string
     readonly synthetic?: boolean
-  }>
+  } | PromptFilePart>
 }
 
 export function buildTaskPromptBody(options: TaskPromptBodyOptions): TaskPromptBody {

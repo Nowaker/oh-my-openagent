@@ -11,6 +11,9 @@
     "./fs": {
       "import": "./src/fs/resilient.ts"
     },
+    "./git-layout": {
+      "import": "./src/identity/git-layout.ts"
+    },
     "./recall-store": {
       "import": "./src/recall/bm25-persist.ts"
     },

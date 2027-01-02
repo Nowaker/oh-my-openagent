@@ -22,6 +22,7 @@ Complete reference for Oh My OpenCode plugin configuration. Every omo harness re
   - [Hooks](#hooks)
   - [Commands](#commands)
   - [Browser Automation](#browser-automation)
+  - [Visual Analysis](#visual-analysis-opencode)
   - [Tmux Integration](#tmux-integration)
   - [Git](#git)
   - [Comment Checker](#comment-checker)
@@ -1087,6 +1088,28 @@ Use the script tier for Chrome semantics, stealth, traces, and authenticated
 profiles; `launchPersistentContext` receives a CLONED profile, never the live one.
 Codex uses `browser:control-in-app-browser` for ordinary page control. These are
 skill execution paths, not new values of `browser_automation_engine.provider`.
+
+### Visual Analysis (OpenCode)
+
+`look_at` has a vision model look at images, PDFs and diagrams. A call names who looks with `models` (providers or exact `provider/model` names; several look at the same time and report in one later message) or `provider`. `look_at` in `[opencode]` decides the rest, from the next call on, without a restart:
+
+```jsonc
+{
+  "[opencode]": {
+    "look_at": {
+      "default_models": "configured",
+      "project_defaults": [{ "path": "~/projects/shop", "default_models": "both_providers" }],
+      "timeout_seconds": 180
+    }
+  }
+}
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `default_models` | `configured` | Who looks when a call names nobody. `configured`: the `multimodal-looker` model. `caller_provider`: that agent's pin in `provider_models` of the provider the calling session runs on. `both_providers`: the OpenAI and the Anthropic pin together. A provider without a usable pin is left out, and the result says so. |
+| `project_defaults` | none | `default_models` for single projects. A row counts for sessions in its folder and below it, and in Git worktrees of it wherever they lie. The innermost folder wins. |
+| `timeout_seconds` | `180` | How long each model may take, counted from the call, 60 to 3600. One that takes longer is stopped and reported as timed out. |
 
 ### Tmux Integration
 

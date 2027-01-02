@@ -122,6 +122,12 @@ export function quotedNotice(notice: string): string {
   return noticeWire(notice)?.text.replace(HEAD, "$1") ?? notice
 }
 
+/** What stands below a notice's head. */
+export function noticeBody(text: string): string {
+  const below = headFields(text) === undefined ? text : text.replace(HEAD, "")
+  return below.startsWith(SEPARATOR) ? below.slice(SEPARATOR.length) : below
+}
+
 /** A top-level field of a notice's head. */
 export function noticeField(text: string, key: string): string | undefined {
   return headFields(text)?.find((field) => field.indent === "" && field.key === key)?.value

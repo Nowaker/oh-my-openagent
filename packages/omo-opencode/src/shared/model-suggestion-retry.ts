@@ -170,7 +170,7 @@ export async function promptSyncWithModelSuggestionRetry(
       timeoutContext.cleanup()
     }
   } catch (error) {
-    const suggestion = parseModelSuggestionFromCore(error)
+    const suggestion = options.keepModel ? null : parseModelSuggestionFromCore(error)
     if (!suggestion || !args.body.model) {
       throw error
     }

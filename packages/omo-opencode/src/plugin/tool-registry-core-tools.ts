@@ -161,7 +161,8 @@ export function createCoreTools(args: {
   if (isMultimodalLookerEnabled) {
     tools.look_at = factories.createLookAt(ctx, {
       providerModels: pluginConfig.provider_models,
-      loadProviderModels: () => loadPluginConfig(ctx.directory, process.env).provider_models,
+      loadSettings: () => loadPluginConfig(ctx.directory, process.env),
+      manager: managers.backgroundManager,
     })
   }
   tools.task = delegateTask

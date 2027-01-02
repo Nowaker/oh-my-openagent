@@ -1,40 +1,37 @@
 import { tool, type PluginInput, type ToolDefinition } from "@opencode-ai/plugin"
+import { DEFAULT_LOOK_AT_TIMEOUT_SECONDS } from "../../config/schema/look-at"
 import { MODEL_PROVIDERS, type ProviderModelsConfig } from "../../config/schema/provider-models"
-import { hasProviderModelPins, parseProviderArgument, resolveProviderModelPin } from "../../shared/provider-model-pin"
-import { LOOK_AT_DESCRIPTION, LOOK_AT_PROVIDER_DESCRIPTION, MULTIMODAL_LOOKER_AGENT } from "./constants"
+import type { BackgroundManager } from "../../features/background-agent"
+import { hasProviderModelPins } from "../../shared/provider-model-pin"
+import { LOOK_AT_DESCRIPTION, LOOK_AT_PROVIDER_DESCRIPTION } from "./constants"
 import type { LookAtArgs } from "./types"
 import { log } from "../../shared"
 import type { LookAtArgsWithAlias } from "./look-at-arguments"
 import { normalizeArgs, validateArgs } from "./look-at-arguments"
 import { prepareLookAtInput } from "./look-at-input-preparer"
+import { launchLookGroup } from "./look-at-group"
+import { type LookAtSettings, resolveLookers } from "./look-at-models"
 import { runLookAtSession } from "./look-at-session-runner"
 import { getMissingLookAtFilePath } from "./missing-file-error"
-import {
-  acceptsTaskModelPicks,
-  passOverPick,
-  resolveTaskModelPick,
-  type TaskModelTarget,
-  withUnusedPickNote,
-} from "../delegate-task/task-model-default"
-import { whyModelCannotRead } from "./model-input-support"
+import { acceptsTaskModelPicks } from "../delegate-task/task-model-default"
 
 export { normalizeArgs, validateArgs } from "./look-at-arguments"
 
 export type LookAtOptions = {
   /** `provider_models` at tool creation: present pin sets expose the `provider` argument. */
   readonly providerModels?: ProviderModelsConfig
-  /** Reload `provider_models` per call so config edits apply without rebuilding tools. */
-  readonly loadProviderModels?: () => ProviderModelsConfig | undefined
+  /** Read per call, so config edits apply without rebuilding tools. */
+  readonly loadSettings?: () => LookAtSettings
+  /** Runs the looks of a call with several models. */
+  readonly manager?: BackgroundManager
 }
-
-const PICK_TARGET: TaskModelTarget = { kind: "agent", name: MULTIMODAL_LOOKER_AGENT }
 
 const providerArgSchema = {
   provider: tool.schema
     .enum(MODEL_PROVIDERS)
     .optional()
     .describe(
-      "Run multimodal-looker on this provider's configured pin, bypassing default model routing. Fails when that provider has no multimodal-looker pin. Omit for default routing.",
+      "The provider whose configured multimodal-looker model looks; fails when it has none.",
     ),
 }
 
@@ -43,6 +40,12 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
   const definition = tool({
     description: providerPinsConfigured ? LOOK_AT_DESCRIPTION + LOOK_AT_PROVIDER_DESCRIPTION : LOOK_AT_DESCRIPTION,
     args: {
+      models: tool.schema
+        .array(tool.schema.string())
+        .optional()
+        .describe(
+          'Models that all look: "openai" or "anthropic" for its configured model, or an exact provider/model. None is replaced by another.',
+        ),
       ...(providerPinsConfigured ? providerArgSchema : {}),
       file_path: tool.schema.string().optional().describe("Absolute path to the file to analyze"),
       file_paths: tool.schema.array(tool.schema.string()).optional().describe("Absolute paths to the files to analyze"),
@@ -61,20 +64,6 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
         return validationError
       }
 
-      const provider = parseProviderArgument(rawArgs.provider)
-      const pinned = provider
-        ? resolveProviderModelPin(
-            options.loadProviderModels?.() ?? options.providerModels,
-            provider,
-            "agents",
-            MULTIMODAL_LOOKER_AGENT,
-          )
-        : undefined
-      if (pinned && "error" in pinned) {
-        log(`[look_at] Provider pin missing: ${pinned.error}`)
-        return `Error: ${pinned.error}`
-      }
-
       const preparedInputResult = prepareLookAtInput(args)
       if (!preparedInputResult.ok) {
         return preparedInputResult.error
@@ -85,20 +74,21 @@ export function createLookAt(ctx: PluginInput, options: LookAtOptions = {}): Too
       log(`[look_at] Analyzing ${sourceDescription}, goal: ${args.goal}`)
 
       try {
-        let pick = provider ? undefined : await resolveTaskModelPick(toolContext, PICK_TARGET, ctx.client)
-        if (pick?.kind === "used") {
-          const reason = await whyModelCannotRead(ctx.client, pick.model, preparedInput.inputParts)
-          if (reason) pick = passOverPick(PICK_TARGET, reason, pick.picked)
+        const startedAt = Date.now()
+        const settings = options.loadSettings?.() ?? { provider_models: options.providerModels }
+        const timeoutMs = (settings.look_at?.timeout_seconds ?? DEFAULT_LOOK_AT_TIMEOUT_SECONDS) * 1000
+        const lookers = await resolveLookers(rawArgs, { ctx, toolContext, settings, inputParts: preparedInput.inputParts })
+        if ("error" in lookers) {
+          log(`[look_at] No model to look: ${lookers.error}`)
+          return `Error: ${lookers.error}`
         }
-        const result = await runLookAtSession({
-          ctx,
-          toolContext,
-          goal: args.goal,
-          inputParts: preparedInput.inputParts,
-          ...(provider && pinned ? { providerPin: { provider, model: pinned.model } } : {}),
-          ...(pick?.kind === "used" ? { pickedModel: pick.model } : {}),
-        })
-        return withUnusedPickNote(result, pick, `${MULTIMODAL_LOOKER_AGENT}'s own setting`)
+        const { named, missing = [], picked, withNote } = lookers
+        const look = { ctx, toolContext, goal: args.goal, inputParts: preparedInput.inputParts, timeoutMs }
+        if (named.length > 1) {
+          if (!options.manager) throw new Error("several models need the background manager")
+          return withNote(await launchLookGroup({ ...look, startedAt, lookers: named, missing, manager: options.manager }))
+        }
+        return withNote(await runLookAtSession({ ...look, named: named[0], pickedModel: picked }))
       } catch (error) {
         const missingFilePath = getMissingLookAtFilePath(error, args)
         if (missingFilePath) {

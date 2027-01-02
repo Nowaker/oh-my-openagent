@@ -1,6 +1,7 @@
-import { formatBackgroundNotice, groupBody, isBackgroundNotice, noticeJobs, type NoticeField } from "@oh-my-opencode/utils/background-notice"
+import { formatBackgroundNotice, groupBody, isBackgroundNotice, noticeBody, noticeField, noticeJobs, type NoticeField } from "@oh-my-opencode/utils/background-notice"
+import { isSameModel } from "../../shared/answer-model"
 import { type EndedEarly, endedEarlyNote } from "./session-stopped-on-error"
-import type { BackgroundTaskAttempt, BackgroundTaskStatus } from "./types"
+import type { BackgroundTaskAttempt, BackgroundTaskStatus, MediaAnalysis } from "./types"
 
 export type BackgroundTaskNotificationStatus = "COMPLETED" | "CANCELLED" | "INTERRUPTED" | "ERROR"
 
@@ -15,12 +16,15 @@ export interface BackgroundTaskNotificationTask {
   /** What to say of todos the child left open when it ended its turn. */
   openTodosNote?: string
   stoppedByPerson?: true
+  analysis?: MediaAnalysis
 }
 
 /** The child's final answer, already cut to the notification cap. */
 export interface BackgroundTaskNotificationResult {
   text: string
   truncated: boolean
+  /** The model that wrote it, by its own record. */
+  answeredBy?: string
   /** A person ended the child's turn before its answer, so the text may be incomplete. */
   ended?: EndedEarly
 }
@@ -98,11 +102,24 @@ const SHOWN_STATUS: Record<BackgroundTaskNotificationStatus, string> = {
 
 const MAX_NOTE_LENGTH = 1500
 
+/** Who looked, for `look_at`: the model that answered, and the one that was asked when that is another or none answered. */
+function modelFields(analysis: MediaAnalysis | undefined, answeredBy: string | undefined): NoticeField[] {
+  if (!analysis) return []
+  return [["model", answeredBy], ["asked", answeredBy && isSameModel(answeredBy, analysis.asked) ? undefined : analysis.asked]]
+}
+
+const answeredFields = (answered: number, { of, missing }: Pick<MediaAnalysis, "of" | "missing">): NoticeField[] =>
+  [["answered", `${answered} of ${of} models`], ["not_asked", missing.join("; "), MAX_NOTE_LENGTH]]
+
+/** The line above a look's report names its model. */
+const memberName = (id: string, model: string | undefined): string => (model ? `${id}, ${model}` : id)
+
 /** What a notice says of one task besides its status. `run` is only for OMO (`utils/background-notice`). */
 function taskFields({ task, duration, result, usage, answeredPrompts = 0 }: BackgroundTaskNotificationInput): NoticeField[] {
   const readAll = `background_output(task_id="${task.id}", full_session=true)`
   return [
-    ["took", usage?.toolCalls === undefined ? duration : `${duration}, ${usage.toolCalls} tool calls`],
+    ...modelFields(task.analysis, result?.answeredBy),
+    ["took", usage?.toolCalls === undefined || task.analysis ? duration : `${duration}, ${usage.toolCalls} tool calls`],
     ["id", task.id],
     ["run", task.runId],
     ["session", task.sessionId],
@@ -214,14 +231,41 @@ export function buildTaskGroupNotificationText(
   members: readonly BackgroundTaskNotificationInput[],
   siblings: OpenSiblings = members[members.length - 1] ?? { allComplete: true, remainingCount: 0 },
 ): string {
-  const tally = [...Map.groupBy(members, ({ statusText }) => SHOWN_STATUS[statusText])].map(([status, { length }]) => `${length} ${status}`)
+  const analysis = members.find(({ task }) => task.analysis)?.task.analysis
   return formatBackgroundNotice({
-    call: "background_task", status: tally.join(", "), from: "subagent",
+    call: "background_task", status: tally(members.map(({ statusText }) => SHOWN_STATUS[statusText])), from: "subagent",
     fields: [
+      ...(analysis ? answeredFields(members.filter(({ statusText }) => statusText === "COMPLETED").length, analysis) : []),
       ...remainingFields(siblings),
       ["next", members.some(needsDecision) ? "decide about each task that did not complete and has no `next` of its own: retry it, cancel related tasks or go on" : undefined],
       ["tasks", members.map((member): NoticeField[] => [["status", SHOWN_STATUS[member.statusText]], ...taskFields(member)])],
     ],
-    body: groupBody(members.map(({ task, result }) => ({ id: task.id, text: result?.text ?? "" }))),
+    body: groupBody(members.map(({ task, result }) => ({ id: memberName(task.id, task.analysis && result?.answeredBy), text: result?.text ?? "" }))),
+  })
+}
+
+/** How many ended in which way, as `1 completed, 1 failed`. */
+function tally(statuses: readonly string[]): string {
+  return [...Map.groupBy(statuses, (status) => status)].map(([status, { length }]) => `${length} ${status}`).join(", ")
+}
+
+/** What a notice about one task says beside the task, or that the notice of a group says once for all of them. */
+const NOT_OF_THE_TASK: ReadonlySet<string> = new Set(["call", "all_done", "next", "note"])
+
+/** The looks of one `look_at` call that an earlier process left, each with its own notice, as the one notice the call promised. */
+export function mergeAnalysisNotices(notices: readonly string[], analysis: Pick<MediaAnalysis, "of" | "missing">): string {
+  const members = notices.flatMap((notice) => noticeJobs(notice).map(({ id, fields }) => ({ id, fields, text: noticeBody(notice) })))
+  const statuses = notices.map((notice) => noticeField(notice, "status") ?? "")
+  const answered = statuses.filter((status) => status === SHOWN_STATUS.COMPLETED).length
+  return formatBackgroundNotice({
+    call: "background_task", status: tally(statuses), from: "subagent",
+    fields: [
+      ...answeredFields(answered, analysis),
+      ["all_done", true],
+      ["next", answered < notices.length ? DECIDE : undefined],
+      ["tasks", members.map(({ fields }) => Object.entries(fields).filter(([key]) => !NOT_OF_THE_TASK.has(key))
+        .map(([key, value]): NoticeField => [key, value, MAX_NOTE_LENGTH]))],
+    ],
+    body: groupBody(members.map(({ id, fields, text }) => ({ id: memberName(id, fields.model), text }))),
   })
 }
