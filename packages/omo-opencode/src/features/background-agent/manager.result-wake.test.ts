@@ -465,6 +465,33 @@ describe("BackgroundManager result wake", () => {
     expect(r.prompts[1]).toMatchObject({ noReply: false, text: expect.stringContaining("bg_1") })
   })
 
+  test.each([["goes on", false], ["stops again at once", true]] as const)("a result taken back seconds after it was sent is sent again when the person %s, as soon as the next prompt", async (_how, stopsAgain) => {
+    const r = rig()
+    const task = r.task("bg_1")
+    const recovery = r.manager["taskRunRecovery"]
+    recovery.start(task, { owner: { id: crypto.randomUUID(), hostname: "127.0.0.1", port: 1 } })
+    disposals.push(() => new TaskRunStore().remove(r.parent, task.runId ?? ""))
+    // Past the prompt gate's hold after a prompt, well within the time in which it takes the same prompt for a double.
+    const later = async () => {
+      setSystemTime(Date.now() + 3_000)
+      await recovery.recover(r.parent)
+      await r.flush()
+    }
+    await r.end(task)
+    await r.flush()
+    r.stop(undefined, 0)
+    await later()
+    for (const round of [1, 2]) {
+      r.undoAndGoOn()
+      if (stopsAgain) r.stop(undefined, 0)
+      await later()
+      expect(r.prompts.map(({ noReply }) => noReply)).toEqual([false, ...Array(round).fill(stopsAgain)])
+      if (!stopsAgain) r.stop(undefined, 0)
+      await later()
+      expect(r.prompts).toHaveLength(round + 1)
+    }
+  })
+
   test("a result counts from the child's end, not from when its notice was ready", async () => {
     const r = rig()
     const task = r.task("bg_1")

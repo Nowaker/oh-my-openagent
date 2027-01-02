@@ -608,7 +608,7 @@ export class BackgroundManager {
       client: this.client,
       directory: this.directory,
       ownerIdentity: () => this.taskRecovery.ownerIdentity(),
-      queue: (sessionID, notice, shouldReply, recoverDisplaced) => this.prepareSessionNotice(sessionID, notice, shouldReply, recoverDisplaced),
+      queue: (sessionID, notice, shouldReply, recoverDisplaced, sentAgain) => this.prepareSessionNotice(sessionID, notice, shouldReply, recoverDisplaced, sentAgain),
       hasPendingWake: (sessionID) => this.hasPendingParentWake(sessionID),
       owesRun: (sessionID, runID) => this.parentWakeNotifier.listUndeliveredWakes().some((wake) =>
         wake.sessionID === sessionID && wake.notifications.some((notice) => terminalRunIDs(notice).includes(runID.toLowerCase()))),
@@ -3647,11 +3647,12 @@ The task was re-queued on a fallback model after a retryable failure.
     await this.prepareSessionNotice(sessionID, notification, shouldReply)
   }
 
-  private async prepareSessionNotice(sessionID: string, notification: string, shouldReply: boolean, recoverDisplaced?: true): Promise<void> {
+  private async prepareSessionNotice(sessionID: string, notification: string, shouldReply: boolean, recoverDisplaced?: true, sentAgain?: true): Promise<void> {
     using preparation = this.trackNotificationPreparation(sessionID)
     const promptContext = await this.resolveParentWakePromptContext({ id: sessionID, parentSessionId: sessionID })
     if (this.shutdownTriggered) return
-    this.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS, recoverDisplaced)
+    this.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS, recoverDisplaced,
+      sentAgain && 0, sentAgain)
   }
 
   recoverInterruptedTaskRuns(parentSessionID: string): Promise<void> {
@@ -4756,9 +4757,10 @@ The task was re-queued on a fallback model after a retryable failure.
     delayMs?: number,
     recoverDisplaced?: true,
     arrivedAt?: number,
+    sentAgain?: true,
   ): void {
     if (this.shutdownTriggered) return
-    this.parentWakeNotifier.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, delayMs, recoverDisplaced, arrivedAt)
+    this.parentWakeNotifier.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, delayMs, recoverDisplaced, arrivedAt, sentAgain)
     this.updateBackgroundTaskMarker(sessionID)
   }
 

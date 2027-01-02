@@ -289,9 +289,10 @@ export class ParentWakeNotifier {
     delayMs?: number,
     recoverDisplaced?: true,
     arrivedAt?: number,
+    sentAgain?: true,
   ): void {
     if (this.closed) return
-    this.pendingQueue.queueWake(sessionID, notification, promptContext, shouldReply, recoverDisplaced, arrivedAt)
+    this.pendingQueue.queueWake(sessionID, notification, promptContext, shouldReply, recoverDisplaced, arrivedAt, sentAgain)
     this.flushRunner.resetHeldRetry(sessionID)
     this.schedulePendingParentWakeFlush(sessionID, delayMs)
   }

@@ -43,7 +43,7 @@ type RecoveryDeps = {
   readonly client: OpencodeClient
   readonly directory: string
   readonly ownerIdentity: () => Promise<Pick<TaskRunRecord, "owner" | "ownerProcess">>
-  readonly queue: (sessionId: string, notification: string, shouldReply: boolean, recoverDisplaced?: true) => Promise<void>
+  readonly queue: (sessionId: string, notification: string, shouldReply: boolean, recoverDisplaced?: true, sentAgain?: true) => Promise<void>
   readonly hasPendingWake: (sessionId: string) => boolean
   /** Whether this run's result is already queued, being sent or awaiting its receipt. Without it any owed wake counts. */
   readonly owesRun?: (sessionId: string, runId: string) => boolean
@@ -465,7 +465,7 @@ export class TaskRunRecovery {
         this.holds.delete(record.runId)
         unfinished = true
         await this.deps.queue(parentSessionId, notice, wantsReply,
-          displaced || decision.part.text !== shownNotice(notice) ? true : undefined)
+          displaced || decision.part.text !== shownNotice(notice) ? true : undefined, this.letGoRuns.has(record.runId) ? true : undefined)
       }
       this.retry(parentSessionId, startup)
     }

@@ -10,7 +10,7 @@ import { promptNonAdmissionReason } from "@oh-my-opencode/utils/prompt-async-gat
 import { isRecord } from "../../shared/record-type-guard"
 import type { ReserveOwnerWork } from "../running-jobs/owner-idle"
 import { getErrorText } from "./error-classifier"
-import { createEmptyAssistantTurnRetryDedupeKey, createLostDispatchRetryDedupeKey } from "./parent-wake-history-state"
+import { createEmptyAssistantTurnRetryDedupeKey, createLostDispatchRetryDedupeKey, createSentAgainDedupeKey } from "./parent-wake-history-state"
 import { cloneParentWake, isRedundantParentWake, noticeWantsReply, type PendingParentWake } from "./parent-wake-dedupe"
 import {
   isRunWakeNotice,
@@ -178,7 +178,9 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
         ? { dedupeKey: createEmptyAssistantTurnRetryDedupeKey(input.latestWake) }
         : input.latestWake.lostDispatchRetry === true
           ? { dedupeKey: createLostDispatchRetryDedupeKey(input.latestWake) }
-          : {}),
+          : input.latestWake.sentAgainAt !== undefined
+            ? { dedupeKey: createSentAgainDedupeKey(input.latestWake) }
+            : {}),
       settleMs: 0,
       queueBehavior: "defer",
       shouldDispatch: noReply ? input.shouldDispatch : async () => {
@@ -267,6 +269,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     log("[background-agent] Sent deferred parent wake:", { sessionID: input.sessionID })
     delete input.latestWake.allowEmptyAssistantTurnRetry
     delete input.latestWake.lostDispatchRetry
+    delete input.latestWake.sentAgainAt
     delete input.latestWake.gateHoldExpiresAt
     delete wake.gateHistoryLimit
     markRetainedNoReplyAdmission(input, dispatchStartedAt, [...(legacyPart ? legacy : []), ...runParts.map(({ notice }) => notice)])

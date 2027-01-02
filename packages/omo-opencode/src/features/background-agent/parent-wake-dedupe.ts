@@ -26,6 +26,8 @@ export type PendingParentWake = {
   allowEmptyAssistantTurnRetry?: boolean
   noAssistantOutputRetryCount?: number
   lostDispatchRetry?: boolean
+  /** When a result an undo took back was queued anew: the prompt gate still knows its first prompt, which was the same. */
+  sentAgainAt?: number
   gateHoldExpiresAt?: number
   gateHistoryLimit?: number
   keyedNotices?: readonly string[]
@@ -71,6 +73,7 @@ export function cloneParentWake(wake: PendingParentWake): PendingParentWake {
       ? { noAssistantOutputRetryCount: wake.noAssistantOutputRetryCount }
       : {}),
     ...(wake.lostDispatchRetry !== undefined ? { lostDispatchRetry: wake.lostDispatchRetry } : {}),
+    ...(wake.sentAgainAt !== undefined ? { sentAgainAt: wake.sentAgainAt } : {}),
     ...(wake.gateHoldExpiresAt !== undefined ? { gateHoldExpiresAt: wake.gateHoldExpiresAt } : {}),
     ...(wake.gateHistoryLimit !== undefined ? { gateHistoryLimit: wake.gateHistoryLimit } : {}),
     ...(wake.keyedNotices !== undefined ? { keyedNotices: wake.keyedNotices } : {}),
