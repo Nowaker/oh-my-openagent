@@ -5,10 +5,12 @@ import { basename, join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import { vibetermDelivery } from "../../../../../test-support/vibeterm-delivery"
 import * as engineModels from "../../shared/engine-models"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { notePersonMessage } from "../../hooks/shared/last-turn-messages"
 import { clearSessionModel, setRunningModel } from "../../shared/session-model-state"
+import { withRunningJobsClaim } from "../running-jobs"
 import { TaskRunStore } from "../running-jobs/task-run-store"
 import { BackgroundManager } from "./manager"
 import type { BackgroundTask } from "./types"
@@ -134,6 +136,16 @@ function rig({ newChildBusy = true } = {}) {
       const created = Date.now()
       messages.push({ info: { id: "msg_compaction", sessionID: parent, role: "user", time: { created } }, parts: [{ type: "compaction" }] },
         { info: { id: "msg_summary", sessionID: parent, role: "assistant", parentID: "msg_compaction", summary: true, time: { created: created + 1, completed: created + 2 }, ...end }, parts: [{ type: "text", text: "Summary" }] })
+    },
+    /** Another session's message comes in: the hook hears of it before opencode stores it. One that starts a turn makes an undo final. */
+    otherSessionWrites: async (startsTurn: boolean) => {
+      const part = vibetermDelivery("vibeterm_prompt_session", "the build is green")
+      await withRunningJobsClaim({ claimSession: (id, options) => options?.recoverDurableRuns === false ? undefined : manager.recoverInterruptedTaskRuns(id) },
+        async () => {})({ sessionID: parent }, { parts: [part] })
+      if (startsTurn) for (const { info } of messages.splice(0)) manager.handleEvent({ type: "message.removed", properties: { sessionID: parent, messageID: info.id } })
+      const created = Date.now()
+      messages.push({ info: { id: "msg_other", sessionID: parent, role: "user", time: { created }, ...(!startsTurn && { noReply: true }) }, parts: [{ ...part, id: "prt_other" }] })
+      if (startsTurn) messages.push({ info: { id: "msg_other_answer", sessionID: parent, role: "assistant", parentID: "msg_other", finish: "stop", time: { created: created + 1, completed: created + 2 } }, parts: [{ id: "prt_other_answer", type: "text", text: "Good" }] })
     },
     /** The same when that prompt is not a person's. */
     removeUndone: () => {
@@ -693,6 +705,32 @@ describe("BackgroundManager result wake", () => {
     r.answerNext()
     for (let round = 0; round < 2; round++) await later()
     expect(sent()).toHaveLength(3)
+  })
+
+  test.each([["starts a turn", true], ["stays quiet, and a later result starts one", false]] as const)("nor does it when another session's message %s", async (_how, startsTurn) => {
+    const r = await undoable("turn")
+    const later = async () => {
+      setSystemTime(Date.now() + 5_000)
+      await r.recovery.recover(r.parent, false, true)
+      await r.flush()
+    }
+    const other = startsTurn ? undefined : r.task("bg_2")
+    await r.flush()
+    r.stop(undefined, 0)
+    await later()
+    setSystemTime(Date.now() + 5_000)
+    await r.otherSessionWrites(startsTurn)
+    setSystemTime(Date.now() + 5_000)
+    if (other) {
+      r.set("bg_2", "turn")
+      r.whileSending(r.removeUndone)
+      await r.end(other)
+      await r.flush()
+      r.answerNotice()
+    }
+    for (let round = 0; round < 4; round++) await later()
+    expect(r.prompts.map(({ text, noReply }) => [text.includes("bg_2") ? "bg_2" : "bg_1", noReply]))
+      .toEqual([["bg_1", false], ...(other ? [["bg_2", false]] : []), ["bg_1", true]])
   })
 
   test("the record of a quiet result that no turn reads goes after a day, also while its process runs on", async () => {

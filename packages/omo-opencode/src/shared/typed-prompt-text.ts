@@ -4,15 +4,30 @@ import { isRealUserTextPart } from "./internal-initiator-marker"
 import { isRecord } from "./record-type-guard"
 
 type PromptPart = {
-  readonly type: string
+  readonly type?: string
   readonly text?: string
   readonly synthetic?: boolean
   readonly ignored?: unknown
   readonly metadata?: unknown
 }
 
-/** The Vibeterm deliveries whose text a person wrote. Any other recorded delivery was written by a machine. */
-const TYPED_DELIVERIES = new Set(["vibeterm_api_prompt", "vibeterm_api_queue_prompt", "vibeterm_send_there", "voice"])
+/**
+ * The Vibeterm deliveries a person sent, as `VT_DELIVERIES` in opencode-tools has them: words they typed for this
+ * session, an answer to a question, or a text they chose to send. Any other delivery was written by a machine.
+ */
+const PERSON_DELIVERIES: ReadonlyMap<string, "typed" | "answer" | "paste"> = new Map([
+  ["vibeterm_api_prompt", "typed"],
+  ["vibeterm_api_queue_prompt", "typed"],
+  ["vibeterm_send_there", "typed"],
+  ["voice", "typed"],
+  ["vibeterm_async_question", "answer"],
+  ["vibeterm system help", "answer"],
+  ["vt-paste-terminal", "paste"],
+  ["vt-copy-terminal", "paste"],
+  ["vibeterm repository setup", "paste"],
+  ["vibeterm question forward", "paste"],
+  ["vibeterm_question_help", "paste"],
+])
 
 const METADATA_BLOCK = /^\s*\[vibeterm_metadata\]\r?\n[\s\S]*?\r?\n\[\/vibeterm_metadata\](?:\s*\n---[ \t]*(?=\r?\n))?/
 
@@ -44,22 +59,18 @@ function blockCall(block: string): string | undefined {
 }
 
 /**
- * What one text says after its blocks, and whether a machine delivered it (undefined when it names no sender). The blocks
- * it starts with count as much as the record: Vibeterm binds the record of a spawned session's first prompt only after
- * OMO's hooks ran. A block that names no sender, such as a lone profile override, says nothing about the author.
+ * What one text says after its blocks, and the deliveries it names. The blocks it starts with count as much as the record:
+ * Vibeterm binds the record of a spawned session's first prompt only after OMO's hooks ran. A block that names no sender,
+ * such as a lone profile override, says nothing about the author.
  */
-function readDelivery(
-  text: string,
-  metadata: unknown,
-): { readonly machine: boolean | undefined; readonly rest: string } {
+function readDelivery(text: string, metadata: unknown): { readonly calls: readonly string[]; readonly rest: string } {
   const calls = [recordedCall(text, metadata)]
   let rest = text
   for (let block = METADATA_BLOCK.exec(rest)?.[0]; block; block = METADATA_BLOCK.exec(rest)?.[0]) {
     calls.push(blockCall(block))
     rest = rest.slice(block.length)
   }
-  const named = calls.filter((call) => call !== undefined)
-  return { machine: named.length === 0 ? undefined : named.some((call) => !TYPED_DELIVERIES.has(call)), rest }
+  return { calls: calls.filter((call) => call !== undefined), rest }
 }
 
 /** Marks a text OMO sends for an agent where the internal marker would make other hooks skip the message. */
@@ -69,26 +80,36 @@ function isAgentText(metadata: unknown): boolean {
   return isRecord(metadata) && metadata["omoAgentText"] === true
 }
 
-/** The words a person typed into this message: nothing from another session, a notice, or an agent's task prompt. */
-export function typedPromptText(sessionID: string | undefined, parts: readonly PromptPart[]): string {
-  if (sessionID && subagentSessions.has(sessionID)) return ""
-  const typed: string[] = []
+/** The texts of a message that came without a delivery or only through one that `counts`. */
+function textsOf(parts: readonly PromptPart[], counts: (call: string) => boolean): string[] {
+  const texts: string[] = []
   // Vibeterm names the sender in a delivery's first text only; a list of its attachments follows as a text of its own.
-  let machine = false
+  let left = false
   for (const part of parts) {
     const { ignored, metadata } = part
     if (!isRealUserTextPart(part) || ignored === true || isAgentText(metadata)) continue
-    const delivery = readDelivery(part.text, metadata)
-    machine = delivery.machine ?? machine
-    if (!machine && delivery.rest) typed.push(delivery.rest)
+    const { calls, rest } = readDelivery(part.text, metadata)
+    if (calls.length > 0) left = !calls.every(counts)
+    if (!left && rest) texts.push(rest)
   }
-  return typed.join("\n")
+  return texts
+}
+
+/** The words a person typed into this message: nothing from another session, a notice, or an agent's task prompt. */
+export function typedPromptText(sessionID: string | undefined, parts: readonly PromptPart[]): string {
+  if (sessionID && subagentSessions.has(sessionID)) return ""
+  return textsOf(parts, (call) => PERSON_DELIVERIES.get(call) === "typed").join("\n")
+}
+
+/** Whether a person sent this message: typed here or through Vibeterm, an answer, or a text or file they chose to send. */
+export function isPersonsMessage(parts: readonly PromptPart[]): boolean {
+  return isAttachmentOnlyPrompt(parts) || textsOf(parts, (call) => PERSON_DELIVERIES.has(call)).length > 0
 }
 
 /** Whether a message is only attachments. Those are a person's: a machine's delivery always brings a text. */
 export function isAttachmentOnlyPrompt(parts: readonly PromptPart[]): boolean {
   return (
-    parts.some(({ type }) => type !== "text") &&
+    parts.some(({ type }) => type !== undefined && type !== "text") &&
     !parts.some(({ type, text, synthetic }) => type === "text" && synthetic !== true && text?.trim())
   )
 }

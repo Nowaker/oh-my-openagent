@@ -60,9 +60,9 @@ function personStop(messages: readonly TurnMessage[]): PersonStop | undefined {
 
 /**
  * When this process first saw each session's last Stop, which the engine stores without a time between two steps.
- * `answered` once a person has written since.
+ * `undone` once an undo took its message back, `answered` once a person has written since.
  */
-const seenStops = new Map<string, { readonly messageID: string; readonly at: number; readonly answered?: true }>()
+const seenStops = new Map<string, { readonly messageID: string; readonly at: number; readonly undone?: true; readonly answered?: true }>()
 
 /** The engine stored this assistant message. */
 export function notePersonStop(sessionID: string, info: Pick<StepInfo, "id" | "ended" | "error">): void {
@@ -70,7 +70,13 @@ export function notePersonStop(sessionID: string, info: Pick<StepInfo, "id" | "e
   seenStops.set(sessionID, { messageID: info.id, at: Date.now() })
 }
 
-/** A person writes again. The engine calls this before it deletes what an undo cut. */
+/** The engine deleted this message: an undo that took it back became final. */
+export function notePersonStopRemoved(sessionID: string, messageID: string): void {
+  const seen = seenStops.get(sessionID)
+  if (seen?.messageID === messageID) seenStops.set(sessionID, { ...seen, undone: true })
+}
+
+/** A person writes again. The engine tells of their message before it deletes what an undo cut. */
 export function notePersonMessage(sessionID: string): void {
   const seen = seenStops.get(sessionID)
   if (seen) seenStops.set(sessionID, { ...seen, answered: true })
@@ -80,9 +86,9 @@ export function notePersonMessage(sessionID: string): void {
  * The Stop whose message an undo took back. Any prompt that starts a turn makes the undo final and deletes it, also a
  * notice; it then counts until the person writes again.
  */
-function undoneStopAt(sessionID: string, messages: readonly TurnMessage[]): number | undefined {
+function undoneStopAt(sessionID: string): number | undefined {
   const seen = seenStops.get(sessionID)
-  return !seen || seen.answered || messages.some(({ info }) => info?.id === seen.messageID) ? undefined : seen.at
+  return seen?.undone && !seen.answered ? seen.at : undefined
 }
 
 export function forgetPersonStop(sessionID: string): void {
@@ -91,7 +97,7 @@ export function forgetPersonStop(sessionID: string): void {
 
 /** When a person stopped the session, if its last turn ended so or they undid that turn. */
 export function personStoppedAt(sessionID: string, messages: readonly TurnMessage[]): number | undefined {
-  const undoneAt = undoneStopAt(sessionID, messages)
+  const undoneAt = undoneStopAt(sessionID)
   if (undoneAt !== undefined) return undoneAt
   const stop = personStop(messages)
   const seen = seenStops.get(sessionID)
@@ -101,7 +107,7 @@ export function personStoppedAt(sessionID: string, messages: readonly TurnMessag
 /** Whether a person ended the last turn. Nothing automatic starts the next one then; what is stored meanwhile is read with it. */
 export function personEndedLastTurn(sessionID: string, messages: readonly TurnMessage[]): boolean {
   if (personStop(messages) !== undefined) return true
-  const undoneAt = undoneStopAt(sessionID, messages)
+  const undoneAt = undoneStopAt(sessionID)
   const began = lastTurnMessage(messages)?.info?.time?.created
   return undoneAt !== undefined && !(typeof began === "number" && began > undoneAt)
 }

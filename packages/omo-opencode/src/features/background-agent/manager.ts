@@ -2,7 +2,7 @@ import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundTaskConfig, TmuxConfig } from "../../config/schema"
 import type { ModelFallbackControllerAccessor } from "../../hooks/model-fallback"
-import { forgetPersonStop, notePersonStop } from "../../hooks/shared/last-turn-messages"
+import { forgetPersonStop, notePersonStop, notePersonStopRemoved } from "../../hooks/shared/last-turn-messages"
 import { dispatchInternalPrompt, hasPendingInternalPrompt, type InternalPromptDispatchArgs, type PromptAsyncGateResult } from "../../hooks/shared/prompt-async-gate"
 import { withTimeout } from "../../hooks/ralph-loop/with-timeout"
 import { isSessionActive as isOpenCodeSessionActive } from "../../hooks/shared/session-idle-settle"
@@ -3142,7 +3142,9 @@ export class BackgroundManager {
 
     if (event.type === "message.removed") {
       const sessionID = resolveMessageEventSessionID(props)
-      if (sessionID && typeof props?.messageID === "string") this.parentWakeNotifier.settleRemovedMessage(sessionID, props.messageID)
+      if (!sessionID || typeof props?.messageID !== "string") return
+      notePersonStopRemoved(sessionID, props.messageID)
+      this.parentWakeNotifier.settleRemovedMessage(sessionID, props.messageID)
       return
     }
 

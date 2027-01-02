@@ -4,6 +4,7 @@ import { _resetForTesting, subagentSessions } from "../features/claude-code-sess
 import {
   AGENT_TEXT_METADATA,
   isAttachmentOnlyPrompt,
+  isPersonsMessage,
   removeCodeAndDottedNames,
   typedPromptText,
 } from "./typed-prompt-text"
@@ -27,6 +28,22 @@ test.each([
   ["no attachment", [{ type: "text", text: "", synthetic: true }], false],
 ])("isAttachmentOnlyPrompt: %s", (_name, parts, expected) => {
   expect(isAttachmentOnlyPrompt(parts)).toBe(expected)
+})
+
+test.each([
+  ["typed here", [{ type: "text", text: "go on" }], true],
+  ["an image", [{ type: "file" }], true],
+  ["typed through Vibeterm", [vibetermDelivery("vibeterm_api_prompt", "go on")], true],
+  ["an answer to a question", [vibetermDelivery("vibeterm_async_question", "the first one")], true],
+  ["a forwarded question", [vibetermDelivery("vibeterm_question_help", "look at this")], true],
+  ["another session's message", [vibetermDelivery("vibeterm_prompt_session", "go on")], false],
+  ["a schedule's", [vibetermDelivery("vibeterm_schedule_prompt", "go on")], false],
+  ["a sender nobody knows", [vibetermDelivery("new_call", "go on")], false],
+  ["a machine's message in a person's delivery", [vibetermDelivery("vibeterm_api_prompt", vibetermDelivery("vibeterm_prompt_session", "go on").text)], false],
+  ["a text OMO wrote for an agent", [{ type: "text", text: "go on", metadata: AGENT_TEXT_METADATA }], false],
+  ["a hook's text", [{ type: "text", text: "go on", synthetic: true }], false],
+])("isPersonsMessage: %s", (_name, parts, expected) => {
+  expect(isPersonsMessage(parts)).toBe(expected)
 })
 
 describe("typedPromptText", () => {
