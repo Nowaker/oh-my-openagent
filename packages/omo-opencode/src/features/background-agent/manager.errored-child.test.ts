@@ -817,7 +817,7 @@ describe("a background child whose run ended on an error", () => {
     expect(child.task.status).toBe("completed")
   })
 
-  test.each(["partial", "empty"] as const)("#given a person pressed ESC in the middle of a step with %s output #when the child is idle #then it ends COMPLETED at once, with a note and no advice to retry", async (output) => {
+  test.each(["partial", "empty"] as const)("#given a person pressed ESC in the middle of a step with %s output #when the child is idle #then it ends at once, cancelled, with a note and no advice to retry", async (output) => {
     // given
     const sessionID = `ses_escaped_${output}`
     const error = { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } }
@@ -825,15 +825,15 @@ describe("a background child whose run ended on an error", () => {
 
     // when
     await poll(child.manager, 1)
+    await child.firstNotice()
     const status = child.task.status
-    if (status === "completed") await child.firstNotice()
     await child.manager.shutdown()
 
     // then
-    expect(status).toBe("completed")
+    expect(status).toBe("cancelled")
     expect(child.notices).toHaveLength(1)
     expect(child.notices[0]).toMatch(/^(?:ended_early|answered|open_todos): /m)
-    expect(child.notices[0]).not.toContain("\nnext: ")
+    expect(child.notices[0]).not.toContain("decide whether to retry")
     expect(child.notices[0]?.includes("Partial words")).toBe(output === "partial")
   })
 
@@ -1425,19 +1425,21 @@ describe("a background child whose run ended on an error", () => {
       if (route === "session.idle") {
         await idleAfter(child.manager, sessionID, [output(sessionID), updated(sessionID, step), updated(sessionID, messages[1]!)])
       } else await poll(child.manager, 1)
-      const status = child.task.status
       await child.firstNotice()
+      const shown = ended === "cancel" ? "cancelled" : "completed"
+      const status = child.task.status
       await child.manager.shutdown()
 
       // then
-      expect(status).toBe("completed")
+      expect(status).toBe(shown)
       expect(child.notices).toHaveLength(1)
+      expect(noticeField(child.notices[0]!, "status")).toBe(shown)
       expect(child.notices[0]).toContain("Partial words")
       expect(child.notices[0]).toMatch(/^(?:ended_early|answered|open_todos): /m)
     })
 
     test.each([
-      ["a turn a person ended", { ended: "cancel" }, "completed"],
+      ["a turn a person ended", { ended: "cancel" }, "over"],
       ["an answered turn", { finish: "stop" }, "running"],
     ] as const)("#given open todos after %s #when the child is polled #then it is %s", async (_name, step, status) => {
       // given
@@ -1449,7 +1451,7 @@ describe("a background child whose run ended on an error", () => {
 
       // when
       await poll(child.manager, 1)
-      const polled = child.task.status
+      const polled = child.task.status === "running" ? "running" : "over"
       await child.manager.shutdown()
 
       // then
