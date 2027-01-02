@@ -22,7 +22,8 @@ type FakeMessage = {
   info?: {
     role?: string
     finish?: string
-    time?: { created?: unknown }
+    ended?: string
+    time?: { created?: unknown; completed?: unknown }
     agent?: string
     model?: { providerID: string; modelID: string }
   }
@@ -73,6 +74,7 @@ function createHarness(
     now?: number
     maxActiveDeferMs?: number
     beforeDispatchReturns?: (call: DispatchCall) => Promise<void>
+    beforeLastCheck?: () => void
   } = {},
 ): {
   injector: MonitorOutputInjector
@@ -110,6 +112,8 @@ function createHarness(
     now: () => opts.now ?? 1_000,
     settleAfterSessionIdle: async () => {},
     dispatchInternalPrompt: async (args) => {
+      opts.beforeLastCheck?.()
+      if (args.shouldDispatch && !(await args.shouldDispatch())) return { status: "cancelled" }
       calls.push({
         source: args.source,
         sessionID: args.sessionID,
@@ -444,6 +448,42 @@ describe("MonitorOutputInjector", () => {
       // then
       expect(pendingAfterReserve).toBe(batch)
       expect(calls.map((call) => call.source)).toEqual(["monitor-output:mon_1:batch-8", "monitor-output:mon_1:batch-8"])
+    })
+  })
+
+  describe("#given a person stopped the parent's turn", () => {
+    const stopped = (at: number): FakeMessage[] => [latestUserMessage(at - 20),
+      { info: { role: "assistant", finish: "tool-calls", ended: "cancel", time: { created: at - 10, completed: at } }, parts: [{ type: "tool", state: { status: "completed" } }] }]
+    const wakes = (calls: DispatchCall[]) => calls.map(({ input }) => input.body.noReply)
+
+    test("#when events from before and after the Stop flush #then the first is stored without a turn and the other starts one", async () => {
+      const opts = { now: 1_000, messages: stopped(2_000) }
+      const harness = createHarness(opts)
+      harness.injector.queueBatch(createRecord(), createBatch(1))
+      opts.now = 5_000
+      harness.injector.queueBatch(createRecord(), createBatch(2))
+      await harness.injector.flushMonitor("mon_1")
+      expect(wakes(harness.calls)).toEqual([true, false])
+    })
+
+    test("#when opencode stores the Stop only right before the event is sent #then the event is stored without a turn", async () => {
+      const opts = { now: 1_000, messages: [], beforeLastCheck: () => harness.setMessages(stopped(2_000)) }
+      const harness = createHarness(opts)
+      harness.injector.queueBatch(createRecord(), createBatch(1))
+      await harness.injector.flushMonitor("mon_1")
+      expect(harness.calls).toEqual([])
+      opts.now = 5_000
+      await harness.injector.flushMonitor("mon_1")
+      expect(wakes(harness.calls)).toEqual([true])
+    })
+
+    test("#when a monitor's end was waiting #then its item says that it starts no turn", async () => {
+      const harness = createHarness({ now: 1_000, messages: stopped(2_000) })
+      const record = createRecord()
+      harness.injector.queueBatch(record, { ...createBatch(1), stillRunning: false })
+      await harness.injector.flushMonitor("mon_1")
+      expect(wakes(harness.calls)).toEqual([true])
+      expect(record.endOffered).toBe("queue")
     })
   })
 })

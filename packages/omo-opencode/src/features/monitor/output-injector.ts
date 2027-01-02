@@ -1,4 +1,5 @@
 import { createInternalAgentTextPart, isAmbiguousPostDispatchPromptFailure, log, withInternalNoReplyMarker } from "../../shared"
+import { readPersonStoppedAt } from "../../hooks/shared/last-turn-messages"
 import { isSessionActive as isOpenCodeSessionActive, settleAfterSessionIdle } from "../../shared/session-idle-settle"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../../shared/prompt-async-gate"
 import type {
@@ -118,11 +119,17 @@ export class MonitorOutputInjector {
     this.resolveIfDrained(monitorId)
   }
 
-  /** Reads the person's choice for a batch and fixes it, in one step. */
-  private offer(record: MonitorRecord, batch: OutputBatch, source: string): MonitorWake {
+  /** Whether a batch already waited when a person stopped the session: like any notice from before a Stop, it starts no turn. */
+  private async waitedAtStop(sessionID: string, source: string): Promise<boolean> {
+    const stoppedAt = await readPersonStoppedAt(this.deps, sessionID)
+    return stoppedAt !== undefined && (this.queuedAtBySource.get(source) ?? 0) <= stoppedAt
+  }
+
+  /** Reads the person's choice for a batch and fixes it, in one step. Only a Stop still changes it. */
+  private offer(record: MonitorRecord, batch: OutputBatch, source: string, waitedAtStop: boolean): MonitorWake {
     const offered = this.offeredWakes.get(source)
-    if (offered) return offered
-    const wake = record.wake ?? "turn"
+    if (offered && !waitedAtStop) return offered
+    const wake = waitedAtStop ? "queue" : (record.wake ?? "turn")
     this.offeredWakes.set(source, wake)
     if (!batch.stillRunning) {
       record.endOffered = wake
@@ -303,8 +310,9 @@ export class MonitorOutputInjector {
     const content = formatMonitorBatch(record, batch, record.counters)
     const earlier = await this.settleTimedOutPrompt(record, batch, source)
     if (earlier !== "send") return earlier === "arrived"
+    const waitedAtStop = await this.waitedAtStop(sessionID, source)
     if (this.cancelledMonitors.has(record.id)) return false
-    const wake = this.offer(record, batch, source)
+    const wake = this.offer(record, batch, source, waitedAtStop)
     // A batch that would start a turn goes through the host's queue, which may hold it; a running turn takes it now.
     const host = (this.deps.hostNoticeSink ?? hostNoticeSink)()
     // An older host would start a turn with a queued event, so that one is stored directly, unless the host may have it.
@@ -339,7 +347,8 @@ export class MonitorOutputInjector {
         postDispatchHoldMs: this.deps.postDispatchHoldMs,
         checkStatus: !forceActiveDispatch,
         checkToolState: !forceActiveDispatch,
-        shouldDispatch: () => !this.cancelledMonitors.has(record.id),
+        // OpenCode can store a person's Stop after the session went idle.
+        shouldDispatch: async () => (wake === "queue" || !(await this.waitedAtStop(sessionID, source))) && !this.cancelledMonitors.has(record.id),
         ...(this.deps.reserveOwnerWork ? { reserveDispatch: this.deps.reserveOwnerWork } : {}),
         input: {
           path: { id: sessionID },
