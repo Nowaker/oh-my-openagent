@@ -511,6 +511,7 @@ export class BackgroundManager {
   private loggedSessionStatusUnavailable = false
   readonly taskHistory = new TaskHistory()
   private cachedCircuitBreakerSettings?: CircuitBreakerSettings
+  private readonly parentWakeSettledListeners = new Map<string, () => void>()
   private readonly scheduledFlushSettledCounts = new Map<string, number>()
   private readonly scheduledFlushSettledWaiters = new Map<string, Array<() => void>>()
   private readonly taskRecovery: TaskRecovery
@@ -599,6 +600,7 @@ export class BackgroundManager {
         enqueueNotificationForParent: this.enqueueNotificationForParent.bind(this),
         onPendingWakeRequeued: (sessionID) => this.updateBackgroundTaskMarker(sessionID),
         onScheduledFlushSettled: (sessionID) => this.recordScheduledFlushSettled(sessionID),
+        onWakeGone: (sessionID) => this.noteParentWakeGone(sessionID),
         reserveOwnerWork: this.reserveOwnerWork,
         historyChanges: this.parentHistoryChanges,
         onLetGo: (sessionID, notices) => this.taskRunRecovery.letGo(sessionID, notices.flatMap(terminalRunIDs)),
@@ -1627,6 +1629,31 @@ export class BackgroundManager {
   hasPendingParentWake(sessionID: string): boolean {
     return this.hasUndeliveredParentWake(sessionID) || this.notificationQueueByParent.has(sessionID) ||
       this.parentWakeNotifier.hasDispatchedParentWake(sessionID)
+  }
+
+  /**
+   * Calls `listener` once, when `hasPendingParentWake` turns false for this session. A session has one listener: a later
+   * one takes its place. Returns what takes this one away.
+   */
+  onceParentWakeSettled(sessionID: string, listener: () => void): () => void {
+    this.parentWakeSettledListeners.set(sessionID, listener)
+    return () => {
+      if (this.parentWakeSettledListeners.get(sessionID) === listener) this.parentWakeSettledListeners.delete(sessionID)
+    }
+  }
+
+  /**
+   * Something `hasPendingParentWake` counts is gone. Looked at in a moment, because a wake that is sent again leaves one
+   * place before it enters the next.
+   */
+  private noteParentWakeGone(sessionID: string): void {
+    if (!this.parentWakeSettledListeners.has(sessionID)) return
+    queueMicrotask(() => {
+      const listener = this.parentWakeSettledListeners.get(sessionID)
+      if (!listener || this.shutdownTriggered || this.hasPendingParentWake(sessionID)) return
+      this.parentWakeSettledListeners.delete(sessionID)
+      listener()
+    })
   }
 
   private hasUndeliveredParentWake(sessionID: string): boolean {
@@ -3250,6 +3277,7 @@ export class BackgroundManager {
       void this.taskRecovery.forget(sessionID)
       this.clearSessionOutputObserved(sessionID)
       forgetPersonStop(sessionID)
+      this.parentWakeSettledListeners.delete(sessionID)
       this.clearSessionTodoObservation(sessionID)
 
       const tasksToCancel = new Map<string, BackgroundTask>()
@@ -5479,6 +5507,7 @@ export class BackgroundManager {
     const cleanupQueueEntry = (): void => {
       if (this.notificationQueueByParent.get(parentSessionID) === current) {
         this.notificationQueueByParent.delete(parentSessionID)
+        this.noteParentWakeGone(parentSessionID)
       }
     }
 

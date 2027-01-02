@@ -40,6 +40,8 @@ export type ParentWakeNotifierDeps = {
   ) => Promise<void>
   readonly onPendingWakeRequeued?: (sessionID: string) => void
   readonly onScheduledFlushSettled?: (sessionID: string) => void
+  /** A wake, a receipt or a preparation of this session is gone, settled or about to be queued again. */
+  readonly onWakeGone?: (sessionID: string) => void
   readonly reserveOwnerWork?: ReserveOwnerWork
   /** Whether a notice that still waits for its parent no longer holds; it is dropped instead of sent. */
   readonly isOutdatedNotice?: (notice: string) => boolean

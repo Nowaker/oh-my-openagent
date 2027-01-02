@@ -42,11 +42,13 @@ export class ParentWakeNotifier {
     this.pendingQueue = new ParentWakePendingQueue({
       pendingRetryMs: options.pendingRetryMs,
       enqueueNotificationForParent: deps.enqueueNotificationForParent,
+      ...(deps.onWakeGone ? { onWakeGone: deps.onWakeGone } : {}),
     })
     const sightings = deps.sightings ?? new NoticeSightings()
     this.dispatchedTracker = new ParentWakeDispatchedTracker({
       sightings,
       ...(deps.onLetGo ? { onLetGo: deps.onLetGo } : {}),
+      ...(deps.onWakeGone ? { onWakeGone: deps.onWakeGone } : {}),
       failureRequeueWindowMs: options.failureRequeueWindowMs,
       onReceiptCheckDue: (sessionID) => {
         void this.recheckReceipts(sessionID).finally(() => {

@@ -45,6 +45,7 @@ export async function handleSessionIdle(args: {
   extraInstructions?: string
   isContinuationStopped?: (sessionID: string) => boolean
   transferOwnerWork?: TransferCountdownOwnerWork
+  askAgain?: () => void
 }): Promise<void> {
   const {
     ctx,
@@ -55,6 +56,7 @@ export async function handleSessionIdle(args: {
     extraInstructions,
     isContinuationStopped,
     transferOwnerWork,
+    askAgain,
   } = args
 
   log(`[${HOOK_NAME}] session.idle`, { sessionID })
@@ -65,6 +67,7 @@ export async function handleSessionIdle(args: {
   const state = sessionStateStore.getState(sessionID)
   if (generation) state.continuationGeneration = generation
   const observedCompactionEpoch = state.recentCompactionEpoch
+  state.stopAwaitingWake?.()
 
   if (state.allTodosCompletedAt) {
     log(`[${HOOK_NAME}] Skipped: all todos were already completed`, {
@@ -114,12 +117,19 @@ export async function handleSessionIdle(args: {
   const hasRunningBgTasks = backgroundManager
     ? backgroundManager
         .getTasksByParentSession(sessionID)
-        .some((task: { status: string }) => task.status === "running" || task.status === "pending") ||
-      backgroundManager.hasPendingParentWake?.(sessionID) === true
+        .some((task: { status: string }) => task.status === "running" || task.status === "pending")
     : false
 
   if (hasRunningBgTasks) {
     log(`[${HOOK_NAME}] Skipped: background tasks running`, { sessionID })
+    return
+  }
+
+  // Also true at the end of the turn that read a result: its receipt is settled from the history, which this same idle
+  // event has the manager read.
+  if (backgroundManager?.hasPendingParentWake?.(sessionID) === true) {
+    log(`[${HOOK_NAME}] Postponed: a background result is still on its way or its receipt open`, { sessionID })
+    if (askAgain) state.stopAwaitingWake = backgroundManager.onceParentWakeSettled?.(sessionID, askAgain)
     return
   }
 

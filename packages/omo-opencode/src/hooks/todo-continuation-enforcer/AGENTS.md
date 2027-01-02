@@ -14,10 +14,13 @@ session.idle
   → No abort detected recently? (ABORT_WINDOW_MS = 3s)
   → Todos still incomplete? (todo.ts)
   → No background tasks running?
+  → No background result on its way, and the receipt of the last one settled? If not, this asks once more as soon as
+    that is so, unless a turn has started by then (BackgroundManager.onceParentWakeSettled)
   → Cooldown passed? (CONTINUATION_COOLDOWN_MS = 5s, exponential backoff)
   → Failure count < max? (MAX_CONSECUTIVE_FAILURES = 5)
   → Not paused at turn boundary? (continuationBlockReason)
-  → Start 2s countdown toast → inject CONTINUATION_PROMPT
+  → Start 2s countdown toast → inject CONTINUATION_PROMPT, unless a person's Stop, a turn-ending error, a new turn, a
+    deletion or /stop-continuation was reported up to the moment it is sent (`withdrawCount`)
 ```
 
 ## TURN-BOUNDARY PAUSE
@@ -77,6 +80,8 @@ interface SessionState {
   continuationResponseObserved?: boolean       // Assistant replied to injection
   continuationBlockReason?: "directive-response" | "user-interruption"
   pendingUserMessageID?: string                // Deferred user msg pending part classification
+  stopAwaitingWake?: () => void                // Idle, and asks again once the background result is settled
+  withdrawCount?: number                       // Raised by withdrawReminder, compared right before sending
   countdownStartedAt?: number
   inFlight?: boolean                           // Injection in progress
   allTodosCompletedAt?: number

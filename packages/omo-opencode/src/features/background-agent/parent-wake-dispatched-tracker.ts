@@ -22,6 +22,7 @@ type ParentWakeDispatchedTrackerOptions = {
   readonly onFailureRequeueWindowElapsed: (sessionID: string, wake: PendingParentWake) => void
   readonly onReceiptCheckDue: (sessionID: string) => void
   readonly onLetGo?: (sessionID: string, notices: readonly string[]) => void
+  readonly onWakeGone?: (sessionID: string) => void
   readonly sightings?: NoticeSightings
 }
 
@@ -184,6 +185,7 @@ export class ParentWakeDispatchedTracker {
       this.receiptCheckDelays.delete(sessionID)
       clearTimeout(this.runWakeTimers.get(sessionID))
       this.runWakeTimers.delete(sessionID)
+      this.options.onWakeGone?.(sessionID)
     }
   }
 
@@ -232,6 +234,7 @@ export class ParentWakeDispatchedTracker {
   clearInFlight(sessionID: string): void {
     this.inFlightDispatches.delete(sessionID)
     this.inFlightReceipts.delete(sessionID)
+    this.options.onWakeGone?.(sessionID)
   }
 
   hasInFlight(sessionID: string): boolean {
@@ -249,6 +252,7 @@ export class ParentWakeDispatchedTracker {
     }
     if (count <= 1) {
       this.notificationPreparations.delete(sessionID)
+      this.options.onWakeGone?.(sessionID)
     } else {
       this.notificationPreparations.set(sessionID, count - 1)
     }
@@ -272,7 +276,7 @@ export class ParentWakeDispatchedTracker {
 
   clearWake(sessionID: string): void {
     this.clearWakeTimer(sessionID)
-    this.dispatchedParentWakes.delete(sessionID)
+    if (this.dispatchedParentWakes.delete(sessionID)) this.options.onWakeGone?.(sessionID)
   }
 
   clearWakeTimer(sessionID: string): void {

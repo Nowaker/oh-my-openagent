@@ -100,6 +100,16 @@ export function handleNonIdleEvent(args: {
 }): void {
   const { eventType, properties, sessionStateStore } = args
 
+  if (eventType === "session.status") {
+    const sessionID = resolveSessionEventID(properties)
+    const status = properties?.status as { type?: string } | undefined
+    if (!sessionID || status?.type === "idle") return
+    // That turn's own end asks for the reminder.
+    sessionStateStore.getExistingState(sessionID)?.stopAwaitingWake?.()
+    sessionStateStore.withdrawReminder(sessionID)
+    return
+  }
+
   if (eventType === "message.updated") {
     const info = properties?.info as Record<string, unknown> | undefined
     const sessionID = resolveMessageEventSessionID(properties)
@@ -152,13 +162,16 @@ export function handleNonIdleEvent(args: {
 
     if (role === "assistant") {
       const state = sessionStateStore.getExistingState(sessionID)
+      // The engine can store `ended` after the session went idle, while the idle check still reads the older message.
+      const ended = endedEarly(info) !== undefined
       if (state) {
         markContinuationResponseObserved(state)
         state.abortDetectedAt = undefined
-        // The engine can store `ended` after the session went idle, while the idle check still reads the older message.
-        state.wasCancelled = endedEarly(info) !== undefined
+        state.wasCancelled = ended
       }
-      sessionStateStore.cancelCountdown(sessionID)
+      // Any other update can be the closing one of the answer that has just ended, and nothing would ask again.
+      if (ended) sessionStateStore.withdrawReminder(sessionID)
+      else sessionStateStore.cancelCountdown(sessionID)
       return
     }
 

@@ -51,6 +51,10 @@ export interface SessionState {
   stagnationCount: number
   consecutiveFailures: number
   allTodosCompletedAt?: number
+  /** Set while an idle session waits for a background result to be settled, to be asked again. Calling it ends the wait. */
+  stopAwaitingWake?: () => void
+  /** Goes up when the reminder is no longer wanted, so that one whose countdown has ended can tell before it is sent. */
+  withdrawCount?: number
   recentCompactionAt?: number
   recentCompactionEpoch?: number
   acknowledgedCompactionEpoch?: number
