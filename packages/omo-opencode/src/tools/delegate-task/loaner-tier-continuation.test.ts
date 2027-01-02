@@ -15,7 +15,7 @@ import * as logger from "../../shared/logger"
 import { isSyntheticOrInternalOnlyTextParts, OMO_INTERNAL_INITIATOR_MARKER } from "../../shared/internal-initiator-marker"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
 import { registerPromptOriginClient } from "../../shared/prompt-origin"
-import { clearSessionModel, getParentProvider, setParent } from "../../shared/session-model-state"
+import { clearSessionModel, getParentProvider, setParent, setRunningModel } from "../../shared/session-model-state"
 import { executeBackgroundContinuation } from "./background-continuation"
 import type { ExecutorContext } from "./executor-types"
 import { executeSyncContinuation } from "./sync-continuation"
@@ -86,8 +86,10 @@ function createClient(child: Child) {
     cleanups.push(() => new SyncResumeStore().write({ version: 1, sessionId: sessionID, agent: "explore", tools: {} }))
   }
   const bodies: PromptBody[] = []
+  const prompted = Promise.withResolvers<void>()
   const prompt = async (input: { body: PromptBody }) => {
     bodies.push(input.body)
+    prompted.resolve()
     return { data: {} }
   }
   const client = {
@@ -119,7 +121,7 @@ function createClient(child: Child) {
     },
   }
   if (child.oneTurnRoutes) registerPromptOriginClient(client)
-  return { client, bodies, sessionID }
+  return { client, bodies, sessionID, prompted: prompted.promise }
 }
 
 const args = (task_id: string, run_in_background: boolean) => ({
@@ -142,7 +144,7 @@ async function foreground(child: Child) {
 
 function createManager(child: Child, defaultConcurrency = 5) {
   const directory = mkdtempSync(join(tmpdir(), "omo-tier-continuation-"))
-  const { client, bodies, sessionID } = createClient(child)
+  const { client, bodies, sessionID, prompted } = createClient(child)
   const manager = new BackgroundManager({
     pluginContext: unsafeTestValue<PluginInput>({ directory, client }),
     config: { defaultConcurrency },
@@ -180,7 +182,7 @@ function createManager(child: Child, defaultConcurrency = 5) {
   const resume = () => executeBackgroundContinuation(
     args(sessionID, true), context, unsafeTestValue<ExecutorContext>({ manager, client, agentOverrides: child.agentOverrides }), parentContext(child.parent),
   )
-  return { task, bodies, internals, resume, sessionID }
+  return { client, task, bodies, prompted, internals, resume, sessionID }
 }
 
 async function background(child: Child) {
@@ -413,6 +415,40 @@ test.each(["openai", null])("a child someone else put on a tier keeps no fallbac
   const { bodies, task } = await background(child)
   expect(bodies[0]?.model).toEqual(modelOn("openai-prioritized"))
   expect(task.fallbackChain?.[0]).toEqual({ providers: ["openai"], model: SOL })
+})
+
+describe("a background continuation that waits for a slot", () => {
+  afterEach(() => clearSessionModel("ses_parent"))
+
+  test.each([
+    ["off a tier", "openai-unrestricted", "openai"],
+    ["onto a tier", "openai", "openai-unrestricted"],
+  ])("follows its parent %s it changed to meanwhile", async (_what, before, after) => {
+    const { task, bodies, prompted, internals, resume } = createManager({ parent: before, current: "openai", first: "openai", stored: "openai" }, 1)
+    const slots = internals.concurrencyManager
+    await slots.acquire(`${before}/${SOL}`)
+    await resume()
+    expect(task).toMatchObject({ status: "pending", model: modelOn(before) })
+    setRunningModel("ses_parent", "msg_step", { providerID: after, modelID: "parent-model" })
+    slots.release(`${before}/${SOL}`)
+    await prompted
+    expect(bodies.map(({ model, variant }) => ({ model, variant }))).toEqual([{ model: modelOn(after), variant: "high" }])
+    expect(task.fallbackChain?.[0]?.providers).toEqual([after])
+  })
+
+  test("goes back with its parent to where it last ran, also when its session cannot be read by then", async () => {
+    const { client, task, bodies, prompted, internals, resume } = createManager({ parent: "openai-unrestricted", current: "openai", first: "openai", stored: "openai" }, 1)
+    const slots = internals.concurrencyManager
+    await slots.acquire(`openai-unrestricted/${SOL}`)
+    await resume()
+    expect(task.model).toMatchObject(modelOn("openai-unrestricted"))
+    spyOn(client.session, "get").mockRejectedValueOnce(new Error("timed out"))
+    setRunningModel("ses_parent", "msg_step", { providerID: "openai", modelID: "parent-model" })
+    slots.release(`openai-unrestricted/${SOL}`)
+    await prompted
+    expect(bodies.map(({ model, variant }) => ({ model, variant }))).toEqual([{ model: modelOn("openai"), variant: "high" }])
+    expect(task).toMatchObject({ concurrencyKey: `openai/${SOL}`, fallbackChain: [{ providers: ["openai"] }, { providers: ["google"] }] })
+  })
 })
 
 describe("a background continuation onto another tier", () => {

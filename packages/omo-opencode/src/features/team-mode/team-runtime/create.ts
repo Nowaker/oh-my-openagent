@@ -257,6 +257,7 @@ export async function createTeamRun(
               teamRunId: runtimeState.teamRunId,
               suppressTmuxSpawn: true,
               model: resolvedMember.model,
+              followedFrom: resolvedMember.followedFrom,
               fallbackChain: resolvedMember.fallbackChain,
               skillContent: resolvedMember.systemContent,
               category: member.kind === "category" ? member.category : undefined,

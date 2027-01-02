@@ -18,7 +18,9 @@
   - a child whose session, first message or pick record cannot be read stays where it is, and so does one whose parent's model cannot be read. The result says so; its fallbacks don't stay;
   - a notice runs one turn on the model stored with the session (see the notice gap below);
   - a child whose turn already runs finishes it where it was put, also when its parent leaves the tier meanwhile;
-  - for now, so does a child that still waits for a slot. It will be placed when it starts (own commit, planned for a later version).
+- A child that waits for a slot is placed again when it gets one, if its parent runs on another provider by then (`features/background-agent/waiting-child-placement.ts`): a new child, a fallback retry and a queued continuation alike, off a tier and onto one, with its fallbacks. `followedFrom` in its launch names the provider it had before it followed its parent, so a model somebody picked or configured stays. Its new provider has its own slots: the child gives the old one back and waits there, and the question is asked again at that one. A queued continuation is placed from where the child last ran (`lastRoute` on its task), also after one that was cancelled or failed before it started. If it can't be placed or stored then, its parent gets a failure notice, and the prompt was not sent. The start result is out by then, so what it would say, such as "stays on" or "is not listed", stands only in the log. Two cases, confirmed on Jan 1:
+  - a model a person picked stays with the child, also when the parent moves to cybersec or restricted accounts meanwhile, though a child launched under such a parent takes no pick;
+  - a child without a model of its own stays on the plain provider of the engine's default while it waits, also when its parent moves onto a tier. Towards plain is the right side to err on.
 - A continued child keeps the model and effort of its last turn, also one of `call_omo_agent`; this rule decides only its provider.
 - A model the running engine does not list under the tier stays plain. The log and the start result say so.
 - A continued child follows its parent both ways. It stays if the tier of its stored session model differs from the tier of its first message, because then someone else moved it; if its configured pin names its tier; or if its session or first message cannot be read, which the result says.
@@ -37,6 +39,7 @@ The engine runs a prompt whose text carries OMO's internal marker on the profile
 
 ## Known limits
 
+- Where a child last ran is kept in memory while a queued continuation that was cancelled or failed has not been followed by another run. After a restart, or about 10 minutes after the task ended, when it is cleaned up, the next continuation goes from the route its record names. If the child's session can't be read at that moment, it can stay on a tier that only its parent's earlier model had put it on. Accepted on Jan 2: a field in the record would make an older OMO refuse it.
 - Someone who puts a child back on its first tier leaves no trace, so the next continuation moves it with its parent. An unpause that rewrites the child's first message leaves none either.
 - A prompt with a model of its own counts as a deliberate choice, whoever sent it.
 - A background continuation is machine input for the engine. When a person's own prompt waits in the child at the same time, that prompt goes first and the continuation is answered with it, on the person's agent and model instead of its own route (found in the review of the fork's `32662804d5`).

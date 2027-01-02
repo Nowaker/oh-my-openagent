@@ -122,6 +122,13 @@ export function startAttempt(task: BackgroundTask, model: DelegatedModelConfig |
   return attempt
 }
 
+/** Another model for an attempt that has not started, with all its settings. */
+export function changePendingModel(task: BackgroundTask, model: DelegatedModelConfig | undefined): void {
+  task.model = model
+  const attempt = getCurrentAttempt(task)
+  if (attempt) Object.assign(attempt, toAttemptModel(model))
+}
+
 export function bindAttemptSession(
   task: BackgroundTask,
   attemptID: string,

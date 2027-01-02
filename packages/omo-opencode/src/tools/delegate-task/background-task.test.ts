@@ -66,6 +66,34 @@ describeFn("executeBackgroundTask output/session metadata compatibility", () => 
     expectFn("sessionId" in metadataCalls[0].metadata).toBe(false)
   })
 
+  testFn("registers the fallbacks and shows the model the child started with, not the ones of its launch", async () => {
+    const metadataCalls: Array<{ metadata: Record<string, unknown> }> = []
+    const registered: unknown[] = []
+    const placed = [{ providers: ["openai"], model: "gpt-6.2-sol" }]
+    const model = { providerID: "openai", modelID: "gpt-6.2-sol" }
+    const launched = { id: "bg_placed", description: "Placed again", agent: "explore", status: "pending" }
+    await executeBackgroundTask(
+      { description: "Placed again", prompt: "check", run_in_background: true, load_skills: [] },
+      {
+        sessionID: "ses_parent",
+        callID: "call_placed",
+        metadata: async (value: { metadata: Record<string, unknown> }) => metadataCalls.push(value),
+        abort: new AbortController().signal,
+      },
+      {
+        manager: { launch: async () => launched, getTask: () => ({ ...launched, sessionId: "ses_placed", model, fallbackChain: placed }) },
+        modelFallbackControllerAccessor: { setSessionFallbackChain: (_id: string, chain: unknown) => registered.push(chain) },
+      },
+      { sessionID: "ses_parent", messageID: "msg_1" },
+      "explore",
+      { ...model, providerID: "openai-unrestricted" },
+      undefined,
+      [{ providers: ["openai-unrestricted"], model: "gpt-6.2-sol", inheritedTier: "unrestricted" }],
+    )
+    expectFn(registered).toEqual([placed])
+    expectFn(metadataCalls[0].metadata.model).toMatchObject(model)
+  })
+
   testFn("emits task metadata session_id when real session id is available", async () => {
     //#given - launched task with resolved subagent session id
     const metadataCalls: Array<{ metadata: Record<string, unknown> }> = []

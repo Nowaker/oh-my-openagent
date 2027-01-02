@@ -20,6 +20,8 @@ export interface ResolvedMember {
   memberName: string
   agentToUse: string
   model: DelegatedModelConfig | undefined
+  /** See `LaunchInput`. */
+  followedFrom?: string
   fallbackChain: FallbackEntry[] | undefined
   systemContent: string
 }
@@ -96,11 +98,12 @@ export async function resolveMember(
         throw new Error(execution.error)
       }
 
-      const { model, fallbackChain } = await place(execution)
+      const { model, fallbackChain, followedFrom } = await place(execution)
       return {
         memberName: member.name,
         agentToUse: execution.agentToUse,
         model,
+        followedFrom,
         fallbackChain,
         systemContent: resolveSystemContent({
           agentToUse: execution.agentToUse,
@@ -129,11 +132,12 @@ export async function resolveMember(
       throw new Error(execution.error)
     }
 
-    const { model, fallbackChain } = await place(execution)
+    const { model, fallbackChain, followedFrom } = await place(execution)
     return {
       memberName: member.name,
       agentToUse: execution.agentToUse,
       model,
+      followedFrom,
       fallbackChain,
       systemContent: resolveSystemContent({
         agentToUse: execution.agentToUse,

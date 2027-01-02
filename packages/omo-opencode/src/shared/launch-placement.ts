@@ -22,7 +22,7 @@ export async function placeLaunch<T extends ModelRef & { readonly picked?: true 
   /** The parent's session, for the log. */
   readonly sessionID: string
   readonly agent: string | undefined
-}): Promise<{ readonly model: T | undefined; readonly fallbackChain: FallbackEntry[] | undefined; readonly note?: string }> {
+}): Promise<{ readonly model: T | undefined; readonly fallbackChain: FallbackEntry[] | undefined; readonly note?: string; readonly followedFrom?: string }> {
   const { client, parent, model, fallbackChain, sessionID, agent } = input
   if (!inheritsProvider(parent)) return { model, fallbackChain }
   const context = { sessionID, agent, listed: await loadEngineModels(client) }
@@ -31,6 +31,8 @@ export async function placeLaunch<T extends ModelRef & { readonly picked?: true 
   return {
     model: placed,
     fallbackChain: inheritProviderFallbackChain(parent, fallbackChain, context),
+    // What takes a child that still waits for a slot off the tier again, should its parent leave it meanwhile.
+    ...(model && placed !== model && loanerTier(placed?.providerID) !== undefined ? { followedFrom: model.providerID } : {}),
     note: keepsPick ? undefined : unlistedModelNote(parent, model, placed),
   }
 }

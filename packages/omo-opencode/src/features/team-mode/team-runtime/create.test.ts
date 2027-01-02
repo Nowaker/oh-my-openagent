@@ -23,6 +23,7 @@ import { preserveModuleMocksForTestFile } from "../../../testing/module-mock-lif
 const resolveMemberMock = mock(async (member: TeamSpec["members"][number]) => ({
   agentToUse: `${member.name}-agent`,
   model: { providerID: "openai", modelID: "gpt-5.6-luna-fast" },
+  followedFrom: "openai",
   fallbackChain: undefined,
   systemContent: `system:${member.name}`,
 }))
@@ -166,8 +167,8 @@ describe("createTeamRun", () => {
       parentMessageID: "msg_lead",
     })
     expect((resolveMemberMock.mock.calls[0] as unknown[])[4]).toMatchObject({ sessionID: "lead-session", model })
-    // A member's fallbacks go by it later.
-    expect(launchMock.mock.calls[0]?.[0]).toMatchObject({ parentSessionId: "lead-session", parentModel: model })
+    // A member's fallbacks, and its own start if it waits for a slot, go by these later.
+    expect(launchMock.mock.calls[0]?.[0]).toMatchObject({ parentSessionId: "lead-session", parentModel: model, followedFrom: "openai" })
   })
 
   test("#given a new team runtime #when createTeamRun succeeds #then it registers the run for session cleanup", async () => {

@@ -47,7 +47,7 @@ async function retry(input: { parent: string | undefined; child: string; chain: 
     },
   })
   const queued = [...queuesByKey.values()].flat()[0]?.input
-  return { retried, task, parent: queued?.parentModel?.providerID, model: queued?.model && `${queued.model.providerID}/${queued.model.modelID}` }
+  return { retried, task, followedFrom: queued?.followedFrom, parent: queued?.parentModel?.providerID, model: queued?.model && `${queued.model.providerID}/${queued.model.modelID}` }
 }
 
 const ENGINE = { "anthropic-unrestricted": ["claude-opus-5-5"], "openai-unrestricted": ["gpt-6.2-sol"], "anthropic-cybersec": ["claude-opus-5-5"] }
@@ -71,7 +71,7 @@ describe("a background child's fallback retry", () => {
   test("a plain entry follows the parent like a new child, and the task keeps the placed chain", async () => {
     const chain = [{ providers: ["anthropic"], model: "claude-opus-5-5" }]
     const onTier = await retry({ parent: "openai-unrestricted", child: "openai-unrestricted", chain, engine: ENGINE })
-    expect(onTier.model).toBe("anthropic-unrestricted/claude-opus-5-5")
+    expect(onTier).toMatchObject({ model: "anthropic-unrestricted/claude-opus-5-5", followedFrom: "anthropic" })
     expect(onTier.task.fallbackChain).toEqual([{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5", inheritedTier: "unrestricted" }])
     const cybersec = await retry({ parent: "anthropic-cybersec", child: "openai", chain, engine: ENGINE })
     expect(cybersec.model).toBe("anthropic-cybersec/claude-opus-5-5")
@@ -115,8 +115,9 @@ describe("a background child's fallback retry", () => {
 
   test.each(["openai", undefined])("an entry whose tier somebody configured stays, under a parent on %s", async (parent) => {
     const chain = [{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5" }]
-    const { model } = await retry({ parent, child: "openai", chain, engine: ENGINE })
+    const { model, followedFrom } = await retry({ parent, child: "openai", chain, engine: ENGINE })
     expect(model).toBe("anthropic-unrestricted/claude-opus-5-5")
+    expect(followedFrom).toBeUndefined()
   })
 
   test("under a plain parent nothing changes", async () => {

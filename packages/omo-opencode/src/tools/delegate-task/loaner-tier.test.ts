@@ -125,6 +125,8 @@ describe("task under a parent on a loaner tier", () => {
       const { tool, launches } = createHarness(`openai-${tier}`)
       const text = await run(tool, { category: "quick" })
       expect(launches[0]?.model).toMatchObject({ providerID: `anthropic-${tier}`, modelID: "claude-opus-5-5", variant: "max" })
+      // What takes it off the tier again if it has to wait for a slot and its parent leaves meanwhile.
+      expect(launches[0]?.followedFrom).toBe("anthropic")
       expect(text).not.toContain("is not listed")
     })
 
@@ -147,6 +149,7 @@ describe("task under a parent on a loaner tier", () => {
     const { tool, launches } = createHarness("anthropic-unrestricted")
     await run(tool, { subagent_type: "explore", items: ["a", "b"] })
     expect(launches.map((launch) => launch.model?.providerID)).toEqual(["openai-unrestricted", "openai-unrestricted"])
+    expect(launches.map((launch) => launch.followedFrom)).toEqual(["openai", "openai"])
   })
 
   test("#given an unstable category in the foreground #then its monitored child runs on the tier too", async () => {
@@ -154,13 +157,23 @@ describe("task under a parent on a loaner tier", () => {
       userCategories: { quick: { model: "openai/gpt-6.1-sol", is_unstable_agent: true } },
     })
     await run(tool, { category: "quick", run_in_background: false })
-    expect(launches[0]?.model).toMatchObject({ providerID: "openai-unrestricted", modelID: "gpt-6.1-sol" })
+    expect(launches[0]).toMatchObject({ model: { providerID: "openai-unrestricted", modelID: "gpt-6.1-sol" }, followedFrom: "openai" })
   })
 
   test("#given a fork #then it keeps the parent's own model", async () => {
     const { tool, launches } = createHarness("anthropic-unrestricted")
     await run(tool, { subagent_type: "fork" })
     expect(launches[0]?.model).toEqual({ providerID: "anthropic-unrestricted", modelID: "parent-model", variant: "high" })
+    expect(launches[0]?.followedFrom).toBe("anthropic")
+  })
+
+  test("#given a fork under a plain parent, or a pin that names the tier #then nothing says the child followed", async () => {
+    const fork = createHarness("anthropic")
+    await run(fork.tool, { subagent_type: "fork" })
+    const pinned = createHarness("anthropic-unrestricted", { agentOverrides: { explore: { model: "openai-unrestricted/gpt-6.1-sol" } } })
+    await run(pinned.tool, { subagent_type: "explore" })
+    expect(pinned.launches[0]?.model?.providerID).toBe("openai-unrestricted")
+    expect([fork.launches[0]?.followedFrom, pinned.launches[0]?.followedFrom]).toEqual([undefined, undefined])
   })
 
   test("#given fallback models #then listed ones move with the child", async () => {

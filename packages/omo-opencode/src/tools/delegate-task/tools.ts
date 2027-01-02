@@ -4,7 +4,7 @@ import type { DelegatedModelConfig, DelegateTaskToolOptions, ToolContextWithMeta
 import { log } from "../../shared/logger"
 import { parseModelString } from "../../shared/model-string-parser"
 import { placeLaunch } from "../../shared/launch-placement"
-import { withNote } from "../../shared/provider-inheritance"
+import { loanerTier, plainProvider, withNote } from "../../shared/provider-inheritance"
 import { buildSystemContent } from "./prompt-builder"
 import {
   resolveSkillContent,
@@ -334,6 +334,10 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
         actualModel = `${categoryModel.providerID}/${categoryModel.modelID}`
       }
       fallbackChain = placement.fallbackChain
+      // A fork runs on its parent's own model, so it is on the parent's tier without having been moved there.
+      const followedFrom = isForkSubagent(delegateTaskArgs.subagent_type) && loanerTier(categoryModel?.providerID)
+        ? plainProvider(categoryModel?.providerID ?? "")
+        : placement.followedFrom
 
       const systemContent = buildSystemContent({
         skillContent,
@@ -361,6 +365,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
           systemContent,
           actualModel,
           fallbackChain,
+          followedFrom,
         ))
       }
 
@@ -374,6 +379,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
           categoryModel,
           systemContent,
           fallbackChain,
+          followedFrom,
         ))
       }
 
@@ -387,6 +393,7 @@ export function createDelegateTask(options: DelegateTaskToolOptions): DelegateTa
           categoryModel,
           systemContent,
           fallbackChain,
+          followedFrom,
         ))
       }
 
