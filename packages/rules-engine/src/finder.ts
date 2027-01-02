@@ -42,9 +42,11 @@ export function findRuleFiles(
   if (cached) return [...cached]
   const candidates: RuleFileCandidate[] = []
   const seenRealPaths = new Set<string>()
-  addProjectRuleCandidates(effectiveProjectRoot, startDir, candidates, seenRealPaths, cache)
-  for (const root of new Set([projectRoot ?? effectiveProjectRoot, effectiveProjectRoot])) {
-    addProjectSingleFileCandidates(root, effectiveProjectRoot, candidates, seenRealPaths)
+  const rootDistance = addProjectRuleCandidates(effectiveProjectRoot, startDir, candidates, seenRealPaths, cache)
+  const innerRoot = projectRoot ?? effectiveProjectRoot
+  addProjectSingleFileCandidates(innerRoot, 0, effectiveProjectRoot, candidates, seenRealPaths)
+  if (innerRoot !== effectiveProjectRoot) {
+    addProjectSingleFileCandidates(effectiveProjectRoot, rootDistance, effectiveProjectRoot, candidates, seenRealPaths)
   }
   addUserRuleCandidates(homeDir || userHomeDir(), skipClaudeUserRules, candidates, seenRealPaths, cache)
   const sorted = sortCandidates(candidates)
@@ -52,34 +54,45 @@ export function findRuleFiles(
   return sorted
 }
 
-/** A package inside a repository also follows the repository's rules, so the walk goes on to the repository's root. */
+/**
+ * A package inside a repository also follows the repository's rules, so the walk goes on to the repository's root. One
+ * that is only linked into the repository belongs elsewhere and keeps to its own.
+ */
 function resolveEffectiveProjectRoot(
   projectRoot: string | null,
   workspaceDirectory: string | undefined,
   startDir: string,
 ): string {
-  if (projectRoot) return findRepositoryRoot(projectRoot) ?? projectRoot
+  if (projectRoot) {
+    const repositoryRoot = findRepositoryRoot(projectRoot)
+    if (repositoryRoot === null) return projectRoot
+    const isInside = isSameOrChildPath(safeRealpathSync(projectRoot), safeRealpathSync(repositoryRoot))
+    return isInside ? repositoryRoot : projectRoot
+  }
   if (!workspaceDirectory) return startDir
   const workspaceRoot = resolve(workspaceDirectory)
   return isSameOrChildPath(startDir, workspaceRoot) ? workspaceRoot : startDir
 }
 
+/** Returns how far from the start folder the walk ended. */
 function addProjectRuleCandidates(
   projectRoot: string,
   startDir: string,
   candidates: RuleFileCandidate[],
   seenRealPaths: Set<string>,
   cache: RuleScanCache | undefined,
-): void {
-  const projectRootRealPath = safeRealpathSync(projectRoot)
+): number {
   let currentDir = startDir
   let distance = 0
   while (true) {
-    const ruleProjectRoot = findProjectRoot(currentDir) ?? projectRoot
+    // A package bounds its own folders: rules it only links to are the repository's, and are found there.
+    const ruleProjectRoot =
+      (isSameOrChildPath(currentDir, projectRoot) ? findProjectRoot(currentDir) : null) ?? projectRoot
+    const boundaryRealPath = safeRealpathSync(ruleProjectRoot)
     for (const [parent, subdir] of PROJECT_RULE_SUBDIRS) {
       const source = `${parent}/${subdir}` as RuleSource
       const ruleDir = join(currentDir, parent, subdir)
-      for (const entry of scanDirectoryWithCache(ruleDir, cache, projectRootRealPath)) {
+      for (const entry of scanDirectoryWithCache(ruleDir, cache, boundaryRealPath)) {
         if (seenRealPaths.has(entry.realPath)) continue
         seenRealPaths.add(entry.realPath)
         warnSisyphusRuleDeprecation(source, entry.path)
@@ -100,10 +113,12 @@ function addProjectRuleCandidates(
     currentDir = parentDir
     distance += 1
   }
+  return distance
 }
 
 function addProjectSingleFileCandidates(
   projectRoot: string,
+  distance: number,
   effectiveProjectRoot: string,
   candidates: RuleFileCandidate[],
   seenRealPaths: Set<string>,
@@ -119,7 +134,7 @@ function addProjectSingleFileCandidates(
       realPath,
       source: ruleFile as RuleSource,
       isGlobal: false,
-      distance: 0,
+      distance,
       isSingleFile: true,
       relativePath: normalizePath(relative(effectiveProjectRoot, filePath)),
       projectRoot,

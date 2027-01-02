@@ -293,12 +293,45 @@ describe("rules-core", () => {
       writeFileSync(join(pkg, ".claude", "rules", "plugin.md"), "plugin")
       const find = (target: string, cache = createRuleScanCache()) =>
         findRuleFiles(findProjectRoot(target), home, target, undefined, cache).map(({ relativePath, projectRoot }) => [relativePath, projectRoot])
-      return { repository, pkg, file, find }
+      return { root, repository, pkg, file, find }
     }
 
     it("#when finding rules for a file in the package #then the package's come first and the repository's after them", () => {
       const { repository, pkg, file, find } = createRepositoryWithPackage()
       expect(find(file)).toEqual([["plugin/.claude/rules/plugin.md", pkg], [".claude/rules/repo.md", repository]])
+    })
+
+    it("#when both have Copilot instructions #then the repository's come after the package's own rules", () => {
+      const { repository, pkg, file, find } = createRepositoryWithPackage()
+      for (const dir of [repository, pkg]) {
+        mkdirSync(join(dir, ".github"))
+        writeFileSync(join(dir, ".github", "copilot-instructions.md"), dir)
+      }
+      expect(find(file).map(([path]) => path)).toEqual([
+        "plugin/.github/copilot-instructions.md",
+        "plugin/.claude/rules/plugin.md",
+        ".claude/rules/repo.md",
+        ".github/copilot-instructions.md",
+      ])
+    })
+
+    it("#when the package links to the repository's rules #then they stay the repository's", () => {
+      const { repository, pkg, file, find } = createRepositoryWithPackage()
+      rmSync(join(pkg, ".claude"), { recursive: true })
+      symlinkSync(join(repository, ".claude"), join(pkg, ".claude"), "dir")
+      expect(find(file)).toEqual([[".claude/rules/repo.md", repository]])
+    })
+
+    it("#when a file is reached through a link into another repository's package #then only that package's rules are found", () => {
+      const { root, repository, find } = createRepositoryWithPackage()
+      const other = join(root, "other", "package")
+      const link = join(repository, "linked")
+      mkdirSync(join(root, "other", ".git"), { recursive: true })
+      mkdirSync(join(other, ".claude", "rules"), { recursive: true })
+      writeFileSync(join(other, "package.json"), "{}")
+      writeFileSync(join(other, ".claude", "rules", "other.md"), "other")
+      symlinkSync(other, link, "dir")
+      expect(find(join(link, "a.ts"))).toEqual([[".claude/rules/other.md", link]])
     })
 
     it("#when the package is a repository of its own #then only its own are found, and the outer repository keeps its rules afterwards", () => {
