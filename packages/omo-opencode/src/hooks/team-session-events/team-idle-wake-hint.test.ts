@@ -243,6 +243,18 @@ afterEach(async () => {
 })
 
 describe("createTeamIdleWakeHint", () => {
+  test("sends no hint to a member whose turn a person ended", async () => {
+    const config = createConfig(await createTemporaryBaseDir())
+    const teamRunId = randomUUID()
+    await seedRuntimeState(createRuntimeState(teamRunId), config)
+    await seedUnreadMessage(teamRunId, config, randomUUID(), "first message body", 100)
+    const promptAsyncSpy = mock(async (_input: WakeHintPromptInput) => ({}))
+    const messages = async () => ({ data: [{ info: { role: "assistant", finish: "stop", ended: "cancel" } }] })
+    const handler = createTeamIdleWakeHint({ directory: "/tmp/project", client: { session: { promptAsync: promptAsyncSpy, messages } } }, config, immediatePromptGateOptions)
+    await handler({ event: { type: "session.idle", properties: { sessionID: "member-session" } } })
+    expect(promptAsyncSpy).not.toHaveBeenCalled()
+  })
+
   test("settles idle before sending the wake hint", async () => {
     // given
     const baseDir = await createTemporaryBaseDir()

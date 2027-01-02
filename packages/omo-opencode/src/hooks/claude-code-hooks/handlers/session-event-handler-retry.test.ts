@@ -26,6 +26,15 @@ describe("createSessionEventHandler retry behavior", () => {
     executeStopHooks.mockClear()
   })
 
+  test.each([["a person ended", { ended: "cancel" }, 0], ["ended by itself", {}, 1]] as const)("a Stop hook's prompt after a turn %s", async (_name, end, expected) => {
+    executeStopHooks.mockImplementationOnce(async () => ({ block: true, injectPrompt: "keep going", observedParentSessionId: undefined }))
+    const prompt = mock(async () => ({ data: {} }))
+    const messages = async () => ({ data: [{ info: { role: "assistant", finish: "stop", ...end }, parts: [{ type: "text", text: "Done" }] }] })
+    const handler = createSessionEventHandler({ directory: "/repo", client: { session: { get: async () => ({ data: {} }), messages, prompt } } } as never, {})
+    await handler({ event: { type: "session.idle", properties: { sessionID: `ses_stop_hook_${expected}` } } })
+    expect(prompt).toHaveBeenCalledTimes(expected)
+  })
+
   test("#given transient parent lookup failure #when the next idle succeeds #then stop hooks receive the later parent session id", async () => {
     //#given
     let getCallCount = 0

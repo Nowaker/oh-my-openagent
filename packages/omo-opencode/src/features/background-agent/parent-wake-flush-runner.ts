@@ -1,16 +1,18 @@
 import { createHash } from "node:crypto"
-import { log } from "../../shared"
+import { isTerminalNoReplyUserMessage, log } from "../../shared"
 import {
   isSessionActive as isOpenCodeSessionActive,
   settleAfterSessionIdle,
 } from "../../hooks/shared/session-idle-settle"
+import { personStoppedAt, readPersonStoppedAt } from "../../hooks/shared/last-turn-messages"
 import { isFailureParentWake, isRedundantParentWake, noticeWantsReply, type PendingParentWake } from "./parent-wake-dedupe"
 import type { ParentWakeDispatchedTracker } from "./parent-wake-dispatched-tracker"
 import type { ParentWakePendingQueue } from "./parent-wake-pending-queue"
+import { noticesBeforeStop } from "./parent-wake-person-stop"
 import { sendParentWakePrompt } from "./parent-wake-prompt-dispatch"
 import { readSessionRoute } from "./parent-wake-current-route"
 import { latestTurnHasEnded } from "./parent-wake-history-state"
-import type { ToolWaitDeferralDecision } from "./parent-wake-session-history"
+import { isNoticeStored, type ToolWaitDeferralDecision } from "./parent-wake-session-history"
 import type { ParentWakeSessionInspector } from "./parent-wake-session-inspector"
 import type { ParentWakeHistory, ParentWakeSessionMessage } from "./parent-wake-session-message"
 import type { ParentWakeNotifierDeps } from "./parent-wake-notifier-types"
@@ -143,10 +145,14 @@ export class ParentWakeFlushRunner {
       return
     }
 
+    const readHistory = receiptHistory ?? readOnce(() => this.deps.sessionInspector.loadMessages(sessionID))
     // Fresh activity can mean that the idle status is stale and a turn still runs, which a stored notice then reaches.
-    // When the history shows that turn's end there is none, and the notice goes out once, with the turn it starts.
+    // When the history shows that turn's end, its own or a person's Stop, there is none, and the notice goes out once,
+    // with the turn it starts.
     if (!forceDispatchAfterActiveDefer && this.hasRecentParentSessionActivity(sessionID) &&
-      !latestTurnHasEnded((await receiptHistory?.())?.messages ?? [])) {
+      !latestTurnHasEnded((await receiptHistory?.())?.messages ?? []) &&
+      !this.holdNoticesFromBeforeStop(sessionID, latestWake, (await readHistory())?.messages ?? [])) {
+      if (this.deps.pendingQueue.getWake(sessionID) !== latestWake) return
       if (this.deferReplyWakeWhileUnsafe(sessionID, latestWake)) {
         return
       }
@@ -171,7 +177,12 @@ export class ParentWakeFlushRunner {
       return
     }
 
-    const toolWaitDecision = await this.deps.sessionInspector.shouldDeferForHistory(sessionID, latestWake, receiptHistory?.())
+    const history = readHistory()
+    // A running turn is not the one a person ended, though its first step may not be stored yet.
+    if (!sessionActive) this.holdNoticesFromBeforeStop(sessionID, latestWake, (await history)?.messages ?? [])
+    if (this.deps.pendingQueue.getWake(sessionID) !== latestWake) return
+
+    const toolWaitDecision = await this.deps.sessionInspector.shouldDeferForHistory(sessionID, latestWake, history)
     if (toolWaitDecision.defer) {
       if (this.deferReplyWakeWhileUnsafe(sessionID, latestWake)) {
         return
@@ -417,6 +428,11 @@ export class ParentWakeFlushRunner {
         emptyAssistantTurnRetry: options.emptyAssistantTurnRetry,
         toolWaitDecision: options.toolWaitDecision,
         shouldDispatch: this.deps.isOpen,
+        personStoppedSince: async (notices) => {
+          const stoppedAt = await readPersonStoppedAt(this.deps.notifierDeps, sessionID)
+          return stoppedAt !== undefined &&
+            noticesBeforeStop({ notifications: [...notices], arrivedAt: latestWake.arrivedAt }, stoppedAt).length === notices.length
+        },
         reserveDispatch: this.deps.notifierDeps.reserveOwnerWork,
         getDispatchedWake: () => this.deps.dispatchedTracker.getWake(sessionID),
         hasRecordedPromptAfterDispatch: (wake) =>
@@ -466,6 +482,29 @@ export class ParentWakeFlushRunner {
     this.holdCounts.delete(sessionID)
     this.noticeHolds.delete(sessionID)
     this.heldRetries.delete(sessionID)
+  }
+
+  /**
+   * After a person ended the last turn, what came in before that starts no turn and gets no reminder: it is stored, if it
+   * is not yet, and the model reads it with the next message. What came in later follows the switch of its own item.
+   * Returns whether such a notice starts a turn now: nothing runs that it could reach instead.
+   */
+  private holdNoticesFromBeforeStop(sessionID: string, wake: PendingParentWake, messages: readonly ParentWakeSessionMessage[]): boolean {
+    const stoppedAt = personStoppedAt(sessionID, messages)
+    if (stoppedAt === undefined) return false
+    const before = noticesBeforeStop(wake, stoppedAt)
+    this.deps.notifierDeps.onLetGo?.(sessionID, before)
+    wake.silentNotices = [...new Set([...(wake.silentNotices ?? []), ...before])]
+    wake.shouldReply = wake.notifications.some((notice) => noticeWantsReply(wake, notice))
+    // One that names no run has no receipt to settle it by. Left here or as sent, it would count as undelivered.
+    const stored = before.filter((notice) => !isRunWakeNotice(notice) && !wake.keyedNotices?.includes(notice) &&
+      isNoticeStored(messages, notice, wake.arrivedAt?.[notice] ?? wake.queuedAt ?? 0))
+    if (this.deps.dispatchedTracker.getWake(sessionID)?.notifications.every((notice) => stored.includes(notice))) {
+      this.deps.dispatchedTracker.clearWake(sessionID)
+    }
+    this.dropNotices(sessionID, wake, stored)
+    const since = messages.slice(messages.findLastIndex((message) => (message.info?.role ?? message.role) === "assistant") + 1)
+    return wake.shouldReply && since.every((message) => isTerminalNoReplyUserMessage(message))
   }
 
   /** Takes notices out of a pending wake, which goes with its last one. */

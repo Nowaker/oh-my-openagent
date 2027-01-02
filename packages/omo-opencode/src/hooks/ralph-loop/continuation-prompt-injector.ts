@@ -13,6 +13,7 @@ import {
 import { resolveRegisteredAgentName } from "../../features/claude-code-session-state"
 import { normalizeAgentForPromptKey, stripAgentListSortPrefix } from "../../shared/agent-display-names"
 import { dispatchInternalPrompt } from "../shared/prompt-async-gate"
+import { personStoppedSession } from "../shared/last-turn-messages"
 
 type MessageInfo = {
   agent?: string
@@ -23,7 +24,7 @@ type MessageInfo = {
   tools?: Record<string, boolean | "allow" | "deny" | "ask">
 }
 
-export type ContinuationDeferralReason = "active" | "reserved" | "history-unknown"
+export type ContinuationDeferralReason = "active" | "reserved" | "history-unknown" | "stopped"
 
 export type ContinuationPromptResult =
   | { status: "dispatched" }
@@ -141,6 +142,7 @@ export async function injectContinuationPrompt(
   const launchModel = model ? { providerID: model.providerID, modelID: model.modelID } : undefined
   const launchVariant = model?.variant
 
+  let stopped = false
   let response: unknown
   try {
     const promptResult = await dispatchInternalPrompt({
@@ -152,7 +154,12 @@ export async function injectContinuationPrompt(
       queueBehavior: "defer",
       // A reset iteration's session was just created: it has no turn of its own a prompt could cut into.
       ...(options.inheritFromSessionID !== undefined && { checkToolState: false }),
-      shouldDispatch: options.shouldDispatch,
+      shouldDispatch: async () => {
+        if (options.shouldDispatch?.() === false) return false
+        // A reset iteration's new session says nothing about a Stop, the one before it does.
+        stopped = await personStoppedSession(ctx, sourceSessionID)
+        return !stopped
+      },
       input: {
         path: { id: options.sessionID },
         body: {
@@ -175,7 +182,7 @@ export async function injectContinuationPrompt(
       return { status: "deferred", reason: "reserved" }
     }
     if (promptResult.status === "cancelled") {
-      return { status: "deferred", reason: "active" }
+      return { status: "deferred", reason: stopped ? "stopped" : "active" }
     }
     if (promptResult.status === "active" || promptResult.status === "reserved" || promptResult.status === "history-unknown") {
       return { status: "deferred", reason: promptResult.status }

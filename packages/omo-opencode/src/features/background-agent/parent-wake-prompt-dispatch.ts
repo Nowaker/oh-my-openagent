@@ -40,6 +40,8 @@ type ParentWakePromptDispatchInput = {
   readonly emptyAssistantTurnRetry: boolean
   readonly toolWaitDecision: ToolWaitDeferralDecision
   readonly shouldDispatch?: () => boolean
+  /** Asked last before a prompt that starts a turn for these notices: whether a person stopped the session after they came in. */
+  readonly personStoppedSince?: (notices: readonly string[]) => Promise<boolean>
   readonly reserveDispatch?: ReserveOwnerWork
   readonly getDispatchedWake: () => PendingParentWake | undefined
   readonly hasRecordedPromptAfterDispatch: (wake: PendingParentWake) => Promise<boolean>
@@ -179,15 +181,17 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
           : {}),
       settleMs: 0,
       queueBehavior: "defer",
-      shouldDispatch: idleOnly ? async () => {
-        if (await input.shouldDispatch?.() === false) return false
+      shouldDispatch: noReply ? input.shouldDispatch : async () => {
+        // The engine can store a person's Stop after the session went idle.
+        if (input.shouldDispatch?.() === false || await input.personStoppedSince?.(sending.filter(wantsReply))) return false
+        if (!idleOnly) return true
         const result = await input.client.session?.status?.()
         if (!isRecord(result) || result.error != null) return false
         const data = result.data
         if (typeof data !== "object" || data === null || Array.isArray(data)) return false
         const current: unknown = Object.getOwnPropertyDescriptor(data, input.sessionID)?.value
         return current === undefined || (typeof current === "object" && current !== null && "type" in current && current.type === "idle")
-      } : input.shouldDispatch,
+      },
       reserveDispatch: input.reserveDispatch,
       onDispatchStarted: () => input.trackInFlightParts?.(runParts, dispatchStartedAt, noReply),
       mapInputForClient: (_client, prompt) => ({ ...prompt, query: { directory: prompt.query.directory } }),

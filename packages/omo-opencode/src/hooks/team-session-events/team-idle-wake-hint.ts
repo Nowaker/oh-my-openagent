@@ -13,6 +13,7 @@ import { isAmbiguousPostDispatchPromptFailure } from "../../shared/prompt-failur
 import { log } from "../../shared/logger"
 import { isSessionActive, settleAfterSessionIdle } from "../../shared/session-idle-settle"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../shared/prompt-async-gate"
+import { personStoppedSession } from "../shared/last-turn-messages"
 
 type PromptAsyncInput = {
   path: { id: string }
@@ -247,6 +248,7 @@ export function createTeamIdleWakeHint(
         settleMs: options?.idleSettleMs,
         postDispatchHoldMs: options?.postDispatchHoldMs,
         queueBehavior: "defer",
+        shouldDispatch: async () => !(await personStoppedSession(ctx, sessionID)),
         input: {
           path: { id: sessionID },
           body: buildMemberPromptBody(latestMemberEntry, buildWakeHint(unreadMessages.length)),

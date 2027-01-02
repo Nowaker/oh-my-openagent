@@ -214,6 +214,18 @@ describe("handleAtlasSessionIdle completion nudge", () => {
     expect(getState(SESSION_ID).boulderCompletionNudgedAt?.[workId]).toBeNumber()
   })
 
+  it("does not send a completion nudge after a person ended the turn", async () => {
+    const planPath = join(testDirectory, "plan.md")
+    writeFileSync(planPath, "## TODOs\n- [x] 1. Parse input\n")
+    writeBoulderState(testDirectory, createBoulderState(planPath, SESSION_ID, "atlas"))
+    const promptAsync = mock(async () => ({ data: {} }))
+    const messages = async () => ({ data: [{ info: { role: "assistant", finish: "stop", ended: "cancel" }, parts: [] }] })
+    const ctx = unsafeTestValue<PluginInput>({ directory: testDirectory, client: { session: { promptAsync, messages } } })
+    const state: SessionState = { promptFailureCount: 0 }
+    await handleAtlasSessionIdle({ ctx, sessionID: SESSION_ID, getState: () => state })
+    expect(promptAsync).not.toHaveBeenCalled()
+  })
+
   it("does not send a completion nudge after continuation was explicitly stopped", async () => {
     // given
     const planPath = join(testDirectory, "plan.md")

@@ -32,6 +32,8 @@ export type PendingParentWake = {
   displacedNotices?: readonly string[]
   /** The notices of a wake with `shouldReply` that were queued without a reply: they start no turn and get no reminder. */
   silentNotices?: readonly string[]
+  /** When each notice came in: what came in before a person stopped the parent starts no turn. Without a time it did. */
+  arrivedAt?: Readonly<Record<string, number>>
   /** A receipt for a notice sent over a day ago: it is never followed by a reminder. */
   oldReceipt?: true
 }
@@ -74,6 +76,7 @@ export function cloneParentWake(wake: PendingParentWake): PendingParentWake {
     ...(wake.keyedNotices !== undefined ? { keyedNotices: wake.keyedNotices } : {}),
     ...(wake.displacedNotices !== undefined ? { displacedNotices: wake.displacedNotices } : {}),
     ...(wake.silentNotices !== undefined ? { silentNotices: wake.silentNotices } : {}),
+    ...(wake.arrivedAt !== undefined ? { arrivedAt: wake.arrivedAt } : {}),
     ...(wake.oldReceipt ? { oldReceipt: true as const } : {}),
   }
 }

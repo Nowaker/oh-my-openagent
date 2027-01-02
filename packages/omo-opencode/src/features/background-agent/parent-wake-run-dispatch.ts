@@ -22,6 +22,8 @@ export function reconcileRunNotice(input: {
   readonly fallbackPointer?: string
   readonly recoverDisplaced?: boolean
   readonly isTrackedPart?: (key: string) => boolean
+  /** A person ended the last turn: what is stored is read with the next message, without a reminder. */
+  readonly holdReminders?: boolean
   readonly now?: number
   readonly sightings?: NoticeSightings
 }): RunWakeDecision {
@@ -71,7 +73,7 @@ export function reconcileRunNotice(input: {
         }
       }
       if (reply === "absent" && input.isTrackedPart?.(pointer.key)) return { kind: "held", reason: "admission-unconfirmed" }
-      if (reply === "absent" && !noReply && canSendPointer) {
+      if (reply === "absent" && !noReply && canSendPointer && !input.holdReminders) {
         if (!complete || unproven?.has(pointer.key)) return { kind: "held", reason: "receipt-history-incomplete" }
         const retryAt = failure && failedReplyRetryAt(failure, messages, input.now ?? Date.now())
         if (retryAt !== undefined) return { kind: "held", reason: "failed-reply-backoff", retryAt }

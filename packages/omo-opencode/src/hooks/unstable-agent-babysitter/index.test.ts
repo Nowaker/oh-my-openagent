@@ -667,4 +667,16 @@ describe("unstable-agent-babysitter hook", () => {
       Date.now = originalNow
     }
   })
+
+  test("sends no reminder after a person ended the main session's turn", async () => {
+    setMainSession("main-1")
+    const promptCalls: Array<{ input: unknown }> = []
+    const ctx = createMockPluginInput({
+      messagesBySession: { "main-1": [{ info: { role: "assistant", finish: "stop", ended: "cancel" } }], "bg-1": [] },
+      promptCalls,
+    })
+    const hook = createUnstableAgentBabysitterHook(ctx, { backgroundManager: createBackgroundManager([createTask()]), config: { timeout_ms: 120000 } })
+    await hook.event({ event: { type: "session.idle", properties: { sessionID: "main-1" } } })
+    expect(promptCalls).toEqual([])
+  })
 })

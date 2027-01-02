@@ -1,3 +1,4 @@
+import { personStoppedAt } from "../../hooks/shared/last-turn-messages"
 import { log } from "../../shared"
 import { settleAfterSessionIdle } from "../../hooks/shared/session-idle-settle"
 import type { ParentWakeReceipt } from "../running-jobs/types"
@@ -45,6 +46,7 @@ export class ParentWakeNotifier {
     const sightings = deps.sightings ?? new NoticeSightings()
     this.dispatchedTracker = new ParentWakeDispatchedTracker({
       sightings,
+      ...(deps.onLetGo ? { onLetGo: deps.onLetGo } : {}),
       failureRequeueWindowMs: options.failureRequeueWindowMs,
       onReceiptCheckDue: (sessionID) => {
         void this.recheckReceipts(sessionID).finally(() => {
@@ -153,7 +155,8 @@ export class ParentWakeNotifier {
   }
 
   private acceptReceiptRetries(sessionID: string, messages: Awaited<ReturnType<ParentWakeSessionInspector["loadMessages"]>>, undoPending: boolean): boolean {
-    const retries = this.dispatchedTracker.reconcileRunWakes(sessionID, messages, undoPending)
+    const retries = this.dispatchedTracker.reconcileRunWakes(sessionID, messages, undoPending,
+      messages && personStoppedAt(sessionID, messages.messages))
     for (const wake of retries) {
       this.receiptHistory.allowLook(sessionID, wake)
       this.requeueWake(sessionID, wake)
@@ -267,7 +270,7 @@ export class ParentWakeNotifier {
     this.dispatchedTracker.trackWake(sessionID, { promptContext: {}, notifications: [receipt.notice],
       shouldReply: receipt.shouldReply && !old, ...(old ? { oldReceipt: true as const } : {}), dispatchedRunPrompt: receipt.part, holdReason: "admission-unconfirmed",
       ...(receipt.admitOnly ? { noReplyAdmittedAt: receipt.dispatchedAt } : {}),
-      queuedAt: receipt.dispatchedAt }, receipt.dispatchedAt)
+      queuedAt: receipt.dispatchedAt, arrivedAt: { [receipt.notice]: receipt.dispatchedAt } }, receipt.dispatchedAt)
   }
 
   settleRunNotice(sessionID: string, notice: string): void {
@@ -285,9 +288,10 @@ export class ParentWakeNotifier {
     shouldReply: boolean,
     delayMs?: number,
     recoverDisplaced?: true,
+    arrivedAt?: number,
   ): void {
     if (this.closed) return
-    this.pendingQueue.queueWake(sessionID, notification, promptContext, shouldReply, recoverDisplaced)
+    this.pendingQueue.queueWake(sessionID, notification, promptContext, shouldReply, recoverDisplaced, arrivedAt)
     this.flushRunner.resetHeldRetry(sessionID)
     this.schedulePendingParentWakeFlush(sessionID, delayMs)
   }

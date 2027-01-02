@@ -38,9 +38,10 @@ function parentAfterRestart(reformat = (text: string) => text) {
     return { data: structuredClone(history.slice(start, end)), response: { headers: new Headers(start > 0 ? { "x-next-cursor": history[start]?.info?.id ?? "" } : {}) } }
   }
   const sent: string[][] = []
+  const posts: string[] = []
   /** What OpenCode stores when a notice reaches the parent. */
-  const store = (text: string) => {
-    const part = runWakePromptPart(identifyRunWakePart(parent, text), false)
+  const store = (text: string, noReply = false) => {
+    const part = runWakePromptPart(identifyRunWakePart(parent, text), noReply)
     history.push({ info: { id: "msg_notice", role: "user", time: { created: Date.now() } }, parts: [{ ...part, text: reformat(part.text), id: "prt_notice" }] })
   }
   /** The same at an older row, answered by the row after it. */
@@ -56,7 +57,8 @@ function parentAfterRestart(reformat = (text: string) => text) {
   const answer = () => history.push({ info: { id: "msg_answer", role: "assistant", parentID: "msg_notice", finish: "stop",
     time: { created: Date.now() + 1, completed: Date.now() + 2 } }, parts: [{ id: "prt_answer", type: "text", text: "Read it." }] })
   const open = (owner: ReturnType<typeof deadOwner> | ReturnType<typeof liveOwner>) => new TaskRunRecovery({
-    client: unsafeTestValue<OpencodeClient>({ session: { messages, status: async () => ({ data: {} }), get: async () => ({ data: { id: parent, time: {}, metadata: {} } }) } }),
+    client: unsafeTestValue<OpencodeClient>({ session: { messages, status: async () => ({ data: {} }), get: async () => ({ data: { id: parent, time: {}, metadata: {} } }),
+      _client: { post: async ({ url }: { url: string }) => { posts.push(url); return {} } } } }),
     directory: tmpdir(), ownerIdentity: async () => owner, hasPendingWake: () => false,
     owesRun: () => sent.length > 0 && !history.some((row) => row.info?.id === "msg_notice"),
     queue: async (_sessionID, text) => { sent.push([...terminalRunIDs(text)]) } })
@@ -66,7 +68,7 @@ function parentAfterRestart(reformat = (text: string) => text) {
   before.terminal(task, { notification: notice, shouldReply: true })
   const records = () => new TaskRunStore().list(parent).map(({ runId }) => runId)
   const clean = () => new TaskRunStore().remove(parent, task.runId)
-  return { task, notice, history, serving, sent, before, open, store, storeAt, edit, answer, records, clean }
+  return { task, notice, history, serving, sent, posts, before, open, store, storeAt, edit, answer, records, clean }
 }
 
 describe("a restart between a run's end and its parent's answer", () => {
@@ -151,6 +153,88 @@ describe("a restart between a run's end and its parent's answer", () => {
       expect(run.sent).toEqual([[run.task.runId]])
     } finally {
       after.close()
+      run.clean()
+    }
+  })
+})
+
+describe("a run's record after a person stopped the parent", () => {
+  /** The notice was stored in a turn that a person then stopped. */
+  const stoppedParent = (noReply: boolean) => {
+    const run = parentAfterRestart()
+    run.store(run.notice, noReply)
+    const now = Date.now()
+    run.history.splice(-1, 0, { info: { id: "msg_stopped", role: "assistant", parentID: "msg_1498", time: { created: now - 1_000, completed: now + 1_000 },
+      error: { name: "MessageAbortedError", data: { cause: "cancel", requester: "tui" } } }, parts: [] })
+    return run
+  }
+
+  test.each(["the same process", "the next process"])("%s sends no reminder of a stored result until a later turn failed to read it", async (by) => {
+    const run = stoppedParent(true)
+    if (by === "the next process") run.before.close()
+    const recovery = by === "the next process" ? run.open(liveOwner()) : run.before
+    try {
+      await recovery.recover(run.task.parentSessionId ?? "")
+      expect(run.sent).toEqual([])
+      expect(run.records()).toEqual([run.task.runId])
+
+      const now = Date.now()
+      run.history.push({ info: { id: "msg_next", role: "user", time: { created: now + 2_000 } }, parts: [{ id: "prt_next", type: "text", text: "and now this" }] },
+        { info: { id: "msg_failed", role: "assistant", parentID: "msg_next", error: { name: "APIError" }, time: { created: now + 2_001, completed: now + 2_002 } }, parts: [] })
+      await recovery.recover(run.task.parentSessionId ?? "")
+      expect(run.sent).toEqual([[run.task.runId]])
+    } finally {
+      recovery.close()
+      run.clean()
+    }
+  })
+
+  test("the next process does not start the turn of a result that was stored before the Stop", async () => {
+    const run = stoppedParent(false)
+    run.before.close()
+    const after = run.open(liveOwner())
+    try {
+      await after.recover(run.task.parentSessionId ?? "")
+      expect(run.posts).toEqual([])
+      expect(run.sent).toEqual([])
+    } finally {
+      after.close()
+      run.clean()
+    }
+  })
+
+  test.each([[true, 1], [false, 0]] as const)("a result that an undo took back with the stopped turn: let go by its queue %p, sent %i times", async (letGo, times) => {
+    const run = stoppedParent(true)
+    const parent = run.task.parentSessionId ?? ""
+    try {
+      if (letGo) run.before.letGo(parent, [run.task.runId])
+      await run.before.recover(parent)
+      expect(run.sent).toEqual([])
+
+      run.history.splice(-2)
+      await run.before.recover(parent)
+      await run.before.recover(parent)
+      expect(run.sent).toHaveLength(times)
+      expect(run.records()).toEqual([run.task.runId])
+    } finally {
+      run.before.close()
+      run.clean()
+    }
+  })
+
+  test("a person's message starts the checks for a result that was let go again after they had run out", async () => {
+    const run = stoppedParent(true)
+    const parent = run.task.parentSessionId ?? ""
+    try {
+      run.before.letGo(parent, [run.task.runId])
+      run.before["retries"].set(parent, 24)
+      clearTimeout(run.before["timers"].get(parent))
+      run.before["timers"].delete(parent)
+      await run.before.recover(parent)
+      expect(run.sent).toEqual([])
+      expect(run.before["timers"].has(parent)).toBe(true)
+    } finally {
+      run.before.close()
       run.clean()
     }
   })
