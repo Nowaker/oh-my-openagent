@@ -28,6 +28,7 @@ import { createPromptOrigin, promptOriginDispatchOptions } from "../../shared/pr
 import {
   awaitLateRuntimeFallbackRecoveryDecision,
   awaitRuntimeFallbackRecoveryDecision,
+  hasRuntimeFallbackRecoveryOwner,
 } from "../../shared/runtime-fallback-recovery"
 import { SessionCategoryRegistry } from "../../shared/session-category-registry"
 import { setParent } from "../../shared/session-model-state"
@@ -481,6 +482,11 @@ export class BackgroundManager {
   private readonly toolCallSteps = new Map<string, string>()
   /** The newest user message of each child that events showed; a reply to an older one may leave it unanswered. */
   private readonly newestPrompts = new Map<string, string>()
+  /**
+   * Sessions whose newest assistant message is a compaction summary that runs or has failed. Its errors and retries are
+   * not the turn's: what the child wrote before it stays its result, and the engine goes on with an unfinished turn.
+   */
+  private readonly openSummaries = new Set<string>()
   /** The whole history of a child whose newest messages decided nothing, by the ids of those newest messages. */
   private readonly wholeHistories = new WeakMap<BackgroundTask, { newest: string; history: Promise<ChildHistory | "unreadable"> }>()
   /**
@@ -2344,6 +2350,7 @@ The fallback retry session is now created and can be inspected directly.
     }
     const sessionID = existingTask.sessionId
     if (!sessionID) throw new Error(`Task has no sessionID: ${existingTask.id}`)
+    this.openSummaries.delete(sessionID)
     existingTask.pendingResume = undefined
     existingTask.originalPrompt ??= existingTask.prompt
     existingTask.prompt = input.prompt
@@ -2632,6 +2639,7 @@ The fallback retry session is now created and can be inspected directly.
     this.unsettledTurnSessions.delete(sessionID)
     this.toolCallSteps.delete(sessionID)
     this.newestPrompts.delete(sessionID)
+    this.openSummaries.delete(sessionID)
   }
 
   private clearSessionTodoObservation(sessionID: string): void {
@@ -2898,6 +2906,13 @@ The fallback retry session is now created and can be inspected directly.
 
       if (role !== "assistant" && role !== "user") return
 
+      const compactionSummary = role === "assistant" && info.summary === true
+      if (role === "assistant") {
+        const succeeded = !info.error && isRecord(info.time) && typeof info.time.completed === "number"
+        if (compactionSummary && !succeeded) this.openSummaries.add(sessionID)
+        else this.openSummaries.delete(sessionID)
+      }
+
       const resolved = this.resolveTaskAttemptBySession(sessionID)
       if (!resolved?.isCurrent) return
 
@@ -2908,7 +2923,6 @@ The fallback retry session is now created and can be inspected directly.
       // A step still running, or one the engine goes on from (tool-calls), holds it too: an unpaused child is idle for a
       // moment before it is busy, and its next step is stored before it has a finish.
       // A compaction summary ends with "stop" whatever the turn behind it did, so the mark ignores it, as readLastTurn does.
-      const compactionSummary = role === "assistant" && info.summary === true
       if (role === "assistant" && !compactionSummary && endedEarly(info)) this.pausedTurnUnread.add(task)
       if (role === "user" && info.noReply !== true && typeof info.id === "string") this.newestPrompts.set(sessionID, info.id)
       const answersNewest = typeof info.parentID !== "string" || (this.newestPrompts.get(sessionID) ?? info.parentID) === info.parentID
@@ -2936,6 +2950,7 @@ The fallback retry session is now created and can be inspected directly.
         return
       }
 
+      if (hasRuntimeFallbackRecoveryOwner()) return
       const errorInfo = {
         name: extractErrorName(assistantError),
         message: extractErrorMessage(assistantError),
@@ -3158,6 +3173,8 @@ The fallback retry session is now created and can be inspected directly.
         errorMessage,
         errorName,
         task,
+        // Asked now: runtime-fallback may decide only once the turn goes on with its next step.
+        ofSummary: this.openSummaries.has(sessionID),
       }).catch((error) => {
         log("[background-agent] Error handling session.error event:", {
           error,
@@ -3385,11 +3402,12 @@ The fallback retry session is now created and can be inspected directly.
   private async handleSessionErrorEvent(args: {
     event: Event
     task: BackgroundTask
+    ofSummary: boolean
     errorInfo: { name?: string; message?: string; statusCode?: number }
     errorName: string | undefined
     errorMessage: string | undefined
   }): Promise<void> {
-    const { task, errorInfo, errorMessage, errorName } = args
+    const { task, ofSummary, errorInfo, errorMessage, errorName } = args
 
     if (!task.fallbackChain && task.sessionId) {
       const sessionFallbackChain = this.modelFallbackControllerAccessor?.getSessionFallbackChain(task.sessionId)
@@ -3411,6 +3429,13 @@ The fallback retry session is now created and can be inspected directly.
       return
     }
 
+    const recoverDeclined = async () => {
+      if (!ofSummary) return this.recoverDeclinedSessionError(task, errorInfo, errorName, errorMessage)
+      log("[background-agent] session.error of a compaction summary; the child's turn decides:", {
+        taskId: task.id, sessionID: task.sessionId, errorName, errorMessage: errorMessage?.slice(0, 200),
+      })
+    }
+
     // runtime-fallback retries inside this session, so a replacement session or a terminal error here
     // would leave its generation running unobserved. It decides first; only a declined recovery falls through.
     const runtimeFallbackDecision = awaitRuntimeFallbackRecoveryDecision(args.event)
@@ -3425,7 +3450,7 @@ The fallback retry session is now created and can be inspected directly.
         // A timeout is not a refusal. Keep listening: a late `declined` still ends the task with this error.
         void awaitLateRuntimeFallbackRecoveryDecision(args.event)?.then(async (lateDecision) => {
           if (lateDecision !== "declined" || !isSameAttempt()) return
-          await this.recoverDeclinedSessionError(task, errorInfo, errorName, errorMessage)
+          await recoverDeclined()
         })
       }
       if (decision !== "declined") {
@@ -3441,7 +3466,7 @@ The fallback retry session is now created and can be inspected directly.
       }
     }
 
-    await this.recoverDeclinedSessionError(task, errorInfo, errorName, errorMessage)
+    await recoverDeclined()
   }
 
   private async recoverDeclinedSessionError(
@@ -3564,6 +3589,7 @@ The fallback retry session is now created and can be inspected directly.
   ): Promise<boolean> {
     if (task.sessionId && this.resumeHandoffs.has(task.sessionId)) return false
     if (this.shutdownTriggered || !this.taskRecovery.owns(task.sessionId)) return false
+    if (task.sessionId && this.openSummaries.has(task.sessionId)) return false
     const previousSessionID = task.sessionId
     let retryingNotification: string | undefined
     let preparation: Disposable | undefined

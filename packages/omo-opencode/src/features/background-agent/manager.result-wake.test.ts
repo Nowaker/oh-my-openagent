@@ -3,8 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
+import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
 import { unsafeTestValue } from "../../../../../test-support/unsafe-test-value"
+import * as engineModels from "../../shared/engine-models"
 import { releaseAllPromptAsyncReservationsForTesting } from "../../shared/prompt-async-gate"
+import { clearSessionModel, setRunningModel } from "../../shared/session-model-state"
 import { TaskRunStore } from "../running-jobs/task-run-store"
 import { BackgroundManager } from "./manager"
 import type { BackgroundTask } from "./types"
@@ -26,11 +29,14 @@ afterEach(async () => {
   releaseAllPromptAsyncReservationsForTesting()
 })
 
-function rig() {
+/** `newChildBusy` false leaves a child the manager starts idle, so that its first prompt is sent. */
+function rig({ newChildBusy = true } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "omo-result-wake-"))
   const parent = `ses_parent_${basename(directory)}`
   const messages: Message[] = []
   const prompts: Prompt[] = []
+  const childPrompts: unknown[] = []
+  const childPrompted = Promise.withResolvers<void>()
   const active = new Set<string>()
   const pausedAt = new Map<string, number>()
   const changed: string[] = []
@@ -44,7 +50,7 @@ function rig() {
       client: { session: {
         create: async () => {
           const id = `ses_child_${basename(directory)}`
-          active.add(id)
+          if (newChildBusy) active.add(id)
           return { data: { id } }
         },
         get: async ({ path }: { path: { id: string } }) => {
@@ -55,7 +61,12 @@ function rig() {
         messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === parent ? [...messages] : [] }),
         todo: async () => ({ data: [] }),
         abort: async () => ({ data: true }),
-        promptAsync: async ({ body }: { body: { noReply?: boolean; parts: Part[] } }) => {
+        promptAsync: async ({ path, body }: { path: { id: string }; body: { noReply?: boolean; parts: Part[]; model?: unknown } }) => {
+          if (path.id !== parent) {
+            childPrompts.push(body.model)
+            childPrompted.resolve()
+            return { data: {} }
+          }
           beforeSend?.()
           if (refuse) {
             refuse = false
@@ -91,7 +102,7 @@ function rig() {
     await manager["notificationQueueByParent"].get(parent)
   }
   return {
-    parent, manager, prompts, active, pausedAt, changed, task, end,
+    parent, manager, prompts, childPrompts, childPrompted: childPrompted.promise, active, pausedAt, changed, task, end,
     flush: () => manager["flushPendingParentWake"](parent),
     list: () => manager.listBackgroundItems(parent),
     set: (id: string, wake: "turn" | "queue") => manager.setResultWake(parent, id, wake),
@@ -502,5 +513,62 @@ describe("BackgroundManager result wake", () => {
     await r.manager["notifyParentSession"](task, notice)
     await r.flush()
     expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
+  })
+})
+
+describe("a person's Stop on a parent whose child runs on its loaner tier", () => {
+  const NO_ACCOUNT = { name: "APIError", data: { message: "No currently eligible profile in the requested loaner tier", statusCode: 503 } }
+  function tierRig() {
+    const r = rig({ newChildBusy: false })
+    const listed = spyOn(engineModels, "listedByEngine").mockReturnValue(true)
+    const lists = spyOn(engineModels, "engineLists").mockReturnValue(true)
+    const parentOn = (providerID: string) => setRunningModel(r.parent, `msg_${providerID}`, { providerID, modelID: "parent-model" })
+    parentOn("anthropic-unrestricted")
+    disposals.push(() => { listed.mockRestore(); lists.mockRestore(); clearSessionModel(r.parent) })
+    const task = r.task("bg_1", {
+      model: { providerID: "openai-unrestricted", modelID: "gpt-6.2-sol" }, parentModel: { providerID: "anthropic-unrestricted", modelID: "parent-model" },
+      fallbackChain: [{ providers: ["anthropic-unrestricted"], model: "claude-opus-5-5", inheritedTier: "unrestricted" }],
+    })
+    /** The child's step fails, and its fallback has been sent its prompt. */
+    const fallsBack = async () => {
+      const sessionID = task.sessionId ?? ""
+      r.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { id: "msg_child", sessionID, role: "assistant", parentID: "msg_work", error: NO_ACCOUNT, time: { created: Date.now() } } } })
+      await awaitWithinTestBudget(r.childPrompted, "the prompt to the child's fallback")
+    }
+    return { ...r, task, parentOn, fallsBack, results: () => r.prompts.filter(({ text }) => text.includes("COMPLETE")) }
+  }
+
+  test("the child goes to its fallback on that tier, which starts no turn; its result then does, once", async () => {
+    const r = tierRig()
+    r.stop(undefined, 0)
+    await r.fallsBack()
+    expect(r.childPrompts).toEqual([{ providerID: "anthropic-unrestricted", modelID: "claude-opus-5-5" }])
+    await r.flush()
+    await r.flush()
+    expect(r.prompts.map(({ noReply }) => noReply)).not.toContain(false)
+    expect(r.results()).toEqual([])
+
+    setSystemTime(Date.now() + 3_000)
+    await r.end(r.task)
+    await r.flush()
+    await r.flush()
+    expect(r.results().map(({ noReply }) => noReply)).toEqual([false])
+    expect(r.prompts.map(({ text }) => text).join()).toContain("[BACKGROUND TASK RETRYING]")
+  })
+
+  test("after an undo the child stays where it runs, its fallback goes by what the parent runs on since, and its result comes once", async () => {
+    const r = tierRig()
+    r.stop({ error: { name: "MessageAbortedError", data: { cause: "cancel", requester: "tui-revert" } } }, 0)
+    expect(r.task.model?.providerID).toBe("openai-unrestricted")
+    r.undoAndGoOn()
+    r.parentOn("anthropic")
+    expect(r.task).toMatchObject({ status: "running", model: { providerID: "openai-unrestricted" } })
+    await r.fallsBack()
+    expect(r.childPrompts).toEqual([{ providerID: "anthropic", modelID: "claude-opus-5-5" }])
+    setSystemTime(Date.now() + 3_000)
+    await r.end(r.task)
+    await r.flush()
+    await r.flush()
+    expect(r.results().map(({ noReply }) => noReply)).toEqual([false])
   })
 })

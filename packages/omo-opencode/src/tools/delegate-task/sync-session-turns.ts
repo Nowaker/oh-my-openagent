@@ -1,7 +1,7 @@
 import type { SessionMessage } from "./executor-types"
 import { storedNoticeField } from "@oh-my-opencode/utils/background-notice"
 import { isTerminalNoReplyUserMessage } from "../../shared"
-import { extractErrorMessage } from "../../features/background-agent/error-classifier"
+import { extractErrorMessage, extractErrorStatusCode } from "../../features/background-agent/error-classifier"
 import { endedEarly, isCompaction, isUnfinishedStep, readLastTurn } from "../../features/background-agent/session-stopped-on-error"
 
 const TASK_NOTICE = /^\s*<system-reminder>\r?\n\[BACKGROUND TASK /
@@ -46,17 +46,22 @@ export function isSessionComplete(messages: readonly SessionMessage[]): boolean 
 }
 
 export function getTerminalSessionError(messages: readonly SessionMessage[]): string | null {
+  const error = findTerminalSessionError(messages)
+  return error === undefined ? null : extractErrorMessage(error) || "Session error"
+}
+
+/** The HTTP status of that error, whose words may say nothing about a limit or an overload. */
+export function getTerminalSessionErrorStatus(messages: readonly SessionMessage[]): number | undefined {
+  return extractErrorStatusCode(findTerminalSessionError(messages))
+}
+
+function findTerminalSessionError(messages: readonly SessionMessage[]): unknown {
   const { lastAssistant, lastRelevantUser } = getLastSessionTurns(messages)
   if (lastRelevantUser?.info?.id && lastAssistant?.info?.id && lastAssistant.info.id <= lastRelevantUser.info.id) {
-    return null
+    return undefined
   }
   // An ESC in the middle of a step leaves an error too, but the turn is over and what the child wrote is its result.
-  if (endedEarly(lastAssistant?.info)) return null
+  if (endedEarly(lastAssistant?.info)) return undefined
   // The messages API reports a running assistant turn with `error: null`; only a set error ends the session.
-  if (lastAssistant?.info?.error === undefined || lastAssistant.info.error === null) {
-    return null
-  }
-
-  const errorMessage = extractErrorMessage(lastAssistant.info.error)
-  return errorMessage && errorMessage.length > 0 ? errorMessage : "Session error"
+  return lastAssistant?.info?.error ?? undefined
 }

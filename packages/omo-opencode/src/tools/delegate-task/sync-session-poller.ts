@@ -2,7 +2,7 @@ import type { ToolContextWithMetadata, OpencodeClient } from "./types"
 import type { SessionMessage } from "./executor-types"
 import { answerInTime } from "./answer-in-time"
 import { getTimingConfig, resolveSyncPollBudgetMs } from "./timing"
-import { getTerminalSessionError, isSessionComplete } from "./sync-session-turns"
+import { getTerminalSessionError, getTerminalSessionErrorStatus, isSessionComplete } from "./sync-session-turns"
 import { log } from "../../shared/logger"
 import { normalizeSDKResponse } from "../../shared"
 import { MIN_SESSION_GONE_POLLS } from "../../features/background-agent/session-existence"
@@ -79,6 +79,8 @@ export async function pollSyncSession(
      * After `timeoutMs` without activity it returns SYNC_POLL_SILENT, and leaves it running too.
      */
     handoffSignal?: AbortSignal
+    /** Told the HTTP status of the error the poll is about to return, when it ended on one of the child's. */
+    onErrorStatus?: (status: number | undefined) => void
   },
   timeoutMs?: number,
 ): Promise<string | null> {
@@ -126,6 +128,12 @@ export async function pollSyncSession(
     return Date.now() - childSettleStartedAt < childSettleMs
   }
 
+  const readSessionError = (messages: SessionMessage[]): string | null => {
+    const sessionError = getTerminalSessionError(messages)
+    if (sessionError) input.onErrorStatus?.(getTerminalSessionErrorStatus(messages))
+    return sessionError
+  }
+
   /** Whether the child ended since the last poll: null or an error as the poll itself returns them, else undefined. */
   const readEnd = async (): Promise<string | null | undefined> => {
     try {
@@ -136,7 +144,7 @@ export async function pollSyncSession(
       const statuses = normalizeSDKResponse(read[0], {} as Record<string, { type: string }>)
       const messages = read[1]
       if (!hasMessagesAfterAnchor(messages, input.anchorMessageID, input.anchorMessageCount)) return undefined
-      const sessionError = getTerminalSessionError(messages)
+      const sessionError = readSessionError(messages)
       if (sessionError) return sessionError
       if (isActiveSessionStatus(statuses[input.sessionID]) || !isSessionComplete(messages)) return undefined
       return isAwaitingChildContinuation(messages.findLast((m) => m.info?.role === "assistant")?.info?.id) ? undefined : null
@@ -285,7 +293,7 @@ export async function pollSyncSession(
     lastObservedAssistantId = currentAssistantId
     if (messageStateChanged) inactiveStart = Date.now()
 
-    const sessionError = getTerminalSessionError(messages)
+    const sessionError = readSessionError(messages)
     if (sessionError) {
       log("[task] Poll detected terminal session error", { sessionID: input.sessionID, sessionError })
       return sessionError

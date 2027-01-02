@@ -74,8 +74,8 @@ function addRetryTaskToast(input: {
   })
 }
 
-function shouldRetryPollErrorWithFallback(pollError: string, deps: SyncTaskDeps): boolean {
-  const errorInfo = { message: pollError }
+function shouldRetryPollErrorWithFallback(pollError: string, statusCode: number | undefined, deps: SyncTaskDeps): boolean {
+  const errorInfo = { message: pollError, statusCode }
   return shouldRetryError(errorInfo) || (deps.isProviderExhaustionFallbackEligible?.(errorInfo) ?? false)
 }
 
@@ -163,6 +163,7 @@ export async function runSyncTaskLoop(input: SyncTaskRunnerInput): Promise<strin
     const handoffTimer = startForegroundHandoffTimer(
       typeof executorCtx.manager?.adoptForegroundSession === "function" ? executorCtx.foregroundHandoffMs : undefined,
     )
+    let errorStatus: number | undefined
     const pollError = await deps
       .pollSyncSession(
         ctx,
@@ -177,6 +178,7 @@ export async function runSyncTaskLoop(input: SyncTaskRunnerInput): Promise<strin
           hasPendingParentWake,
           ...(anchorMessageCount !== undefined ? { anchorMessageCount } : {}),
           ...(handoffTimer.signal ? { handoffSignal: handoffTimer.signal } : {}),
+          onErrorStatus: (status) => { errorStatus = status },
         },
         syncPollTimeoutMs,
       )
@@ -217,7 +219,7 @@ export async function runSyncTaskLoop(input: SyncTaskRunnerInput): Promise<strin
         }
       }
 
-      const nextFallbackModel = shouldRetryPollErrorWithFallback(pollError, deps)
+      const nextFallbackModel = shouldRetryPollErrorWithFallback(pollError, errorStatus, deps)
         ? getNextSyncFallbackModel(activeSessionID, fallbackState)
         : null
       if (!nextFallbackModel) {

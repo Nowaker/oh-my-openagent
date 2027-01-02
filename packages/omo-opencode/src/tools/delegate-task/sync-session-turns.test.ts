@@ -3,7 +3,7 @@ import { formatBackgroundNotice } from "@oh-my-opencode/utils/background-notice"
 import { buildBackgroundTaskNotificationText } from "../../features/background-agent/background-task-notification-template"
 import { identifyRunWakePart, runWakePromptPart } from "../../features/background-agent/parent-wake-run-notice"
 import type { SessionMessage } from "./executor-types"
-import { getTerminalSessionError, isSessionComplete } from "./sync-session-turns"
+import { getTerminalSessionError, getTerminalSessionErrorStatus, isSessionComplete } from "./sync-session-turns"
 
 const SUMMARY_REJECTED = { name: "UnknownError", data: { message: "summary rejected" } }
 
@@ -107,4 +107,12 @@ describe("a foreground child's last turn", () => {
     // when, then
     expect(isSessionComplete(messages)).toBe(true)
   })
+})
+
+test("the status of the error a turn ended on, past a failed summary", () => {
+  const turn = (error?: object) => ({ info: { id: "msg_2", role: "assistant", parentID: "msg_1", finish: "stop", ...(error && { error }) }, parts: [] })
+  const summary = { info: { id: "msg_4", role: "assistant", summary: true, error: { name: "APIError", data: { message: "x", statusCode: 529 } } }, parts: [] }
+  const user = { info: { id: "msg_1", role: "user" }, parts: [] }
+  expect(getTerminalSessionErrorStatus([user, turn({ name: "APIError", data: { message: "No account", statusCode: 503 } }), summary])).toBe(503)
+  expect(getTerminalSessionErrorStatus([user, turn(), summary])).toBeUndefined()
 })

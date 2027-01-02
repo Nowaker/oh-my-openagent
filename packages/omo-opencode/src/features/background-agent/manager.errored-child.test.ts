@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { awaitWithinTestBudget } from "../../../../../test-support/test-deadline"
@@ -8,6 +8,12 @@ import { BackgroundManager } from "./manager"
 import { DEFAULT_STALE_TIMEOUT_MS } from "./constants"
 import { hideBackgroundCompactions } from "../../shared/background-compaction"
 import { createInternalAgentTextPart } from "../../shared/internal-initiator-marker"
+import {
+  _resetRuntimeFallbackRecoveryForTesting,
+  openRuntimeFallbackRecoveryClaim,
+  registerRuntimeFallbackRecoveryOwner,
+  settleRuntimeFallbackRecoveryClaim,
+} from "../../shared/runtime-fallback-recovery"
 import { MIN_SESSION_GONE_POLLS } from "./session-existence"
 import { MIN_ERRORED_IDLE_POLLS, OPEN_TODOS_IDLE_POLLS, UNANSWERED_PROMPT_IDLE_POLLS } from "./session-stopped-on-error"
 import type { BackgroundTask } from "./types"
@@ -62,6 +68,7 @@ function setUp(input: {
   storedPause?: unknown
   messages: Message[]
   resumed: boolean
+  refusePrompt?: () => unknown
   todos?: unknown[] | (() => Promise<unknown>)
   /** When the run started; without it, at its first message. A second read of the clock could date it after its own messages. */
   started?: number
@@ -82,7 +89,7 @@ function setUp(input: {
     },
     todo: async () => (typeof input.todos === "function" ? input.todos() : { data: input.todos ?? [] }),
     prompt: async () => { calls.push("prompt"); return {} },
-    promptAsync: async () => { calls.push("promptAsync"); return {} },
+    promptAsync: async () => { calls.push("promptAsync"); return input.refusePrompt?.() ?? {} },
     create: async () => { calls.push("create"); return { data: { id: "ses_new" } } },
     abort: async () => { calls.push("abort"); return {} },
   }
@@ -182,6 +189,154 @@ const cases = [
   ["a resumed child with no output", true, "empty"],
   ["a resumed child with output already written", true, "partial"],
 ] as const
+
+const NO_ACCOUNT = { name: "APIError", data: { message: "No currently eligible profile in the requested loaner tier", statusCode: 503, isRetryable: true } }
+
+/** A child whose turn has answered (`stop`) or still goes on (`tool-calls`) when the compaction behind it fails. */
+function failedSummary(sessionID: string, finish: "stop" | "tool-calls", error: { name: string; data: object } = NO_ACCOUNT, refusePrompt?: () => unknown) {
+  const started = Date.now() - 60_000
+  const info = (id: string, role: string, at: number, extra: object = {}) => ({ id, sessionID, role, time: { created: started + at }, ...extra })
+  const messages: Message[] = [
+    { info: info("msg_1", "user", 10), parts: [{ type: "text", text: "work" }] },
+    { info: info("msg_2", "assistant", 20, { parentID: "msg_1", finish, time: { created: started + 20, completed: started + 30 } }),
+      parts: finish === "stop" ? [{ type: "text", text: "The whole answer" }] : [{ type: "tool" }] },
+    { info: info("msg_3", "user", 40), parts: [{ type: "compaction" }] },
+    { info: info("msg_4", "assistant", 50, { parentID: "msg_3", summary: true, error, finish: "error", time: { created: started + 50, completed: started + 60 } }), parts: [] },
+  ]
+  const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages, refusePrompt })
+  const updated = (row: object) => ({ type: "message.updated", properties: { sessionID, info: row } })
+  return {
+    ...child, messages,
+    begins: updated(info("msg_4", "assistant", 50, { parentID: "msg_3", summary: true })),
+    retries: { type: "session.status", properties: { sessionID, status: { type: "retry", attempt: 1, message: "Rate limit exceeded", next: 1 } } },
+    fails: { type: "session.error", properties: { sessionID, error } },
+    stored: updated(messages[3]!.info),
+    nextStep: (extra: object = {}) => updated(info("msg_5", "assistant", 70, { parentID: "msg_1", ...extra })),
+    models: () => child.task.attempts?.map(({ providerId }) => providerId) ?? [child.task.model?.providerID],
+  }
+}
+
+describe("a background child whose compaction summary fails", () => {
+  afterEach(_resetRuntimeFallbackRecoveryForTesting)
+
+  const reports = [
+    ["session.error", ["begins", "fails"]],
+    ["message.updated", ["begins", "stored"]],
+    ["a retry whose words name a limit", ["begins", "retries"]],
+    ["all of them, as the engine sends them", ["begins", "retries", "fails", "stored"]],
+  ] as const
+
+  test.each(reports)("#given its full answer #when %s reports it #then the answer is its result, and nothing runs twice", async (how, events) => {
+    const sessionID = `ses_summary_answered_${how.length}`
+    const child = failedSummary(sessionID, "stop")
+    await idleAfter(child.manager, sessionID, [child.messages[1]!, ...events].map((event) =>
+      typeof event === "string" ? child[event] : { type: "message.updated", properties: { sessionID, info: event.info } }))
+    await child.firstNotice()
+    await child.manager.shutdown()
+    expect(child.calls).not.toContain("create")
+    expect(child.models()).toEqual(["openai"])
+    expect(child.task.status).toBe("completed")
+    expect(child.notices.join()).not.toContain("RETRYING")
+  })
+
+  test.each(reports)("#given a turn that goes on #when %s reports it #then the child stays, and a later failure of its own step moves it", async (_how, events) => {
+    const child = failedSummary(`ses_summary_midturn_${_how.length}`, "tool-calls")
+    for (const event of events) child.manager.handleEvent(child[event])
+    child.manager.handleEvent(child.nextStep())
+    await poll(child.manager, 1)
+    expect(child.calls).toEqual([])
+    expect(child.task).toMatchObject({ status: "running", model: { providerID: "openai" } })
+
+    child.manager.handleEvent(child.nextStep({ error: NO_ACCOUNT }))
+    await child.firstNotice()
+    await child.manager.shutdown()
+    expect(child.notices[0]).toContain("[BACKGROUND TASK RETRYING]")
+    expect(child.models()).toEqual(["openai", "anthropic"])
+  })
+
+  test("#given a runtime fallback that declines only once the next step runs #then the summary's error still moves nothing", async () => {
+    const child = failedSummary("ses_summary_declined_late", "tool-calls")
+    registerRuntimeFallbackRecoveryOwner()
+    openRuntimeFallbackRecoveryClaim(child.fails, "ses_summary_declined_late")
+    child.manager.handleEvent(child.begins)
+    child.manager.handleEvent(child.fails)
+    child.manager.handleEvent(child.nextStep())
+    settleRuntimeFallbackRecoveryClaim(child.fails, "declined")
+    await poll(child.manager, 1)
+    expect(child.calls).toEqual([])
+    expect(child.task).toMatchObject({ status: "running", model: { providerID: "openai" } })
+    await child.manager.shutdown()
+  })
+
+  test("#given an error that would end a child for good #then the answer before it is still the result", async () => {
+    const sessionID = "ses_summary_forbidden"
+    const child = failedSummary(sessionID, "stop", { name: "APIError", data: { message: "Selected provider is forbidden" } })
+    child.task.fallbackChain = undefined
+    await idleAfter(child.manager, sessionID, [child.begins, child.fails, child.stored])
+    await child.firstNotice()
+    await child.manager.shutdown()
+    expect(child.task).toMatchObject({ status: "completed" })
+  })
+
+  test("#given a child whose closing summary failed #when its continuation is refused #then that moves it", async () => {
+    const sessionID = `ses_summary_${crypto.randomUUID()}`
+    let refusals = 0
+    const child = failedSummary(sessionID, "stop", NO_ACCOUNT, () => {
+      if (refusals++ === 0) throw Object.assign(new Error("No account"), { statusCode: 503 })
+      return undefined
+    })
+    child.manager.handleEvent(child.begins)
+    child.manager.handleEvent(child.stored)
+    await child.manager["tryCompleteTask"](child.task, "test")
+    await child.manager.resume({ sessionId: sessionID, prompt: "go on", parentSessionId: "ses_parent", parentMessageId: "msg_next" })
+    await child.noticeCount(2)
+    expect(child.notices[1]).toContain("[BACKGROUND TASK RETRYING]")
+    expect(child.task.model?.providerID).toBe("anthropic")
+    await child.manager.shutdown()
+  })
+
+  test("#given a session that is deleted #then nothing of its summary is kept", async () => {
+    const child = failedSummary("ses_summary_deleted", "tool-calls")
+    child.manager.handleEvent(child.begins)
+    expect(child.manager["openSummaries"].size).toBe(1)
+    child.manager.handleEvent({ type: "session.deleted", properties: { info: { id: "ses_summary_deleted" } } })
+    expect(child.manager["openSummaries"].size).toBe(0)
+    await child.manager.shutdown()
+  })
+
+  test("#given a summary that succeeded #when the turn then fails before its next step is stored #then the child moves", async () => {
+    const child = failedSummary("ses_summary_succeeded", "tool-calls")
+    child.manager.handleEvent(child.begins)
+    child.manager.handleEvent({ type: "message.updated", properties: { sessionID: "ses_summary_succeeded",
+      info: { ...child.messages[3]!.info, error: undefined, finish: "stop" } } })
+    child.manager.handleEvent(child.fails)
+    await child.firstNotice()
+    await child.manager.shutdown()
+    expect(child.models()).toEqual(["openai", "anthropic"])
+  })
+})
+
+test("#given a runtime fallback #when message.updated brings a child's error first #then the child moves only once that has declined it", async () => {
+  const sessionID = "ses_runtime_fallback_first"
+  const messages = childHistory(Date.now() - 60_000, "empty", NO_ACCOUNT)
+  const child = setUp({ sessionID, status: { type: "idle" }, resumed: false, messages })
+  try {
+    registerRuntimeFallbackRecoveryOwner()
+    const failed = { type: "session.error", properties: { sessionID, error: NO_ACCOUNT } }
+    openRuntimeFallbackRecoveryClaim(failed, sessionID)
+    child.manager.handleEvent({ type: "message.updated", properties: { sessionID, info: { ...messages[1]?.info, sessionID } } })
+    child.manager.handleEvent(failed)
+    await poll(child.manager, 1)
+    expect(child.calls).toEqual([])
+
+    settleRuntimeFallbackRecoveryClaim(failed, "declined")
+    await child.firstNotice()
+    expect(child.notices[0]).toContain("[BACKGROUND TASK RETRYING]")
+  } finally {
+    _resetRuntimeFallbackRecoveryForTesting()
+    await child.manager.shutdown()
+  }
+})
 
 describe("a background child whose run ended on an error", () => {
   test.each(["session.error", "message.updated"])("#given a 503 whose words say nothing about a retry #when %s reports it #then the child goes on with its fallback", async (type) => {

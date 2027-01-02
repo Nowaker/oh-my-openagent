@@ -56,6 +56,11 @@ export function registerRuntimeFallbackRecoveryOwner(): () => void {
   }
 }
 
+/** Whether a runtime-fallback hook decides on errors first. Each comes as a `session.error`, which carries its claim. */
+export function hasRuntimeFallbackRecoveryOwner(): boolean {
+  return registeredOwners > 0
+}
+
 /** Called by the event dispatcher before any hook sees the event. */
 export function openRuntimeFallbackRecoveryClaim(event: object, sessionID: string): void {
   if (registeredOwners === 0 || recoveryClaims.has(event)) return

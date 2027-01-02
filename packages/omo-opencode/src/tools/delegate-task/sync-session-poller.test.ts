@@ -29,7 +29,7 @@ describe("pollSyncSession", () => {
   })
 
   describe("native finish-based completion", () => {
-    test("returns terminal session error when assistant message contains info.error", async () => {
+    test("returns terminal session error and names its status when assistant message contains info.error", async () => {
       // given: error in assistant message
       const { pollSyncSession } = require("./sync-session-poller")
 
@@ -43,7 +43,7 @@ describe("pollSyncSession", () => {
                   id: "msg_002",
                   role: "assistant",
                   time: { created: 2000 },
-                  error: { data: { message: "Forbidden: Selected provider is forbidden" } },
+                  error: { name: "APIError", data: { message: "Forbidden: Selected provider is forbidden", statusCode: 503 } },
                 },
                 parts: [],
               },
@@ -53,15 +53,19 @@ describe("pollSyncSession", () => {
         },
       }
 
+      const statuses: Array<number | undefined> = []
+
       // when: calling pollSyncSession
       const result = await pollSyncSession(createMockCtx(), mockClient, {
         sessionID: "ses_test",
         agentToUse: "test-agent",
         toastManager: null,
         taskId: undefined,
+        onErrorStatus: (status: number | undefined) => statuses.push(status),
       })
 
       // then: returns error message
+      expect(statuses).toEqual([503])
       expect(result).toBe("Forbidden: Selected provider is forbidden")
     })
 
