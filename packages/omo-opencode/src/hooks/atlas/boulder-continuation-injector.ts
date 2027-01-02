@@ -122,7 +122,7 @@ export async function injectBoulderContinuation(input: {
       shouldDispatch: async () => {
         if (!(await continuationPermitCurrent(ctx, sessionID, permit))) return false
         const messages = await readLastTurnMessages(ctx, sessionID)
-        endedByPerson = messages !== "unreadable" && personEndedLastTurn(messages)
+        endedByPerson = messages !== "unreadable" && personEndedLastTurn(sessionID, messages)
         return messages !== "unreadable" && !endedByPerson
       },
       input: {

@@ -1,4 +1,5 @@
 import { isSyntheticOrInternalOnlyTextParts, type InternalInitiatorTextPartLike } from "../../shared/internal-initiator-marker"
+import { notePersonMessage } from "../../hooks/shared/last-turn-messages"
 import type { RunningJobsLedger } from "./ledger"
 
 /**
@@ -14,9 +15,9 @@ export function withRunningJobsClaim<
 ): (input: Input, output: Output) => Promise<void> {
   if (!ledger) return handler
   return async (input, output) => {
-    const recovery = ledger.claimSession(input.sessionID, {
-      recoverDurableRuns: !isSyntheticOrInternalOnlyTextParts(output?.parts),
-    })
+    const byPerson = !isSyntheticOrInternalOnlyTextParts(output?.parts)
+    if (byPerson) notePersonMessage(input.sessionID)
+    const recovery = ledger.claimSession(input.sessionID, { recoverDurableRuns: byPerson })
     if (recovery) await recovery
     await handler(input, output)
   }
