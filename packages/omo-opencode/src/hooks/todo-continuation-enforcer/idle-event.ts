@@ -67,7 +67,7 @@ export async function handleSessionIdle(args: {
   const state = sessionStateStore.getState(sessionID)
   if (generation) state.continuationGeneration = generation
   const observedCompactionEpoch = state.recentCompactionEpoch
-  state.idleBeforeWakeSettled = false
+  state.stopAwaitingWake?.()
 
   if (state.allTodosCompletedAt) {
     log(`[${HOOK_NAME}] Skipped: all todos were already completed`, {
@@ -129,12 +129,7 @@ export async function handleSessionIdle(args: {
   // event has the manager read.
   if (backgroundManager?.hasPendingParentWake?.(sessionID) === true) {
     log(`[${HOOK_NAME}] Postponed: a background result is still on its way or its receipt open`, { sessionID })
-    state.idleBeforeWakeSettled = true
-    backgroundManager.onceParentWakeSettled?.(sessionID, () => {
-      if (sessionStateStore.getExistingState(sessionID) !== state || !state.idleBeforeWakeSettled) return
-      state.idleBeforeWakeSettled = false
-      askAgain?.()
-    })
+    if (askAgain) state.stopAwaitingWake = backgroundManager.onceParentWakeSettled?.(sessionID, askAgain)
     return
   }
 

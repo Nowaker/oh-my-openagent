@@ -51,8 +51,10 @@ export interface SessionState {
   stagnationCount: number
   consecutiveFailures: number
   allTodosCompletedAt?: number
-  /** The session went idle while a background result's receipt was still open, and no turn has started since. */
-  idleBeforeWakeSettled?: boolean
+  /** Set while an idle session waits for a background result to be settled, to be asked again. Calling it ends the wait. */
+  stopAwaitingWake?: () => void
+  /** Goes up with everything that cancels a countdown, so that one which has ended can tell before it sends. */
+  cancelCount?: number
   recentCompactionAt?: number
   recentCompactionEpoch?: number
   acknowledgedCompactionEpoch?: number

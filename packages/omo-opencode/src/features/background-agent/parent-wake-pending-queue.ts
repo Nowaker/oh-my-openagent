@@ -16,6 +16,7 @@ type ParentWakePendingQueueOptions = {
     parentSessionID: string | undefined,
     operation: () => Promise<void>,
   ) => Promise<void>
+  readonly onWakeGone?: (sessionID: string) => void
 }
 
 export class ParentWakePendingQueue {
@@ -42,6 +43,7 @@ export class ParentWakePendingQueue {
 
   deleteWake(sessionID: string): void {
     this.pendingParentWakes.delete(sessionID)
+    this.options.onWakeGone?.(sessionID)
   }
 
   queueWake(
@@ -163,6 +165,7 @@ export class ParentWakePendingQueue {
 
     clearTimeout(timer)
     this.pendingParentWakeTimers.delete(sessionID)
+    this.options.onWakeGone?.(sessionID)
   }
 
   shutdown(): void {

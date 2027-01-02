@@ -80,8 +80,7 @@ export function createSessionStateStore(): SessionStateStore {
       const now = Date.now()
       for (const [sessionID, tracked] of sessions.entries()) {
         if (now - tracked.lastAccessedAt > SESSION_STATE_TTL_MS) {
-          cancelCountdown(sessionID)
-          sessions.delete(sessionID)
+          cleanup(sessionID)
         }
       }
     }, SESSION_STATE_PRUNE_INTERVAL_MS)
@@ -229,6 +228,7 @@ export function createSessionStateStore(): SessionStateStore {
     if (!tracked) return
 
     const state = tracked.state
+    state.cancelCount = (state.cancelCount ?? 0) + 1
     if (state.countdownTimer !== undefined) {
       clearTimeout(state.countdownTimer)
       state.countdownTimer = undefined
@@ -248,6 +248,7 @@ export function createSessionStateStore(): SessionStateStore {
 
   function cleanup(sessionID: string): void {
     cancelCountdown(sessionID)
+    sessions.get(sessionID)?.state.stopAwaitingWake?.()
     sessions.delete(sessionID)
   }
 
@@ -261,8 +262,7 @@ export function createSessionStateStore(): SessionStateStore {
     if (pruneInterval !== undefined) {
       clearInterval(pruneInterval)
     }
-    cancelAllCountdowns()
-    sessions.clear()
+    for (const sessionID of sessions.keys()) cleanup(sessionID)
   }
 
   return {

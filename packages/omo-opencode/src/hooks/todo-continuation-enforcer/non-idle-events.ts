@@ -103,9 +103,10 @@ export function handleNonIdleEvent(args: {
   if (eventType === "session.status") {
     const sessionID = resolveSessionEventID(properties)
     const status = properties?.status as { type?: string } | undefined
-    const state = sessionID ? sessionStateStore.getExistingState(sessionID) : undefined
+    if (!sessionID || status?.type === "idle") return
     // That turn's own end asks for the reminder.
-    if (state && status?.type !== "idle") state.idleBeforeWakeSettled = false
+    sessionStateStore.getExistingState(sessionID)?.stopAwaitingWake?.()
+    sessionStateStore.cancelCountdown(sessionID)
     return
   }
 

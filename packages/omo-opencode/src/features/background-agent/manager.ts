@@ -598,6 +598,7 @@ export class BackgroundManager {
         enqueueNotificationForParent: this.enqueueNotificationForParent.bind(this),
         onPendingWakeRequeued: (sessionID) => this.updateBackgroundTaskMarker(sessionID),
         onScheduledFlushSettled: (sessionID) => this.recordScheduledFlushSettled(sessionID),
+        onWakeGone: (sessionID) => this.noteParentWakeGone(sessionID),
         reserveOwnerWork: this.reserveOwnerWork,
         historyChanges: this.parentHistoryChanges,
         onLetGo: (sessionID, notices) => this.taskRunRecovery.letGo(sessionID, notices.flatMap(terminalRunIDs)),
@@ -1600,17 +1601,27 @@ export class BackgroundManager {
 
   /**
    * Calls `listener` once, when `hasPendingParentWake` turns false for this session. A session has one listener: a later
-   * one takes its place.
+   * one takes its place. Returns what takes this one away.
    */
-  onceParentWakeSettled(sessionID: string, listener: () => void): void {
+  onceParentWakeSettled(sessionID: string, listener: () => void): () => void {
     this.parentWakeSettledListeners.set(sessionID, listener)
+    return () => {
+      if (this.parentWakeSettledListeners.get(sessionID) === listener) this.parentWakeSettledListeners.delete(sessionID)
+    }
   }
 
-  private reportParentWakeSettled(sessionID: string): void {
-    const listener = this.parentWakeSettledListeners.get(sessionID)
-    if (!listener || this.shutdownTriggered || this.hasPendingParentWake(sessionID)) return
-    this.parentWakeSettledListeners.delete(sessionID)
-    listener()
+  /**
+   * Something `hasPendingParentWake` counts is gone. Looked at in a moment, because a wake that is sent again leaves one
+   * place before it enters the next.
+   */
+  private noteParentWakeGone(sessionID: string): void {
+    if (!this.parentWakeSettledListeners.has(sessionID)) return
+    queueMicrotask(() => {
+      const listener = this.parentWakeSettledListeners.get(sessionID)
+      if (!listener || this.shutdownTriggered || this.hasPendingParentWake(sessionID)) return
+      this.parentWakeSettledListeners.delete(sessionID)
+      listener()
+    })
   }
 
   private hasUndeliveredParentWake(sessionID: string): boolean {
@@ -3198,6 +3209,7 @@ export class BackgroundManager {
       void this.taskRecovery.forget(sessionID)
       this.clearSessionOutputObserved(sessionID)
       forgetPersonStop(sessionID)
+      this.parentWakeSettledListeners.delete(sessionID)
       this.clearSessionTodoObservation(sessionID)
 
       const tasksToCancel = new Map<string, BackgroundTask>()
@@ -4485,10 +4497,7 @@ export class BackgroundManager {
   private trackNotificationPreparation(sessionID: string): Disposable | undefined {
     if (!sessionID) return undefined
     this.parentWakeNotifier.reserveNotificationPreparation(sessionID)
-    return { [Symbol.dispose]: () => {
-      this.parentWakeNotifier.releaseNotificationPreparation(sessionID)
-      this.reportParentWakeSettled(sessionID)
-    } }
+    return { [Symbol.dispose]: () => this.parentWakeNotifier.releaseNotificationPreparation(sessionID) }
   }
 
   private enqueueTaskNotice(task: BackgroundTask, captured?: TaskNotice): Promise<void> {
@@ -4776,7 +4785,6 @@ export class BackgroundManager {
         waiter()
       }
     }
-    this.reportParentWakeSettled(sessionID)
   }
 
   /**
@@ -5429,7 +5437,7 @@ export class BackgroundManager {
     const cleanupQueueEntry = (): void => {
       if (this.notificationQueueByParent.get(parentSessionID) === current) {
         this.notificationQueueByParent.delete(parentSessionID)
-        this.reportParentWakeSettled(parentSessionID)
+        this.noteParentWakeGone(parentSessionID)
       }
     }
 

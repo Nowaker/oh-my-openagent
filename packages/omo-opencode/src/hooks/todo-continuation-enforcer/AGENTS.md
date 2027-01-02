@@ -19,7 +19,8 @@ session.idle
   → Cooldown passed? (CONTINUATION_COOLDOWN_MS = 5s, exponential backoff)
   → Failure count < max? (MAX_CONSECUTIVE_FAILURES = 5)
   → Not paused at turn boundary? (continuationBlockReason)
-  → Start 2s countdown toast → inject CONTINUATION_PROMPT
+  → Start 2s countdown toast → inject CONTINUATION_PROMPT, unless something that cancels a countdown was reported up to
+    the moment it is sent (`cancelCount`)
 ```
 
 ## TURN-BOUNDARY PAUSE
@@ -79,7 +80,8 @@ interface SessionState {
   continuationResponseObserved?: boolean       // Assistant replied to injection
   continuationBlockReason?: "directive-response" | "user-interruption"
   pendingUserMessageID?: string                // Deferred user msg pending part classification
-  idleBeforeWakeSettled?: boolean              // Idle, and asks again once the background result is settled
+  stopAwaitingWake?: () => void                // Idle, and asks again once the background result is settled
+  cancelCount?: number                         // Raised by cancelCountdown, compared right before sending
   countdownStartedAt?: number
   inFlight?: boolean                           // Injection in progress
   allTodosCompletedAt?: number

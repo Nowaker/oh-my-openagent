@@ -22,19 +22,24 @@ async function settle(): Promise<void> {
 }
 
 /** A session with an open todo, the real background manager and the real reminder, which see its events in the plugin's order. */
-function parentSession(options: { readonly isContinuationStopped?: () => boolean } = {}) {
+function parentSession({ onShutdown, ...options }: { readonly isContinuationStopped?: () => boolean; readonly onShutdown?: () => Promise<void> } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "omo-reminder-after-result-"))
   const sessionID = `ses_${basename(directory)}`
   const history: Message[] = []
   const held: PromiseWithResolvers<void>[] = []
   let holdReads = false
   let ending: Promise<void> | undefined
+  let onStatusRead: (() => Promise<void> | undefined) | undefined
   let busy = false
   let count = 0
   let toasts = 0
   const client = { session: {
     get: async ({ path }: { path: { id: string } }) => ({ data: { id: path.id } }),
-    status: async () => ({ data: busy ? { [sessionID]: { type: "busy" } } : {} }),
+    status: async () => {
+      const data = busy ? { [sessionID]: { type: "busy" } } : {}
+      await onStatusRead?.()
+      return { data }
+    },
     todo: async () => ({ data: [{ id: "todo-1", content: "Use the result", status: "in_progress", priority: "high" }] }),
     messages: async () => {
       const data = [...history]
@@ -53,7 +58,7 @@ function parentSession(options: { readonly isContinuationStopped?: () => boolean
     },
   }, tui: { showToast: async () => { toasts++; return {} } } }
   const pluginContext = unsafeTestValue<PluginInput>({ directory, client })
-  const manager = new BackgroundManager({ pluginContext })
+  const manager = new BackgroundManager({ pluginContext, ...(onShutdown ? { onShutdown } : {}) })
   const enforcer = createTodoContinuationEnforcer(pluginContext, { backgroundManager: manager, ...options })
 
   const emit = async (type: string, properties: Record<string, unknown>) => {
@@ -66,7 +71,7 @@ function parentSession(options: { readonly isContinuationStopped?: () => boolean
     parts: [{ type: "text", text: "I read the result" }] })
   }
   return {
-    manager, sessionID, emit, answer,
+    manager, enforcer, sessionID, emit, answer,
     reminders: () => history.flatMap(({ parts }) => parts).filter((part) => part.text?.includes(REMINDER)).length,
     /** Countdown notices on the screen. */
     toasts: () => toasts,
@@ -102,6 +107,19 @@ function parentSession(options: { readonly isContinuationStopped?: () => boolean
       for (const read of held.splice(0)) read.resolve()
       await ending
       await settle()
+    },
+    /** Lets the countdown end and stops at the gate's last look before it sends, whether the session is paused. Returns what lets it go on. */
+    async untilLastLook() {
+      const look = Promise.withResolvers<void>()
+      let reads = 0
+      onStatusRead = () => (++reads === 2 ? look.promise : undefined)
+      await this.countdown()
+      expect(reads).toBe(2)
+      return async () => {
+        onStatusRead = undefined
+        look.resolve()
+        await settle()
+      }
     },
     async countdown(rounds = 1) {
       await settle()
@@ -302,7 +320,7 @@ test("a session asked again in the meantime is not asked a second time when the 
     },
   } }), { backgroundManager: unsafeTestValue<BackgroundManager>({
     getTasksByParentSession: () => [], hasPendingParentWake: () => pending,
-    onceParentWakeSettled: (_sessionID: string, listener: () => void) => { settled = listener },
+    onceParentWakeSettled: (_sessionID: string, listener: () => void) => { settled = listener; return () => { settled = undefined } },
   }) })
   const idle = { event: { type: "session.idle", properties: { sessionID: "ses_asked_twice" } } }
   await enforcer.handler(idle)
@@ -317,8 +335,9 @@ test("a session asked again in the meantime is not asked a second time when the 
   expect(prompts).toBe(1)
 })
 
-test("the manager reports a settled result once, not while anything is still owed and not after its shutdown", async () => {
-  parent = parentSession()
+test("the manager reports a settled result once, not while anything is still owed and not once it shuts down", async () => {
+  const closing = Promise.withResolvers<void>()
+  parent = parentSession({ onShutdown: () => closing.promise })
   let reports = 0
   await parent.result(1)
   parent.answer()
@@ -328,12 +347,87 @@ test("the manager reports a settled result once, not while anything is still owe
   await settle()
   expect(reports).toBe(0)
   preparation[Symbol.dispose]()
+  await settle()
   parent.prepareNotice()[Symbol.dispose]()
+  await settle()
   expect(reports).toBe(1)
 
   const late = parent.prepareNotice()
   parent.manager.onceParentWakeSettled(parent.sessionID, () => { reports++ })
-  await parent.manager.shutdown()
+  const shutdown = parent.manager.shutdown()
   late[Symbol.dispose]()
+  await settle()
+  closing.resolve()
+  await shutdown
   expect(reports).toBe(1)
 })
+
+test("a notice without a run, stored without a turn, is followed by the reminder once its timer has confirmed it", async () => {
+  parent = parentSession()
+  parent.answer()
+  await parent.manager.queueSessionNotice(parent.sessionID, "An earlier process lost this monitor", false)
+  await parent.idles()
+  await parent.release()
+  await parent.countdown()
+  expect({ owed: parent.manager.hasPendingParentWake(parent.sessionID), reminders: parent.reminders() }).toEqual({ owed: true, reminders: 0 })
+
+  await parent.countdown(10)
+  expect({ owed: parent.manager.hasPendingParentWake(parent.sessionID), reminders: parent.reminders() }).toEqual({ owed: false, reminders: 1 })
+})
+
+test("a notice without a run that is sent again is still owed: no countdown starts", async () => {
+  parent = parentSession()
+  parent.answer()
+  await parent.manager.queueSessionNotice(parent.sessionID, "An earlier process lost this monitor")
+  await parent.idles()
+  await parent.release()
+  let sentAgain = false
+  for (let round = 0; round < 5 && !sentAgain; round++) {
+    await parent.countdown()
+    sentAgain = [...unsafeTestValue<{ parentWakeNotifier: { getPendingParentWakes(): Map<string, { noAssistantOutputRetryCount?: number }> } }>(parent.manager)
+      .parentWakeNotifier.getPendingParentWakes().values()].some((wake) => wake.noAssistantOutputRetryCount === 1)
+  }
+  expect({ sentAgain, toasts: parent.toasts() }).toEqual({ sentAgain: true, toasts: 0 })
+})
+
+test("a deleted session's listener is taken away, and so is one whose reminder state is dropped", async () => {
+  parent = parentSession()
+  const waiting = () => unsafeTestValue<{ parentWakeSettledListeners: Map<string, unknown> }>(parent.manager).parentWakeSettledListeners.size
+  await parent.result(1)
+  parent.answer()
+  parent.manager.onceParentWakeSettled(parent.sessionID, () => {})
+  parent.manager.handleEvent({ type: "session.deleted", properties: { info: { id: parent.sessionID } } })
+  expect(waiting()).toBe(0)
+
+  await parent.idles()
+  expect(waiting()).toBe(1)
+  parent.enforcer.dispose()
+  expect(waiting()).toBe(0)
+})
+
+test("the reminder goes out after the gate's last look when nothing happened", async () => {
+  parent = parentSession()
+  parent.answer()
+  await parent.idles()
+  await parent.release()
+  const goOn = await parent.untilLastLook()
+  await goOn()
+  expect(parent.reminders()).toBe(1)
+})
+
+test.each(["a person's Stop, stored with the turn", "a person's Stop, as an abort", "/stop-continuation", "a new turn", "the session's deletion"])(
+  "no reminder when %s is reported during the gate's last look", async (what) => {
+    parent = parentSession()
+    parent.answer()
+    await parent.idles()
+    await parent.release()
+    const goOn = await parent.untilLastLook()
+    const { sessionID } = parent
+    if (what === "a person's Stop, stored with the turn") await parent.emit("message.updated", { info: { id: "msg_stopped", sessionID, role: "assistant", ended: "cancel" } })
+    else if (what === "a person's Stop, as an abort") await parent.emit("session.error", { sessionID, error: { name: "MessageAbortedError", data: { requester: "tui" } } })
+    else if (what === "/stop-continuation") parent.enforcer.cancelAllCountdowns()
+    else if (what === "a new turn") await parent.turnStarts()
+    else await parent.emit("session.deleted", { info: { id: sessionID } })
+    await goOn()
+    expect(parent.reminders()).toBe(0)
+  })
