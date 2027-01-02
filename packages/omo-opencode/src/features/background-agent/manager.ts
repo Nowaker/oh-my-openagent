@@ -2,6 +2,7 @@ import { join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { BackgroundTaskConfig, TmuxConfig } from "../../config/schema"
 import type { ModelFallbackControllerAccessor } from "../../hooks/model-fallback"
+import { forgetPersonStop, notePersonStop } from "../../hooks/shared/last-turn-messages"
 import { dispatchInternalPrompt, hasPendingInternalPrompt, type InternalPromptDispatchArgs, type PromptAsyncGateResult } from "../../hooks/shared/prompt-async-gate"
 import { withTimeout } from "../../hooks/ralph-loop/with-timeout"
 import { isSessionActive as isOpenCodeSessionActive } from "../../hooks/shared/session-idle-settle"
@@ -166,6 +167,8 @@ const ADOPTION_DEADLINE_MS = 5_000
 type TaskNotice = {
   readonly task: BackgroundTask & { runId: string }
   readonly result: ReturnType<typeof readTaskNotificationResult> | undefined
+  /** When the child ended, for this process: a Stop after that comes later than the result, however long its notice takes. */
+  readonly arrivedAt: number
 }
 
 type ExternalTaskInput = {
@@ -588,6 +591,7 @@ export class BackgroundManager {
         onScheduledFlushSettled: (sessionID) => this.recordScheduledFlushSettled(sessionID),
         reserveOwnerWork: this.reserveOwnerWork,
         historyChanges: this.parentHistoryChanges,
+        onLetGo: (sessionID, notices) => this.taskRunRecovery.letGo(sessionID, notices.flatMap(terminalRunIDs)),
         sightings: this.noticeSightings,
         isOutdatedNotice: (notice) => this.silentChildren.isOutdated(notice),
       },
@@ -607,7 +611,7 @@ export class BackgroundManager {
       client: this.client,
       directory: this.directory,
       ownerIdentity: () => this.taskRecovery.ownerIdentity(),
-      queue: (sessionID, notice, shouldReply, recoverDisplaced) => this.prepareSessionNotice(sessionID, notice, shouldReply, recoverDisplaced),
+      queue: (sessionID, notice, shouldReply, recoverDisplaced, sentAgain) => this.prepareSessionNotice(sessionID, notice, shouldReply, recoverDisplaced, sentAgain),
       hasPendingWake: (sessionID) => this.hasPendingParentWake(sessionID),
       owesRun: (sessionID, runID) => this.parentWakeNotifier.listUndeliveredWakes().some((wake) =>
         wake.sessionID === sessionID && wake.notifications.some((notice) => terminalRunIDs(notice).includes(runID.toLowerCase()))),
@@ -2874,6 +2878,7 @@ The fallback retry session is now created and can be inspected directly.
       const sessionID = resolveMessageEventSessionID(props)
       const role = info.role
       if (!sessionID) return
+      notePersonStop(sessionID, info)
       if (isEmptyNoProgressAssistantTurnInfo(info)) {
         const dispatchedWake = this.parentWakeNotifier.getLegacyDispatchedParentWake(sessionID)
         if (dispatchedWake) {
@@ -3167,6 +3172,7 @@ The fallback retry session is now created and can be inspected directly.
       if (!sessionID) return
       void this.taskRecovery.forget(sessionID)
       this.clearSessionOutputObserved(sessionID)
+      forgetPersonStop(sessionID)
       this.clearSessionTodoObservation(sessionID)
 
       const tasksToCancel = new Map<string, BackgroundTask>()
@@ -3615,21 +3621,24 @@ The task was re-queued on a fallback model after a retryable failure.
     }
   }
 
-  /** Tells the parent that its child was paused, runs again or is silent: not a result, so it never counts toward completion. */
-  private async queueChildStateNotice(task: BackgroundTask, notification: string, shouldReply: boolean): Promise<void> {
+  /**
+   * Tells the parent that its child was paused, runs again or is silent: not a result, so it never counts toward completion.
+   * `since` is when there was this to tell: a process that takes the child over finds an old pause anew.
+   */
+  private async queueChildStateNotice(task: BackgroundTask, notification: string, shouldReply: boolean, since?: number): Promise<void> {
     const queue = await this.prepareChildStateNotice(task, shouldReply)
-    queue(notification)
+    queue(notification, since)
   }
 
   private async prepareChildStateNotice(
     task: BackgroundTask,
     shouldReply: boolean,
     signal?: AbortSignal,
-  ): Promise<(notification: string) => void> {
+  ): Promise<(notification: string, since?: number) => void> {
     if (!this.enableParentSessionNotifications) return () => {}
     const parentPromptContext = await this.resolveParentWakePromptContext(task, signal)
-    return (notification) =>
-      this.queuePendingParentWake(task.parentSessionId, notification, parentPromptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS)
+    return (notification, since) =>
+      this.queuePendingParentWake(task.parentSessionId, notification, parentPromptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS, undefined, since)
   }
 
   markForNotification(task: BackgroundTask): void {
@@ -3656,11 +3665,12 @@ The task was re-queued on a fallback model after a retryable failure.
     await this.prepareSessionNotice(sessionID, notification, shouldReply)
   }
 
-  private async prepareSessionNotice(sessionID: string, notification: string, shouldReply: boolean, recoverDisplaced?: true): Promise<void> {
+  private async prepareSessionNotice(sessionID: string, notification: string, shouldReply: boolean, recoverDisplaced?: true, sentAgain?: true): Promise<void> {
     using preparation = this.trackNotificationPreparation(sessionID)
     const promptContext = await this.resolveParentWakePromptContext({ id: sessionID, parentSessionId: sessionID })
     if (this.shutdownTriggered) return
-    this.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS, recoverDisplaced)
+    this.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, PENDING_PARENT_WAKE_DEBOUNCE_MS, recoverDisplaced,
+      sentAgain && 0, sentAgain)
   }
 
   recoverInterruptedTaskRuns(parentSessionID: string): Promise<void> {
@@ -4425,6 +4435,7 @@ The task was re-queued on a fallback model after a retryable failure.
     if (this.enableParentSessionNotifications && !this.notifiedRuns.get(task)?.has(runId)) this.taskResults.add(snapshot)
     return {
       task: snapshot,
+      arrivedAt: Date.now(),
       result: task.sessionId && this.enableParentSessionNotifications && this.taskRecovery.owns(task.sessionId)
         ? readTaskNotificationResult(this.client, task.sessionId, task.cwd ?? this.directory, {
             since: taskOutputSince(task),
@@ -4537,7 +4548,7 @@ The task was re-queued on a fallback model after a retryable failure.
       })
       return
     }
-    await this.queueParentNotice(task, grouped.notification, siblings.active)
+    await this.queueParentNotice(task, grouped.notification, siblings.active, notice.arrivedAt)
   }
 
   /** Registers a fan-out group before its children launch, so each child's notice is held for the group. */
@@ -4582,7 +4593,7 @@ The task was re-queued on a fallback model after a retryable failure.
     return isFailure || wake === "each" || (wake === undefined && noneActive)
   }
 
-  private async queueParentNotice(task: BackgroundTask, notification: string, activeSiblings: readonly BackgroundTask[]): Promise<void> {
+  private async queueParentNotice(task: BackgroundTask, notification: string, activeSiblings: readonly BackgroundTask[], arrivedAt?: number): Promise<void> {
     if (this.enableParentSessionNotifications) {
       const parentPromptContext = await this.resolveParentWakePromptContext(task)
 
@@ -4608,6 +4619,8 @@ The task was re-queued on a fallback model after a retryable failure.
           parentPromptContext,
           shouldReply,
           PENDING_PARENT_WAKE_DEBOUNCE_MS,
+          undefined,
+          arrivedAt,
         )
         log("[background-agent] Queued notification while parent session is active:", {
           taskId: task.id,
@@ -4622,6 +4635,8 @@ The task was re-queued on a fallback model after a retryable failure.
           parentPromptContext,
           shouldReply,
           PENDING_PARENT_WAKE_DEBOUNCE_MS,
+          undefined,
+          arrivedAt,
         )
         log("[background-agent] Queued notification for short-debounce flush to idle parent:", {
           taskId: task.id,
@@ -4759,9 +4774,11 @@ The task was re-queued on a fallback model after a retryable failure.
     shouldReply: boolean,
     delayMs?: number,
     recoverDisplaced?: true,
+    arrivedAt?: number,
+    sentAgain?: true,
   ): void {
     if (this.shutdownTriggered) return
-    this.parentWakeNotifier.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, delayMs, recoverDisplaced)
+    this.parentWakeNotifier.queuePendingParentWake(sessionID, notification, promptContext, shouldReply, delayMs, recoverDisplaced, arrivedAt, sentAgain)
     this.updateBackgroundTaskMarker(sessionID)
   }
 
@@ -5013,7 +5030,7 @@ The task was re-queued on a fallback model after a retryable failure.
               const wait = (task.failedStepWait ??= { since: pause.at, told: false })
               if (!wait.told && Date.now() - wait.since >= FAILED_STEP_QUIET_MS) {
                 wait.told = true
-                await this.queueChildStateNotice(task, childPausedNotice(task, { ...pause, at: wait.since }), task.wake !== "none")
+                await this.queueChildStateNotice(task, childPausedNotice(task, { ...pause, at: wait.since }), task.wake !== "none", wait.since + FAILED_STEP_QUIET_MS)
               }
               continue
             }
@@ -5040,7 +5057,7 @@ The task was re-queued on a fallback model after a retryable failure.
               task.unpausedFrom = undefined
               task.passedPause = undefined
               task.pauseReason = pause.reason ?? `paused by ${pause.by}`
-              await this.queueChildStateNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady: answered !== undefined }), task.wake !== "none")
+              await this.queueChildStateNotice(task, childPausedNotice(task, pause, { resubmittable: park === "resubmittable", answerReady: answered !== undefined }), task.wake !== "none", pause.at)
             }
             continue
           }

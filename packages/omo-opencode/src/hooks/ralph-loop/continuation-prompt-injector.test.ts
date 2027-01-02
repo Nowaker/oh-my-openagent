@@ -1,10 +1,38 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { releaseAllPromptAsyncReservationsForTesting } from "../shared/prompt-async-gate"
+import { handleDetectedCompletion } from "./completion-handler"
 import { injectContinuationPrompt } from "./continuation-prompt-injector"
 
 describe("ralph-loop continuation prompt injector", () => {
   afterEach(() => {
     releaseAllPromptAsyncReservationsForTesting()
+  })
+
+  test("sends nothing after a person ended the session's turn between two steps", async () => {
+    const sent: unknown[] = []
+    const ctx = { client: { session: {
+      messages: async () => ({ data: [{ info: { role: "assistant", finish: "stop", ended: "cancel" } }] }),
+      promptAsync: async (input: unknown) => { sent.push(input); return {} },
+    } } }
+    const result = await injectContinuationPrompt(ctx as never, { sessionID: "ses_person_stop", prompt: "continue", directory: "/tmp/test", apiTimeoutMs: 50 })
+    expect(result).toEqual({ status: "deferred", reason: "stopped" })
+    expect(sent).toEqual([])
+  })
+
+  test("arms no retry of the verification prompt after a person ended the turn", async () => {
+    const ctx = { client: { session: {
+      messages: async () => ({ data: [{ info: { role: "assistant", finish: "stop", ended: "cancel" } }] }),
+      promptAsync: async () => ({}),
+    } } }
+    const state = { active: true, iteration: 1, prompt: "Build", started_at: "2027-01-01T00:00:00.000Z", session_id: "ses_verify", completion_promise: "DONE", ultrawork: true }
+    const loopState = { clear: () => true, markVerificationPending: () => state, getState: () => state }
+    const timers = spyOn(globalThis, "setTimeout")
+    try {
+      await handleDetectedCompletion(ctx as never, { sessionID: "ses_verify", state, loopState, directory: "/tmp/test", apiTimeoutMs: 50 })
+      expect(timers.mock.calls.filter(([, delay]) => delay === 1_000)).toEqual([])
+    } finally {
+      timers.mockRestore()
+    }
   })
 
   test("#given promptAsync resolves SDK error #when injecting continuation prompt #then it returns rejection without throwing", async () => {

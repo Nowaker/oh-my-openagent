@@ -7,6 +7,7 @@ import {
   type ParentWakePromptContext,
   type PendingParentWake,
 } from "./parent-wake-dedupe"
+import { isRunWakeNotice } from "./parent-wake-run-notice"
 import { unrefTimerHandle } from "./parent-wake-timer-handle"
 
 type ParentWakePendingQueueOptions = {
@@ -49,6 +50,8 @@ export class ParentWakePendingQueue {
     promptContext: ParentWakePromptContext,
     shouldReply: boolean,
     recoverDisplaced?: true,
+    arrivedAt = Date.now(),
+    sentAgain?: true,
   ): void {
     const now = Date.now()
     const resolvedPromptContext = resolveParentWakePromptContext(promptContext)
@@ -61,6 +64,9 @@ export class ParentWakePendingQueue {
         mergedNotifications.some((merged, index) => merged !== pendingWake.notifications[index])
       pendingWake.silentNotices = silentNoticesOf(mergedNotifications, [pendingWake, { notifications: [notification], shouldReply }])
       pendingWake.notifications = mergedNotifications
+      // The same text again is a new notice, unless it names its run: a task can be paused twice, but ends once.
+      if (notificationsChanged || !isRunWakeNotice(notification)) pendingWake.arrivedAt = { ...pendingWake.arrivedAt, [notification]: arrivedAt }
+      if (sentAgain) pendingWake.sentAgainAt = now
       pendingWake.promptContext = resolvedPromptContext
       pendingWake.shouldReply = pendingWake.shouldReply || shouldReply
       if (recoverDisplaced) pendingWake.displacedNotices = [...new Set([...(pendingWake.displacedNotices ?? []), notification])]
@@ -77,6 +83,8 @@ export class ParentWakePendingQueue {
       notifications: [notification],
       shouldReply,
       queuedAt: now,
+      arrivedAt: { [notification]: arrivedAt },
+      ...(sentAgain ? { sentAgainAt: now } : {}),
       ...(recoverDisplaced ? { displacedNotices: [notification] } : {}),
     })
   }
@@ -96,6 +104,7 @@ export class ParentWakePendingQueue {
       pendingWake.notifications = mergedNotifications
       pendingWake.shouldReply = pendingWake.shouldReply || latestWake.shouldReply
       pendingWake.promptContext = latestWake.promptContext
+      pendingWake.arrivedAt = { ...latestWake.arrivedAt, ...pendingWake.arrivedAt }
       pendingWake.noReplyAdmittedAt ??= latestWake.noReplyAdmittedAt
       if (latestWake.admittedNotifications) {
         pendingWake.admittedNotifications = [
@@ -109,6 +118,7 @@ export class ParentWakePendingQueue {
       pendingWake.toolCallDeferralStartedAt ??= latestWake.toolCallDeferralStartedAt
       pendingWake.allowEmptyAssistantTurnRetry ||= latestWake.allowEmptyAssistantTurnRetry
       pendingWake.lostDispatchRetry ||= latestWake.lostDispatchRetry
+      pendingWake.sentAgainAt ??= latestWake.sentAgainAt
       if (latestWake.gateHoldExpiresAt !== undefined) {
         pendingWake.gateHoldExpiresAt = latestWake.gateHoldExpiresAt
       }

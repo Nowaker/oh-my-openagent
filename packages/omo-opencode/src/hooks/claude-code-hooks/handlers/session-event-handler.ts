@@ -18,6 +18,7 @@ import {
   sessionErrorState,
   sessionInterruptState,
 } from "../session-hook-state"
+import { personStoppedSession } from "../../shared/last-turn-messages"
 
 export function createSessionEventHandler(
   ctx: PluginInput,
@@ -127,6 +128,7 @@ export function createSessionEventHandler(
           sessionID,
           source: "claude-code-stop-hook:inject-prompt",
           queueBehavior: "defer",
+          shouldDispatch: async () => !(await personStoppedSession(ctx, sessionID)),
           input: {
             path: { id: sessionID },
             body: {

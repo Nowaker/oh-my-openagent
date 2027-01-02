@@ -4,6 +4,7 @@ import { buildOldResultsNotificationText, tasksInNotice, type OldTaskResult } fr
 import type { NoticeSightings } from "./notice-sightings"
 import { oldNoticeStanding, oldResultStanding } from "./old-result-standing"
 import { cloneParentWake, type PendingParentWake } from "./parent-wake-dedupe"
+import { noticesBeforeStop } from "./parent-wake-person-stop"
 import { unrefTimerHandle } from "./parent-wake-timer-handle"
 import { identifyRunWakePart, isRunRecoveryPointer, recoveryPointerRunID, storedRunNotice, terminalRunIDs } from "./parent-wake-run-notice"
 import type { ParentWakeReceipt } from "../running-jobs/types"
@@ -20,6 +21,7 @@ type ParentWakeDispatchedTrackerOptions = {
   readonly failureRequeueWindowMs: number
   readonly onFailureRequeueWindowElapsed: (sessionID: string, wake: PendingParentWake) => void
   readonly onReceiptCheckDue: (sessionID: string) => void
+  readonly onLetGo?: (sessionID: string, notices: readonly string[]) => void
   readonly sightings?: NoticeSightings
 }
 
@@ -122,8 +124,10 @@ export class ParentWakeDispatchedTracker {
   /**
    * `undoPending` is whether the parent has an undo that is not final yet; leave it out when that was not asked. Old
    * receipts are then left alone: a row such an undo cuts is still in the history, and its receipt must outlive it.
+   * `stoppedAt` is when a person ended the last turn. What is stored from before that gets no reminder, so its receipt is
+   * done with: the model reads it with the next message, and the run's own record follows a result until then.
    */
-  reconcileRunWakes(sessionID: string, history: ParentWakeHistory | undefined, undoPending?: boolean): PendingParentWake[] {
+  reconcileRunWakes(sessionID: string, history: ParentWakeHistory | undefined, undoPending?: boolean, stoppedAt?: number): PendingParentWake[] {
     const receipts = this.runWakes.get(sessionID)
     const retry: PendingParentWake[] = []
     if (!receipts) return retry
@@ -145,7 +149,11 @@ export class ParentWakeDispatchedTracker {
       const state = history ? storedRunNotice(part, history.messages, evidence, wake.notifications[0], this.options.sightings) : undefined
       const displaced = evidence.displacedToolReply && !isRunRecoveryPointer(part.text) &&
         wake.notifications.some((notice) => terminalRunIDs(notice).length > 0)
-      if (state === "consumed" || (!wake.shouldReply && (state === "no-reply" || state === "reply" || state === "failed-reply"))) {
+      const isStored = state === "no-reply" || state === "reply" || state === "failed-reply"
+      if (isStored && stoppedAt !== undefined && noticesBeforeStop(wake, stoppedAt).length === wake.notifications.length) {
+        receipts.delete(wake)
+        this.options.onLetGo?.(sessionID, wake.notifications)
+      } else if (state === "consumed" || (!wake.shouldReply && isStored)) {
         receipts.delete(wake)
       } else if (wake.shouldReply && history?.complete &&
         (displaced || state === "failed-reply" || (state === "no-reply" && wake.noReplyAdmittedAt !== undefined))) {
@@ -155,7 +163,7 @@ export class ParentWakeDispatchedTracker {
           ...(wake.noReplyAdmittedAt !== undefined ? { admitOnly: true as const } : {}),
         }))
         retry.push({ promptContext: wake.promptContext, notifications: wake.notifications, shouldReply: true,
-          keyedNotices: wake.notifications, queuedAt: wake.queuedAt, allowEmptyAssistantTurnRetry: true, retainedReplyReceipts,
+          keyedNotices: wake.notifications, queuedAt: wake.queuedAt, arrivedAt: wake.arrivedAt, allowEmptyAssistantTurnRetry: true, retainedReplyReceipts,
           ...((displaced || isRunRecoveryPointer(part.text)) && { displacedNotices: wake.notifications }) })
         receipts.delete(wake)
       } else {

@@ -1,20 +1,30 @@
-import type { PluginInput } from "@opencode-ai/plugin"
 import { endedEarly, isCompaction } from "../../features/background-agent/session-stopped-on-error"
 import { isRecord, log, normalizeSDKResponse } from "../../shared"
-import type { MessageInfo, MessageWithInfo } from "../todo-continuation-enforcer/types"
+import type { MessageWithInfo } from "../todo-continuation-enforcer/types"
+
+type StepInfo = { readonly role?: string; readonly finish?: unknown; readonly error?: unknown; readonly ended?: unknown; readonly summary?: unknown
+  readonly id?: string; readonly time?: { readonly created?: unknown; readonly completed?: unknown } }
+type TurnMessage = { readonly info?: StepInfo; readonly parts?: ReadonlyArray<{ readonly type?: string }> }
+type HistoryReader = {
+  readonly client: { readonly session?: { readonly messages?: (input: {
+    readonly path: { readonly id: string }
+    readonly query: { readonly directory: string; readonly limit: number }
+  }) => Promise<unknown> } }
+  readonly directory: string
+}
 
 const ABORT_ERROR_NAMES: ReadonlySet<unknown> = new Set(["MessageAbortedError", "AbortError"])
 
 /** Whether an assistant message was aborted or, by the engine's `ended`, is where a person stopped the turn. */
-export function wasCutOff(info: MessageInfo | undefined): boolean {
-  return endedEarly(info) !== undefined || ABORT_ERROR_NAMES.has(info?.error?.name)
+export function wasCutOff(info: StepInfo | undefined): boolean {
+  return endedEarly(info) !== undefined || (isRecord(info?.error) && ABORT_ERROR_NAMES.has(info.error.name))
 }
 
 /** The causes of an abort nobody asked for: the engine shut down, or its process died and Vibeterm closed the message. */
 const LOST_PROCESS_CAUSES: ReadonlySet<unknown> = new Set(["dispose", "killed"])
 
-function lostItsProcess(info: MessageInfo): boolean {
-  const data = info.error?.data
+function lostItsProcess(info: StepInfo): boolean {
+  const data = isRecord(info.error) ? info.error.data : undefined
   return endedEarly(info) === undefined && isRecord(data) && LOST_PROCESS_CAUSES.has(data.cause)
 }
 
@@ -23,7 +33,7 @@ function lostItsProcess(info: MessageInfo): boolean {
  * before it; but a compaction that was itself cut off stopped the session there, also when a later one has finished. Only
  * one that lost its process, which nobody stopped, no longer counts then.
  */
-export function lastTurnMessage(messages: readonly MessageWithInfo[]): MessageWithInfo | undefined {
+export function lastTurnMessage<Message extends TurnMessage>(messages: readonly Message[]): Message | undefined {
   let compacted = false
   return messages.findLast((message) => {
     const { info } = message
@@ -35,6 +45,44 @@ export function lastTurnMessage(messages: readonly MessageWithInfo[]): MessageWi
   })
 }
 
+/**
+ * Where a person ended the last turn. `at` is when that step ended: the Stop itself, or for one between two steps the
+ * earliest it can have been, because the engine marks the step that had already ended. Without a time it counts as new.
+ */
+type PersonStop = { readonly messageID?: string; readonly at: number; readonly betweenSteps: boolean }
+
+function personStop(messages: readonly TurnMessage[]): PersonStop | undefined {
+  const info = lastTurnMessage(messages)?.info
+  if (endedEarly(info) === undefined) return undefined
+  const at = info?.time?.completed ?? info?.time?.created
+  return { messageID: info?.id, at: typeof at === "number" ? at : Infinity, betweenSteps: info?.ended !== undefined }
+}
+
+/** When this process first saw each session's last Stop, which the engine stores without a time between two steps. */
+const seenStops = new Map<string, { readonly messageID: string; readonly at: number }>()
+
+/** The engine stored this assistant message. */
+export function notePersonStop(sessionID: string, info: Pick<StepInfo, "id" | "ended" | "error">): void {
+  if (endedEarly(info) === undefined || info.id === undefined || seenStops.get(sessionID)?.messageID === info.id) return
+  seenStops.set(sessionID, { messageID: info.id, at: Date.now() })
+}
+
+export function forgetPersonStop(sessionID: string): void {
+  seenStops.delete(sessionID)
+}
+
+/** When a person stopped the session, if its last turn ended so. */
+export function personStoppedAt(sessionID: string, messages: readonly TurnMessage[]): number | undefined {
+  const stop = personStop(messages)
+  const seen = seenStops.get(sessionID)
+  return stop?.betweenSteps && seen && seen.messageID === stop.messageID ? Math.max(stop.at, seen.at) : stop?.at
+}
+
+/** Whether a person ended the last turn. Nothing automatic starts the next one then; what is stored meanwhile is read with it. */
+export function personEndedLastTurn(messages: readonly TurnMessage[]): boolean {
+  return personStop(messages) !== undefined
+}
+
 /** How many of the newest messages are read to find the last turn: more when the first hold none. */
 const LAST_TURN_WINDOWS = [20, 100] as const
 
@@ -42,11 +90,11 @@ const LAST_TURN_WINDOWS = [20, 100] as const
  * The newest messages of a session, as many as it takes to hold its last turn. Never without a limit: the prompt gate,
  * whose last check asks this, gives it 5 s.
  */
-export async function readLastTurnMessages(ctx: PluginInput, sessionID: string): Promise<MessageWithInfo[] | "unreadable"> {
+export async function readLastTurnMessages(ctx: HistoryReader, sessionID: string): Promise<MessageWithInfo[] | "unreadable"> {
   try {
     let messages: MessageWithInfo[] = []
     for (const limit of LAST_TURN_WINDOWS) {
-      const response = await ctx.client.session.messages({
+      const response = await ctx.client.session?.messages?.({
         path: { id: sessionID },
         query: { directory: ctx.directory, limit },
       })
@@ -60,4 +108,18 @@ export async function readLastTurnMessages(ctx: PluginInput, sessionID: string):
     log("[last-turn] Could not read the last turn", { sessionID, error: String(error) })
     return "unreadable"
   }
+}
+
+/**
+ * `personEndedLastTurn` for the last check before an automatic prompt is sent: the engine can store the Stop after the
+ * session went idle. A history that cannot be read is no proof of one.
+ */
+export async function personStoppedSession(ctx: HistoryReader, sessionID: string): Promise<boolean> {
+  return await readPersonStoppedAt(ctx, sessionID) !== undefined
+}
+
+/** `personStoppedAt`, read now. */
+export async function readPersonStoppedAt(ctx: HistoryReader, sessionID: string): Promise<number | undefined> {
+  const messages = await readLastTurnMessages(ctx, sessionID)
+  return messages === "unreadable" ? undefined : personStoppedAt(sessionID, messages)
 }

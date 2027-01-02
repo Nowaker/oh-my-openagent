@@ -19,6 +19,7 @@ import {
   THINKING_SUMMARY_MAX_CHARS,
 } from "./task-message-analyzer"
 import { dispatchInternalPrompt, isInternalPromptDispatchAccepted } from "../shared/prompt-async-gate"
+import { personStoppedSession } from "../shared/last-turn-messages"
 
 const HOOK_NAME = "unstable-agent-babysitter"
 const DEFAULT_TIMEOUT_MS = 120000
@@ -272,6 +273,7 @@ export function createUnstableAgentBabysitterHook(ctx: BabysitterContext, option
           source: HOOK_NAME,
           settleMs: options.idleSettleMs,
           queueBehavior: "defer",
+          shouldDispatch: async () => !(await personStoppedSession(ctx, mainSessionID)),
           input: {
             path: { id: mainSessionID },
             body: {

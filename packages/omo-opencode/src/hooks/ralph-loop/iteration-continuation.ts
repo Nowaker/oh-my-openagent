@@ -1,6 +1,7 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { RalphLoopState } from "./types"
 import { log } from "../../shared/logger"
+import { personStoppedSession } from "../shared/last-turn-messages"
 import { HOOK_NAME } from "./constants"
 import { buildContinuationPrompt } from "./continuation-prompt-builder"
 import { injectContinuationPrompt, type ContinuationDeferralReason } from "./continuation-prompt-injector"
@@ -31,6 +32,7 @@ export async function continueIteration(
   const continuationPrompt = buildContinuationPrompt(state)
 
   if (strategy === "reset") {
+    if (await personStoppedSession(ctx, options.previousSessionID)) return { status: "dispatch_deferred", reason: "stopped" }
     const newSessionID = await createIterationSession(ctx, options.previousSessionID, options.directory)
     if (!newSessionID) {
       return { status: "session_creation_rejected" }

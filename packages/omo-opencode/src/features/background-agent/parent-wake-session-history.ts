@@ -229,7 +229,16 @@ export function parentWakeMessageHasOutput(message: ParentWakeSessionMessage): b
   })
 }
 
-function parentWakeMessageContainsNotification(message: ParentWakeSessionMessage, wake: PendingParentWake): boolean {
+/**
+ * Whether the session has stored this notice since it was queued. One that names no run has no receipt, only its text,
+ * and a task that is paused twice gets the same text twice.
+ */
+export function isNoticeStored(messages: readonly ParentWakeSessionMessage[], notice: string, queuedAt: number): boolean {
+  return messages.some((message) => (getParentWakeMessageCreatedAt(message) ?? 0) >= queuedAt &&
+    parentWakeMessageContainsNotification(message, { notifications: [notice] }))
+}
+
+function parentWakeMessageContainsNotification(message: ParentWakeSessionMessage, wake: Pick<PendingParentWake, "notifications">): boolean {
   if (getParentWakeMessageRole(message) !== "user") {
     return false
   }

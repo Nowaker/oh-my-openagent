@@ -10,6 +10,7 @@ import { shouldPromptAfterSessionIdle } from "../shared/session-idle-settle"
 import { HOOK_NAME } from "./hook-name"
 import { BOULDER_COMPLETE_PROMPT } from "./system-reminder-templates"
 import type { AtlasHookOptions, SessionState } from "./types"
+import { personStoppedSession } from "../shared/last-turn-messages"
 
 function getTaskLabelSortValue(taskLabel: string): number {
   const parsed = Number.parseInt(taskLabel.replace(/[^0-9]/g, ""), 10)
@@ -105,6 +106,7 @@ export async function handleCompletedBoulderIdle(input: {
       source: HOOK_NAME,
       settleMs: options?.idleSettleMs,
       queueBehavior: "defer",
+      shouldDispatch: async () => !(await personStoppedSession(ctx, sessionID)),
       ...(reserveDispatch ? { reserveDispatch } : {}),
       input: {
         path: { id: sessionID },

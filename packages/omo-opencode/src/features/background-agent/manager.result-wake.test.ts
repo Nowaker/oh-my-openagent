@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
@@ -13,13 +13,15 @@ type Part = { readonly type: string; readonly text?: string; readonly metadata?:
   readonly tool?: string; readonly state?: Record<string, unknown> }
 type Message = {
   readonly info: { readonly id: string; readonly sessionID: string; readonly role: string; readonly parentID?: string
-    readonly time: { readonly created: number; readonly completed?: number }; readonly error?: Record<string, unknown> }
+    readonly time: { readonly created: number; readonly completed?: number }; readonly error?: Record<string, unknown>
+    readonly finish?: string; readonly ended?: string }
   readonly parts: Part[]
 }
 type Prompt = { readonly noReply: boolean; readonly text: string }
 
 const disposals: Array<() => Promise<void> | void> = []
 afterEach(async () => {
+  setSystemTime()
   for (const dispose of disposals.splice(0)) await dispose()
   releaseAllPromptAsyncReservationsForTesting()
 })
@@ -30,6 +32,7 @@ function rig() {
   const messages: Message[] = []
   const prompts: Prompt[] = []
   const active = new Set<string>()
+  const pausedAt = new Map<string, number>()
   const changed: string[] = []
   // Runs while the notice's prompt is on its way.
   let beforeSend: (() => void) | undefined
@@ -47,7 +50,8 @@ function rig() {
         get: async ({ path }: { path: { id: string } }) => {
           return { data: { id: path.id, directory } }
         },
-        status: async () => ({ data: Object.fromEntries([...active].map((id) => [id, { type: "busy" }])) }),
+        status: async () => ({ data: Object.fromEntries([...active].map((id) => [id, pausedAt.has(id)
+          ? { type: "idle", paused: { at: pausedAt.get(id), state: "paused", mode: "soft", source: { kind: "tui" } } } : { type: "busy" }])) }),
         messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === parent ? [...messages] : [] }),
         todo: async () => ({ data: [] }),
         abort: async () => ({ data: true }),
@@ -87,23 +91,30 @@ function rig() {
     await manager["notificationQueueByParent"].get(parent)
   }
   return {
-    parent, manager, prompts, active, changed, task, end,
+    parent, manager, prompts, active, pausedAt, changed, task, end,
     flush: () => manager["flushPendingParentWake"](parent),
     list: () => manager.listBackgroundItems(parent),
     set: (id: string, wake: "turn" | "queue") => manager.setResultWake(parent, id, wake),
     /** What opencode says before it stops an item a person named. */
     stopping: (id: string) => manager.setResultWake(parent, id, "queue", true),
     refuseOnce: () => { refuse = true },
+    /** opencode deletes what an undo cut when the next prompt comes; here that is everything. */
+    undoAndGoOn: () => {
+      for (const { info } of messages.splice(0)) manager.handleEvent({ type: "message.removed", properties: { sessionID: parent, messageID: info.id } })
+      const created = Date.now() - 10_000
+      messages.push({ info: { id: "msg_next", sessionID: parent, role: "user", time: { created } }, parts: [{ type: "text", text: "something else" }] },
+        { info: { id: "msg_answer", sessionID: parent, role: "assistant", parentID: "msg_next", finish: "stop", time: { created: created + 1, completed: created + 2 } }, parts: [{ type: "text", text: "Done" }] })
+    },
     /** What opencode stores when a person stops a turn while its bash command runs. */
-    stop: () => {
-      const created = Date.now() - 60_000
+    stop: (end: Pick<Message["info"], "error" | "finish" | "ended"> = { error: { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } } }, agoMs = 60_000) => {
+      const created = Date.now() - agoMs - 2
       messages.push(
         { info: { id: "msg_asked", sessionID: parent, role: "user", time: { created } }, parts: [{ type: "text", text: "start it and wait" }] },
-        { info: { id: "msg_stopped", sessionID: parent, role: "assistant", parentID: "msg_asked", time: { created: created + 1, completed: created + 2 },
-          error: { name: "MessageAbortedError", data: { message: "Aborted", cause: "cancel", requester: "tui" } } },
+        { info: { id: "msg_stopped", sessionID: parent, role: "assistant", parentID: "msg_asked", time: { created: created + 1, completed: created + 2 }, ...end },
         parts: [{ type: "step-start" }, { type: "tool", tool: "bash", state: { status: "completed", input: { command: "sleep 110" },
           output: "(no output)\n\n<shell_metadata>\nUser aborted the command\n</shell_metadata>", time: { start: created + 1, end: created + 2 } } }] },
       )
+      manager.handleEvent({ type: "message.updated", properties: { sessionID: parent, info: messages.at(-1)?.info } })
     },
     whileSending: (run: () => void) => {
       beforeSend = () => { beforeSend = undefined; run() }
@@ -403,5 +414,93 @@ describe("BackgroundManager result wake", () => {
     await r.manager.cancelTask("bg_1", { source: "background_cancel", skipNotification: true })
     expect(r.list()).toEqual([])
     expect(r.changed).toContain(r.parent)
+  })
+
+  test("a Stop between two steps counts from when it came: a result from before it is stored, the next one starts a turn", async () => {
+    const r = rig()
+    await r.end(r.task("bg_before"))
+    r.stop({ finish: "tool-calls", ended: "cancel" })
+    await r.flush()
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
+
+    releaseAllPromptAsyncReservationsForTesting()
+    await r.end(r.task("bg_after"))
+    await r.flush()
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true, false])
+  })
+
+  // A tab opened again finds the pause of a child it takes over anew.
+  test.each([["before", 120_000, true], ["after", 30_000, false]] as const)("a child's pause from %s the Stop, read only now, starts a turn only when it came after it", async (_when, agoMs, noReply) => {
+    const r = rig()
+    const task = r.task("bg_1")
+    r.stop()
+    r.pausedAt.set(task.sessionId ?? "", Date.now() - agoMs)
+    await r.manager["pollRunningTasks"]()
+    await r.flush()
+    expect(r.prompts.map((prompt) => [prompt.text.includes("[BACKGROUND TASK PAUSED]"), prompt.noReply])).toEqual([[true, noReply]])
+  })
+
+  test.each(["it was stored in", "it had started"] as const)("a result is sent again, once, after an undo took back the stopped turn %s", async (how) => {
+    const r = rig()
+    const task = r.task("bg_1")
+    const recovery = r.manager["taskRunRecovery"]
+    recovery.start(task, { owner: { id: crypto.randomUUID(), hostname: "127.0.0.1", port: 1 } })
+    disposals.push(() => new TaskRunStore().remove(r.parent, task.runId ?? ""))
+    const recover = async () => {
+      releaseAllPromptAsyncReservationsForTesting()
+      await recovery.recover(r.parent)
+      await r.flush()
+    }
+    await r.end(task)
+    if (how === "it had started") await r.flush()
+    r.stop({ error: { name: "MessageAbortedError", data: { cause: "cancel", requester: "tui-revert" } } }, 0)
+    await recover()
+    await recover()
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([how === "it was stored in"])
+
+    r.undoAndGoOn()
+    await recover()
+    await recover()
+    expect(r.prompts).toHaveLength(2)
+    expect(r.prompts[1]).toMatchObject({ noReply: false, text: expect.stringContaining("bg_1") })
+  })
+
+  test.each([["goes on", false], ["stops again at once", true]] as const)("a result taken back seconds after it was sent is sent again when the person %s, as soon as the next prompt", async (_how, stopsAgain) => {
+    const r = rig()
+    const task = r.task("bg_1")
+    const recovery = r.manager["taskRunRecovery"]
+    recovery.start(task, { owner: { id: crypto.randomUUID(), hostname: "127.0.0.1", port: 1 } })
+    disposals.push(() => new TaskRunStore().remove(r.parent, task.runId ?? ""))
+    // Past the prompt gate's hold after a prompt, well within the time in which it takes the same prompt for a double.
+    const later = async () => {
+      setSystemTime(Date.now() + 3_000)
+      await recovery.recover(r.parent)
+      await r.flush()
+    }
+    await r.end(task)
+    await r.flush()
+    r.stop(undefined, 0)
+    await later()
+    for (const round of [1, 2]) {
+      r.undoAndGoOn()
+      if (stopsAgain) r.stop(undefined, 0)
+      await later()
+      expect(r.prompts.map(({ noReply }) => noReply)).toEqual([false, ...Array(round).fill(stopsAgain)])
+      if (!stopsAgain) r.stop(undefined, 0)
+      await later()
+      expect(r.prompts).toHaveLength(round + 1)
+    }
+  })
+
+  test("a result counts from the child's end, not from when its notice was ready", async () => {
+    const r = rig()
+    const task = r.task("bg_1")
+    const notice = r.manager["captureTaskNotice"](task)
+    r.stop(undefined, 0)
+    setSystemTime(Date.now() + 3_000)
+    task.status = "completed"
+    await r.manager["notifyParentSession"](task, notice)
+    await r.flush()
+    expect(r.prompts.map(({ noReply }) => noReply)).toEqual([true])
   })
 })

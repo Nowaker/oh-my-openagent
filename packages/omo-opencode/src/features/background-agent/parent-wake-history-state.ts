@@ -126,6 +126,17 @@ export function createLostDispatchRetryDedupeKey(wake: PendingParentWake): strin
   ].join("\u0000")
 }
 
+/** Of its own for every time the result is sent again, and the same for every try of that one. */
+export function createSentAgainDedupeKey(wake: PendingParentWake): string {
+  return [
+    "background-agent-parent-wake-sent-again",
+    String(wake.sentAgainAt),
+    ...wake.notifications,
+    JSON.stringify(wake.promptContext),
+    wake.shouldReply ? "reply" : "silent",
+  ].join("\u0000")
+}
+
 function partHasFreshToolActivity(part: unknown, now: number, maxAgeMs: number): boolean {
   if (!isRecord(part)) {
     return false

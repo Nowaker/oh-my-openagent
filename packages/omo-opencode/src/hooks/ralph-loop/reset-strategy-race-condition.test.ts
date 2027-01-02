@@ -112,4 +112,23 @@ describe("ralph-loop reset strategy race condition", () => {
     expect(promptCalls.length).toBe(1)
     expect(hook.getState()?.iteration).toBe(2)
   })
+
+  test("makes no new session after a person stopped the old one between two steps", async () => {
+    const created: unknown[] = []
+    const sent: unknown[] = []
+    const hook = createRalphLoopHook(unsafeTestValue<Parameters<typeof createRalphLoopHook>[0]>({ directory: process.cwd(), client: {
+      session: {
+        create: async (input: unknown) => { created.push(input); return { data: { id: "session-new" } } },
+        messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "session-new" ? [] : [
+          { info: { role: "assistant", finish: "tool-calls", ended: "cancel" }, parts: [{ type: "tool", state: { status: "completed" } }] }] }),
+        promptAsync: async (input: unknown) => { sent.push(input); return {} },
+      },
+      tui: { showToast: async () => ({}), selectSession: async () => ({}) },
+    } }), { idleSettleMs: 0 })
+    hook.startLoop("session-old", "Build feature", { strategy: "reset" })
+    await hook.event({ event: { type: "session.idle", properties: { sessionID: "session-old" } } })
+    expect(created).toEqual([])
+    expect(sent).toEqual([])
+    expect(hook.getState()).toMatchObject({ active: true, session_id: "session-old", iteration: 1 })
+  })
 })

@@ -67,6 +67,8 @@ export async function handleDetectedCompletion(
     }).finally(() => verificationChecks.delete(loopState))
     if (!isCurrent()) return
     if (promptResult.status === "deferred") {
+      // The next message of a person makes the session idle again, which asks anew.
+      if (promptResult.reason === "stopped") return
       const retryCount = Math.min((input.retryCount ?? 0) + 1, 16)
       if (loopState.getState) {
         const timer = setTimeout(() => {

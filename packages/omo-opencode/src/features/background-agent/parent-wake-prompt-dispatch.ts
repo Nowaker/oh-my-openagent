@@ -10,7 +10,7 @@ import { promptNonAdmissionReason } from "@oh-my-opencode/utils/prompt-async-gat
 import { isRecord } from "../../shared/record-type-guard"
 import type { ReserveOwnerWork } from "../running-jobs/owner-idle"
 import { getErrorText } from "./error-classifier"
-import { createEmptyAssistantTurnRetryDedupeKey, createLostDispatchRetryDedupeKey } from "./parent-wake-history-state"
+import { createEmptyAssistantTurnRetryDedupeKey, createLostDispatchRetryDedupeKey, createSentAgainDedupeKey } from "./parent-wake-history-state"
 import { cloneParentWake, isRedundantParentWake, noticeWantsReply, type PendingParentWake } from "./parent-wake-dedupe"
 import {
   isRunWakeNotice,
@@ -40,6 +40,8 @@ type ParentWakePromptDispatchInput = {
   readonly emptyAssistantTurnRetry: boolean
   readonly toolWaitDecision: ToolWaitDeferralDecision
   readonly shouldDispatch?: () => boolean
+  /** Asked last before a prompt that starts a turn for these notices: whether a person stopped the session after they came in. */
+  readonly personStoppedSince?: (notices: readonly string[]) => Promise<boolean>
   readonly reserveDispatch?: ReserveOwnerWork
   readonly getDispatchedWake: () => PendingParentWake | undefined
   readonly hasRecordedPromptAfterDispatch: (wake: PendingParentWake) => Promise<boolean>
@@ -176,18 +178,22 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
         ? { dedupeKey: createEmptyAssistantTurnRetryDedupeKey(input.latestWake) }
         : input.latestWake.lostDispatchRetry === true
           ? { dedupeKey: createLostDispatchRetryDedupeKey(input.latestWake) }
-          : {}),
+          : input.latestWake.sentAgainAt !== undefined
+            ? { dedupeKey: createSentAgainDedupeKey(input.latestWake) }
+            : {}),
       settleMs: 0,
       queueBehavior: "defer",
-      shouldDispatch: idleOnly ? async () => {
-        if (await input.shouldDispatch?.() === false) return false
+      shouldDispatch: noReply ? input.shouldDispatch : async () => {
+        // The engine can store a person's Stop after the session went idle.
+        if (input.shouldDispatch?.() === false || await input.personStoppedSince?.(sending.filter(wantsReply))) return false
+        if (!idleOnly) return true
         const result = await input.client.session?.status?.()
         if (!isRecord(result) || result.error != null) return false
         const data = result.data
         if (typeof data !== "object" || data === null || Array.isArray(data)) return false
         const current: unknown = Object.getOwnPropertyDescriptor(data, input.sessionID)?.value
         return current === undefined || (typeof current === "object" && current !== null && "type" in current && current.type === "idle")
-      } : input.shouldDispatch,
+      },
       reserveDispatch: input.reserveDispatch,
       onDispatchStarted: () => input.trackInFlightParts?.(runParts, dispatchStartedAt, noReply),
       mapInputForClient: (_client, prompt) => ({ ...prompt, query: { directory: prompt.query.directory } }),
@@ -263,6 +269,7 @@ export async function sendParentWakePrompt(input: ParentWakePromptDispatchInput)
     log("[background-agent] Sent deferred parent wake:", { sessionID: input.sessionID })
     delete input.latestWake.allowEmptyAssistantTurnRetry
     delete input.latestWake.lostDispatchRetry
+    delete input.latestWake.sentAgainAt
     delete input.latestWake.gateHoldExpiresAt
     delete wake.gateHistoryLimit
     markRetainedNoReplyAdmission(input, dispatchStartedAt, [...(legacyPart ? legacy : []), ...runParts.map(({ notice }) => notice)])

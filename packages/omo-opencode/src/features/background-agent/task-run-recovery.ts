@@ -1,5 +1,6 @@
 import { statSync } from "node:fs"
 import { z } from "zod"
+import { personStoppedAt } from "../../hooks/shared/last-turn-messages"
 import { log } from "../../shared/logger"
 import { isSyntheticOrInternalTextPart } from "../../shared/internal-initiator-marker"
 import { TaskRunStore, type TaskRunRecord } from "../running-jobs/task-run-store"
@@ -15,6 +16,7 @@ import type { UndeliveredParentWake } from "./parent-wake-notifier"
 import type { NoticeSightings } from "./notice-sightings"
 import { reconcileRunNotice } from "./parent-wake-run-dispatch"
 import { readParentWakeSessionMessages } from "./parent-wake-session-inspector"
+import { getParentWakeMessageCreatedAt } from "./parent-wake-message-activity"
 import { isOnlyUnreadWake, type ParentWakeSessionMessage } from "./parent-wake-session-message"
 import { MAX_SEPARATE_OLD_RESULTS, OLD_RESULT_AGE_MS, RUN_ADOPTION_RETRIES } from "./constants"
 import { TaskRecoveryStore } from "./task-recovery-store"
@@ -41,7 +43,7 @@ type RecoveryDeps = {
   readonly client: OpencodeClient
   readonly directory: string
   readonly ownerIdentity: () => Promise<Pick<TaskRunRecord, "owner" | "ownerProcess">>
-  readonly queue: (sessionId: string, notification: string, shouldReply: boolean, recoverDisplaced?: true) => Promise<void>
+  readonly queue: (sessionId: string, notification: string, shouldReply: boolean, recoverDisplaced?: true, sentAgain?: true) => Promise<void>
   readonly hasPendingWake: (sessionId: string) => boolean
   /** Whether this run's result is already queued, being sent or awaiting its receipt. Without it any owed wake counts. */
   readonly owesRun?: (sessionId: string, runId: string) => boolean
@@ -61,6 +63,12 @@ export class TaskRunRecovery {
   private readonly recovered = new Set<string>()
   /** Cancelled runs whose stored notice has no result yet; the final notice replaces it. */
   private readonly cancelled = new Set<string>()
+  /**
+   * Runs whose stored notice nothing follows any more, because it came in before a person's Stop. An undo of that turn
+   * deletes it with the next prompt; a missing one is then sent again, unlike one that still waits for its group.
+   * Each with its parent.
+   */
+  private readonly letGoRuns = new Map<string, string>()
   private readonly holds = new Map<string, UndeliveredParentWake>()
   private readonly resumed = new Map<string, string>()
   /** When each recovered run's child was last active, read once so a result keeps the treatment it started with. */
@@ -146,6 +154,7 @@ export class TaskRunRecovery {
     if (task.runId && this.local.delete(task.runId)) {
       this.holds.delete(task.runId)
       this.recovered.delete(task.runId)
+      this.letGoRuns.delete(task.runId)
       this.cancelled.delete(task.runId)
       this.resumed.delete(task.runId)
       this.lastActive.delete(task.runId)
@@ -153,6 +162,10 @@ export class TaskRunRecovery {
       this.extraPasses.delete(task.runId)
       this.store.remove(task.parentSessionId, task.runId)
     }
+  }
+
+  letGo(parentSessionId: string, runIds: readonly string[]): void {
+    for (const runId of runIds) if (this.local.has(runId)) this.letGoRuns.set(runId, parentSessionId)
   }
 
   listHolds(): UndeliveredParentWake[] { return [...this.holds.values()] }
@@ -170,10 +183,17 @@ export class TaskRunRecovery {
   /**
    * `recheck` marks a pass a timer starts: it may skip the read of a history that has not changed. A pass joins the one
    * already running for the parent, except that parent activity waits out a startup pass and then runs its own: a
-   * startup pass gives up after its retries, and only the other kind keeps checking what is still held.
+   * startup pass gives up after its retries, and only the other kind keeps checking what is still held. That activity is
+   * a person's message, with which OpenCode deletes what an undo took back just after this pass: for a parent with a
+   * run that was let go, the checks start over.
    */
   recover(parentSessionId: string, startup = false, recheck = false): Promise<void> {
     if (this.closed) return Promise.resolve()
+    if (!startup && !recheck && [...this.letGoRuns.values()].includes(parentSessionId)) {
+      this.retries.delete(parentSessionId)
+      clearTimeout(this.timers.get(parentSessionId))
+      this.timers.delete(parentSessionId)
+    }
     const previous = this.checking.get(parentSessionId)
     if (previous && !startup && this.startingUp.has(parentSessionId)) return previous.then(() => this.recover(parentSessionId, false, recheck))
     if (previous) return previous
@@ -342,6 +362,9 @@ export class TaskRunRecovery {
       await lookAgain()
       return
     }
+    const stoppedAt = personStoppedAt(parentSessionId, history.messages)
+    const isFromBeforeStop = (messageID: string) => stoppedAt !== undefined &&
+      history.messages.some((row) => (row.info?.id ?? row.id) === messageID && (getParentWakeMessageCreatedAt(row) ?? 0) <= stoppedAt)
     for (const record of actionable) {
       if (this.closed) return
       // Asked again, because a child may have started a turn, or another process taken the run, during the read.
@@ -392,7 +415,8 @@ export class TaskRunRecovery {
       }
       const old = Date.now() - lastActive > OLD_RESULT_AGE_MS
       const wantsReply = terminal.shouldReply && !old
-      const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false, sightings: this.deps.sightings }
+      const input = { sessionID: parentSessionId, notice, history, wantsReply, noReply: !wantsReply, tracked: false,
+        holdReminders: stoppedAt !== undefined, sightings: this.deps.sightings }
       const ordinary = reconcileRunNotice(input)
       if (old && ordinary.kind !== "held") {
         // Storing a message makes a pending undo final, so an old result waits until the undo is taken back or made.
@@ -431,17 +455,17 @@ export class TaskRunRecovery {
       if (decision.kind === "held" && recovered) {
         this.hold(record, notice, decision.reason)
         const messageID = decision.unansweredMessageID
-        if (messageID && !old && this.resumed.get(record.runId) !== messageID && isOnlyUnreadWake(history.messages, messageID)) {
+        if (messageID && !old && !isFromBeforeStop(messageID) && this.resumed.get(record.runId) !== messageID && isOnlyUnreadWake(history.messages, messageID)) {
           if (await resumeStoredParentWake(this.deps.client, { sessionID: parentSessionId, directory: this.deps.directory, messageID })) {
             this.resumed.set(record.runId, messageID)
           } else unfinished = true
         }
       }
-      if (decision.kind === "send" && (displaced || (undelivered(record) && (recovered || decision.part.text !== shownNotice(notice))))) {
+      if (decision.kind === "send" && (displaced || (undelivered(record) && (recovered || this.letGoRuns.has(record.runId) || decision.part.text !== shownNotice(notice))))) {
         this.holds.delete(record.runId)
         unfinished = true
         await this.deps.queue(parentSessionId, notice, wantsReply,
-          displaced || decision.part.text !== shownNotice(notice) ? true : undefined)
+          displaced || decision.part.text !== shownNotice(notice) ? true : undefined, this.letGoRuns.has(record.runId) ? true : undefined)
       }
       this.retry(parentSessionId, startup)
     }
